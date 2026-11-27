@@ -5,7 +5,7 @@
 //! and routes agent edits back into the UI via `AppHandle::update_if` with full `⌘Z`
 //! undo support.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -20,6 +20,32 @@ pub struct GuiMcpBridge {
     pub handle: AppHandle<AppState>,
     pub shared_canvas: Arc<Mutex<ActiveCanvasSnapshot>>,
     pub allow_live_edits: Arc<AtomicBool>,
+}
+
+/// Rewrites an agent-spelled `target` to the GUI's own spelling of the open photo when both
+/// name the same file (symlinked parents such as `/var` → `/private/var`, relative paths), so
+/// the exact-path checks below don't drop a live update whose sidecar MCP already wrote —
+/// which would let the next GUI autosave clobber the agent's edit.
+fn resolve_live_target(target: Option<&Path>, active: Option<&Path>) -> Option<PathBuf> {
+    let tp = target?;
+    match active {
+        Some(sp) if sp != tp => match (std::fs::canonicalize(tp), std::fs::canonicalize(sp)) {
+            (Ok(a), Ok(b)) if a == b => Some(sp.to_path_buf()),
+            _ => Some(tp.to_path_buf()),
+        },
+        _ => Some(tp.to_path_buf()),
+    }
+}
+
+impl GuiMcpBridge {
+    fn live_target(&self, target: Option<&Path>) -> Option<PathBuf> {
+        let active = self
+            .shared_canvas
+            .lock()
+            .ok()
+            .and_then(|g| g.source_path.clone());
+        resolve_live_target(target, active.as_deref())
+    }
 }
 
 impl McpHostBridge for GuiMcpBridge {
@@ -44,7 +70,7 @@ impl McpHostBridge for GuiMcpBridge {
             );
         }
 
-        let target_owned = target_path.map(Path::to_path_buf);
+        let target_owned = self.live_target(target_path);
         let shared = self.shared_canvas.clone();
         if let Ok(mut guard) = shared.lock() {
             let matches = match (&target_owned, &guard.source_path) {
@@ -81,7 +107,7 @@ impl McpHostBridge for GuiMcpBridge {
         flag: Option<CullFlag>,
         color_tag: Option<ColorTag>,
     ) -> Result<bool, String> {
-        let target_owned = target_path.map(Path::to_path_buf);
+        let target_owned = self.live_target(target_path);
         if let Ok(mut guard) = self.shared_canvas.lock() {
             let matches = match (&target_owned, &guard.source_path) {
                 (None, _) => true,
@@ -211,5 +237,40 @@ impl McpHostBridge for GuiMcpBridge {
             s.mcp_last_activity = Some(format!("{tool} • {}", if ok { "ok" } else { "error" }));
             true
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn live_target_follows_gui_spelling_of_the_same_file() {
+        let dir = std::env::temp_dir().join(format!("rune_bridge_target_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let canon = std::fs::canonicalize(&dir).unwrap();
+        let photo = canon.join("a.jpg");
+        std::fs::write(&photo, b"x").unwrap();
+        let link = canon.with_file_name(format!("rune_bridge_link_{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&canon, &link).unwrap();
+
+        let agent = link.join("a.jpg");
+        assert_ne!(agent, photo);
+        assert_eq!(
+            resolve_live_target(Some(&agent), Some(&photo)),
+            Some(photo.clone())
+        );
+        // Different files stay distinct; `None` stays `None`.
+        std::fs::write(canon.join("b.jpg"), b"y").unwrap();
+        assert_eq!(
+            resolve_live_target(Some(&canon.join("b.jpg")), Some(&photo)),
+            Some(canon.join("b.jpg"))
+        );
+        assert_eq!(resolve_live_target(None, Some(&photo)), None);
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
