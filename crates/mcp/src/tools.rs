@@ -1233,6 +1233,19 @@ impl McpService {
 
         let action = args.get("action").and_then(Value::as_str).unwrap_or("cull");
 
+        if action == "cull"
+            && let Some(obj) = args.as_object()
+            && let Some(key) = obj
+                .keys()
+                .find(|k| !["action", "path", "rating", "flag", "color_tag"].contains(&k.as_str()))
+        {
+            return tool_err(
+                "VALIDATION_ERROR",
+                format!("`{key}` is an export option and does not apply to `action: \"cull\"`."),
+                Some("Cull accepts: path, rating, flag, color_tag"),
+            );
+        }
+
         match action {
             "cull" => {
                 let rating = args

@@ -1371,6 +1371,9 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
     if !r.geometry.is_identity()
         || r.geometry.aspect_preset != d.geometry.aspect_preset
         || r.geometry.grid_orientation != d.geometry.grid_orientation
+        || r.geometry.grid != d.geometry.grid
+        || r.geometry.custom_ratio != d.geometry.custom_ratio
+        || r.geometry.keystone_amount != d.geometry.keystone_amount
     {
         let g = r.geometry;
         let dg = d.geometry;
@@ -1792,6 +1795,33 @@ const fn default_jpeg_quality() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_patch_keeps_non_pixel_geometry_only_changes() {
+        // Grid / custom ratio don't make geometry non-identity; styles and the clipboard must
+        // still carry them when nothing else in geometry changed.
+        let mut r = DevelopRecipe::default();
+        r.geometry.grid = CompositionGrid::GoldenRatio;
+        assert!(r.geometry.is_identity());
+        let patch = recipe_to_sparse_patch(&r);
+        let g = patch.geometry.as_ref().expect("grid-only change dropped");
+        assert_eq!(g.grid, Some(CompositionGrid::GoldenRatio));
+
+        let mut r = DevelopRecipe::default();
+        r.geometry.custom_ratio = [5.0, 4.0];
+        let patch = recipe_to_sparse_patch(&r);
+        assert_eq!(
+            patch.geometry.as_ref().and_then(|g| g.custom_ratio),
+            Some([5.0, 4.0])
+        );
+
+        // The untouched default still produces no geometry section.
+        assert!(
+            recipe_to_sparse_patch(&DevelopRecipe::default())
+                .geometry
+                .is_none()
+        );
+    }
 
     #[test]
     fn sparse_patch_supports_bare_numbers_and_relative_nudges() {

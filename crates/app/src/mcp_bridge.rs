@@ -7,9 +7,10 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
-use rune::AppHandle;
+use rune::{AppHandle, Tx};
 use rune_editor_core::{ColorTag, CullFlag, DevelopRecipe, PhotoMeta};
 use rune_editor_mcp::{ActiveCanvasSnapshot, McpHostBridge};
 
@@ -37,7 +38,33 @@ fn resolve_live_target(target: Option<&Path>, active: Option<&Path>) -> Option<P
     }
 }
 
+/// How long an MCP worker waits for the UI thread to report what a live update actually did.
+/// Only the worker blocks; the UI thread just sends its answer and never waits.
+const LIVE_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Waits (on the MCP worker thread) for the UI closure's reply. A dropped closure (app
+/// shutting down) or a stalled UI thread yields `None`, so MCP never reports an update the
+/// GUI did not make.
+fn await_ui_reply<R>(rx: &mpsc::Receiver<R>, timeout: Duration) -> Option<R> {
+    rx.recv_timeout(timeout).ok()
+}
+
 impl GuiMcpBridge {
+    /// Runs `f` on the UI thread and returns its result, so live-update flags reflect what the
+    /// GUI did instead of an optimistic `true`. `f` returns `(needs_render, result)`.
+    fn ask_ui<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut AppState, &mut Tx) -> (bool, R) + Send + 'static,
+    ) -> Option<R> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.handle.update_if(move |s, tx| {
+            let (render, out) = f(s, tx);
+            let _ = reply.send(out);
+            render
+        });
+        await_ui_reply(&rx, LIVE_REPLY_TIMEOUT)
+    }
+
     fn live_target(&self, target: Option<&Path>) -> Option<PathBuf> {
         let active = self
             .shared_canvas
@@ -194,14 +221,14 @@ impl McpHostBridge for GuiMcpBridge {
         let Ok(Some(disk)) = PhotoMeta::load_sidecar(&target) else {
             return Ok(false);
         };
-        self.handle.update_if(move |s, tx| {
+        let changed = self.ask_ui(move |s, tx| {
             let changed = crate::metadata_view::reload_entry_metadata(s, &target, &disk);
             if changed {
                 s.sync_window_state(tx);
             }
-            changed
+            (changed, changed)
         });
-        Ok(true)
+        Ok(changed.unwrap_or(false))
     }
 
     fn on_photos_renamed(
@@ -209,25 +236,37 @@ impl McpHostBridge for GuiMcpBridge {
         renamed: &[(std::path::PathBuf, std::path::PathBuf)],
     ) -> Result<bool, String> {
         let pairs = renamed.to_vec();
-        self.handle.update_if(move |s, tx| {
+        let changed = self.ask_ui(move |s, tx| {
             let changed = crate::metadata_view::apply_renames(s, &pairs);
             if changed {
                 s.sync_window_state(tx);
             }
-            changed
+            (changed, changed)
         });
-        Ok(true)
+        Ok(changed.unwrap_or(false))
     }
 
     fn control_slideshow(&self, interval_secs: Option<f32>) -> Result<bool, String> {
-        self.handle.update_if(move |s, tx| {
-            match interval_secs {
+        let outcome = self.ask_ui(move |s, tx| {
+            let ok = match interval_secs {
                 Some(iv) => s.start_slideshow_tx(iv, tx),
-                None => s.stop_slideshow_tx(tx),
-            }
-            true
+                None => {
+                    s.stop_slideshow_tx(tx);
+                    true
+                }
+            };
+            (true, ok)
         });
-        Ok(true)
+        match outcome {
+            Some(true) => Ok(true),
+            Some(false) => Err(
+                "The slideshow did not start: no photos match the current catalog filter."
+                    .to_owned(),
+            ),
+            None => {
+                Err("The Rune Darkroom GUI did not respond to the slideshow request.".to_owned())
+            }
+        }
     }
 
     fn on_activity(&self, tool_name: &str, ok: bool) {
@@ -243,6 +282,30 @@ impl McpHostBridge for GuiMcpBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_reply_is_truthful_when_the_ui_drops_or_stalls() {
+        // UI answered: the real result is reported.
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(false).unwrap();
+        assert_eq!(await_ui_reply(&rx, Duration::from_millis(50)), Some(false));
+        // Closure dropped without running (shutdown): no optimistic success.
+        let (tx, rx) = mpsc::sync_channel::<bool>(1);
+        drop(tx);
+        assert_eq!(await_ui_reply(&rx, Duration::from_secs(5)), None);
+        // UI thread stalled: bounded wait, then `None`.
+        let (_tx, rx) = mpsc::sync_channel::<bool>(1);
+        assert_eq!(await_ui_reply(&rx, Duration::from_millis(20)), None);
+    }
+
+    #[test]
+    fn slideshow_start_reports_failure_on_empty_catalog() {
+        let mut s = AppState::default();
+        s.catalog.load_paths(None, Vec::new());
+        assert_eq!(s.catalog.len(), 0);
+        assert!(!s.start_slideshow(3.0));
+        assert!(!s.slideshow.active);
+    }
 
     #[cfg(unix)]
     #[test]

@@ -5888,18 +5888,50 @@ impl AppState {
         let Some(entry) = self.catalog.entries.get_mut(index) else {
             return;
         };
+        if !entry.path.is_file() {
+            // Renamed / moved outside the GUI (e.g. `rd rename`): never write an orphan
+            // sidecar under the old name; the edit stays dirty in memory.
+            self.status_message = Some(format!(
+                "Not auto-saved: {} was renamed or moved outside Rune Darkroom",
+                entry.path.display()
+            ));
+            return;
+        }
+        // `rd meta` / `rd cull` / MCP may have saved a newer revision since this entry was
+        // loaded: merge the GUI recipe onto the on-disk sidecar (keeping its IPTC, rating,
+        // flag, tag, variants and history) instead of overwriting it with stale fields.
+        let disk = match PhotoMeta::load_sidecar(&entry.path) {
+            Ok(d) => d,
+            Err(err) => {
+                self.status_message = Some(format!("Not auto-saved: {err}"));
+                return;
+            }
+        };
+        let expected = disk.as_ref().map(|d| d.revision);
+        let mut meta = match disk {
+            Some(d) if d.revision > entry.meta.revision => d,
+            _ => entry.meta.clone(),
+        };
         let diffs = rune_editor_core::recipe_field_diffs(&self.saved_recipe, &self.recipe);
-        entry.meta.recipe = self.recipe.clone();
+        meta.recipe = self.recipe.clone();
         if !diffs.is_empty() {
-            entry.meta.push_history(
+            meta.push_history(
                 rune_editor_core::EditActor::Human,
                 format!("GUI auto-save ({} field(s))", diffs.len()),
                 diffs,
                 Some(self.saved_recipe.clone()),
             );
         }
-        if entry.meta.save_sidecar_in_place(&entry.path).is_ok() {
-            self.saved_recipe = self.recipe.clone();
+        match meta.save_sidecar_checked_in_place(&entry.path, expected) {
+            Ok(_) => {
+                entry.color_tag = meta.color_tag;
+                entry.meta = meta;
+                self.saved_recipe = self.recipe.clone();
+            }
+            Err(err) => {
+                entry.meta.recipe = self.recipe.clone();
+                self.status_message = Some(format!("Not auto-saved: {err}"));
+            }
         }
     }
 

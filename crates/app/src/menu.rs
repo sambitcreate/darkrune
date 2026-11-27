@@ -13,6 +13,13 @@ fn sc(s: &str) -> Shortcut {
     s.parse().expect("valid menu shortcut")
 }
 
+/// Bare-key (and `alt+key`) menu equivalents are `keys_first`, so they reach the menu only when
+/// no field took the press; while a text field is focused they must not toggle UI under the
+/// user's typing (same gate as the single-key shortcuts in `on_key`).
+fn typing(s: &AppState) -> bool {
+    s.any_text_input_focused()
+}
+
 pub fn trigger_open_dialog(tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Open Photo or RAW".into(),
@@ -358,14 +365,18 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
                 .checked(focus_mask),
                 MenuItem::separator(),
                 MenuItem::new("Red Mask Overlay", |s: &mut AppState, tx| {
-                    s.toggle_red_mask_overlay_tx(tx)
+                    if !typing(s) {
+                        s.toggle_red_mask_overlay_tx(tx)
+                    }
                 })
                 .id("view-mask-red")
                 .key_equivalent(sc("m"))
                 .keys_first()
                 .checked(mask_red),
                 MenuItem::new("Grayscale Mask Overlay", |s: &mut AppState, tx| {
-                    s.toggle_gray_mask_overlay_tx(tx)
+                    if !typing(s) {
+                        s.toggle_gray_mask_overlay_tx(tx)
+                    }
                 })
                 .id("view-mask-gray")
                 .key_equivalent(sc("alt+m"))
@@ -373,14 +384,18 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
                 .checked(mask_gray),
                 MenuItem::separator(),
                 MenuItem::new("GPU Loupe Magnifier", |s: &mut AppState, tx| {
-                    s.toggle_loupe_tx(tx)
+                    if !typing(s) {
+                        s.toggle_loupe_tx(tx)
+                    }
                 })
                 .id("view-loupe")
                 .key_equivalent(sc("o"))
                 .keys_first()
                 .checked(loupe_on),
                 MenuItem::new("Crop & Geometry Mode", |s: &mut AppState, tx| {
-                    s.toggle_crop_mode_tx(tx)
+                    if !typing(s) {
+                        s.toggle_crop_mode_tx(tx)
+                    }
                 })
                 .id("view-crop-mode")
                 .key_equivalent(sc("c"))
@@ -421,6 +436,9 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .menu("View"),
         MenuItem::separator().menu("View"),
         MenuItem::new("Before / After Split", |s: &mut AppState, tx| {
+            if typing(s) {
+                return;
+            }
             s.camera.split_compare = !s.camera.split_compare;
             s.sync_window_state(tx);
         })
@@ -430,7 +448,9 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .keys_first()
         .checked(is_split),
         MenuItem::new("Grid Browser", |s: &mut AppState, tx| {
-            s.toggle_grid_browser_tx(tx)
+            if !typing(s) {
+                s.toggle_grid_browser_tx(tx)
+            }
         })
         .id("view-grid-browser")
         .menu("View")
@@ -457,6 +477,9 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .checked(s.probe_cmyk),
         MenuItem::separator().menu("View"),
         MenuItem::new("Show Filmstrip", |s: &mut AppState, tx| {
+            if typing(s) {
+                return;
+            }
             s.show_filmstrip = !s.show_filmstrip;
             s.sync_window_state(tx);
         })
@@ -466,6 +489,9 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .keys_first()
         .checked(show_filmstrip),
         MenuItem::new("Show Inspector", |s: &mut AppState, tx| {
+            if typing(s) {
+                return;
+            }
             s.show_inspector = !s.show_inspector;
             s.sync_window_state(tx);
         })
@@ -484,4 +510,20 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .menu("Window")
         .checked(s.show_settings),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_key_menu_items_are_gated_while_typing() {
+        let mut s = AppState::default();
+        assert!(!typing(&s));
+        s.browser_search_edit.focused = true;
+        assert!(typing(&s));
+        s.browser_search_edit.focused = false;
+        s.albums.name_edit.focused = true;
+        assert!(typing(&s));
+    }
 }
