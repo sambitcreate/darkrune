@@ -19,7 +19,7 @@ use crate::widgets::{
 /// Compact local-state Scrubbable Capsule for transient brush/heal tool parameters
 /// (`brush_radius`, `heal_radius`, etc.) without pushing recipe undo snapshots.
 #[allow(clippy::too_many_arguments)]
-fn tool_param_capsule(
+pub(crate) fn tool_param_capsule(
     k: &Kit,
     key: &'static str,
     label: &'static str,
@@ -348,7 +348,8 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
         .gap(space::XS)
         .child(tool_strip_header)
         .child(tool_row1)
-        .child(tool_row2);
+        .child(tool_row2)
+        .child(crate::masks_ui::magic_tool_row(s, k));
 
     // Layer stack list (topmost adjustment layer at top, Background at bottom like Capture One).
     let mut stack_list = col().key("layer-stack-list").w_full().gap(space::XS);
@@ -561,6 +562,9 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
         .child(create_row1)
         .child(create_row2)
         .child(tool_strip);
+    if let Some(magic) = crate::masks_ui::magic_brush_panel(s, k) {
+        body = body.child(magic);
+    }
 
     // Compact interactive AI Select controls sub-panel when AI Select (W) is active
     if s.active_tool == CanvasTool::AiSelect {
@@ -1258,7 +1262,9 @@ fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
                 );
             }
             MaskShape::RasterMask { width, height, .. } => {
-                let desc = if let Some(ref st) = s.last_ai_mask_status {
+                let desc = if let Some(m) = item.source.as_ref().and_then(|p| p.magic) {
+                    crate::masks_ui::magic_mask_caption(*width, *height, m, item)
+                } else if let Some(ref st) = s.last_ai_mask_status {
                     format!("{width}×{height} AI Smart Mask · {}", st.compact_badge())
                 } else {
                     format!("{width}×{height} AI Smart Mask")
@@ -1267,8 +1273,15 @@ fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
             }
             MaskShape::Filled => {}
         }
+        item_box = item_box.child(crate::masks_ui::mask_item_tools(
+            s, k, layer_idx, mask_idx, item, nested_w,
+        ));
 
         body = body.child(item_box);
+    }
+
+    if let Some(copy_row) = crate::masks_ui::copy_mask_row(s, k, layer_idx) {
+        body = body.child(copy_row);
     }
 
     // Brush size / hardness / opacity controls when Brush or Eraser tool is active
