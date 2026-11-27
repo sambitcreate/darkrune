@@ -1779,6 +1779,21 @@ mod tests {
             json!({ "action": "cull", "path": photo_a, "bogus": 123 }),
         );
         assert_eq!(bad_arg["result"]["isError"], true);
+        // Export-only options are rejected on `action: "cull"` instead of silently ignored.
+        let cull_with_export_arg = call(
+            19,
+            "rune_cull_or_export",
+            json!({ "action": "cull", "path": photo_a, "rating": 1, "format": "png" }),
+        );
+        assert_eq!(cull_with_export_arg["result"]["isError"], true);
+        assert_eq!(
+            cull_with_export_arg["result"]["structuredContent"]["code"], "VALIDATION_ERROR",
+            "{cull_with_export_arg}"
+        );
+        assert_eq!(
+            PhotoMeta::load_sidecar(&photo_a).unwrap().unwrap().rating,
+            5
+        );
         assert_eq!(
             PhotoMeta::load_sidecar(&photo_a)
                 .unwrap()
