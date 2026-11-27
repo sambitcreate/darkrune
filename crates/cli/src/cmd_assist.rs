@@ -339,6 +339,14 @@ pub fn cmd_copy_dust(args: CopyDustArgs, opts: &RuntimeOpts) -> Result<u8, CliEr
             args.from.display()
         )));
     }
+    // Bounded batch (CLI allows far more than MCP's 64, but never unbounded).
+    const MAX_COPY_DUST_TARGETS: usize = 10_000;
+    if args.targets.len() > MAX_COPY_DUST_TARGETS {
+        return Err(CliError::validation(format!(
+            "Too many copy-dust targets ({} > {MAX_COPY_DUST_TARGETS}); split the batch.",
+            args.targets.len()
+        )));
+    }
     let mut items = Vec::new();
     for t in &args.targets {
         if !t.exists() {
@@ -349,7 +357,17 @@ pub fn cmd_copy_dust(args: CopyDustArgs, opts: &RuntimeOpts) -> Result<u8, CliEr
             items.push(json!({ "path": t, "skipped": "source" }));
             continue;
         }
-        let mut meta = PhotoMeta::load_sidecar(t)?.unwrap_or_default();
+        // A corrupt target sidecar is reported per item and skipped (like MCP), instead of
+        // aborting the batch half-way.
+        let mut meta = match PhotoMeta::load_sidecar(t) {
+            Ok(m) => m.unwrap_or_default(),
+            Err(e) => {
+                items.push(
+                    json!({ "path": t, "error": "SIDECAR_INVALID", "message": e.to_string() }),
+                );
+                continue;
+            }
+        };
         let before = meta.recipe.clone();
         let (merged, added) = merge_dust_into_heal_spots(&meta.recipe.heal_spots, &stamps);
         meta.recipe.heal_spots = merged;
