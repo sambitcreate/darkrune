@@ -3079,12 +3079,15 @@ impl AppState {
         let scale = self.viewport_scale.max(1.0);
         let slot_uv = [local_x / w, local_y / h];
         let slot_size = [w * scale, h * scale];
-        self.recipe.geometry.viewport_to_source_uv_with_lens(
+        self.recipe.geometry.viewport_to_source_uv_with_lens_params(
             slot_uv,
             slot_size,
             [self.image.width, self.image.height],
             &self.camera,
-            distortion,
+            &rune_editor_core::LensParams {
+                distortion,
+                ..self.recipe.lens.sanitized()
+            },
         )
     }
 

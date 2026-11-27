@@ -33,6 +33,18 @@ pub struct LensParams {
     /// Optical radial `cos^4` corner light falloff compensation (`0.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub light_falloff: f32,
+    /// Capture One `Sharpness Falloff`: radial corner sharpening boost compensating optical
+    /// softness away from the lens centre (`0.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub sharpness_falloff: f32,
+    /// Capture One `Diffraction Correction`: mild two-scale deconvolution-style sharpening that
+    /// restores small-aperture diffraction softness (`0.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub diffraction: f32,
+    /// Capture One `Hide Distorted Areas`: auto-zooms so pincushion-correction empty borders are
+    /// never shown (minimal analytic scale solved from the distortion model).
+    #[serde(default)]
+    pub hide_distorted: bool,
 }
 
 impl LensParams {
@@ -41,6 +53,9 @@ impl LensParams {
             && self.chromatic_aberration.abs() <= 1e-6
             && self.purple_fringing.abs() <= 1e-6
             && self.light_falloff.abs() <= 1e-6
+            && self.sharpness_falloff.abs() <= 1e-6
+            && self.diffraction.abs() <= 1e-6
+            && !self.hide_distorted
     }
 
     pub fn sanitized(self) -> Self {
@@ -52,7 +67,58 @@ impl LensParams {
             chromatic_aberration: clamp(self.chromatic_aberration, -1.0, 1.0),
             purple_fringing: clamp(self.purple_fringing, 0.0, 1.0),
             light_falloff: clamp(self.light_falloff, 0.0, 1.0),
+            sharpness_falloff: clamp(self.sharpness_falloff, 0.0, 1.0),
+            diffraction: clamp(self.diffraction, 0.0, 1.0),
+            hide_distorted: self.hide_distorted,
         }
+    }
+
+    /// `Hide Distorted Areas` zoom factor `z` (`<= 1`) applied to source UVs around the optical
+    /// centre *before* radial distortion. Solves the minimal scale for which the frame corner
+    /// (the worst case for the monotonic radial model with `k1, k2 >= 0`) stays inside the
+    /// source: `z * (1 + k1 z^2 R^2 + k2 z^4 R^4) * s_fit = 1`, via 40-step bisection.
+    /// Returns `1.0` when disabled or when the distortion model leaves no empty borders (`d <= 0`).
+    pub fn hide_distorted_zoom(&self, src_w: u32, src_h: u32) -> f32 {
+        let s = self.sanitized();
+        if !s.hide_distorted || s.distortion <= 1e-6 {
+            return 1.0;
+        }
+        let w = src_w.max(1) as f32;
+        let h = src_h.max(1) as f32;
+        let min_dim = w.min(h);
+        let hx = 0.5 * w / min_dim;
+        let hy = 0.5 * h / min_dim;
+        let r2c = hx * hx + hy * hy;
+        let k1 = s.distortion * 0.24;
+        let k2 = s.distortion * 0.06;
+        let s_fit = 1.0 / (1.0 + k1 * 0.5 + k2 * 0.25);
+        let g = |z: f32| {
+            let r2 = z * z * r2c;
+            z * (1.0 + k1 * r2 + k2 * r2 * r2) * s_fit
+        };
+        if g(1.0) <= 1.0 {
+            return 1.0;
+        }
+        let (mut lo, mut hi) = (0.25_f32, 1.0_f32);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if g(mid) > 1.0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        lo
+    }
+
+    /// Maps an undistorted (geometry-resolved) source UV to the sampled sensor UV: applies the
+    /// `Hide Distorted Areas` zoom and then [`apply_lens_distortion_uv`], matching `fs_main` in
+    /// `shaders/develop.wgsl`.
+    #[inline]
+    pub fn distort_source_uv(&self, uv: [f32; 2], src_w: u32, src_h: u32) -> [f32; 2] {
+        let z = self.hide_distorted_zoom(src_w, src_h);
+        let zuv = [0.5 + (uv[0] - 0.5) * z, 0.5 + (uv[1] - 0.5) * z];
+        apply_lens_distortion_uv(zuv, self.distortion, src_w, src_h)
     }
 
     /// Packs `[distortion, chromatic_aberration, purple_fringing, light_falloff]` for GPU uniforms.
@@ -601,6 +667,37 @@ impl GeometryParams {
         camera: &ViewportCamera,
     ) -> Option<[f32; 2]> {
         self.viewport_to_source_uv_with_lens(slot_uv, slot_size, src_size, camera, 0.0)
+    }
+
+    /// Like [`Self::viewport_to_source_uv_with_lens`] but honours the full [`LensParams`]
+    /// (`distortion` + `Hide Distorted Areas` zoom) exactly like `fs_main`.
+    pub fn viewport_to_source_uv_with_lens_params(
+        &self,
+        slot_uv: [f32; 2],
+        slot_size: [f32; 2],
+        src_size: [u32; 2],
+        camera: &ViewportCamera,
+        lens: &LensParams,
+    ) -> Option<[f32; 2]> {
+        let z = lens.hide_distorted_zoom(src_size[0], src_size[1]);
+        let [frame_u, frame_v] = self.viewport_to_frame_uv(slot_uv, slot_size, src_size, camera);
+        if !(0.0..=1.0).contains(&frame_u) || !(0.0..=1.0).contains(&frame_v) {
+            return None;
+        }
+        let [ou, ov] = if camera.crop_mode {
+            [frame_u, frame_v]
+        } else {
+            let [cx, cy, cw, ch] = self.sanitized_crop();
+            [cx + frame_u * cw, cy + frame_v * ch]
+        };
+        let raw_uv = self.oriented_to_source_uv_unclamped(ou, ov, src_size[0], src_size[1]);
+        let zuv = [0.5 + (raw_uv[0] - 0.5) * z, 0.5 + (raw_uv[1] - 0.5) * z];
+        let [lu, lv] = apply_lens_distortion_uv(zuv, lens.distortion, src_size[0], src_size[1]);
+        if (0.0..=1.0).contains(&lu) && (0.0..=1.0).contains(&lv) {
+            Some([lu, lv])
+        } else {
+            None
+        }
     }
 
     /// Maps a viewport slot UV (`[0, 1]^2` inside `slot_size`) to lens-distortion-adjusted

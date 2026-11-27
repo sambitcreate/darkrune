@@ -315,6 +315,9 @@ pub struct LensPatch {
     pub chromatic_aberration: Option<ScalarOp>,
     pub purple_fringing: Option<ScalarOp>,
     pub light_falloff: Option<ScalarOp>,
+    pub sharpness_falloff: Option<ScalarOp>,
+    pub diffraction: Option<ScalarOp>,
+    pub hide_distorted: Option<bool>,
     pub reset: Option<bool>,
 }
 
@@ -874,6 +877,21 @@ impl RecipePatch {
                 recipe.lens.light_falloff =
                     op.apply(recipe.lens.light_falloff, 0.0, 1.0, "lens.light_falloff")?;
             }
+            if let Some(op) = lp.sharpness_falloff {
+                recipe.lens.sharpness_falloff = op.apply(
+                    recipe.lens.sharpness_falloff,
+                    0.0,
+                    1.0,
+                    "lens.sharpness_falloff",
+                )?;
+            }
+            if let Some(op) = lp.diffraction {
+                recipe.lens.diffraction =
+                    op.apply(recipe.lens.diffraction, 0.0, 1.0, "lens.diffraction")?;
+            }
+            if let Some(hd) = lp.hide_distorted {
+                recipe.lens.hide_distorted = hd;
+            }
             recipe.lens = recipe.lens.sanitized();
         }
 
@@ -1296,6 +1314,10 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
             ),
             purple_fringing: scalar_opt(r.lens.purple_fringing, d.lens.purple_fringing),
             light_falloff: scalar_opt(r.lens.light_falloff, d.lens.light_falloff),
+            sharpness_falloff: scalar_opt(r.lens.sharpness_falloff, d.lens.sharpness_falloff),
+            diffraction: scalar_opt(r.lens.diffraction, d.lens.diffraction),
+            hide_distorted: (r.lens.hide_distorted != d.lens.hide_distorted)
+                .then_some(r.lens.hide_distorted),
             reset: None,
         });
     }
@@ -1455,6 +1477,13 @@ pub fn blend_recipes(base: &DevelopRecipe, target: &DevelopRecipe, mix: f32) -> 
         ),
         purple_fringing: lerp(base.lens.purple_fringing, target.lens.purple_fringing),
         light_falloff: lerp(base.lens.light_falloff, target.lens.light_falloff),
+        sharpness_falloff: lerp(base.lens.sharpness_falloff, target.lens.sharpness_falloff),
+        diffraction: lerp(base.lens.diffraction, target.lens.diffraction),
+        hide_distorted: if t >= 0.5 {
+            target.lens.hide_distorted
+        } else {
+            base.lens.hide_distorted
+        },
     }
     .sanitized();
     out.film_negative = FilmNegativeParams {

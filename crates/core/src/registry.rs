@@ -580,6 +580,9 @@ pub fn canonical_param_key(raw: &str) -> String {
         "distortion" => "lens.distortion".to_owned(),
         "purple_fringing" => "lens.purple_fringing".to_owned(),
         "light_falloff" => "lens.light_falloff".to_owned(),
+        "sharpness_falloff" => "lens.sharpness_falloff".to_owned(),
+        "diffraction" | "diffraction_correction" => "lens.diffraction".to_owned(),
+        "hide_distorted" | "hide_distorted_areas" => "lens.hide_distorted".to_owned(),
         "keystone_vertical" => "geometry.keystone_vertical".to_owned(),
         "keystone_horizontal" => "geometry.keystone_horizontal".to_owned(),
         "keystone_aspect" => "geometry.keystone_aspect".to_owned(),
@@ -1343,6 +1346,22 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
             0.0,
             "Optical radial cos^4 corner light falloff compensation (0..1).",
         ),
+        (
+            "sharpness_falloff",
+            "Sharpness Falloff",
+            0.0,
+            1.0,
+            0.0,
+            "Radial corner sharpening boost compensating optical softness away from the lens centre (0..1).",
+        ),
+        (
+            "diffraction",
+            "Diffraction Correction",
+            0.0,
+            1.0,
+            0.0,
+            "Mild two-scale deconvolution-style sharpening restoring small-aperture diffraction softness (0..1).",
+        ),
     ] {
         out.push(ParamDescriptor {
             id: format!("lens.{field}"),
@@ -1357,6 +1376,19 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
             enum_values: None,
         });
     }
+    out.push(ParamDescriptor {
+        id: "lens.hide_distorted".to_owned(),
+        label: "Hide Distorted Areas".to_owned(),
+        group: ParamGroup::Lens.as_str().to_owned(),
+        kind: "bool".to_owned(),
+        description: "Auto-zoom so lens-distortion correction never reveals empty borders (minimal analytic scale)."
+            .to_owned(),
+        min: None,
+        max: None,
+        default: Some(json!(false)),
+        unit: None,
+        enum_values: None,
+    });
 
     out.push(ParamDescriptor {
         id: "layers".to_owned(),
@@ -1591,6 +1623,9 @@ pub fn get_scalar_by_path(recipe: &DevelopRecipe, path: &str) -> Result<f32, Cor
             "chromatic_aberration" => Ok(recipe.lens.chromatic_aberration),
             "purple_fringing" => Ok(recipe.lens.purple_fringing),
             "light_falloff" => Ok(recipe.lens.light_falloff),
+            "sharpness_falloff" => Ok(recipe.lens.sharpness_falloff),
+            "diffraction" => Ok(recipe.lens.diffraction),
+            "hide_distorted" => Ok(if recipe.lens.hide_distorted { 1.0 } else { 0.0 }),
             _ => Err(CoreError::UnknownParam(key)),
         },
         ["geometry", "straighten_deg"] => Ok(recipe.geometry.straighten_deg),
@@ -2035,6 +2070,9 @@ pub fn set_param_by_str(
             }
             *slot = target.clamp(min, max);
         }
+        ["lens", "hide_distorted"] => {
+            recipe.lens.hide_distorted = parse_bool_str(val_trim, &key)?;
+        }
         ["lens", c] => {
             let v = parse_finite_f32(val_trim, &key)?;
             let (slot, min, max) = match *c {
@@ -2044,6 +2082,8 @@ pub fn set_param_by_str(
                 }
                 "purple_fringing" => (&mut recipe.lens.purple_fringing, 0.0_f32, 1.0_f32),
                 "light_falloff" => (&mut recipe.lens.light_falloff, 0.0_f32, 1.0_f32),
+                "sharpness_falloff" => (&mut recipe.lens.sharpness_falloff, 0.0_f32, 1.0_f32),
+                "diffraction" => (&mut recipe.lens.diffraction, 0.0_f32, 1.0_f32),
                 _ => return Err(CoreError::UnknownParam(key)),
             };
             let target = if delta { *slot + v } else { v };

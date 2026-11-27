@@ -88,6 +88,8 @@ struct DevelopUniforms {
     profile_params: vec4<f32>,
     // Extended NR + Moire: [nr_details (0..1), nr_single_pixel (0..1), moire_amount (0..1), moire_pattern (0..1)]
     detail_nr: vec4<f32>,
+    // Lens optics: [sharpness_falloff (0..1), diffraction (0..1), hide_distorted_zoom (<=1), keystone_skew (-1..1)]
+    optics_ext: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -694,7 +696,7 @@ fn single_pixel_suppress(center: vec3<f32>, nb: array<vec3<f32>, 8>, amount: f32
 
 // Fast single-pass spatial Detail (Noise Reduction, Clarity, Structure, Unsharp Mask Sharpening).
 // Completely bypassed when all controls are inactive (zero texture fetch overhead).
-fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
+fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f32>) -> vec3<f32> {
     let clarity = u.detail.x;
     let sharpen = u.detail.y;
     let nr = u.detail.z;
@@ -709,6 +711,8 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
     let nr_single_pixel = clamp(u.detail_nr.y, 0.0, 1.0);
     let moire_amount = clamp(u.detail_nr.z, 0.0, 1.0);
     let moire_pattern = clamp(u.detail_nr.w, 0.0, 1.0);
+    let sharp_falloff = clamp(u.optics_ext.x, 0.0, 1.0);
+    let diffraction = clamp(u.optics_ext.y, 0.0, 1.0);
 
     if abs(clarity) <= 0.001
         && sharpen <= 0.001
@@ -718,6 +722,8 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
         && purple_fringing <= 0.001
         && nr_single_pixel <= 0.001
         && moire_amount <= 0.001
+        && sharp_falloff <= 0.001
+        && diffraction <= 0.001
     {
         return center_rgb;
     }
@@ -735,6 +741,8 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
         || abs(structure) > 0.001
         || purple_fringing > 0.001
         || nr_single_pixel > 0.001
+        || sharp_falloff > 0.001
+        || diffraction > 0.001
         || (sharpen > 0.001 && abs(sharpen_radius - 1.0) <= 0.01);
     if need_tight_taps {
         n_up = max(sample_clean_source(img_uv + vec2<f32>(0.0, -texel.y)), vec3<f32>(0.0));
@@ -928,6 +936,28 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
         let rel_hp = clamp(rel_clamped * halo_damp, -halo_limit, halo_limit);
         let sharp_gain = max(1.0 + rel_hp * sharpen * 1.4 * edge_gate, 0.0);
         rgb *= sharp_gain;
+    }
+
+    // 4b. Lens sharpening: radial Sharpness Falloff + Diffraction Correction (two-scale deconvolution)
+    if sharp_falloff > 0.001 || diffraction > 0.001 {
+        let lcx = (ori_uv.x - 0.5) * 2.0;
+        let lcy = (ori_uv.y - 0.5) * 2.0;
+        let radial = smoothstep(0.10, 1.60, lcx * lcx + lcy * lcy);
+        let fine_amt = diffraction * 0.85 + sharp_falloff * radial * 1.10;
+        let mid_amt = diffraction * 0.30 + sharp_falloff * radial * 0.55;
+        if fine_amt > 1e-4 {
+            let t2 = texel * 2.0;
+            let y_b1 = luma709((n_up + n_dn + n_lt + n_rt) * 0.25);
+            let b2 = max(sample_clean_source(img_uv + vec2<f32>(-t2.x, -t2.y)), vec3<f32>(0.0))
+                + max(sample_clean_source(img_uv + vec2<f32>(t2.x, -t2.y)), vec3<f32>(0.0))
+                + max(sample_clean_source(img_uv + vec2<f32>(-t2.x, t2.y)), vec3<f32>(0.0))
+                + max(sample_clean_source(img_uv + vec2<f32>(t2.x, t2.y)), vec3<f32>(0.0));
+            let y_b2 = luma709(b2 * 0.25);
+            let y_l = luma709(rgb);
+            let delta = (y_l - y_b1) * fine_amt + (y_b1 - y_b2) * mid_amt;
+            let rel = clamp(delta / max(y_l, 0.02), -0.5, 0.5);
+            rgb = rgb * max(1.0 + rel, 0.0);
+        }
     }
 
     // 5. Axial Purple/Magenta Edge Fringing Suppression
@@ -1452,7 +1482,7 @@ fn apply_develop(
     let dehaze = u.atmosphere.y;
 
     // 0. Optional spatial detail (NR / Clarity / Structure / Sharpen)
-    var rgb = apply_spatial_detail(src_rgb, img_uv);
+    var rgb = apply_spatial_detail(src_rgb, img_uv, ori_uv);
 
     // 0.5. Optional Film Negative optical inversion (zero cost in Photography mode)
     if u.film_neg_a.w > 0.5 {
@@ -1752,7 +1782,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let ori_uv = select(crop.xy + frame_uv * crop.zw, frame_uv, crop_mode);
         let raw_img_uv = oriented_to_source_uv(ori_uv, ori_w, ori_h);
         let raw_in_source = raw_img_uv.x >= 0.0 && raw_img_uv.x <= 1.0 && raw_img_uv.y >= 0.0 && raw_img_uv.y <= 1.0;
-        let img_uv = apply_lens_distortion_uv(raw_img_uv, u.lens.x, img_w, img_h);
+        // Hide Distorted Areas: analytic zoom about the optical centre before radial distortion
+        let hide_zoom = clamp(u.optics_ext.z, 0.25, 1.0);
+        let img_uv = apply_lens_distortion_uv(
+            vec2<f32>(0.5) + (raw_img_uv - vec2<f32>(0.5)) * hide_zoom,
+            u.lens.x,
+            img_w,
+            img_h,
+        );
         let in_source = img_uv.x >= 0.0 && img_uv.x <= 1.0 && img_uv.y >= 0.0 && img_uv.y <= 1.0;
 
         let show_original = u.flags.z > 0.5;

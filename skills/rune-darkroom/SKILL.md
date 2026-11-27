@@ -399,6 +399,22 @@ MCP: `{"patch": {"noise_reduction": 0.35, "nr_details": 0.6, "nr_single_pixel": 
 rd edit IMG_0042.CR3 --set moire_amount=0.7 --set moire_pattern=0.3   # alias: moire -> moire_amount
 ```
 
+### Lens — `Sharpness Falloff`, `Diffraction Correction`, `Hide Distorted Areas` (Lens tab → Lens Correction)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `lens.sharpness_falloff` | `0..1` | `0` | Radial corner sharpening that compensates optical softness: zero at the optical centre, ramping to full strength in the corners (oriented-frame radius, like `light_falloff`). |
+| `lens.diffraction` | `0..1` | `0` | Global two-scale (1px / 2px) deconvolution-style sharpening for small-aperture diffraction softness. |
+| `lens.hide_distorted` | `bool` | `false` | Auto-zooms about the optical centre so pincushion-side `lens.distortion > 0` never reveals empty borders. The minimal scale is solved from the distortion model (corner constraint); no effect for `distortion <= 0`. |
+
+```bash
+rd edit IMG_0042.CR3 --set lens.distortion=0.6 --set lens.hide_distorted=true \
+  --set lens.sharpness_falloff=0.5 --set lens.diffraction=0.3
+# aliases: sharpness_falloff, diffraction / diffraction_correction, hide_distorted / hide_distorted_areas
+```
+
+MCP: `{"patch": {"lens": {"distortion": 0.6, "hide_distorted": true, "sharpness_falloff": 0.5, "diffraction": 0.3}}}`.
+
 <!-- develop-tools-wave:end -->
 
 ---

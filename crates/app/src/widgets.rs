@@ -4955,7 +4955,9 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
     let lens = s.recipe.lens.sanitized();
     let lens_neutral = lens.is_identity();
     let lens_adv_mod = usize::from(lens.purple_fringing.abs() > 0.005)
-        + usize::from(lens.light_falloff.abs() > 0.005);
+        + usize::from(lens.light_falloff.abs() > 0.005)
+        + usize::from(lens.sharpness_falloff.abs() > 0.005)
+        + usize::from(lens.diffraction.abs() > 0.005);
     let mut lens_body = col()
         .w_full()
         .gap(space::ROW_GAP)
@@ -4989,7 +4991,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
             "Edge Cleanup",
             s.lens_advanced_open,
             lens_adv_mod,
-            2,
+            4,
             |s| s.lens_advanced_open = !s.lens_advanced_open,
         ));
     if s.lens_advanced_open {
@@ -5017,8 +5019,55 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 descriptor_default("lens.light_falloff"),
                 true,
                 |r, v| r.lens.light_falloff = v,
+            ))
+            .child(develop_slider_inner(
+                k,
+                "sl-lens-sharp-falloff",
+                "Sharpness Falloff",
+                None,
+                lens.sharpness_falloff,
+                descriptor_range("lens.sharpness_falloff"),
+                format!("{:.0}", lens.sharpness_falloff * 100.0),
+                descriptor_default("lens.sharpness_falloff"),
+                true,
+                |r, v| r.lens.sharpness_falloff = v,
+            ))
+            .child(develop_slider_inner(
+                k,
+                "sl-lens-diffraction",
+                "Diffraction",
+                None,
+                lens.diffraction,
+                descriptor_range("lens.diffraction"),
+                format!("{:.0}", lens.diffraction * 100.0),
+                descriptor_default("lens.diffraction"),
+                true,
+                |r, v| r.lens.diffraction = v,
             ));
     }
+    let hide_distorted_on = lens.hide_distorted;
+    lens_body = lens_body.child(
+        row()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .child(
+                text("Hide Distorted Areas")
+                    .font(ty::control_label(k))
+                    .color(k.c.text_base),
+            )
+            .child(
+                Switch::new(hide_distorted_on)
+                    .label("Hide Distorted Areas")
+                    .hide_label()
+                    .on_toggle_tx(move |s: &mut AppState, tx| {
+                        s.update_slider_tx(true, tx, |r| {
+                            r.lens.hide_distorted = !hide_distorted_on;
+                        });
+                    })
+                    .build(k),
+            ),
+    );
     let lens_reset = mini_reset_btn(k, "Reset Lens Correction", lens_neutral, |s, tx| {
         s.update_slider_tx(true, tx, |r| {
             r.lens = LensParams::default();
@@ -5100,7 +5149,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 title: "Optical Lens Correction",
                 shortcut: None,
                 description: "Brown-Conrady barrel/pincushion distortion, lateral chromatic aberration, purple fringing, and lens light falloff recovery.",
-                cli_key: "lens.{distortion,chromatic_aberration,purple_fringing,light_falloff}",
+                cli_key: "lens.{distortion,chromatic_aberration,purple_fringing,light_falloff,sharpness_falloff,diffraction,hide_distorted}",
                 tier: "Tier 1 · Optics",
             },
             Some(lens_reset),

@@ -47,6 +47,12 @@ fn max_spatial_parity_diff(
 /// 40x40 textured scene with seeded hot/dead impulse pixels and a fine chroma checker band
 /// (moiré-like false colour) so every new Step 0 stage has signal to act on.
 fn develop_tools_test_image() -> LinearImage {
+    develop_tools_image(true)
+}
+
+/// `impulses = false` yields the smooth textured scene used for warped-geometry parity, where
+/// seeded 2.5-intensity impulses would only measure GPU bilinear filter-weight quantisation.
+fn develop_tools_image(impulses: bool) -> LinearImage {
     let mut rgba = Vec::with_capacity(40 * 40 * 4);
     for y in 0..40u32 {
         for x in 0..40u32 {
@@ -55,14 +61,16 @@ fn develop_tools_test_image() -> LinearImage {
             let mut r = (base + wave + 0.02).max(0.01);
             let mut g = (base + wave * 0.6).max(0.01);
             let mut b = (base - wave * 0.5 + 0.04).max(0.01);
-            if (24..34).contains(&y) {
+            if impulses && (24..34).contains(&y) {
                 // Luma-neutral magenta/green alternating chroma checker (colour aliasing).
                 let s = if (x + y) % 2 == 0 { 1.0 } else { -1.0 };
                 r += 0.05 * s;
                 g -= 0.03 * s;
                 b += 0.05 * s;
             }
-            if (x * 7 + y * 13) % 53 == 0 {
+            if !impulses {
+                // smooth scene: no checker / impulse seeding
+            } else if (x * 7 + y * 13) % 53 == 0 {
                 r = 2.5;
                 g = 2.2;
                 b = 2.4;
@@ -124,6 +132,37 @@ fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
             },
         ),
         (
+            "lens_sharpness_falloff",
+            DevelopRecipe {
+                lens: rune_editor_core::LensParams {
+                    sharpness_falloff: 0.9,
+                    ..rune_editor_core::LensParams::default()
+                },
+                ..DevelopRecipe::default()
+            },
+        ),
+        (
+            "lens_diffraction",
+            DevelopRecipe {
+                lens: rune_editor_core::LensParams {
+                    diffraction: 0.8,
+                    ..rune_editor_core::LensParams::default()
+                },
+                ..DevelopRecipe::default()
+            },
+        ),
+        (
+            "lens_hide_distorted",
+            DevelopRecipe {
+                lens: rune_editor_core::LensParams {
+                    distortion: 0.8,
+                    hide_distorted: true,
+                    ..rune_editor_core::LensParams::default()
+                },
+                ..DevelopRecipe::default()
+            },
+        ),
+        (
             "nr_full_stack",
             DevelopRecipe {
                 noise_reduction: 0.40,
@@ -155,11 +194,20 @@ fn gpu_cpu_parity_develop_tools_wave() {
     };
     let mut gpu = DevelopGpuResources::new(&device);
     let img = develop_tools_test_image();
-    gpu.ensure_image_uploaded(&device, &queue, 77, &img);
+    let smooth = develop_tools_image(false);
 
     let mut report = Vec::new();
     for (label, recipe) in develop_tools_cases() {
-        let (max_diff, worst) = max_spatial_parity_diff(&device, &queue, &mut gpu, &img, &recipe);
+        // Warped-geometry cases run on the smooth scene (see `develop_tools_image`).
+        let geometry_case =
+            !recipe.geometry.is_keystone_identity() || recipe.lens.distortion != 0.0;
+        let (scene, id) = if geometry_case {
+            (&smooth, 78)
+        } else {
+            (&img, 77)
+        };
+        gpu.ensure_image_uploaded(&device, &queue, id, scene);
+        let (max_diff, worst) = max_spatial_parity_diff(&device, &queue, &mut gpu, scene, &recipe);
         report.push(format!("{label}: {max_diff:.2e}"));
         assert!(
             max_diff < 2e-3,
@@ -244,4 +292,90 @@ fn cpu_moire_suppresses_chroma_checker_and_keeps_luma() {
     let luma = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
     let idx = 28 * 40 + 8;
     assert!((luma(base[idx]) - luma(fixed[idx])).abs() < 0.02);
+}
+
+#[test]
+fn cpu_hide_distorted_areas_fills_empty_corners() {
+    let img = develop_tools_image(false);
+    let opts = rune_editor_decode::ExportOptions::default();
+    // Non-square frame: a square's corner radius already fits the pincushion `s_fit`.
+    let mut wide = img.clone();
+    wide.width = 40;
+    wide.height = 20;
+    wide.rgba16f.truncate(40 * 20 * 4);
+    let render_wide = |hide: bool| {
+        let recipe = DevelopRecipe {
+            lens: rune_editor_core::LensParams {
+                distortion: 0.9,
+                hide_distorted: hide,
+                ..rune_editor_core::LensParams::default()
+            },
+            ..DevelopRecipe::default()
+        };
+        rune_editor_decode::export::render_developed_srgb_f32(&wide, &recipe, &opts)
+            .expect("render")
+            .2
+    };
+    let shown = render_wide(false);
+    let hidden = render_wide(true);
+    let corner = 0usize;
+    assert!(
+        shown[corner].iter().all(|&c| c < 1e-3),
+        "pincushion correction should leave an empty corner without Hide Distorted Areas: {:?}",
+        shown[corner]
+    );
+    assert!(
+        hidden[corner].iter().all(|&c| c > 0.05),
+        "Hide Distorted Areas must fill the corner with image content: {:?}",
+        hidden[corner]
+    );
+}
+
+#[test]
+fn cpu_lens_sharpening_is_radial_and_diffraction_global() {
+    let img = develop_tools_image(false);
+    let opts = rune_editor_decode::ExportOptions::default();
+    let render = |lens: rune_editor_core::LensParams| {
+        let recipe = DevelopRecipe {
+            lens,
+            ..DevelopRecipe::default()
+        };
+        rune_editor_decode::export::render_developed_srgb_f32(&img, &recipe, &opts)
+            .expect("render")
+            .2
+    };
+    let base = render(rune_editor_core::LensParams::default());
+    let falloff = render(rune_editor_core::LensParams {
+        sharpness_falloff: 1.0,
+        ..rune_editor_core::LensParams::default()
+    });
+    let diffraction = render(rune_editor_core::LensParams {
+        diffraction: 1.0,
+        ..rune_editor_core::LensParams::default()
+    });
+    let region_delta = |a: &[[f32; 3]], b: &[[f32; 3]], x0: usize, y0: usize| {
+        let mut d = 0.0f32;
+        for y in y0..y0 + 4 {
+            for x in x0..x0 + 4 {
+                for c in 0..3 {
+                    d = d.max((a[y * 40 + x][c] - b[y * 40 + x][c]).abs());
+                }
+            }
+        }
+        d
+    };
+    let centre_falloff = region_delta(&base, &falloff, 22, 18);
+    let corner_falloff = region_delta(&base, &falloff, 2, 2);
+    assert!(
+        centre_falloff < 1e-4,
+        "falloff must not touch the centre: {centre_falloff}"
+    );
+    assert!(
+        corner_falloff > 2e-3,
+        "falloff should sharpen corners: {corner_falloff}"
+    );
+    assert!(
+        region_delta(&base, &diffraction, 22, 18) > 2e-3,
+        "diffraction acts globally"
+    );
 }

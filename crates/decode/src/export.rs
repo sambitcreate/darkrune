@@ -21,8 +21,8 @@ use rayon::prelude::*;
 use rune_editor_core::{
     AdjustmentLayer, ClarityMethod, CompiledRecipe, DevelopRecipe, GrainType, HealMode, HealSpot,
     LayerMaskAtlas, MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, VignetteMethod,
-    apply_lens_distortion_uv, apply_local_adjustments_linear, bake_layer_mask_atlas,
-    filmic_tonemap_with_curve, linear_to_srgb,
+    apply_local_adjustments_linear, bake_layer_mask_atlas, filmic_tonemap_with_curve,
+    linear_to_srgb,
 };
 use serde::{Deserialize, Serialize};
 
@@ -765,7 +765,7 @@ pub fn sample_raw_linear_rgb_at_uv(
         return [0.0, 0.0, 0.0];
     }
     let lens = recipe.lens.sanitized();
-    let [lu, lv] = apply_lens_distortion_uv([su, sv], lens.distortion, image.width, image.height);
+    let [lu, lv] = lens.distort_source_uv([su, sv], image.width, image.height);
     if !(0.0..=1.0).contains(&lu) || !(0.0..=1.0).contains(&lv) {
         return [0.0, 0.0, 0.0];
     }
@@ -1352,8 +1352,7 @@ fn apply_geometry_and_lens_linear(
                 } else {
                     [out_u, out_v]
                 };
-                let [lu, lv] =
-                    apply_lens_distortion_uv([su, sv], lens.distortion, image.width, image.height);
+                let [lu, lv] = lens.distort_source_uv([su, sv], image.width, image.height);
                 if (0.0..=1.0).contains(&lu) && (0.0..=1.0).contains(&lv) {
                     let mut px = sample_bilinear_rgba16f_lens(
                         &image.rgba16f,
@@ -1667,6 +1666,8 @@ struct SpatialDetailParams {
     nr_single_pixel: f32,
     moire_amount: f32,
     moire_pattern: f32,
+    sharpness_falloff: f32,
+    diffraction: f32,
     structure: f32,
     purple_fringing: f32,
     active: bool,
@@ -1716,7 +1717,9 @@ impl SpatialDetailParams {
             || structure.abs() > 0.001
             || purple_fringing > 0.001
             || nr_single_pixel > 0.001
-            || moire_amount > 0.001;
+            || moire_amount > 0.001
+            || recipe.lens.sanitized().sharpness_falloff > 0.001
+            || recipe.lens.sanitized().diffraction > 0.001;
         Self {
             clarity,
             clarity_method: recipe.clarity_method,
@@ -1730,6 +1733,8 @@ impl SpatialDetailParams {
             nr_single_pixel,
             moire_amount,
             moire_pattern,
+            sharpness_falloff: recipe.lens.sanitized().sharpness_falloff,
+            diffraction: recipe.lens.sanitized().diffraction,
             structure,
             purple_fringing,
             active,
@@ -1752,6 +1757,7 @@ fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 /// `shaders/develop.wgsl` 1:1 at full resolution, and scaling broad/medium tap radii proportionally
 /// when rendering downscaled exports/previews.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn apply_spatial_detail_pixel(
     src: LinearSource<'_>,
     width: usize,
@@ -1760,6 +1766,7 @@ fn apply_spatial_detail_pixel(
     y: usize,
     detail: SpatialDetailParams,
     radius_scale: [f32; 2],
+    ori_uv: [f32; 2],
 ) -> [f32; 3] {
     let center = src.get_rgb(y * width + x);
     let mut rgb = [center[0].max(0.0), center[1].max(0.0), center[2].max(0.0)];
@@ -1784,6 +1791,8 @@ fn apply_spatial_detail_pixel(
         || detail.structure.abs() > 0.001
         || detail.purple_fringing > 0.001
         || detail.nr_single_pixel > 0.001
+        || detail.sharpness_falloff > 0.001
+        || detail.diffraction > 0.001
         || (detail.sharpen > 0.001 && (detail.sharpen_radius - 1.0).abs() <= 0.01);
     if need_tight_taps {
         n_up = src.sample_clamped_px(width, height, xi, yi - 1);
@@ -2028,6 +2037,35 @@ fn apply_spatial_detail_pixel(
         rgb[2] *= sharp_gain;
     }
 
+    // 4b. Lens sharpening: radial Sharpness Falloff + Diffraction Correction (two-scale deconvolution)
+    if detail.sharpness_falloff > 0.001 || detail.diffraction > 0.001 {
+        let (fine_amt, mid_amt) = rune_editor_core::detail_ext::lens_sharpen_amounts(
+            detail.sharpness_falloff,
+            detail.diffraction,
+            ori_uv,
+        );
+        if fine_amt > 1e-4 {
+            let t2x = (2.0 * sx).max(1.0);
+            let t2y = (2.0 * sy).max(1.0);
+            let cardinal = add3(add3(n_up, n_dn), add3(n_lt, n_rt));
+            let y_b1 = luma709([cardinal[0] * 0.25, cardinal[1] * 0.25, cardinal[2] * 0.25]);
+            let b2 = add3(
+                add3(
+                    src.sample_bilinear_px(width, height, xf - t2x, yf - t2y),
+                    src.sample_bilinear_px(width, height, xf + t2x, yf - t2y),
+                ),
+                add3(
+                    src.sample_bilinear_px(width, height, xf - t2x, yf + t2y),
+                    src.sample_bilinear_px(width, height, xf + t2x, yf + t2y),
+                ),
+            );
+            let y_b2 = luma709([b2[0] * 0.25, b2[1] * 0.25, b2[2] * 0.25]);
+            rgb = rune_editor_core::detail_ext::lens_sharpen_apply(
+                rgb, y_b1, y_b2, fine_amt, mid_amt,
+            );
+        }
+    }
+
     // 5. Axial Purple/Magenta Edge Fringing Suppression
     if detail.purple_fringing > 0.001 {
         let y_c = luma709(rgb);
@@ -2184,7 +2222,11 @@ fn render_rows_par<T: Send>(
                 let u = (x as f32 + 0.5) / wf;
                 let raw_px = src.get_rgb(row_base + x);
                 let base_rgb = if spatial.active {
-                    apply_spatial_detail_pixel(src, w, h, x, y, spatial, detail_scale)
+                    let ori_uv = [
+                        frame_meta.crop[0] + u * frame_meta.crop[2],
+                        frame_meta.crop[1] + v * frame_meta.crop[3],
+                    ];
+                    apply_spatial_detail_pixel(src, w, h, x, y, spatial, detail_scale, ori_uv)
                 } else {
                     raw_px
                 };
@@ -2553,9 +2595,8 @@ fn evaluate_export_pixel_srgb(
             } else {
                 [ori_u, ori_v]
             };
-            apply_lens_distortion_uv(
+            recipe.lens.sanitized().distort_source_uv(
                 [su, sv],
-                recipe.lens.sanitized().distortion,
                 frame_meta.src_size[0],
                 frame_meta.src_size[1],
             )

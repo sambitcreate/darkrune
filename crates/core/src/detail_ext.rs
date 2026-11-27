@@ -44,6 +44,46 @@ pub fn detail_nr_uniform(recipe: &DevelopRecipe) -> [f32; 4] {
     ]
 }
 
+/// Packs the lens-optics extensions into the `optics_ext` WGSL uniform:
+/// `[sharpness_falloff, diffraction, hide_distorted_zoom, keystone_skew]`.
+pub fn optics_ext_uniform(recipe: &DevelopRecipe, image_size: [u32; 2]) -> [f32; 4] {
+    let lens = recipe.lens.sanitized();
+    [
+        lens.sharpness_falloff,
+        lens.diffraction,
+        lens.hide_distorted_zoom(image_size[0], image_size[1]),
+        0.0,
+    ]
+}
+
+/// Lens sharpening gains `(fine, mid)` for `Sharpness Falloff` (radially weighted from the
+/// optical centre in oriented-frame UV, like `light_falloff`) + `Diffraction Correction`.
+#[inline]
+pub fn lens_sharpen_amounts(
+    sharpness_falloff: f32,
+    diffraction: f32,
+    ori_uv: [f32; 2],
+) -> (f32, f32) {
+    let lcx = (ori_uv[0] - 0.5) * 2.0;
+    let lcy = (ori_uv[1] - 0.5) * 2.0;
+    let radial = smoothstep_f32(0.10, 1.60, lcx * lcx + lcy * lcy);
+    (
+        diffraction * 0.85 + sharpness_falloff * radial * 1.10,
+        diffraction * 0.30 + sharpness_falloff * radial * 0.55,
+    )
+}
+
+/// Applies the two-scale (1px / 2px diagonal) deconvolution-style lens sharpening as a
+/// luminance-ratio gain (hue-preserving), matching `shaders/develop.wgsl`.
+#[inline]
+pub fn lens_sharpen_apply(rgb: [f32; 3], y_b1: f32, y_b2: f32, fine: f32, mid: f32) -> [f32; 3] {
+    let y_c = luma709(rgb);
+    let delta = (y_c - y_b1) * fine + (y_b1 - y_b2) * mid;
+    let rel = (delta / y_c.max(0.02)).clamp(-0.5, 0.5);
+    let gain = (1.0 + rel).max(0.0);
+    [rgb[0] * gain, rgb[1] * gain, rgb[2] * gain]
+}
+
 /// Moiré chroma low-pass tap radius in full-resolution pixels for `pattern` (`0..=1` -> `2..=8`).
 #[inline]
 pub fn moire_radius_px(pattern: f32) -> f32 {
@@ -246,6 +286,106 @@ mod tests {
             "chroma aliasing should drop: {chroma_in} -> {chroma_out}"
         );
         assert_eq!(moire_suppress(c, &ring, 0.0), c);
+    }
+
+    #[test]
+    fn hide_distorted_zoom_hides_empty_corners() {
+        let lens = crate::LensParams {
+            distortion: 0.9,
+            hide_distorted: true,
+            ..crate::LensParams::default()
+        };
+        let z = lens.hide_distorted_zoom(1600, 1000);
+        assert!(z < 1.0 && z > 0.7, "expected a mild zoom, got {z}");
+        for uv in [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [0.5, 0.0],
+            [1.0, 0.5],
+        ] {
+            let s = lens.distort_source_uv(uv, 1600, 1000);
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&s[0]) && (-1e-5..=1.0 + 1e-5).contains(&s[1]),
+                "corner {uv:?} maps outside source: {s:?}"
+            );
+        }
+        // Without the toggle the same corner falls outside (empty border visible).
+        let off = crate::LensParams {
+            hide_distorted: false,
+            ..lens
+        };
+        let s = off.distort_source_uv([0.0, 0.0], 1600, 1000);
+        assert!(s[0] < 0.0 || s[1] < 0.0);
+        // Barrel side and disabled toggle never zoom.
+        let neg = crate::LensParams {
+            distortion: -0.8,
+            ..lens
+        };
+        assert_eq!(neg.hide_distorted_zoom(1600, 1000), 1.0);
+        assert_eq!(off.hide_distorted_zoom(1600, 1000), 1.0);
+    }
+
+    #[test]
+    fn lens_sharpen_is_radial_and_neutral_at_zero() {
+        let (f0, m0) = lens_sharpen_amounts(0.0, 0.0, [0.0, 0.0]);
+        assert_eq!((f0, m0), (0.0, 0.0));
+        let (fc, _) = lens_sharpen_amounts(1.0, 0.0, [0.5, 0.5]);
+        let (fe, _) = lens_sharpen_amounts(1.0, 0.0, [0.0, 0.0]);
+        assert!(fc.abs() < 1e-6 && fe > 1.0, "centre {fc} vs corner {fe}");
+        let out = lens_sharpen_apply([0.3, 0.3, 0.3], 0.25, 0.22, 0.8, 0.3);
+        assert!(out[0] > 0.3);
+    }
+
+    /// GUI ↔ CLI ↔ MCP surface check: every new id is discoverable in the descriptor registry,
+    /// settable through `set_param_by_str` (`rd edit --set`, MCP `set`) and through the typed
+    /// `RecipePatch` (`rd edit --patch`, MCP `patch`), and round-trips via `recipe_to_patch`.
+    #[test]
+    fn develop_tools_ids_reach_all_surfaces() {
+        use crate::registry::{all_param_descriptors, get_scalar_by_path, set_param_by_str};
+        let ids: &[(&str, &str)] = &[
+            ("nr_details", "0.4"),
+            ("nr_single_pixel", "0.3"),
+            ("moire_amount", "0.6"),
+            ("moire_pattern", "0.2"),
+            ("lens.sharpness_falloff", "0.5"),
+            ("lens.diffraction", "0.35"),
+            ("lens.hide_distorted", "true"),
+        ];
+        let descriptors = all_param_descriptors();
+        let mut r = DevelopRecipe::default();
+        for (id, v) in ids {
+            assert!(
+                descriptors.iter().any(|d| d.id == *id),
+                "`{id}` missing from rd schema / MCP descriptors"
+            );
+            set_param_by_str(&mut r, id, v, false, None).unwrap();
+            let got = get_scalar_by_path(&r, id).unwrap();
+            let want = if *v == "true" {
+                1.0
+            } else {
+                v.parse::<f32>().unwrap()
+            };
+            assert!((got - want).abs() < 1e-6, "{id}: {got} != {want}");
+        }
+        assert!(set_param_by_str(&mut r, "lens.diffraction", "1.5", false, None).is_err());
+
+        let patch: crate::RecipePatch = serde_json::from_value(serde_json::json!({
+            "nr_details": 0.4,
+            "nr_single_pixel": 0.3,
+            "moire_amount": 0.6,
+            "moire_pattern": 0.2,
+            "lens": { "sharpness_falloff": 0.5, "diffraction": 0.35, "hide_distorted": true }
+        }))
+        .unwrap();
+        let mut p = DevelopRecipe::default();
+        patch.apply_to(&mut p, None).unwrap();
+        assert_eq!(p, r);
+        let rt = crate::recipe_to_sparse_patch(&r);
+        let mut q = DevelopRecipe::default();
+        rt.apply_to(&mut q, None).unwrap();
+        assert_eq!(q, r);
     }
 
     #[test]
