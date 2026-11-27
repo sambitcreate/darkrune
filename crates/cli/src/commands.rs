@@ -2609,7 +2609,7 @@ fn cmd_export(args: ExportArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     // A `.psd` output must contain a Photoshop document: infer PSD 16-bit when `--to` was
     // left at its `jpeg` default, and reject an explicit non-PSD format.
     let (format, ext) = match psd_out_format(&args.out, &args.to, format, ext)? {
-        Some(psd) => (psd, "psd"),
+        Some(inferred) => (inferred, export_format_extension(inferred)),
         None => (format, ext),
     };
     let color_space = ExportColorSpace::from_cli_str(&args.color_space).ok_or_else(|| {
@@ -3535,21 +3535,43 @@ fn parse_export_format(raw: &str, quality: u8) -> Result<(ExportFormat, &'static
     }
 }
 
-/// Resolves the export format for a `.psd` output file (see `cmd_export`).
+/// File extension written for an inferred export format.
+fn export_format_extension(format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::Jpeg { .. } => "jpg",
+        ExportFormat::Png8 | ExportFormat::Png16 => "png",
+        ExportFormat::Tiff16 => "tif",
+        ExportFormat::WebP => "webp",
+        ExportFormat::Psd8 | ExportFormat::Psd16 => "psd",
+    }
+}
+
+/// Resolves the export format implied by the output file extension when `--to` was left at
+/// its `jpeg` default, and rejects a `.psd` output with an explicit non-PSD `--to`
+/// (see `cmd_export`).
 fn psd_out_format(
     out: &Path,
     to: &str,
     format: ExportFormat,
     ext: &str,
 ) -> Result<Option<ExportFormat>, CliError> {
-    let is_psd_out = out
+    let out_ext = out
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("psd"));
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    // `--to` left at its `jpeg` default with a non-JPEG file extension (`x.tif`, `x.png`,
+    // `x.webp`, `x.psd`): write the container the extension promises instead of JPEG bytes.
+    if to.trim().eq_ignore_ascii_case("jpeg")
+        && matches!(
+            out_ext.as_deref(),
+            Some("png" | "webp" | "tif" | "tiff" | "psd")
+        )
+    {
+        return Ok(Some(infer_format_from_ext(out, 92)));
+    }
+    let is_psd_out = out_ext.as_deref() == Some("psd");
     if !is_psd_out || ext == "psd" {
         return Ok(None);
-    }
-    if to.trim().eq_ignore_ascii_case("jpeg") {
-        return Ok(Some(ExportFormat::Psd16));
     }
     Err(CliError::validation(format!(
         "Output '{}' is a .psd file but --to {} writes {:?}; use --to psd8 or --to psd16",
@@ -5237,6 +5259,29 @@ mod tests {
         );
         assert_eq!(
             psd_out_format(Path::new("x.jpg"), "jpeg", jpeg, "jpg").unwrap(),
+            None
+        );
+        // Default `--to jpeg` never writes JPEG bytes into a non-JPEG container extension.
+        for (name, want) in [
+            ("x.tif", ExportFormat::Tiff16),
+            ("x.TIFF", ExportFormat::Tiff16),
+            ("x.png", ExportFormat::Png8),
+            ("x.webp", ExportFormat::WebP),
+        ] {
+            let got = psd_out_format(Path::new(name), "jpeg", jpeg, "jpg").unwrap();
+            assert_eq!(got, Some(want), "{name}");
+            assert_eq!(
+                export_format_extension(got.unwrap()),
+                if want == ExportFormat::Tiff16 {
+                    "tif"
+                } else {
+                    name.rsplit('.').next().unwrap()
+                }
+            );
+        }
+        // An explicit format is respected for non-PSD extensions.
+        assert_eq!(
+            psd_out_format(Path::new("x.png"), "png16", ExportFormat::Png16, "png").unwrap(),
             None
         );
     }
