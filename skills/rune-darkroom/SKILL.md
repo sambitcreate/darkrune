@@ -989,7 +989,10 @@ Semantics:
 - **Auto Mask brush** multiplies each dab's falloff by the colour similarity (CIEDE2000, same
   0.8/1.2·tolerance ramp as Magic Brush) to the colour under the dab centre, and paints into the
   layer's Auto Mask raster item (created on first use; later strokes are added to it). Every dab
-  and the tolerance are kept in `source.auto_brush`.
+  and the tolerance are kept in `source.auto_brush`. One CLI / MCP request may cover at most
+  `64 × 512²` dab×texel evaluations (sum of each dab's bounding box on the 512² mask tile, about
+  64 full-frame `radius: 0.5` dabs); larger requests fail with `VALIDATION_ERROR` — split them
+  or use smaller radii.
 
 Agent recipe — darken a blue sky, protecting the subject:
 

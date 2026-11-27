@@ -220,6 +220,8 @@ fn build_op(meta: &PhotoMeta, cmd: &MaskCmd) -> Result<MaskOp, CliError> {
                     })
                 })
                 .collect::<Result<Vec<_>, CliError>>()?;
+            rune_editor_core::magic_mask::validate_auto_brush_budget(&dabs)
+                .map_err(|e| CliError::validation(e.to_string()))?;
             MaskOp::AutoBrush {
                 layer: resolve_layer(layers, &a.layer)?,
                 dabs,

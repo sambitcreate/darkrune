@@ -177,6 +177,8 @@ pub(crate) fn parse_mask_op(
                         None,
                     )
                 })?;
+            rune_editor_core::magic_mask::validate_auto_brush_budget(&dabs)
+                .map_err(|e| tool_err("VALIDATION_ERROR", e.to_string(), None))?;
             Ok(MaskOp::AutoBrush {
                 layer,
                 dabs: dabs.into_iter().map(|d| d.sanitized()).collect(),

@@ -308,6 +308,54 @@ pub fn magic_mask_item(
     item
 }
 
+/// Upper bound on the dab × texel evaluations one Auto Mask request may cost (≈ 64 dabs that
+/// each cover the whole mask tile). Each evaluation is a CIEDE2000 colour difference, so the
+/// cap keeps a single MCP / CLI / GUI request well under a second instead of ~10 s.
+pub const MAX_AUTO_BRUSH_TEXELS: usize = 64 * LAYER_MASK_TILE_SIZE * LAYER_MASK_TILE_SIZE;
+
+/// Dab × texel evaluations `dabs` would cost (sum of each sanitized dab's clipped bounding box).
+pub fn auto_brush_cost(dabs: &[BrushDab]) -> usize {
+    let denom = (LAYER_MASK_TILE_SIZE - 1) as f32;
+    dabs.iter()
+        .map(|d| d.sanitized())
+        .map(|d| {
+            let span = |c: f32| {
+                let a = ((c - d.radius) * denom).floor().max(0.0) as usize;
+                let b = ((c + d.radius) * denom).ceil().min(denom) as usize;
+                b.saturating_sub(a) + 1
+            };
+            span(d.x) * span(d.y)
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
+/// Rejects an untrusted (CLI / MCP) Auto Mask request whose cost exceeds
+/// [`MAX_AUTO_BRUSH_TEXELS`]. The GUI does not call this: a user's own drag is never dropped.
+pub fn validate_auto_brush_budget(dabs: &[BrushDab]) -> Result<(), CoreError> {
+    let cost = auto_brush_cost(dabs);
+    if cost > MAX_AUTO_BRUSH_TEXELS {
+        return Err(CoreError::Validation(format!(
+            "Auto Mask request covers {cost} dab×texel evaluations (limit {MAX_AUTO_BRUSH_TEXELS}, about 64 full-frame dabs); send fewer or smaller dabs per call"
+        )));
+    }
+    Ok(())
+}
+
+/// `true` when the CIEDE2000 lightness term alone, `|ΔL'| / S_L`, exceeds `bound`. The full
+/// ΔE00² is that term squared plus a chroma/hue quadratic form that is never negative
+/// (`|R_T| ≤ 2`, so `ΔC² + ΔH² + R_T·ΔC·ΔH ≥ (|ΔC| − |ΔH|)²`), making this an exact lower bound.
+#[inline]
+fn lightness_alone_exceeds(a: [f32; 3], b: [f32; 3], bound: f64) -> bool {
+    let (l1, l2) = (f64::from(a[0]), f64::from(b[0]));
+    let d_l = (l2 - l1).abs();
+    if d_l <= bound {
+        return false;
+    }
+    let l50_sq = (0.5 * (l1 + l2) - 50.0).powi(2);
+    let s_l = 1.0 + (0.015 * l50_sq) / (20.0 + l50_sq).sqrt();
+    d_l / s_l > bound
+}
+
 /// Paints edge-aware **Auto Mask** brush dabs into a `LAYER_MASK_TILE_SIZE²` `f32` raster:
 /// each dab's falloff weight is multiplied by the colour similarity (CIEDE2000 vs the Lab colour
 /// under the dab centre, full within `0.8·tol`, zero beyond `1.2·tol`), then composited exactly
@@ -324,6 +372,8 @@ pub fn paint_auto_brush(raster: &mut [f32], guide: &MaskGuide, dabs: &[BrushDab]
     .sanitized()
     .tolerance;
     let (lo, hi) = (tol * 0.8, tol * 1.2);
+    // Margin keeps the lightness early-out exact despite f64→f32 rounding in `ciede2000`.
+    let skip_above = f64::from(hi) * (1.0 + 1e-4) + 1e-4;
     let denom = (n - 1) as f32;
     // (dab, centre Lab, x0, x1, y0, y1, inner radius), prepared once in paint order.
     type PreparedDab = (BrushDab, [f32; 3], usize, usize, usize, usize, f32);
@@ -357,7 +407,12 @@ pub fn paint_auto_brush(raster: &mut [f32], guide: &MaskGuide, dabs: &[BrushDab]
                         continue;
                     }
                     let lab = guide.lab[guide.cell_index(u, v)];
-                    let sim = 1.0 - smoothstep(lo, hi, ciede2000(center, lab));
+                    let sim = if lightness_alone_exceeds(center, lab, skip_above) {
+                        // Exact: ΔE00 ≥ |ΔL'|/S_L ≥ hi, so `smoothstep` saturates and sim is 0.
+                        0.0
+                    } else {
+                        1.0 - smoothstep(lo, hi, ciede2000(center, lab))
+                    };
                     let w = (1.0 - smoothstep(inner, d.radius, dist)) * d.opacity * sim;
                     if d.erase {
                         *acc *= 1.0 - w;
@@ -698,6 +753,58 @@ mod tests {
                 "64 max dabs took {elapsed:?} (sequential reference {reference:?})"
             );
         }
+    }
+
+    #[test]
+    fn lightness_early_out_is_exact_and_budget_bounds_requests() {
+        // Wide lightness range so the early-out triggers, on a realistic full-size guide.
+        let g = MaskGuide::from_linear_rgb(256, 256, LAYER_MASK_TILE_SIZE, |x, y| {
+            let t = ((x + y) as f32 / 512.0).powf(2.2);
+            [
+                t,
+                t * 0.8 + 0.05 * (y % 7) as f32,
+                0.2 + 0.3 * (x % 5) as f32 / 5.0,
+            ]
+        });
+        let dabs: Vec<BrushDab> = (0..16)
+            .map(|i| BrushDab {
+                x: 0.1 + 0.05 * i as f32,
+                y: 0.5,
+                radius: 0.3,
+                hardness: 0.5,
+                opacity: 0.9,
+                erase: i % 4 == 3,
+            })
+            .collect();
+        let n = LAYER_MASK_TILE_SIZE;
+        for tol in [1.0, 10.0, 40.0] {
+            let mut fast = vec![0.25_f32; n * n];
+            paint_auto_brush(&mut fast, &g, &dabs, tol);
+            let mut want = vec![0.25_f32; n * n];
+            paint_auto_brush_reference(&mut want, &g, &dabs, tol);
+            assert!(
+                fast.iter()
+                    .zip(&want)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "early-out must be bit-identical at tolerance {tol}"
+            );
+        }
+
+        let full = BrushDab {
+            x: 0.5,
+            y: 0.5,
+            radius: 0.5,
+            hardness: 0.5,
+            opacity: 1.0,
+            erase: false,
+        };
+        assert!(validate_auto_brush_budget(&vec![full; 64]).is_ok());
+        assert!(validate_auto_brush_budget(&vec![full; 65]).is_err());
+        let small = BrushDab {
+            radius: 0.02,
+            ..full
+        };
+        assert!(validate_auto_brush_budget(&vec![small; MAX_BRUSH_DABS_PER_MASK]).is_ok());
     }
 
     #[test]
