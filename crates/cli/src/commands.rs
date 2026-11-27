@@ -89,6 +89,7 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
         Command::Preset { sub } => cmd_preset(sub, opts),
         Command::Profile { sub } => cmd_profile(sub, opts),
         Command::Levels { sub } => crate::cmd_smart::cmd_levels(sub, opts),
+        Command::Curve { sub } => crate::cmd_pickers::cmd_curve(sub, opts),
         Command::Smart(args) => {
             let targets = expand_input_paths(&args.targets, args.recursive, &[])?;
             crate::cmd_smart::cmd_smart(args, targets, opts)
@@ -131,6 +132,7 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd style list|save|apply|delete|import", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`); import Capture One `.costyle`/`.costylepack` (`--overwrite`)" },
         { "command": "rd copy-look <src> <dst...>", "summary": "Selective Adjustments Clipboard (`--groups` or `--autoselect-adjusted`)" },
         { "command": "rd levels pick|auto <photo>", "summary": "Levels Shadow/Highlight eyedroppers (`--black x,y`, `--white x,y`, `--channel master|rgb`), Target Levels (`--target-black`, `--target-white`), and Auto Levels (`--clip-pct`)" },
+        { "command": "rd curve pick <photo>", "summary": "Tone Curve eyedropper (Pick Curve Point): add/select a point at the curve-stage input of `--at x,y` on `--channel rgb|luma|r|g|b`, mapped to `--output 0..1` (default: on the curve)" },
         { "command": "rd smart --reference <ref> <targets...>", "summary": "Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo (`--no-exposure`, `--max-delta`)" },
         { "command": "rd layer list|add|update|mask-add|mask-clear|remove <photo>", "summary": "Manage Adjustment Layers, Combine Masks (`add`/`subtract`/`intersect`), Linear/Radial/Luma, AI Subject/Background, and interactive AI Select (`--kind ai-select --point --box --engine --invert`) masks" },
         { "command": "rd layer magic|refine|copy-mask|feather|auto-brush <photo>", "summary": "Magic Brush colour select (`--at x,y --tolerance --global --subtract`), Refine Mask guided filter (`--radius --epsilon`), Copy Mask From (`--from --to --invert`), mask Feather (`--amount`), edge-aware Auto Mask brush (`--dab x,y --radius --tolerance --erase`)" },
@@ -318,6 +320,10 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         (
             "rd levels pick|auto <photo>",
             "Levels eyedroppers (--black/--white x,y, --channel), Target Levels, Auto Levels --clip-pct",
+        ),
+        (
+            "rd curve pick <photo>",
+            "Tone Curve eyedropper: add/select a curve point at --at x,y (--channel, --output)",
         ),
         (
             "rd smart --reference <ref> <targets...>",

@@ -12,6 +12,7 @@ pub mod stdio;
 pub mod tools;
 mod tools_export_output;
 pub mod tools_meta;
+mod tools_pickers;
 mod tools_proof;
 
 use std::path::PathBuf;

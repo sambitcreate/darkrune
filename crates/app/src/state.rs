@@ -1418,6 +1418,7 @@ pub struct AppState {
     pub smart: crate::smart_ui::SmartUiState,
     /// Color tab → Normalize eyedroppers + saved target colour.
     pub normalize: crate::normalize_ui::NormalizeUiState,
+    pub pickers: crate::pickers_ui::PickersUiState,
     pub clipboard_groups: HashSet<String>,
     pub clipboard_open: bool,
     pub variants_open: bool,
@@ -1698,6 +1699,7 @@ impl Default for AppState {
             compare_reference: None,
             smart: crate::smart_ui::SmartUiState::with_auto_settings(persisted.auto_adjust.clone()),
             normalize: crate::normalize_ui::NormalizeUiState::default(),
+            pickers: crate::pickers_ui::PickersUiState::default(),
             clipboard_groups: ALL_CLIPBOARD_GROUPS
                 .iter()
                 .filter(|(id, _)| *id != "geometry")
@@ -2862,6 +2864,7 @@ impl AppState {
         self.color_slice_picker_active = !self.color_slice_picker_active;
         if self.color_slice_picker_active {
             self.smart.levels_picker = None;
+            self.pickers.armed = None;
             self.wb_eyedropper_active = false;
             self.skin_picker_active = false;
             self.camera.crop_mode = false;
@@ -2883,6 +2886,7 @@ impl AppState {
         self.skin_picker_active = !self.skin_picker_active;
         if self.skin_picker_active {
             self.smart.levels_picker = None;
+            self.pickers.armed = None;
             self.wb_eyedropper_active = false;
             self.color_slice_picker_active = false;
             self.camera.crop_mode = false;
@@ -3057,6 +3061,7 @@ impl AppState {
         self.wb_eyedropper_active = !self.wb_eyedropper_active;
         if self.wb_eyedropper_active {
             self.smart.levels_picker = None;
+            self.pickers.armed = None;
             self.color_slice_picker_active = false;
             self.skin_picker_active = false;
             self.camera.view_color_range = -1;
@@ -4979,6 +4984,7 @@ impl AppState {
         self.film_base_picker_active = !self.film_base_picker_active;
         if self.film_base_picker_active {
             self.smart.levels_picker = None;
+            self.pickers.armed = None;
             self.wb_eyedropper_active = false;
             self.color_slice_picker_active = false;
             self.skin_picker_active = false;
@@ -5502,6 +5508,7 @@ impl AppState {
         self.readout_picker_active = !self.readout_picker_active;
         if self.readout_picker_active {
             self.smart.levels_picker = None;
+            self.pickers.armed = None;
             self.wb_eyedropper_active = false;
             self.color_slice_picker_active = false;
             self.skin_picker_active = false;

@@ -50,6 +50,7 @@ impl AppState {
         } else {
             self.normalize.picker = Some(pick);
             self.smart.levels_picker = None;
+            self.pickers.armed = None;
             self.wb_eyedropper_active = false;
             self.film_base_picker_active = false;
             self.color_slice_picker_active = false;
