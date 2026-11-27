@@ -323,9 +323,51 @@ pub fn batch_target_options(
     Ok(base)
 }
 
+/// Rejects a `--logo` that is one of the photos being exported, up front (exit 2), so the
+/// whole run fails before any item is written — matching how a missing logo is reported.
+pub(crate) fn reject_logo_matching_inputs(
+    opts: &ExportOptions,
+    files: &[PathBuf],
+) -> Result<(), CliError> {
+    let logo = &opts.logo_watermark;
+    if !logo.is_active() {
+        return Ok(());
+    }
+    for src in files {
+        validate_logo_path(&logo.path, Some(src))
+            .map_err(|e| CliError::validation(e.to_string()))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logo_equal_to_an_input_photo_is_rejected_up_front() {
+        let dir = std::env::temp_dir().join(format!("rd-logo-src-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("photo.png");
+        let other = dir.join("other.png");
+        let logo = dir.join("logo.png");
+        for p in [&photo, &other, &logo] {
+            std::fs::write(p, b"png").unwrap();
+        }
+        let mut opts = ExportOptions {
+            logo_watermark: ImageWatermark {
+                enabled: true,
+                path: photo.clone(),
+                ..ImageWatermark::default()
+            },
+            ..ExportOptions::default()
+        };
+        let err = reject_logo_matching_inputs(&opts, &[other.clone(), photo.clone()]).unwrap_err();
+        assert_eq!(err.code, "VALIDATION_ERROR");
+        opts.logo_watermark.path = logo;
+        assert!(reject_logo_matching_inputs(&opts, &[other, photo]).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn output_args_apply_and_validate() {

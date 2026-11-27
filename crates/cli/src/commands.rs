@@ -2720,6 +2720,7 @@ fn cmd_export(args: ExportArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     };
     let mut export_opts = export_opts;
     args.output.apply(&mut export_opts)?;
+    crate::cmd_export_output::reject_logo_matching_inputs(&export_opts, &files)?;
     if args.output.contact_sheet {
         return crate::cmd_export_output::run_contact_sheet(
             &files,
@@ -2953,7 +2954,11 @@ fn cmd_batch_run(manifest_arg: &str, jobs: usize, opts: &RuntimeOpts) -> Result<
             Vec::with_capacity(files.len() * job.exports.len());
         for src in &files {
             for target in &job.exports {
-                let (_fmt, ext) = parse_export_format(&target.format, target.quality)?;
+                let (fmt, ext) = parse_export_format(&target.format, target.quality)?;
+                // Validate the target's Process Recipe settings (scale, logo, color space, …)
+                // for every photo up front so an invalid target fails the whole job before
+                // any export or sidecar is written, instead of after earlier targets land.
+                batch_target_export_options(target, fmt, src)?;
                 let dest =
                     render_dest_path(src, &target.output_dir, &target.filename_template, ext)?;
                 guard_not_source(src, &dest)?;
@@ -3074,6 +3079,25 @@ fn cmd_batch_run(manifest_arg: &str, jobs: usize, opts: &RuntimeOpts) -> Result<
     Ok(code)
 }
 
+/// Builds the full [`ExportOptions`] for one `rd batch run` export target and photo.
+fn batch_target_export_options(
+    target: &rune_editor_core::patch::ExportTargetSpec,
+    format: ExportFormat,
+    src: &Path,
+) -> Result<ExportOptions, CliError> {
+    crate::cmd_export_output::batch_target_options(
+        target,
+        ExportOptions {
+            format,
+            max_edge: target.max_edge,
+            respect_crop: target.respect_crop,
+            output_sharpen: target.output_sharpen,
+            ..ExportOptions::default()
+        },
+        Some(src),
+    )
+}
+
 fn run_batch_item(
     src: &Path,
     job: &BatchJob,
@@ -3162,16 +3186,10 @@ fn run_batch_item(
                     img,
                     &meta.recipe,
                     &dest,
-                    &crate::cmd_export_output::batch_target_options(
+                    &batch_target_export_options(
                         target,
-                        ExportOptions {
-                            format: fmt,
-                            max_edge: target.max_edge,
-                            respect_crop: target.respect_crop,
-                            output_sharpen: target.output_sharpen,
-                            ..ExportOptions::default()
-                        },
-                        img.source_path.as_deref(),
+                        fmt,
+                        img.source_path.as_deref().unwrap_or(src),
                     )?,
                 )?;
             }
@@ -7260,6 +7278,68 @@ DOMAIN_MAX 1.0 1.0 1.0
             other => panic!("expected 512x512 RasterMask, got {other:?}"),
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_run_invalid_second_target_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!(
+            "rune_cli_batch_atomic_targets_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("IMG_0001.jpg");
+        let logo = dir.join("logo.png");
+        let img = rune_editor_decode::generate_demo_hdr_scene(64, 48);
+        rune_editor_decode::export_image(
+            &img,
+            &DevelopRecipe::default(),
+            &photo,
+            ExportFormat::Jpeg { quality: 85 },
+        )
+        .unwrap();
+        rune_editor_decode::export_image(
+            &img,
+            &DevelopRecipe::default(),
+            &logo,
+            ExportFormat::Png8,
+        )
+        .unwrap();
+        let out_dir = dir.join("out");
+        let manifest = dir.join("job.json");
+        std::fs::write(
+            &manifest,
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "inputs": { "paths": [&photo] },
+                "pipeline": [{ "ops": [{ "op": "patch", "exposure": 0.5 }] }],
+                "exports": [
+                    { "id": "good", "output_dir": &out_dir, "filename_template": "{stem}_a.{ext}", "format": "jpeg" },
+                    { "id": "bad", "output_dir": &out_dir, "filename_template": "{stem}_b.{ext}", "format": "jpeg",
+                      "logo_watermark": { "enabled": true, "path": &photo } }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let opts = RuntimeOpts {
+            format: ResolvedFormat::Json,
+            dry_run: false,
+            quiet: true,
+            verbose: false,
+            backend: crate::BackendMode::Cpu,
+        };
+        let err = cmd_batch_run(manifest.to_str().unwrap(), 1, &opts).unwrap_err();
+        assert_eq!(err.code, "VALIDATION_ERROR", "{}", err.message);
+        assert!(
+            !out_dir.join("IMG_0001_a.jpg").exists(),
+            "first target must not be written"
+        );
+        assert!(
+            PhotoMeta::load_sidecar(&photo).unwrap().is_none(),
+            "no sidecar may be written when a target is invalid"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
