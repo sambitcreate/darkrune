@@ -380,6 +380,11 @@ pub enum Command {
         /// Shell name (`zsh`, `bash`, `fish`).
         shell: clap_complete::Shell,
     },
+    /// Capture One-style per-tool presets: list Tone Curve / Levels presets or save the current curve (`list`, `save-curve`).
+    ToolPreset {
+        #[command(subcommand)]
+        sub: interop::ToolPresetCmd,
+    },
     /// Run the local MCP 2025-11-25 server (stdio by default, or `--http` on 127.0.0.1).
     Mcp {
         /// Serve Streamable HTTP (`http://127.0.0.1:<port>/mcp`) instead of stdio.
@@ -496,6 +501,12 @@ pub struct EditArgs {
     /// Apply a sparse `RecipePatch` JSON string or `-` to read from stdin.
     #[arg(long)]
     pub patch: Option<String>,
+    /// Apply a Tone Curve preset to all curve channels (built-in id from `rd tool-preset list`, or `user:<slug>`).
+    #[arg(long)]
+    pub curve_preset: Option<String>,
+    /// Apply a master Levels preset (built-in id from `rd tool-preset list`).
+    #[arg(long)]
+    pub levels_preset: Option<String>,
     /// Reset a tool group (`all`, `tone`, `film_negative`, `wb`, `color`, `wheels`, `hsl`, `advanced_color`, `skin_tone`, `levels`, `curves`, `detail`, `bw`, `effects`, `lens`, `geometry`, `layers`).
     #[arg(long)]
     pub reset: Option<String>,
@@ -1184,6 +1195,7 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Open { .. } => "open",
         Command::Completions { .. } => "completions",
         Command::Mcp { .. } => "mcp",
+        Command::ToolPreset { .. } => "tool_preset",
     }
 }
 

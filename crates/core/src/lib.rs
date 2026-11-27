@@ -19,6 +19,7 @@ pub mod profiles;
 pub mod registry;
 pub mod session;
 pub mod styles;
+pub mod tool_presets;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};

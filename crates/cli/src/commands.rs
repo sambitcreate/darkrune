@@ -101,6 +101,7 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
             Ok(exit_code::OK)
         }
         Command::Mcp { http, port } => cmd_mcp(http, port),
+        Command::ToolPreset { sub } => crate::interop::cmd_tool_preset(sub, opts),
     }
 }
 
@@ -128,7 +129,8 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd diff <photo> [baseline]", "summary": "Compute CIEDE2000, EV shift, clipping delta, and `--assert` guardrails" },
         { "command": "rd export <paths...> -o <dest>", "summary": "Full-res, resized, watermarked, Display P3, or simultaneous Multi-Recipe export (`--recipes`, `--naming-template`, `--watermark`, `--color-space`)" },
         { "command": "rd batch run <job.json|->", "summary": "Execute declarative conditional batch rules + multi-target exports" },
-        { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI" }
+        { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI" },
+        { "command": "rd tool-preset list|save-curve", "summary": "Per-tool Tone Curve & Levels presets (`rd edit --curve-preset/--levels-preset`), save current curve as `user:<slug>`" }
     ]);
 
     let patch_meta = json!({
@@ -340,6 +342,10 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         (
             "rd open [path]",
             "Launch Rune Darkroom GUI on a photo or folder",
+        ),
+        (
+            "rd tool-preset list|save-curve",
+            "Tone Curve & Levels presets (rd edit --curve-preset/--levels-preset), save current curve",
         ),
     ];
     let commands: Vec<Value> = all_cmds
@@ -735,6 +741,11 @@ fn cmd_edit(args: EditArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
         }
         None => None,
     };
+    let parsed_patch = crate::interop::merge_edit_tool_presets(
+        parsed_patch,
+        args.curve_preset.as_deref(),
+        args.levels_preset.as_deref(),
+    )?;
 
     let preset_recipe: Option<DevelopRecipe> = match &args.preset {
         Some(p) => Some(load_preset_or_file(p)?),
@@ -2307,6 +2318,8 @@ fn cmd_preset(sub: PresetCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 copy_from: None,
                 only,
                 patch: None,
+                curve_preset: None,
+                levels_preset: None,
                 reset: None,
                 exposure: None,
                 contrast: None,
@@ -5100,6 +5113,8 @@ mod tests {
             copy_from: None,
             only: Vec::new(),
             patch: None,
+            curve_preset: None,
+            levels_preset: None,
             reset: None,
             exposure: None,
             contrast: None,

@@ -1214,6 +1214,8 @@ fn levels_section(s: &AppState, k: &Kit) -> El {
             ));
     }
 
+    let controls = controls.child(crate::tool_presets_ui::levels_presets_block(s, k));
+
     let actions = row()
         .items_center()
         .gap(space::XS)
@@ -1592,7 +1594,8 @@ fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
         .w_full()
         .gap(space::ROW_GAP)
         .child(controls_row)
-        .child(canvas_box);
+        .child(canvas_box)
+        .child(crate::tool_presets_ui::curve_presets_block(s, k));
 
     let reset = mini_reset_btn(k, "Reset active curve channel", channel_is_flat, |s, tx| {
         s.reset_active_curve_channel_tx(tx);

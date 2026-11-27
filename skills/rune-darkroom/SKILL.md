@@ -401,3 +401,20 @@ rd style import Looks.costylepack --overwrite   # replace styles with the same s
 - Existing styles are **skipped** unless `--overwrite` / `overwrite: true`; `rd style import` exits `1` when any style was skipped.
 - Value scales (C1 → Rune): `Exposure` EV 1:1; `Contrast`, `Brightness`, `Saturation`, `Clarity(Amount)`, `ClarityStructure`, `Dehaze` → `v/100`; `HighlightRecovery` → `highlights = −v/100`; `ShadowRecovery` → `shadows = v/100`; `WhiteRecovery` → `whites = −v/100`; `BlackRecovery` → `blacks = v/100`; `Vignetting` EV → `vignette = v/4`; `FilmGrainAmount`/`FilmGrainGranularity` → `grain`/`grain_size = v/100`; `UsmAmount` → `sharpen = v/1000`; `UsmRadius` px 1:1 (clamped `0.5..=4`); `UsmThreshold` → `v/10`; `UsmHaloSuppression` → `v/100`; `NoiseReductionLuminance`/`Color` → `v/100`; `ColorBalance{,Shadow,Midtone,Highlight}` `r;g;b` gains → master/shadows/midtones/highlights wheel via the exact inverse of Rune's wheel gain model; `GradationCurve{,Red,Green,Blue,Y}` `x,y;x,y…` (0..1 or 0..255) → `curves.{rgb,red,green,blue,luma}`; `LevelsShadow`/`LevelsHighlight` (0..255) → `levels.in_black`/`in_white`, `LevelsMidtone` gamma → `levels.in_mid = log2(g)`, `LevelsTargetShadow`/`Highlight` → `out_black`/`out_white` (an `r;g;b` triplet is applied per channel).
 - Safety: 1 MiB per style, 32 MiB per pack, ≤512 ZIP entries, ≤64 MiB total inflated (checked before inflating, inflate output hard-limited, CRC-32 verified), stored/deflate only, encrypted/Zip64/multi-disk rejected, nothing extracted to disk. XML `<!DOCTYPE`/`<!ENTITY`/CDATA are rejected and only the 5 predefined entities + numeric references are decoded.
+
+### Per-tool presets (Tone Curve & Levels)
+
+One shared table (`crates/core/src/tool_presets.rs`) drives GUI, CLI and MCP.
+
+- Curve presets: `linear`, `medium_contrast`, `strong_contrast`, `film_fade`, `matte`, `cross_process` (per-channel R/G/B), `brighten`, `darken`, plus user presets `user:<slug>` (`~/.config/rune-darkroom/curve_presets/<slug>.json`). Applying sets **all five** curve channels (unspecified channels reset to identity).
+- Levels presets (master; per-channel levels reset): `neutral`, `expand_range`, `crush_blacks`, `faded_print`, `brighten_mids`, `darken_mids`.
+
+```bash
+rd tool-preset list                                   # built-ins + user curve presets (JSON when piped)
+rd edit photo.ARW --curve-preset film_fade --levels-preset expand_range
+rd edit photo.ARW --curve-preset user:my_fade
+rd tool-preset save-curve photo.ARW --name "My Fade"  # refuses to replace unless --overwrite
+```
+
+- GUI: Light tab → Tone Curve → **Curve Presets** disclosure (pills + "Save curve as…"); Levels → **Levels Presets**. Each application is a single undoable step.
+- MCP `rune_interop`: `{ "action": "tool_preset_list" }`, `{ "action": "tool_preset_apply", "path"?: "...", "curve_preset"?: "matte", "levels_preset"?: "faded_print" }` (omit `path` for the open GUI photo; honours the live-edit setting, records history), `{ "action": "curve_preset_save", "name": "My Fade", "path"?: "...", "overwrite"?: false }`.

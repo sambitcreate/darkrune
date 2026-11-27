@@ -1,13 +1,118 @@
 //! `rd` subcommands for the Styles-interop / Viewer / Culling parity wave:
-//! Capture One `.costyle` / `.costylepack` import.
+//! Capture One `.costyle` / `.costylepack` import and per-tool (Curve / Levels) presets.
 
 use std::path::{Path, PathBuf};
 
+use clap::Subcommand;
 use rune_editor_core::costyle::import_style_file_into_dir;
-use rune_editor_core::default_styles_dir;
+use rune_editor_core::tool_presets::{
+    default_curve_presets_dir, merge_tool_preset_patches, save_user_curve_preset_in_dir,
+    tool_presets_json,
+};
+use rune_editor_core::{PhotoMeta, RecipePatch, default_styles_dir};
 use serde_json::json;
 
 use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
+
+/// `rd tool-preset …` — Capture One-style per-tool presets (Tone Curve & Levels).
+#[derive(Subcommand, Debug)]
+pub enum ToolPresetCmd {
+    /// List built-in Curve & Levels presets plus saved user curve presets.
+    List {
+        /// Custom user curve preset directory (default `~/.config/rune-darkroom/curve_presets`).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Save a photo's current Tone Curve (all 5 channels) as a user curve preset (`user:<slug>`).
+    SaveCurve {
+        photo: PathBuf,
+        #[arg(long)]
+        name: String,
+        /// Replace an existing preset with the same slug.
+        #[arg(long)]
+        overwrite: bool,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+}
+
+/// Merges `rd edit --curve-preset / --levels-preset` into the optional JSON `--patch`.
+pub fn merge_edit_tool_presets(
+    patch: Option<RecipePatch>,
+    curve_preset: Option<&str>,
+    levels_preset: Option<&str>,
+) -> Result<Option<RecipePatch>, CliError> {
+    if curve_preset.is_none() && levels_preset.is_none() {
+        return Ok(patch);
+    }
+    let mut p = patch.unwrap_or_default();
+    merge_tool_preset_patches(
+        &mut p,
+        curve_preset,
+        levels_preset,
+        &default_curve_presets_dir(),
+    )?;
+    Ok(Some(p))
+}
+
+pub fn cmd_tool_preset(sub: ToolPresetCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
+    match sub {
+        ToolPresetCmd::List { dir } => {
+            let dir = dir.unwrap_or_else(default_curve_presets_dir);
+            let catalog = tool_presets_json(&dir);
+            let ids = |key: &str| -> String {
+                catalog[key]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|p| p["id"].as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default()
+            };
+            let human = format!(
+                "Curve presets:  {}\nLevels presets: {}\nUser curves:    {}",
+                ids("curve"),
+                ids("levels"),
+                ids("user_curve")
+            );
+            emit_ok(opts, "tool_preset.list", catalog, &human);
+            Ok(exit_code::OK)
+        }
+        ToolPresetCmd::SaveCurve {
+            photo,
+            name,
+            overwrite,
+            dir,
+        } => {
+            if !photo.exists() {
+                return Err(CliError::not_found(format!(
+                    "Path does not exist: {}",
+                    photo.display()
+                )));
+            }
+            let dir = dir.unwrap_or_else(default_curve_presets_dir);
+            let curves = PhotoMeta::load_sidecar(&photo)?
+                .unwrap_or_default()
+                .recipe
+                .curves;
+            let slug = rune_editor_core::sanitize_style_slug(&name)?;
+            let path = if opts.dry_run {
+                dir.join(format!("{slug}.json"))
+            } else {
+                save_user_curve_preset_in_dir(&dir, &name, &curves, overwrite)?
+            };
+            emit_ok(
+                opts,
+                "tool_preset.save_curve",
+                json!({ "id": format!("user:{slug}"), "name": name, "path": path }),
+                &format!("Saved curve preset user:{slug} -> {}", path.display()),
+            );
+            Ok(exit_code::OK)
+        }
+    }
+}
 
 /// `rd style import <file> [--overwrite] [--styles-dir]`.
 pub fn cmd_style_import(
@@ -134,6 +239,49 @@ mod tests {
             )
             .is_err()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tool_preset_list_save_curve_and_edit_merge() {
+        let root = std::env::temp_dir().join(format!("rd-tool-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let photo = root.join("p.jpg");
+        std::fs::write(&photo, b"not decoded here").unwrap();
+        let mut meta = PhotoMeta::default();
+        meta.recipe.curves.rgb = vec![[0.0, 0.1], [1.0, 0.9]];
+        meta.save_sidecar_in_place(&photo).unwrap();
+        let dir = root.join("curves");
+        let save = |overwrite| {
+            cmd_tool_preset(
+                ToolPresetCmd::SaveCurve {
+                    photo: photo.clone(),
+                    name: "Soft Fade".to_owned(),
+                    overwrite,
+                    dir: Some(dir.clone()),
+                },
+                &opts(false),
+            )
+        };
+        assert_eq!(save(false).unwrap(), exit_code::OK);
+        assert!(save(false).is_err(), "no silent overwrite");
+        assert_eq!(save(true).unwrap(), exit_code::OK);
+        assert!(dir.join("soft_fade.json").exists());
+        assert_eq!(
+            cmd_tool_preset(ToolPresetCmd::List { dir: Some(dir) }, &opts(false)).unwrap(),
+            exit_code::OK
+        );
+
+        let merged = merge_edit_tool_presets(None, Some("matte"), Some("expand_range"))
+            .unwrap()
+            .unwrap();
+        let mut r = rune_editor_core::DevelopRecipe::default();
+        merged.apply_to(&mut r, None).unwrap();
+        assert_eq!(r.curves.rgb[0], [0.0, 0.14]);
+        assert!((r.levels.in_black - 0.04).abs() < 1e-6);
+        assert!(merge_edit_tool_presets(None, None, None).unwrap().is_none());
+        assert!(merge_edit_tool_presets(None, Some("bogus"), None).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

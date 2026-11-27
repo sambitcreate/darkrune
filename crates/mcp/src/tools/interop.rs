@@ -5,15 +5,32 @@
 use std::path::{Component, Path, PathBuf};
 
 use rune_editor_core::costyle::{import_style_file_into_dir, is_costyle_path};
-use rune_editor_core::default_styles_dir;
+use rune_editor_core::tool_presets::{
+    BUILTIN_CURVE_PRESETS, BUILTIN_LEVELS_PRESETS, merge_tool_preset_patches,
+    save_user_curve_preset_in_dir, tool_presets_json,
+};
+use rune_editor_core::{EditActor, RecipePatch, default_styles_dir, recipe_field_diffs};
 use serde_json::{Value, json};
 
 use super::McpService;
 use crate::protocol::{ToolAnnotations, ToolDef, tool_err, tool_ok};
 
-const ACTIONS: &[&str] = &["style_import"];
+const ACTIONS: &[&str] = &[
+    "style_import",
+    "tool_preset_list",
+    "tool_preset_apply",
+    "curve_preset_save",
+];
 /// Every argument accepted by `rune_interop` (unknown keys fail loudly, mirroring `deny_unknown_fields`).
-const ALLOWED_KEYS: &[&str] = &["action", "path", "overwrite", "dry_run"];
+const ALLOWED_KEYS: &[&str] = &[
+    "action",
+    "path",
+    "overwrite",
+    "dry_run",
+    "curve_preset",
+    "levels_preset",
+    "name",
+];
 
 /// Validates an untrusted, agent-supplied input file path: non-empty, no `..` components,
 /// not a symlink, an existing regular file.
@@ -71,19 +88,27 @@ impl McpService {
                 None,
             );
         }
+        let hint = format!("Valid: {}", ACTIONS.join(", "));
         let Some(action) = args.get("action").and_then(Value::as_str) else {
             return tool_err(
                 "VALIDATION_ERROR",
                 "Missing required `action` on rune_interop.",
-                Some("Valid: style_import"),
+                Some(&hint),
             );
         };
         match action {
             "style_import" => self.interop_style_import(args),
+            "tool_preset_list" => tool_ok(
+                json!({ "ok": true, "action": action, "presets": tool_presets_json(&self.curve_presets_dir()) }),
+                None,
+                None,
+            ),
+            "tool_preset_apply" => self.interop_tool_preset_apply(args),
+            "curve_preset_save" => self.interop_curve_preset_save(args),
             other => tool_err(
                 "VALIDATION_ERROR",
                 format!("Unknown rune_interop action '{other}'."),
-                Some("Valid: style_import"),
+                Some(&hint),
             ),
         }
     }
@@ -140,6 +165,139 @@ impl McpService {
     }
 }
 
+impl McpService {
+    /// User curve presets live next to the styles directory (`…/rune-darkroom/curve_presets`).
+    fn curve_presets_dir(&self) -> PathBuf {
+        let styles = self
+            .styles_dir_override
+            .clone()
+            .unwrap_or_else(default_styles_dir);
+        styles
+            .parent()
+            .map(|p| p.join("curve_presets"))
+            .unwrap_or_else(|| PathBuf::from(".rune-darkroom-curve-presets"))
+    }
+
+    fn interop_tool_preset_apply(&self, args: &Value) -> Value {
+        let curve = args.get("curve_preset").and_then(Value::as_str);
+        let levels = args.get("levels_preset").and_then(Value::as_str);
+        if curve.is_none() && levels.is_none() {
+            return tool_err(
+                "VALIDATION_ERROR",
+                "Provide `curve_preset` and/or `levels_preset` for `tool_preset_apply`.",
+                Some("List ids with `{\"action\": \"tool_preset_list\"}`."),
+            );
+        }
+        let mut patch = RecipePatch::default();
+        if let Err(e) =
+            merge_tool_preset_patches(&mut patch, curve, levels, &self.curve_presets_dir())
+        {
+            return tool_err("VALIDATION_ERROR", e.to_string(), None);
+        }
+        let (path_opt, _, mut meta, is_active) = match self.resolve_target(args, 320) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let before = meta.recipe.clone();
+        if let Err(e) = patch.apply_to(&mut meta.recipe, None) {
+            return tool_err("VALIDATION_ERROR", e.to_string(), None);
+        }
+        meta.recipe.preset_name = None;
+        meta.recipe = std::mem::take(&mut meta.recipe).sanitized();
+        let diffs = recipe_field_diffs(&before, &meta.recipe);
+        let mut live = false;
+        if !diffs.is_empty() {
+            if is_active && !self.host.allows_live_edits() {
+                return tool_err(
+                    "LIVE_CANVAS_DISABLED",
+                    "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                    None,
+                );
+            }
+            let summary = format!(
+                "MCP tool preset{}{}",
+                curve.map(|c| format!(" curve={c}")).unwrap_or_default(),
+                levels.map(|l| format!(" levels={l}")).unwrap_or_default()
+            );
+            if let Some(p) = &path_opt {
+                meta.push_history(
+                    EditActor::Agent {
+                        name: "mcp-interop".to_owned(),
+                        job_id: None,
+                    },
+                    summary.clone(),
+                    diffs.clone(),
+                    Some(before),
+                );
+                if let Err(e) = meta.save_sidecar_in_place(p) {
+                    return tool_err("IO_ERROR", e.to_string(), None);
+                }
+            }
+            if is_active {
+                live = self
+                    .host
+                    .apply_live_recipe(path_opt.as_deref(), meta.recipe.clone(), summary)
+                    .unwrap_or(false);
+            }
+        }
+        tool_ok(
+            json!({
+                "ok": true,
+                "action": "tool_preset_apply",
+                "path": path_opt,
+                "curve_preset": curve,
+                "levels_preset": levels,
+                "changed_count": diffs.len(),
+                "live_gui_updated": live,
+            }),
+            None,
+            None,
+        )
+    }
+
+    fn interop_curve_preset_save(&self, args: &Value) -> Value {
+        let Some(name) = args.get("name").and_then(Value::as_str) else {
+            return tool_err(
+                "VALIDATION_ERROR",
+                "Missing string `name` for `curve_preset_save`.",
+                None,
+            );
+        };
+        let overwrite = args
+            .get("overwrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let (_, _, meta, _) = match self.resolve_target(args, 64) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        match save_user_curve_preset_in_dir(
+            &self.curve_presets_dir(),
+            name,
+            &meta.recipe.curves,
+            overwrite,
+        ) {
+            Ok(path) => {
+                let slug = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                tool_ok(
+                    json!({
+                        "ok": true,
+                        "action": "curve_preset_save",
+                        "id": format!("user:{slug}"),
+                        "path": path,
+                    }),
+                    None,
+                    None,
+                )
+            }
+            Err(e) => tool_err("VALIDATION_ERROR", e.to_string(), None),
+        }
+    }
+}
+
 fn display_name(p: &Path) -> String {
     p.file_name()
         .map(|f| f.to_string_lossy().into_owned())
@@ -148,10 +306,12 @@ fn display_name(p: &Path) -> String {
 
 /// Tool definition registered in [`super::tool_definitions`].
 pub(super) fn tool_definition() -> ToolDef {
+    let curve_ids: Vec<&str> = BUILTIN_CURVE_PRESETS.iter().map(|p| p.id).collect();
+    let levels_ids: Vec<&str> = BUILTIN_LEVELS_PRESETS.iter().map(|p| p.id).collect();
     ToolDef {
         name: "rune_interop",
         title: "Styles Interop, Tool Presets & Culling Helpers",
-        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`.",
+        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`.",
         input_schema: json!({
             "type": "object",
             "required": ["action"],
@@ -160,12 +320,25 @@ pub(super) fn tool_definition() -> ToolDef {
                 "action": { "type": "string", "enum": ACTIONS },
                 "path": {
                     "type": "string",
-                    "description": "`style_import`: local `.costyle` / `.costylepack` file (regular file, no symlinks or `..`)."
+                    "description": "`style_import`: local `.costyle` / `.costylepack` file (regular file, no symlinks or `..`). `tool_preset_apply` / `curve_preset_save`: target photo (omit for the open GUI photo)."
+                },
+                "curve_preset": {
+                    "type": "string",
+                    "description": format!("`tool_preset_apply`: built-in curve preset ({}) or `user:<slug>`.", curve_ids.join(", "))
+                },
+                "levels_preset": {
+                    "type": "string",
+                    "enum": levels_ids,
+                    "description": "`tool_preset_apply`: built-in Levels preset."
+                },
+                "name": {
+                    "type": "string",
+                    "description": "`curve_preset_save`: user curve preset name."
                 },
                 "overwrite": {
                     "type": "boolean",
                     "default": false,
-                    "description": "`style_import`: replace existing User Styles with the same slug."
+                    "description": "`style_import` / `curve_preset_save`: replace an existing style / preset with the same slug."
                 },
                 "dry_run": {
                     "type": "boolean",
@@ -243,6 +416,75 @@ mod tests {
             assert!(is_err(&svc.tool_interop(
                 &json!({ "action": "style_import", "path": link })
             )));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tool_presets_list_apply_and_save_curve() {
+        let root =
+            std::env::temp_dir().join(format!("rune-mcp-toolpresets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let svc = service(&root.join("styles"));
+        let photo = root.join("tiny.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([120, 120, 120]))
+            .save(&photo)
+            .unwrap();
+
+        let list = svc.tool_interop(&json!({ "action": "tool_preset_list" }));
+        assert!(!is_err(&list), "{list}");
+        assert!(
+            list["structuredContent"]["presets"]["curve"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == "film_fade")
+        );
+
+        let applied = svc.tool_interop(&json!({
+            "action": "tool_preset_apply",
+            "path": photo,
+            "curve_preset": "film_fade",
+            "levels_preset": "faded_print",
+        }));
+        assert!(!is_err(&applied), "{applied}");
+        assert!(
+            applied["structuredContent"]["changed_count"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        let meta = rune_editor_core::PhotoMeta::load_sidecar(&photo)
+            .unwrap()
+            .unwrap();
+        assert_eq!(meta.recipe.curves.rgb[0], [0.0, 0.08]);
+        assert!((meta.recipe.levels.out_black - 0.07).abs() < 1e-6);
+        assert_eq!(meta.history.len(), 1);
+
+        let saved = svc.tool_interop(&json!({
+            "action": "curve_preset_save", "path": photo, "name": "Agent Fade"
+        }));
+        assert!(!is_err(&saved), "{saved}");
+        assert_eq!(saved["structuredContent"]["id"], "user:agent_fade");
+        // Never silently overwrite.
+        let dup = svc.tool_interop(&json!({
+            "action": "curve_preset_save", "path": photo, "name": "Agent Fade"
+        }));
+        assert!(is_err(&dup));
+        // User preset applies via `user:` prefix.
+        let reapply = svc.tool_interop(&json!({
+            "action": "tool_preset_apply", "path": photo, "curve_preset": "user:agent_fade"
+        }));
+        assert!(!is_err(&reapply), "{reapply}");
+
+        for bad in [
+            json!({ "action": "tool_preset_apply", "path": photo }),
+            json!({ "action": "tool_preset_apply", "path": photo, "curve_preset": "nope" }),
+            json!({ "action": "curve_preset_save", "path": photo }),
+            json!({ "action": "curve_preset_save", "path": photo, "name": "../x" }),
+        ] {
+            assert!(is_err(&svc.tool_interop(&bad)), "{bad}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -23,6 +23,7 @@ mod settings_view;
 mod state;
 mod styles_interop;
 mod tokens;
+mod tool_presets_ui;
 mod toolbar;
 mod widgets;
 

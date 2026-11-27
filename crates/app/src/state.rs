@@ -1393,6 +1393,8 @@ pub struct AppState {
     pub user_styles: Vec<UserStyle>,
     pub user_styles_open: bool,
     pub style_name_edit: TextEdit,
+    /// Per-tool (Curve / Levels) preset disclosures — see `tool_presets_ui.rs`.
+    pub tool_presets: crate::tool_presets_ui::ToolPresetsUi,
     pub stack_styles: bool,
     pub style_strength: f32,
     pub show_export: bool,
@@ -1656,6 +1658,7 @@ impl Default for AppState {
             user_styles: list_user_styles().unwrap_or_default(),
             user_styles_open: false,
             style_name_edit: TextEdit::new(""),
+            tool_presets: Default::default(),
             stack_styles: false,
             style_strength: 1.0,
             show_export: false,
