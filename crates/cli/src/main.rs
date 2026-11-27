@@ -374,6 +374,9 @@ pub enum Command {
     Open {
         /// Optional photo or folder path to open.
         path: Option<PathBuf>,
+        /// Start a full-screen slideshow of the opened photo/folder (`--interval` seconds).
+        #[command(flatten)]
+        slideshow: interop::SlideshowArgs,
     },
     /// Generate shell completion scripts (`zsh`, `bash`, `fish`).
     Completions {

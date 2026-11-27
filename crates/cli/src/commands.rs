@@ -94,7 +94,9 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
         Command::Batch { sub } => match sub {
             BatchCmd::Run { manifest, jobs } => cmd_batch_run(&manifest, jobs, opts),
         },
-        Command::Open { path } => cmd_open(path, opts),
+        Command::Open { path, slideshow } => {
+            cmd_open(path, &crate::interop::slideshow_gui_args(&slideshow)?, opts)
+        }
         Command::Completions { shell } => {
             let mut cmd = Cli::command();
             clap_complete::generate(shell, &mut cmd, "rd", &mut io::stdout());
@@ -129,7 +131,7 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd diff <photo> [baseline]", "summary": "Compute CIEDE2000, EV shift, clipping delta, and `--assert` guardrails" },
         { "command": "rd export <paths...> -o <dest>", "summary": "Full-res, resized, watermarked, Display P3, or simultaneous Multi-Recipe export (`--recipes`, `--naming-template`, `--watermark`, `--color-space`)" },
         { "command": "rd batch run <job.json|->", "summary": "Execute declarative conditional batch rules + multi-target exports" },
-        { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI" },
+        { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI (`--slideshow [--interval SECS]` starts a full-screen slideshow)" },
         { "command": "rd tool-preset list|save-curve", "summary": "Per-tool Tone Curve & Levels presets (`rd edit --curve-preset/--levels-preset`), save current curve as `user:<slug>`" }
     ]);
 
@@ -3219,7 +3221,11 @@ fn cmd_mcp(http: bool, port: u16) -> Result<u8, CliError> {
     }
 }
 
-fn cmd_open(path: Option<PathBuf>, opts: &RuntimeOpts) -> Result<u8, CliError> {
+fn cmd_open(
+    path: Option<PathBuf>,
+    extra_gui_args: &[String],
+    opts: &RuntimeOpts,
+) -> Result<u8, CliError> {
     let canonical_path = match &path {
         Some(p) => {
             ensure_exists(p)?;
@@ -3240,6 +3246,7 @@ fn cmd_open(path: Option<PathBuf>, opts: &RuntimeOpts) -> Result<u8, CliError> {
     if let Some(p) = &canonical_path {
         cmd.arg(p);
     }
+    cmd.args(extra_gui_args);
     if !opts.dry_run {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -3252,7 +3259,7 @@ fn cmd_open(path: Option<PathBuf>, opts: &RuntimeOpts) -> Result<u8, CliError> {
     emit_ok(
         opts,
         "open",
-        json!({ "binary": launched, "path": canonical_path }),
+        json!({ "binary": launched, "path": canonical_path, "gui_args": extra_gui_args }),
         &human,
     );
     Ok(exit_code::OK)

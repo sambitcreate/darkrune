@@ -31,6 +31,34 @@ pub struct GroupSimilarArgs {
     pub ignore_time: bool,
 }
 
+/// `rd open --slideshow [--interval SECS]` flags (flattened into `Command::Open`).
+#[derive(Args, Debug, Default, Clone)]
+pub struct SlideshowArgs {
+    /// Start a full-screen slideshow (Space pause, ←/→ step, Esc exit).
+    #[arg(long)]
+    pub slideshow: bool,
+    /// Seconds per slide (`1..=60`, default 4).
+    #[arg(long, requires = "slideshow")]
+    pub interval: Option<f32>,
+}
+
+/// GUI launch arguments for `rd open --slideshow`.
+pub fn slideshow_gui_args(args: &SlideshowArgs) -> Result<Vec<String>, CliError> {
+    if !args.slideshow {
+        return Ok(Vec::new());
+    }
+    let mut out = vec!["--slideshow".to_owned()];
+    if let Some(iv) = args.interval {
+        if !iv.is_finite() || !(1.0..=60.0).contains(&iv) {
+            return Err(CliError::validation(format!(
+                "--interval must be within 1..=60 seconds (got {iv})"
+            )));
+        }
+        out.push(format!("--slideshow-interval={iv}"));
+    }
+    Ok(out)
+}
+
 /// Resolves and validates Group Similar options.
 pub fn similarity_options(
     threshold: Option<u32>,
@@ -457,5 +485,32 @@ mod tests {
                 .is_err()
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn slideshow_gui_args_validate() {
+        assert!(
+            slideshow_gui_args(&SlideshowArgs::default())
+                .unwrap()
+                .is_empty()
+        );
+        let a = SlideshowArgs {
+            slideshow: true,
+            interval: Some(2.5),
+        };
+        assert_eq!(
+            slideshow_gui_args(&a).unwrap(),
+            vec![
+                "--slideshow".to_owned(),
+                "--slideshow-interval=2.5".to_owned()
+            ]
+        );
+        let bad = SlideshowArgs {
+            slideshow: true,
+            interval: Some(0.0),
+        };
+        assert!(slideshow_gui_args(&bad).is_err());
+        use clap::Parser;
+        assert!(crate::Cli::try_parse_from(["rd", "open", "--interval", "3"]).is_err());
     }
 }

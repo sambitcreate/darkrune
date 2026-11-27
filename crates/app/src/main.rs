@@ -21,6 +21,7 @@ mod mcp_bridge;
 mod menu;
 mod settings_view;
 mod similar;
+mod slideshow;
 mod state;
 mod styles_interop;
 mod tokens;
@@ -1208,6 +1209,9 @@ fn close_confirm_overlay(k: &Kit) -> El {
 }
 
 fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if slideshow::handle_key(s, ev, tx) {
+        return true;
+    }
     let cmd = ev.mods.cmd || ev.mods.ctrl;
     if (cmd || ev.mods.alt) && s.speed_edit.is_some() {
         s.end_speed_edit_tx(tx);
@@ -1704,6 +1708,18 @@ fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let k = tokens::kit();
     let insets = cx.chrome_insets();
+
+    if s.slideshow.active {
+        let stage = col()
+            .key("root")
+            .w_full()
+            .h_full()
+            .fill(k.c.black)
+            .on_key(handle_key)
+            .on_key_up(handle_key_up)
+            .child(slideshow::slideshow_view(s, k, photo_viewport(s, k)));
+        return rune_kit::root(stage, Vec::new());
+    }
 
     let body = if s.show_settings {
         settings_view(s, k)
@@ -2435,6 +2451,9 @@ fn main() {
             ("settings", scene_settings),
             ("warm-film", |s| s.apply_preset("warm_film")),
             ("editorial-bw", |s| s.apply_preset("editorial_bw")),
+            ("slideshow", |s| {
+                s.start_slideshow(4.0);
+            }),
         ],
         ..AppSpec::new(
             "Rune Darkroom",
@@ -2494,6 +2513,7 @@ fn main() {
         if !headless_snap {
             initial_state.init_mcp_if_enabled();
         }
+        let slideshow_interval = slideshow::parse_launch_args(rune::tooling::extra_args());
         if !headless_snap
             && !has_scene
             && let Some(target_path) = rune::tooling::extra_args()
@@ -2507,6 +2527,9 @@ fn main() {
                     s.open_folder_tx(target_path, tx);
                 } else {
                     s.open_image_path_tx(target_path, tx);
+                }
+                if let Some(interval) = slideshow_interval {
+                    s.start_slideshow_tx(interval, tx);
                 }
                 true
             });

@@ -95,6 +95,12 @@ pub trait McpHostBridge: Send + Sync {
         Ok(false)
     }
 
+    /// Starts (`Some(interval_secs)`) or stops (`None`) the GUI full-screen slideshow.
+    /// Returns `true` when a live GUI handled the request (headless hosts return `false`).
+    fn control_slideshow(&self, _interval_secs: Option<f32>) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// Notifies the host (e.g., Settings UI) whenever an agent invokes an MCP tool.
     fn on_activity(&self, _tool_name: &str, _ok: bool) {}
 }

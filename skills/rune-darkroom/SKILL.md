@@ -432,3 +432,11 @@ rd cull ./shoot --group-similar --ignore-time         # hash only
 - `--group-similar` never mutates sidecars and conflicts with `--rate/--pick/--reject/--unflag/--color-tag`.
 - MCP `rune_interop`: `{ "action": "group_similar", "folder": "/abs/shoot" }` or `{ "action": "group_similar", "paths": [...], "threshold": 8, "max_time_gap_secs": 10, "ignore_time": false }` (≤ 5000 photos; folder non-recursive, no symlinks / `..`).
 - GUI: Grid Browser header → **Group Similar** switch. Collapsed stacks show only their representative with a `▣ n` badge (grid + filmstrip); click the badge to expand (`k/n` badges) or collapse.
+
+### Full-screen Slideshow
+
+Cycles the currently **filtered** photos (respects All / Picks / ★ / color-tag / search filters) full-screen with a crossfade.
+
+- GUI: **View → Slideshow**. `Space` pause/resume, `←`/`→` (or `↑`/`↓`) step with wrap-around, `Esc` exits and restores the inspector / filmstrip / grid layout. Default 4 s per slide (`1..=60`).
+- CLI: `rd open ./shoot --slideshow [--interval 6]` (launches the GUI with `--slideshow --slideshow-interval=6`).
+- MCP `rune_interop` (GUI-hosted server only; headless `rd mcp` returns `NO_GUI`): `{ "action": "slideshow_start", "interval_secs": 5 }`, `{ "action": "slideshow_stop" }`.

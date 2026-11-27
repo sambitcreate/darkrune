@@ -21,6 +21,8 @@ const ACTIONS: &[&str] = &[
     "tool_preset_apply",
     "curve_preset_save",
     "group_similar",
+    "slideshow_start",
+    "slideshow_stop",
 ];
 /// Maximum explicit `paths` accepted by `group_similar`.
 const MAX_GROUP_SIMILAR_PATHS: usize = 5000;
@@ -38,6 +40,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "threshold",
     "max_time_gap_secs",
     "ignore_time",
+    "interval_secs",
 ];
 
 /// Validates an untrusted, agent-supplied input file path: non-empty, no `..` components,
@@ -114,6 +117,7 @@ impl McpService {
             "tool_preset_apply" => self.interop_tool_preset_apply(args),
             "curve_preset_save" => self.interop_curve_preset_save(args),
             "group_similar" => interop_group_similar(args),
+            "slideshow_start" | "slideshow_stop" => self.interop_slideshow(action, args),
             other => tool_err(
                 "VALIDATION_ERROR",
                 format!("Unknown rune_interop action '{other}'."),
@@ -262,6 +266,49 @@ impl McpService {
             None,
             None,
         )
+    }
+
+    fn interop_slideshow(&self, action: &str, args: &Value) -> Value {
+        let interval = if action == "slideshow_start" {
+            match args.get("interval_secs") {
+                None | Some(Value::Null) => Some(4.0f32),
+                Some(v) => match v
+                    .as_f64()
+                    .filter(|s| s.is_finite() && (1.0..=60.0).contains(s))
+                {
+                    Some(s) => Some(s as f32),
+                    None => {
+                        return tool_err(
+                            "VALIDATION_ERROR",
+                            "`interval_secs` must be within 1..=60.",
+                            None,
+                        );
+                    }
+                },
+            }
+        } else {
+            None
+        };
+        if self.host.active_canvas().is_none() {
+            return tool_err(
+                "NO_GUI",
+                "The slideshow needs the Rune Darkroom GUI (connect via the app's MCP server, or run `rd open <folder> --slideshow`).",
+                None,
+            );
+        }
+        match self.host.control_slideshow(interval) {
+            Ok(true) => tool_ok(
+                json!({ "ok": true, "action": action, "interval_secs": interval }),
+                None,
+                None,
+            ),
+            Ok(false) => tool_err(
+                "NO_GUI",
+                "The connected host does not support the slideshow.",
+                None,
+            ),
+            Err(e) => tool_err("HOST_ERROR", e, None),
+        }
     }
 
     fn interop_curve_preset_save(&self, args: &Value) -> Value {
@@ -470,7 +517,7 @@ pub(super) fn tool_definition() -> ToolDef {
     ToolDef {
         name: "rune_interop",
         title: "Styles Interop, Tool Presets & Culling Helpers",
-        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`. `group_similar` (read-only; `folder` or `paths`, `threshold` bits 0..=64 default 10, `max_time_gap_secs` default 30, `ignore_time`): Capture One-style Group Similar near-duplicate stacks via perceptual dHash + capture-time proximity.",
+        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`. `group_similar` (read-only; `folder` or `paths`, `threshold` bits 0..=64 default 10, `max_time_gap_secs` default 30, `ignore_time`): Capture One-style Group Similar near-duplicate stacks via perceptual dHash + capture-time proximity. `slideshow_start` (`interval_secs` 1..=60, default 4) / `slideshow_stop`: full-screen GUI slideshow of the filtered photos (GUI-hosted MCP only).",
         input_schema: json!({
             "type": "object",
             "required": ["action"],
@@ -516,6 +563,13 @@ pub(super) fn tool_definition() -> ToolDef {
                     "minimum": 0,
                     "default": 30,
                     "description": "`group_similar`: max capture-time gap between linked frames."
+                },
+                "interval_secs": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 60,
+                    "default": 4,
+                    "description": "`slideshow_start`: seconds per slide."
                 },
                 "ignore_time": {
                     "type": "boolean",
@@ -730,5 +784,18 @@ mod tests {
             assert!(is_err(&svc.tool_interop(&bad)), "{bad}");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn slideshow_requires_gui_and_validates_interval() {
+        let svc = service(&std::env::temp_dir().join("rune-mcp-slideshow-unused"));
+        let r = svc.tool_interop(&json!({ "action": "slideshow_start" }));
+        assert!(is_err(&r));
+        assert_eq!(r["structuredContent"]["code"], "NO_GUI");
+        let bad = svc.tool_interop(&json!({ "action": "slideshow_start", "interval_secs": 0 }));
+        assert!(is_err(&bad));
+        assert!(is_err(
+            &svc.tool_interop(&json!({ "action": "slideshow_stop" }))
+        ));
     }
 }
