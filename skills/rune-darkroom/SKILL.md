@@ -852,12 +852,12 @@ List View is a GUI layout only. Agents get the same per-photo data from `rd sess
 
 ## Layers & Masking (2026-11 parity wave 2)
 
-Capture One 16.x Magic Brush, Refine Mask, Copy Mask From and per-mask Feather, plus a raised
-limit of **16 adjustment layers** (4×4 atlas of 512² mask tiles, `2048×2048` R8). All four
+Capture One 16.x Magic Brush, Refine Mask, Auto Mask brush, Copy Mask From and per-mask Feather, plus a raised
+limit of **16 adjustment layers** (4×4 atlas of 512² mask tiles, `2048×2048` R8). All
 operations go through one shared core entry point (`rune_editor_core::mask_ops::apply_mask_op`),
 so GUI, CLI and MCP produce byte-identical recipes.
 
-**Parity & determinism.** Magic Brush and Refine Mask are baked once on the CPU into a
+**Parity & determinism.** Magic Brush, Refine Mask and the Auto Mask brush are baked once on the CPU into a
 `512×512` `raster_mask` (like AI masks) from a deterministic `512²` CIE Lab guide of the *source*
 image (`mask_guide_from_image`, CLI/MCP use the 1024-px proxy). The parameters are stored on the
 mask item as `source` provenance (`source.magic = {seed, tolerance, contiguous}`,
@@ -874,6 +874,7 @@ identically (GPU↔CPU parity < 2e-3, covered by the engine parity test with 16 
 | Refine Mask | **Refine Mask** / **Refine Again** button on each spatial mask item | `rd layer refine <photo> --layer N [--mask M] [--radius 1..32 (8)] [--epsilon 0.00001..0.25 (0.01)]` | `action: "refine_mask"`, `index`, optional `mask`, `radius`, `epsilon` |
 | Copy Mask From | **Copy Mask From Layer** pills (one per other layer) + **Invert Copy** toggle under COMBINE MASKS | `rd layer copy-mask <photo> --from A --to B [--invert]` | `action: "copy_mask"`, `from`, `to`, `invert` |
 | Feather | **Mask Feather** slider on every mask item | `rd layer feather <photo> --layer N [--mask M] --amount 0..0.1` | `action: "mask_feather"`, `index`, optional `mask`, `amount` |
+| Auto Mask brush | **Auto Mask** toggle (+ Auto Mask ΔE) under Brush (B) / Erase (E); the stroke is applied edge-aware when the mouse is released | `rd layer auto-brush <photo> --layer N --dab x,y [--dab x,y …] [--radius 0.06] [--hardness 0.5] [--opacity 1] [--erase] [--tolerance 12]` | `action: "auto_brush"`, `index`, `strokes: [{x, y, radius, hardness, opacity, erase}]` (1..=1024), `tolerance` |
 
 Semantics:
 
@@ -888,6 +889,10 @@ Semantics:
   source's; `invert` sets the destination's layer inversion opposite to the source so the copy is
   the exact complement (including live Luma Range items).
 - **Feather** blurs the rasterised mask item (triple-box Gaussian) before combining.
+- **Auto Mask brush** multiplies each dab's falloff by the colour similarity (CIEDE2000, same
+  0.8/1.2·tolerance ramp as Magic Brush) to the colour under the dab centre, and paints into the
+  layer's Auto Mask raster item (created on first use; later strokes are added to it). Every dab
+  and the tolerance are kept in `source.auto_brush`.
 
 Agent recipe — darken a blue sky, protecting the subject:
 

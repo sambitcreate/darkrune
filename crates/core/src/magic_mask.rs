@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::CoreError;
 use crate::analysis::ciede2000;
 use crate::layers::{
-    AdjustmentLayer, LAYER_MASK_TILE_SIZE, LayerMaskItem, MaskCombineOp, MaskShape,
+    AdjustmentLayer, BrushDab, LAYER_MASK_TILE_SIZE, LayerMaskItem, MAX_BRUSH_DABS_PER_MASK,
+    MaskCombineOp, MaskShape,
 };
 use crate::mask_refine::RefineParams;
 
@@ -32,6 +33,19 @@ pub struct MaskProvenance {
     pub magic: Option<MagicMaskParams>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refine: Option<RefineParams>,
+    /// Edge-aware Auto Mask brush record (tolerance + every dab painted into this raster).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_brush: Option<AutoBrushRecord>,
+}
+
+/// Parametric record of Auto Mask brush dabs painted into a raster mask item.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AutoBrushRecord {
+    /// CIEDE2000 similarity tolerance used for every dab.
+    pub tolerance: f32,
+    /// Dabs in paint order (capped at `MAX_BRUSH_DABS_PER_MASK`).
+    #[serde(default)]
+    pub dabs: Vec<BrushDab>,
 }
 
 /// Magic Brush parameters.
@@ -156,7 +170,7 @@ impl MaskGuide {
 
     /// Nearest-cell Lab lookup at normalized UV.
     #[inline]
-    fn cell_index(&self, u: f32, v: f32) -> usize {
+    pub fn cell_index(&self, u: f32, v: f32) -> usize {
         let s = self.size;
         let x = ((u.clamp(0.0, 1.0) * (s - 1) as f32).round() as usize).min(s - 1);
         let y = ((v.clamp(0.0, 1.0) * (s - 1) as f32).round() as usize).min(s - 1);
@@ -289,8 +303,111 @@ pub fn magic_mask_item(
     item.source = Some(MaskProvenance {
         magic: Some(p),
         refine: None,
+        auto_brush: None,
     });
     item
+}
+
+/// Paints edge-aware **Auto Mask** brush dabs into a `LAYER_MASK_TILE_SIZE²` `f32` raster:
+/// each dab's falloff weight is multiplied by the colour similarity (CIEDE2000 vs the Lab colour
+/// under the dab centre, full within `0.8·tol`, zero beyond `1.2·tol`), then composited exactly
+/// like regular brush dabs (`erase` multiplies down). Deterministic for a given guide.
+pub fn paint_auto_brush(raster: &mut [f32], guide: &MaskGuide, dabs: &[BrushDab], tolerance: f32) {
+    let n = LAYER_MASK_TILE_SIZE;
+    if raster.len() != n * n {
+        return;
+    }
+    let tol = MagicMaskParams {
+        tolerance,
+        ..MagicMaskParams::default()
+    }
+    .sanitized()
+    .tolerance;
+    let (lo, hi) = (tol * 0.8, tol * 1.2);
+    let denom = (n - 1) as f32;
+    for d in dabs.iter().map(|d| d.sanitized()) {
+        let center = guide.seed_lab([d.x, d.y]);
+        let x0 = ((d.x - d.radius) * denom).floor().max(0.0) as usize;
+        let x1 = ((d.x + d.radius) * denom).ceil().min(denom) as usize;
+        let y0 = ((d.y - d.radius) * denom).floor().max(0.0) as usize;
+        let y1 = ((d.y + d.radius) * denom).ceil().min(denom) as usize;
+        let inner = d.radius * d.hardness;
+        for y in y0..=y1 {
+            let v = y as f32 / denom;
+            for x in x0..=x1 {
+                let u = x as f32 / denom;
+                let dist = (u - d.x).hypot(v - d.y);
+                if dist >= d.radius {
+                    continue;
+                }
+                let lab = guide.lab[guide.cell_index(u, v)];
+                let sim = 1.0 - smoothstep(lo, hi, ciede2000(center, lab));
+                let w = (1.0 - smoothstep(inner, d.radius, dist)) * d.opacity * sim;
+                let acc = &mut raster[y * n + x];
+                if d.erase {
+                    *acc *= 1.0 - w;
+                } else {
+                    *acc = 1.0 - (1.0 - *acc) * (1.0 - w);
+                }
+            }
+        }
+    }
+}
+
+/// Applies Auto Mask brush `dabs` to `layer`: paints into the layer's existing Auto Mask raster
+/// item (last one with `source.auto_brush`) or appends a new one. Returns the mask index.
+pub fn apply_auto_brush(
+    layer: &mut AdjustmentLayer,
+    guide: &MaskGuide,
+    dabs: &[BrushDab],
+    tolerance: f32,
+) -> Result<usize, CoreError> {
+    let n = LAYER_MASK_TILE_SIZE;
+    let existing = layer.masks.iter().rposition(|m| {
+        matches!(m.shape, MaskShape::RasterMask { .. })
+            && m.source.as_ref().is_some_and(|p| p.auto_brush.is_some())
+    });
+    let idx = match existing {
+        Some(i) => i,
+        None => {
+            if layer.masks.len() >= crate::layers::MAX_MASKS_PER_LAYER {
+                return Err(CoreError::Validation(format!(
+                    "Layer already has the maximum {} masks",
+                    crate::layers::MAX_MASKS_PER_LAYER
+                )));
+            }
+            let mut item = LayerMaskItem::new(MaskShape::from_raster_u8(
+                n as u32,
+                n as u32,
+                &vec![0; n * n],
+            ));
+            item.source = Some(MaskProvenance {
+                auto_brush: Some(AutoBrushRecord {
+                    tolerance,
+                    dabs: Vec::new(),
+                }),
+                ..MaskProvenance::default()
+            });
+            layer.masks.push(item);
+            layer.masks.len() - 1
+        }
+    };
+    let item = &mut layer.masks[idx];
+    let mut raster = crate::mask_refine::rasterize_mask_shape(&item.shape, n)
+        .unwrap_or_else(|| vec![0.0; n * n]);
+    paint_auto_brush(&mut raster, guide, dabs, tolerance);
+    let bytes: Vec<u8> = raster
+        .iter()
+        .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect();
+    item.shape = MaskShape::from_raster_u8(n as u32, n as u32, &bytes);
+    let prov = item.source.get_or_insert_with(MaskProvenance::default);
+    let rec = prov.auto_brush.get_or_insert_with(AutoBrushRecord::default);
+    rec.tolerance = tolerance;
+    let room = MAX_BRUSH_DABS_PER_MASK.saturating_sub(rec.dabs.len());
+    rec.dabs
+        .extend(dabs.iter().take(room).map(|d| d.sanitized()));
+    Ok(idx)
 }
 
 /// Capture One **Copy Mask From**: replaces `layers[dst]`'s masks with an exact (editable) copy
@@ -425,6 +542,45 @@ mod tests {
         assert!(edge > 0.15 && edge < 0.85, "edge={edge}");
         assert!(soft.sample_tile(0, 0.05, 0.2) < 0.02);
         assert!(soft.sample_tile(0, 0.7, 0.2) > 0.98);
+    }
+
+    #[test]
+    fn auto_brush_respects_colour_edge() {
+        let g = scene(); // red left half, blue right half (edge at u = 0.5)
+        let mut layer = AdjustmentLayer::new("a", "A");
+        let dab = BrushDab {
+            x: 0.49,
+            y: 0.2,
+            radius: 0.1,
+            hardness: 0.8,
+            opacity: 1.0,
+            erase: false,
+        };
+        let idx = apply_auto_brush(&mut layer, &g, &[dab], 10.0).unwrap();
+        assert_eq!(idx, 0);
+        let atlas = bake_layer_mask_atlas(std::slice::from_ref(&layer));
+        assert!(
+            atlas.sample_tile(0, 0.45, 0.2) > 0.95,
+            "same colour painted"
+        );
+        assert!(
+            atlas.sample_tile(0, 0.55, 0.2) < 0.02,
+            "across the edge stays clear"
+        );
+        // Second stroke appends into the same item; erase removes.
+        let erase = BrushDab { erase: true, ..dab };
+        assert_eq!(apply_auto_brush(&mut layer, &g, &[erase], 10.0).unwrap(), 0);
+        assert_eq!(layer.masks.len(), 1);
+        let rec = layer.masks[0]
+            .source
+            .as_ref()
+            .unwrap()
+            .auto_brush
+            .clone()
+            .unwrap();
+        assert_eq!(rec.dabs.len(), 2);
+        let atlas = bake_layer_mask_atlas(&[layer]);
+        assert!(atlas.sample_tile(0, 0.45, 0.2) < 0.05);
     }
 
     #[test]

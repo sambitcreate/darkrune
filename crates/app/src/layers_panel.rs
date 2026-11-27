@@ -1318,6 +1318,9 @@ fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
                 |s, v| s.brush_opacity = v,
             ));
     }
+    if let Some(auto) = crate::masks_ui::auto_mask_brush_controls(s, k) {
+        body = body.child(auto);
+    }
 
     let badge = text(format!("{}/{MAX_MASKS_PER_LAYER}", layer.masks.len()))
         .font(ty::mono_compact(k))

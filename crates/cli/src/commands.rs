@@ -132,7 +132,7 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd levels pick|auto <photo>", "summary": "Levels Shadow/Highlight eyedroppers (`--black x,y`, `--white x,y`, `--channel master|rgb`), Target Levels (`--target-black`, `--target-white`), and Auto Levels (`--clip-pct`)" },
         { "command": "rd smart --reference <ref> <targets...>", "summary": "Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo (`--no-exposure`, `--max-delta`)" },
         { "command": "rd layer list|add|update|mask-add|mask-clear|remove <photo>", "summary": "Manage Adjustment Layers, Combine Masks (`add`/`subtract`/`intersect`), Linear/Radial/Luma, AI Subject/Background, and interactive AI Select (`--kind ai-select --point --box --engine --invert`) masks" },
-        { "command": "rd layer magic|refine|copy-mask|feather <photo>", "summary": "Magic Brush colour select (`--at x,y --tolerance --contiguous --subtract`), Refine Mask guided filter (`--radius --epsilon`), Copy Mask From (`--from --to --invert`), mask Feather (`--amount`)" },
+        { "command": "rd layer magic|refine|copy-mask|feather|auto-brush <photo>", "summary": "Magic Brush colour select (`--at x,y --tolerance --contiguous --subtract`), Refine Mask guided filter (`--radius --epsilon`), Copy Mask From (`--from --to --invert`), mask Feather (`--amount`), edge-aware Auto Mask brush (`--dab x,y --radius --tolerance --erase`)" },
         { "command": "rd model list|status|setup|use|remove", "summary": "Manage AI segmentation engines (Apple Vision ANE built-in, SAM 2.1, SAM 3 ONNX): list, status, download/setup (`--accept-license`, `--from-dir`), select active engine, or remove weights" },
         { "command": "rd heal list|add|remove|clear <photo>", "summary": "Manage Spot Heal & Clone retouching stamps" },
         { "command": "rd session scan <dir>", "summary": "Scan and filter a photo directory (`--picks`, `--min-rating`, `--color-tag`, `--search`)" },
@@ -324,8 +324,8 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
             "Adjustment Layers, Combine Masks (Linear/Radial/Luma), AI Subject/Background, and interactive AI Select (--kind ai-select --point --box --engine --invert)",
         ),
         (
-            "rd layer magic|refine|copy-mask|feather <photo>",
-            "Magic Brush (--at x,y --tolerance --contiguous --subtract), Refine Mask (--radius --epsilon), Copy Mask From (--from --to --invert), mask Feather (--amount)",
+            "rd layer magic|refine|copy-mask|feather|auto-brush <photo>",
+            "Magic Brush (--at x,y --tolerance --contiguous --subtract), Refine Mask (--radius --epsilon), Copy Mask From (--from --to --invert), mask Feather (--amount), Auto Mask brush (--dab x,y --tolerance --erase)",
         ),
         (
             "rd model list|status|setup|use|remove",
@@ -4155,6 +4155,7 @@ fn cmd_layer(sub: LayerCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
         LayerCmd::Refine(a) => cmd_layer_mask_op(MaskCmd::Refine(a), opts),
         LayerCmd::CopyMask(a) => cmd_layer_mask_op(MaskCmd::CopyMask(a), opts),
         LayerCmd::Feather(a) => cmd_layer_mask_op(MaskCmd::Feather(a), opts),
+        LayerCmd::AutoBrush(a) => cmd_layer_mask_op(MaskCmd::AutoBrush(a), opts),
         LayerCmd::List { photo } => {
             ensure_exists(&photo)?;
             let meta = PhotoMeta::load_sidecar(&photo)?.unwrap_or_default();

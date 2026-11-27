@@ -9,10 +9,16 @@ use rune_editor_core::mask_refine::{MAX_MASK_FEATHER, RefineParams};
 use serde_json::Value;
 
 use super::*;
+use rune_editor_core::BrushDab;
 
 /// Actions handled by this module.
-pub(crate) const MASK_OP_ACTIONS: [&str; 4] =
-    ["magic_brush", "refine_mask", "copy_mask", "mask_feather"];
+pub(crate) const MASK_OP_ACTIONS: [&str; 5] = [
+    "magic_brush",
+    "refine_mask",
+    "copy_mask",
+    "mask_feather",
+    "auto_brush",
+];
 
 fn opt_index(args: &Value, field: &str) -> Result<Option<usize>, Value> {
     match args.get(field) {
@@ -147,6 +153,37 @@ pub(crate) fn parse_mask_op(
                 )
             })?,
         }),
+        "auto_brush" => {
+            let layer = resolve_mcp_layer_index(layers, args)?;
+            let arr = args.get("strokes").and_then(Value::as_array).ok_or_else(|| {
+                tool_err(
+                    "VALIDATION_ERROR",
+                    "`auto_brush` requires `strokes: [{x, y, radius, hardness, opacity, erase}]`.",
+                    None,
+                )
+            })?;
+            if arr.is_empty() || arr.len() > MAX_BRUSH_DABS_PER_MASK {
+                return Err(tool_err(
+                    "VALIDATION_ERROR",
+                    format!("`strokes` must hold 1..={MAX_BRUSH_DABS_PER_MASK} dabs."),
+                    None,
+                ));
+            }
+            let dabs: Vec<BrushDab> =
+                serde_json::from_value(Value::Array(arr.clone())).map_err(|e| {
+                    tool_err(
+                        "VALIDATION_ERROR",
+                        format!("Invalid `strokes` for auto_brush: {e}"),
+                        None,
+                    )
+                })?;
+            Ok(MaskOp::AutoBrush {
+                layer,
+                dabs: dabs.into_iter().map(|d| d.sanitized()).collect(),
+                tolerance: parse_opt_f32_range(args.get("tolerance"), "tolerance", 1.0, 100.0)?
+                    .unwrap_or(MAGIC_DEFAULT_TOLERANCE),
+            })
+        }
         other => Err(tool_err(
             "VALIDATION_ERROR",
             format!("Unknown mask action '{other}'."),
@@ -286,6 +323,17 @@ mod tests {
             json!({ "action": "mask_feather", "index": 1, "amount": 0.03 }),
         );
         assert_eq!(r["ok"], true, "{r}");
+        let r = call(
+            8,
+            json!({ "action": "auto_brush", "index": 1, "tolerance": 20,
+                    "strokes": [{ "x": 0.5, "y": 0.5, "radius": 0.08 }] }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let bad = call(
+            9,
+            json!({ "action": "auto_brush", "index": 1, "strokes": [] }),
+        );
+        assert_ne!(bad["ok"], true, "{bad}");
         // Unknown args / out-of-range input rejected.
         let bad = call(
             7,
@@ -299,8 +347,9 @@ mod tests {
         assert_eq!(a.masks.len(), 2);
         let src = a.masks[0].source.clone().unwrap();
         assert!(src.magic.is_some() && src.refine.is_some());
-        assert_eq!(b.masks.len(), 2);
+        assert_eq!(b.masks.len(), 3, "two copied + one auto-mask brush item");
         assert_eq!(b.inverted, !a.inverted);
-        assert!(b.masks.iter().all(|m| (m.feather - 0.03).abs() < 1e-6));
+        assert!(b.masks[..2].iter().all(|m| (m.feather - 0.03).abs() < 1e-6));
+        assert!(b.masks[2].source.as_ref().unwrap().auto_brush.is_some());
     }
 }

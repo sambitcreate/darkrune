@@ -2385,7 +2385,7 @@ impl McpService {
                 "VALIDATION_ERROR",
                 "Missing required `action` on rune_edit_layers.",
                 Some(
-                    "Valid: layer_list, layer_add, layer_update, layer_remove, mask_add, mask_clear, ai_subject, ai_background, ai_select, heal_list, heal_add, heal_remove, heal_clear, magic_brush, refine_mask, copy_mask, mask_feather",
+                    "Valid: layer_list, layer_add, layer_update, layer_remove, mask_add, mask_clear, ai_subject, ai_background, ai_select, heal_list, heal_add, heal_remove, heal_clear, magic_brush, refine_mask, copy_mask, mask_feather, auto_brush",
                 ),
             );
         };
@@ -4943,7 +4943,8 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                             "magic_brush",
                             "refine_mask",
                             "copy_mask",
-                            "mask_feather"
+                            "mask_feather",
+                            "auto_brush"
                         ]
                     },
                     "path": { "type": "string", "description": "Optional photo path; omit to target the live GUI canvas." },

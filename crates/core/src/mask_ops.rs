@@ -36,6 +36,13 @@ pub enum MaskOp {
         #[serde(default)]
         invert: bool,
     },
+    /// Edge-aware Auto Mask brush: dabs weighted by colour similarity to the colour under each
+    /// dab centre, painted into the layer's Auto Mask raster item.
+    AutoBrush {
+        layer: usize,
+        dabs: Vec<crate::layers::BrushDab>,
+        tolerance: f32,
+    },
     /// Set the Gaussian feather of `mask` (or every mask when `None`).
     Feather {
         layer: usize,
@@ -47,7 +54,10 @@ pub enum MaskOp {
 impl MaskOp {
     /// Whether the op needs the image guide (Magic Brush / Refine).
     pub const fn needs_guide(&self) -> bool {
-        matches!(self, Self::Magic { .. } | Self::Refine { .. })
+        matches!(
+            self,
+            Self::Magic { .. } | Self::Refine { .. } | Self::AutoBrush { .. }
+        )
     }
 }
 
@@ -176,6 +186,28 @@ pub fn apply_mask_op(
                     targets.len(),
                     p.radius,
                     p.epsilon
+                ),
+            })
+        }
+        MaskOp::AutoBrush {
+            layer,
+            dabs,
+            tolerance,
+        } => {
+            let g = need_guide()?;
+            check_layer(layers, *layer)?;
+            if dabs.is_empty() || dabs.len() > crate::layers::MAX_BRUSH_DABS_PER_MASK {
+                return Err(CoreError::Validation(format!(
+                    "Auto Mask brush needs 1..={} dabs",
+                    crate::layers::MAX_BRUSH_DABS_PER_MASK
+                )));
+            }
+            let m = crate::magic_mask::apply_auto_brush(&mut layers[*layer], g, dabs, *tolerance)?;
+            Ok(MaskOpOutcome {
+                layer: *layer,
+                summary: format!(
+                    "Auto Mask brush: {} dab(s) into mask #{m} on layer #{layer}",
+                    dabs.len()
                 ),
             })
         }

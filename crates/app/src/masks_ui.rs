@@ -27,6 +27,8 @@ pub struct MasksUiState {
     pub magic_subtract: bool,
     pub refine: RefineParams,
     pub copy_invert: bool,
+    /// Brush/Eraser "Auto Mask": on release, the stroke's dabs are re-applied edge-aware.
+    pub auto_mask: bool,
     guide_cache: Option<(usize, Arc<MaskGuide>)>,
 }
 
@@ -38,6 +40,7 @@ impl Default for MasksUiState {
             magic_subtract: false,
             refine: RefineParams::default(),
             copy_invert: false,
+            auto_mask: false,
             guide_cache: None,
         }
     }
@@ -74,6 +77,55 @@ impl AppState {
     pub fn apply_mask_op_tx(&mut self, op: MaskOp, tx: &mut Tx) {
         self.apply_mask_op_live(op);
         self.sync_window_state(tx);
+    }
+
+    /// Brush/Eraser drag release with **Auto Mask** on: moves the dabs this drag appended to the
+    /// `BrushStrokes` item at `(layer_idx, mask_idx)` into an edge-aware Auto Mask raster item
+    /// (colour similarity to each dab centre). Undo is handled by the caller's drag snapshot.
+    pub fn auto_mask_finish_brush_drag(&mut self, layer_idx: usize, mask_idx: usize) {
+        if !self.masks_ui.auto_mask {
+            return;
+        }
+        let Some(snapshot) = self.drag_undo_snapshot.as_ref() else {
+            return;
+        };
+        let prev_item = snapshot
+            .layers
+            .get(layer_idx)
+            .and_then(|l| l.masks.get(mask_idx))
+            .cloned();
+        let prev_len = match prev_item.as_ref().map(|m| &m.shape) {
+            Some(MaskShape::BrushStrokes { strokes }) => strokes.len(),
+            _ => 0,
+        };
+        let Some(layer) = self.recipe.layers.get_mut(layer_idx) else {
+            return;
+        };
+        let Some(MaskShape::BrushStrokes { strokes }) =
+            layer.masks.get_mut(mask_idx).map(|m| &mut m.shape)
+        else {
+            return;
+        };
+        if strokes.len() <= prev_len {
+            return;
+        }
+        let dabs: Vec<_> = strokes.drain(prev_len..).collect();
+        if prev_item.is_none() {
+            // The BrushStrokes item was created by this drag; drop it again.
+            layer.masks.remove(mask_idx);
+        }
+        let tolerance = self.masks_ui.magic_tolerance;
+        let guide = self.mask_guide();
+        let op = MaskOp::AutoBrush {
+            layer: layer_idx,
+            dabs,
+            tolerance,
+        };
+        if let Err(e) = apply_mask_op(&mut self.recipe.layers, &op, Some(&guide)) {
+            self.status_message = Some(e.to_string());
+        } else {
+            self.status_message = Some(format!("Auto Mask brush (ΔE {tolerance:.0})"));
+        }
     }
 
     /// Magic Brush click at source UV: adds (or with ⌥ / Subtract mode, subtracts) a colour
@@ -202,6 +254,38 @@ pub fn magic_brush_panel(s: &AppState, k: &Kit) -> Option<El> {
             .child(row().w_full().px(space::MD).child(mode_row))
             .child(row().w_full().px(space::MD).child(op_row)),
     )
+}
+
+/// Brush/Eraser **Auto Mask** toggle + similarity tolerance (shown while Brush/Eraser is active).
+pub fn auto_mask_brush_controls(s: &AppState, k: &Kit) -> Option<El> {
+    if !matches!(s.active_tool, CanvasTool::Brush | CanvasTool::Eraser) {
+        return None;
+    }
+    let on = s.masks_ui.auto_mask;
+    let mut c = col().w_full().gap(space::XS).child(crop_pill_btn(
+        k,
+        "brush-auto-mask",
+        "checkbox",
+        "Auto Mask: only paint colours similar to the brush centre (applied on release)",
+        if on { "Auto Mask ✓" } else { "Auto Mask" },
+        size::PILL_COMPACT_H,
+        on,
+        k.c.text_muted,
+        |s, _| s.masks_ui.auto_mask = !s.masks_ui.auto_mask,
+    ));
+    if on {
+        c = c.child(tool_param_capsule(
+            k,
+            "sl-auto-mask-tolerance",
+            "Auto Mask ΔE",
+            s.masks_ui.magic_tolerance,
+            1.0..=100.0,
+            format!("{:.0}", s.masks_ui.magic_tolerance),
+            MAGIC_DEFAULT_TOLERANCE,
+            |s, v| s.masks_ui.magic_tolerance = v,
+        ));
+    }
+    Some(c)
 }
 
 /// Per-mask Feather slider + Refine button (appended to each COMBINE MASKS item).
@@ -389,6 +473,18 @@ pub fn scene_layers_magic_masks(s: &mut AppState) {
     s.active_layer_index = Some(0);
 }
 
+/// Headless `--scene layers-auto-mask`: Brush tool with Auto Mask on (COMBINE MASKS visible).
+pub fn scene_layers_auto_mask(s: &mut AppState) {
+    scene_layers_magic(s);
+    s.recipe.layers.truncate(1);
+    if let Some(l) = s.recipe.layers.get_mut(0) {
+        l.masks.truncate(1);
+    }
+    s.set_canvas_tool(CanvasTool::Brush);
+    s.masks_ui.auto_mask = true;
+    s.layers_open = false;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,7 +538,44 @@ mod tests {
         assert_eq!(s.recipe.layers[0].masks, s.recipe.layers[idx].masks);
         assert_eq!(s.recipe.layers[0].inverted, !s.recipe.layers[idx].inverted);
 
-        // Every op is one undo step.
+        // Auto Mask brush: a brush drag is converted into an edge-aware raster item on release.
+        s.masks_ui.auto_mask = true;
+        s.active_layer_index = Some(idx);
+        s.set_canvas_tool(CanvasTool::Brush);
+        let before_masks = s.recipe.layers[idx].masks.len();
+        s.drag_undo_snapshot = Some(s.recipe.clone());
+        s.recipe.layers[idx]
+            .masks
+            .push(LayerMaskItem::new(MaskShape::BrushStrokes {
+                strokes: vec![rune_editor_core::BrushDab::default()],
+            }));
+        let mi = s.recipe.layers[idx].masks.len() - 1;
+        s.layer_drag = Some(crate::state::LayerDragState::Brush {
+            layer_idx: idx,
+            mask_idx: mi,
+            erase: false,
+        });
+        s.finish_canvas_tool_drag();
+        let masks = &s.recipe.layers[idx].masks;
+        assert_eq!(
+            masks.len(),
+            before_masks + 1,
+            "BrushStrokes replaced by Auto Mask raster"
+        );
+        assert!(
+            masks
+                .last()
+                .unwrap()
+                .source
+                .as_ref()
+                .unwrap()
+                .auto_brush
+                .is_some()
+        );
+
+        // Every op is one undo step: undo the auto-mask drag, then the copy.
+        s.undo();
+        assert_eq!(s.recipe.layers[0].masks, s.recipe.layers[idx].masks);
         s.undo();
         assert_ne!(s.recipe.layers[0].masks, s.recipe.layers[idx].masks);
     }

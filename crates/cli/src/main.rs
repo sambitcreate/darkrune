@@ -847,6 +847,8 @@ pub enum LayerCmd {
     CopyMask(cmd_masks::CopyMaskArgs),
     /// Set the Gaussian feather of one or all masks on a layer.
     Feather(cmd_masks::FeatherArgs),
+    /// Auto Mask brush: edge-aware dabs that only paint colours similar to each dab centre.
+    AutoBrush(cmd_masks::AutoBrushArgs),
 }
 
 #[derive(Subcommand, Debug)]

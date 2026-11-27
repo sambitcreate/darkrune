@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use rune_editor_core::{
-    AdjustmentLayer, EditActor, PhotoMeta,
+    AdjustmentLayer, BrushDab, EditActor, PhotoMeta,
     magic_mask::{MAGIC_DEFAULT_TOLERANCE, MagicMaskParams},
     mask_ops::{MaskOp, apply_mask_op},
     mask_refine::{MAX_MASK_FEATHER, RefineParams},
@@ -127,6 +127,33 @@ fn check_range(name: &str, v: f32, lo: f32, hi: f32) -> Result<(), CliError> {
     Ok(())
 }
 
+/// `rd layer auto-brush` — edge-aware Auto Mask brush dabs (similar colour to each dab centre).
+#[derive(Args, Debug, Clone)]
+pub struct AutoBrushArgs {
+    pub photo: PathBuf,
+    /// Layer (index or ID).
+    #[arg(long)]
+    pub layer: String,
+    /// Repeatable dab centre `x,y` (normalized `0..=1`).
+    #[arg(long = "dab", value_name = "X,Y", required = true)]
+    pub dabs: Vec<String>,
+    /// Dab radius (normalized, `0.002..=0.5`).
+    #[arg(long, default_value_t = 0.06)]
+    pub radius: f32,
+    /// Dab hardness (`0..=1`).
+    #[arg(long, default_value_t = 0.5)]
+    pub hardness: f32,
+    /// Dab opacity / flow (`0..=1`).
+    #[arg(long, default_value_t = 1.0)]
+    pub opacity: f32,
+    /// Erase instead of paint.
+    #[arg(long, default_value_t = false)]
+    pub erase: bool,
+    /// CIEDE2000 colour tolerance (`1..=100`).
+    #[arg(long, default_value_t = MAGIC_DEFAULT_TOLERANCE)]
+    pub tolerance: f32,
+}
+
 /// Validates CLI args into a [`MaskOp`] against the photo's current layers.
 fn build_op(meta: &PhotoMeta, cmd: &MaskCmd) -> Result<MaskOp, CliError> {
     let layers = &meta.recipe.layers;
@@ -166,6 +193,35 @@ fn build_op(meta: &PhotoMeta, cmd: &MaskCmd) -> Result<MaskOp, CliError> {
             dst: resolve_layer(layers, &a.to)?,
             invert: a.invert,
         },
+        MaskCmd::AutoBrush(a) => {
+            check_range("tolerance", a.tolerance, 1.0, 100.0)?;
+            check_range("radius", a.radius, 0.002, 0.5)?;
+            check_range("hardness", a.hardness, 0.0, 1.0)?;
+            check_range("opacity", a.opacity, 0.0, 1.0)?;
+            if a.dabs.len() > rune_editor_core::MAX_BRUSH_DABS_PER_MASK {
+                return Err(CliError::validation("Too many --dab values"));
+            }
+            let dabs = a
+                .dabs
+                .iter()
+                .map(|d| {
+                    let [x, y] = parse_xy(d)?;
+                    Ok(BrushDab {
+                        x,
+                        y,
+                        radius: a.radius,
+                        hardness: a.hardness,
+                        opacity: a.opacity,
+                        erase: a.erase,
+                    })
+                })
+                .collect::<Result<Vec<_>, CliError>>()?;
+            MaskOp::AutoBrush {
+                layer: resolve_layer(layers, &a.layer)?,
+                dabs,
+                tolerance: a.tolerance,
+            }
+        }
         MaskCmd::Feather(a) => {
             check_range("amount", a.amount, 0.0, MAX_MASK_FEATHER)?;
             MaskOp::Feather {
@@ -184,6 +240,7 @@ pub enum MaskCmd {
     Refine(RefineArgs),
     CopyMask(CopyMaskArgs),
     Feather(FeatherArgs),
+    AutoBrush(AutoBrushArgs),
 }
 
 impl MaskCmd {
@@ -193,6 +250,7 @@ impl MaskCmd {
             Self::Refine(a) => &a.photo,
             Self::CopyMask(a) => &a.photo,
             Self::Feather(a) => &a.photo,
+            Self::AutoBrush(a) => &a.photo,
         }
     }
 
@@ -202,6 +260,7 @@ impl MaskCmd {
             Self::Refine(_) => "refine",
             Self::CopyMask(_) => "copy-mask",
             Self::Feather(_) => "feather",
+            Self::AutoBrush(_) => "auto-brush",
         }
     }
 }
@@ -376,7 +435,30 @@ mod tests {
             &opts(false),
         )
         .expect("feather");
-        let meta = PhotoMeta::load_sidecar(&photo).unwrap().unwrap();
+        cmd_layer_mask_op(
+            MaskCmd::AutoBrush(AutoBrushArgs {
+                photo: photo.clone(),
+                layer: "1".to_owned(),
+                dabs: vec!["0.5,0.5".to_owned(), "0.52,0.5".to_owned()],
+                radius: 0.08,
+                hardness: 0.5,
+                opacity: 1.0,
+                erase: false,
+                tolerance: 15.0,
+            }),
+            &opts(false),
+        )
+        .expect("auto-brush");
+        let mut meta = PhotoMeta::load_sidecar(&photo).unwrap().unwrap();
+        let rec = meta.recipe.layers[1]
+            .masks
+            .last()
+            .unwrap()
+            .source
+            .clone()
+            .unwrap();
+        assert_eq!(rec.auto_brush.unwrap().dabs.len(), 2);
+        meta.recipe.layers[1].masks.pop();
         let (a, b) = (&meta.recipe.layers[0], &meta.recipe.layers[1]);
         assert_eq!(a.masks.len(), b.masks.len());
         assert_eq!(b.inverted, !a.inverted);

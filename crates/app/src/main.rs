@@ -2506,6 +2506,7 @@ fn main() {
             ("layers-ai-select", scene_layers_ai_select),
             ("layers-mask", scene_layers_mask),
             ("layers-magic", crate::masks_ui::scene_layers_magic),
+            ("layers-auto-mask", crate::masks_ui::scene_layers_auto_mask),
             (
                 "layers-magic-masks",
                 crate::masks_ui::scene_layers_magic_masks,

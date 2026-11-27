@@ -4834,6 +4834,14 @@ impl AppState {
     }
 
     pub fn finish_canvas_tool_drag(&mut self) {
+        if let Some(LayerDragState::Brush {
+            layer_idx,
+            mask_idx,
+            ..
+        }) = self.layer_drag
+        {
+            self.auto_mask_finish_brush_drag(layer_idx, mask_idx);
+        }
         if let Some(LayerDragState::AiSelect {
             start_uv,
             current_uv,
