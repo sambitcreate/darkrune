@@ -325,33 +325,63 @@ pub fn paint_auto_brush(raster: &mut [f32], guide: &MaskGuide, dabs: &[BrushDab]
     .tolerance;
     let (lo, hi) = (tol * 0.8, tol * 1.2);
     let denom = (n - 1) as f32;
-    for d in dabs.iter().map(|d| d.sanitized()) {
-        let center = guide.seed_lab([d.x, d.y]);
-        let x0 = ((d.x - d.radius) * denom).floor().max(0.0) as usize;
-        let x1 = ((d.x + d.radius) * denom).ceil().min(denom) as usize;
-        let y0 = ((d.y - d.radius) * denom).floor().max(0.0) as usize;
-        let y1 = ((d.y + d.radius) * denom).ceil().min(denom) as usize;
-        let inner = d.radius * d.hardness;
-        for y in y0..=y1 {
+    // (dab, centre Lab, x0, x1, y0, y1, inner radius), prepared once in paint order.
+    type PreparedDab = (BrushDab, [f32; 3], usize, usize, usize, usize, f32);
+    let prep: Vec<PreparedDab> = dabs
+        .iter()
+        .map(|d| d.sanitized())
+        .map(|d| {
+            let center = guide.seed_lab([d.x, d.y]);
+            let x0 = ((d.x - d.radius) * denom).floor().max(0.0) as usize;
+            let x1 = ((d.x + d.radius) * denom).ceil().min(denom) as usize;
+            let y0 = ((d.y - d.radius) * denom).floor().max(0.0) as usize;
+            let y1 = ((d.y + d.radius) * denom).ceil().min(denom) as usize;
+            (d, center, x0, x1, y0, y1, d.radius * d.hardness)
+        })
+        .collect();
+    // Row-major: every texel still receives the dabs in paint order, so splitting the rows
+    // across threads is bit-identical to the sequential dab-major loop (CIEDE2000 per texel
+    // dominates: ~90 s single-threaded for 1024 maximum-radius dabs).
+    let paint_rows = |first_row: usize, rows: &mut [f32]| {
+        for (ry, row) in rows.chunks_mut(n).enumerate() {
+            let y = first_row + ry;
             let v = y as f32 / denom;
-            for x in x0..=x1 {
-                let u = x as f32 / denom;
-                let dist = (u - d.x).hypot(v - d.y);
-                if dist >= d.radius {
+            for &(d, center, x0, x1, y0, y1, inner) in &prep {
+                if y < y0 || y > y1 {
                     continue;
                 }
-                let lab = guide.lab[guide.cell_index(u, v)];
-                let sim = 1.0 - smoothstep(lo, hi, ciede2000(center, lab));
-                let w = (1.0 - smoothstep(inner, d.radius, dist)) * d.opacity * sim;
-                let acc = &mut raster[y * n + x];
-                if d.erase {
-                    *acc *= 1.0 - w;
-                } else {
-                    *acc = 1.0 - (1.0 - *acc) * (1.0 - w);
+                for (x, acc) in row.iter_mut().enumerate().take(x1 + 1).skip(x0) {
+                    let u = x as f32 / denom;
+                    let dist = (u - d.x).hypot(v - d.y);
+                    if dist >= d.radius {
+                        continue;
+                    }
+                    let lab = guide.lab[guide.cell_index(u, v)];
+                    let sim = 1.0 - smoothstep(lo, hi, ciede2000(center, lab));
+                    let w = (1.0 - smoothstep(inner, d.radius, dist)) * d.opacity * sim;
+                    if d.erase {
+                        *acc *= 1.0 - w;
+                    } else {
+                        *acc = 1.0 - (1.0 - *acc) * (1.0 - w);
+                    }
                 }
             }
         }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |t| t.get())
+        .clamp(1, 16);
+    if threads == 1 || prep.len() < 2 {
+        paint_rows(0, raster);
+        return;
     }
+    let band = n.div_ceil(threads);
+    std::thread::scope(|s| {
+        for (i, chunk) in raster.chunks_mut(band * n).enumerate() {
+            let paint = &paint_rows;
+            s.spawn(move || paint(i * band, chunk));
+        }
+    });
 }
 
 /// Applies Auto Mask brush `dabs` to `layer`: paints into the layer's existing Auto Mask raster
@@ -363,6 +393,14 @@ pub fn apply_auto_brush(
     tolerance: f32,
 ) -> Result<usize, CoreError> {
     let n = LAYER_MASK_TILE_SIZE;
+    // Record the tolerance actually used (a raw NaN would serialise as `null` and corrupt the
+    // sidecar on reload).
+    let tolerance = MagicMaskParams {
+        tolerance,
+        ..MagicMaskParams::default()
+    }
+    .sanitized()
+    .tolerance;
     let existing = layer.masks.iter().rposition(|m| {
         matches!(m.shape, MaskShape::RasterMask { .. })
             && m.source.as_ref().is_some_and(|p| p.auto_brush.is_some())
@@ -581,6 +619,114 @@ mod tests {
         assert_eq!(rec.dabs.len(), 2);
         let atlas = bake_layer_mask_atlas(&[layer]);
         assert!(atlas.sample_tile(0, 0.45, 0.2) < 0.05);
+    }
+
+    /// Straight-line reference of the Auto Mask paint loop (dab-major, single thread).
+    fn paint_auto_brush_reference(
+        raster: &mut [f32],
+        guide: &MaskGuide,
+        dabs: &[BrushDab],
+        tol: f32,
+    ) {
+        let n = LAYER_MASK_TILE_SIZE;
+        let (lo, hi) = (tol * 0.8, tol * 1.2);
+        let denom = (n - 1) as f32;
+        for d in dabs.iter().map(|d| d.sanitized()) {
+            let center = guide.seed_lab([d.x, d.y]);
+            let x0 = ((d.x - d.radius) * denom).floor().max(0.0) as usize;
+            let x1 = ((d.x + d.radius) * denom).ceil().min(denom) as usize;
+            let y0 = ((d.y - d.radius) * denom).floor().max(0.0) as usize;
+            let y1 = ((d.y + d.radius) * denom).ceil().min(denom) as usize;
+            let inner = d.radius * d.hardness;
+            for y in y0..=y1 {
+                let v = y as f32 / denom;
+                for x in x0..=x1 {
+                    let u = x as f32 / denom;
+                    let dist = (u - d.x).hypot(v - d.y);
+                    if dist >= d.radius {
+                        continue;
+                    }
+                    let lab = guide.lab[guide.cell_index(u, v)];
+                    let sim = 1.0 - smoothstep(lo, hi, ciede2000(center, lab));
+                    let w = (1.0 - smoothstep(inner, d.radius, dist)) * d.opacity * sim;
+                    let acc = &mut raster[y * n + x];
+                    if d.erase {
+                        *acc *= 1.0 - w;
+                    } else {
+                        *acc = 1.0 - (1.0 - *acc) * (1.0 - w);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn auto_brush_large_dabs_are_bounded_and_bit_identical() {
+        // 64 maximum-radius dabs used to take ~5.6 s single-threaded (a legal 1024-dab
+        // MCP / CLI / GUI-drag request ≈ 90 s, on the UI thread for the GUI).
+        let g = MaskGuide::from_linear_rgb(64, 64, LAYER_MASK_TILE_SIZE, |x, y| {
+            [x as f32 / 64.0, y as f32 / 64.0, 0.3]
+        });
+        let dabs: Vec<BrushDab> = (0..64)
+            .map(|i| BrushDab {
+                x: 0.3 + 0.006 * i as f32,
+                y: 0.6 - 0.004 * i as f32,
+                radius: 0.5,
+                hardness: 0.4,
+                opacity: 0.8,
+                erase: i % 5 == 4,
+            })
+            .collect();
+        let n = LAYER_MASK_TILE_SIZE;
+        let t = std::time::Instant::now();
+        let mut fast = vec![0.0_f32; n * n];
+        paint_auto_brush(&mut fast, &g, &dabs, 25.0);
+        let elapsed = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut want = vec![0.0_f32; n * n];
+        paint_auto_brush_reference(&mut want, &g, &dabs, 25.0);
+        let reference = t.elapsed();
+        assert!(
+            fast.iter()
+                .zip(&want)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "parallel paint must be bit-identical to the sequential reference"
+        );
+        if std::thread::available_parallelism().map_or(1, |p| p.get()) >= 4 {
+            assert!(
+                elapsed.as_secs_f32() < 0.6 * reference.as_secs_f32(),
+                "64 max dabs took {elapsed:?} (sequential reference {reference:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_brush_records_sanitized_tolerance_so_sidecar_round_trips() {
+        // A non-finite / out-of-range tolerance used to be stored verbatim in the provenance
+        // record: NaN serialises as JSON `null`, which then fails to deserialise (corrupt sidecar).
+        let g = scene();
+        let dab = BrushDab {
+            x: 0.3,
+            y: 0.3,
+            radius: 0.05,
+            hardness: 0.5,
+            opacity: 1.0,
+            erase: false,
+        };
+        for (tol, want) in [
+            (f32::NAN, MAGIC_DEFAULT_TOLERANCE),
+            (f32::INFINITY, MAGIC_DEFAULT_TOLERANCE),
+            (1e9, MAGIC_TOLERANCE_RANGE.1),
+            (-4.0, MAGIC_TOLERANCE_RANGE.0),
+        ] {
+            let mut layer = AdjustmentLayer::new("a", "A");
+            apply_auto_brush(&mut layer, &g, &[dab], tol).unwrap();
+            let rec = layer.masks[0].source.as_ref().unwrap().auto_brush.clone();
+            assert_eq!(rec.unwrap().tolerance, want, "tolerance {tol}");
+            let json = serde_json::to_string(&layer).unwrap();
+            let back: AdjustmentLayer = serde_json::from_str(&json).expect("sidecar round-trip");
+            assert_eq!(back.masks.len(), 1);
+        }
     }
 
     #[test]

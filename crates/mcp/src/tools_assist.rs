@@ -249,12 +249,16 @@ impl McpService {
                 item["reject_candidate"] = json!(true);
                 candidates.push(json!(path));
                 if !dry_run {
+                    // Already-rejected sidecars are left untouched (no revision bump, not
+                    // counted), matching `rd cull --score --auto-reject-below --apply`.
+                    let mut already = false;
                     if let Some(p) = path {
                         match PhotoMeta::load_sidecar(p) {
                             Ok(m) => {
                                 let mut meta = m.unwrap_or_default();
+                                already = meta.flag == CullFlag::Reject;
                                 meta.flag = CullFlag::Reject;
-                                if let Err(e) = meta.save_sidecar_in_place(p) {
+                                if !already && let Err(e) = meta.save_sidecar_in_place(p) {
                                     failed += 1;
                                     item["error"] = json!(e.to_string());
                                     items.push(item);
@@ -276,7 +280,7 @@ impl McpService {
                             .unwrap_or(false);
                     item["flag"] = json!(CullFlag::Reject);
                     item["live_gui_updated"] = json!(live);
-                    rejected += 1;
+                    rejected += usize::from(!already);
                 }
             }
             items.push(item);
@@ -615,6 +619,32 @@ mod tests {
         );
         let mb = PhotoMeta::load_sidecar(&b).unwrap().unwrap();
         assert_eq!(mb.recipe.heal_spots, meta.recipe.heal_spots);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_reject_is_idempotent_like_rd_cull() {
+        let dir = std::env::temp_dir().join(format!("rune-mcp-reject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.png");
+        write_sky(&a, false);
+        let svc = McpService::new(Arc::new(HeadlessHostBridge));
+        let args = json!({ "action": "auto_reject", "paths": [a], "dry_run": false });
+
+        let r = call(&svc, args.clone());
+        assert_eq!(r["structuredContent"]["auto_reject"]["rejected"], 1, "{r}");
+        let m1 = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
+        assert_eq!(m1.flag, rune_editor_core::CullFlag::Reject);
+
+        // Already rejected: nothing to write, nothing counted (matches `rd cull --apply`).
+        let r = call(&svc, args);
+        assert_eq!(r["structuredContent"]["auto_reject"]["rejected"], 0, "{r}");
+        let m2 = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
+        assert_eq!(
+            m2.revision, m1.revision,
+            "no-op must not bump the sidecar revision"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
