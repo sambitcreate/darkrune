@@ -1373,7 +1373,14 @@ impl McpService {
                     .get("overwrite")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let format_str = args.get("format").and_then(Value::as_str).unwrap_or("jpeg");
+                let dest_is_psd = dest
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("psd"));
+                // A `.psd` `out` without an explicit `format` exports a 16-bit PSD.
+                let format_str = args
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .unwrap_or(if dest_is_psd { "psd16" } else { "jpeg" });
                 let quality = args
                     .get("quality")
                     .and_then(Value::as_u64)
@@ -1426,6 +1433,13 @@ impl McpService {
                         );
                     }
                 };
+                if dest_is_psd && !matches!(format, ExportFormat::Psd8 | ExportFormat::Psd16) {
+                    return tool_err(
+                        "VALIDATION_ERROR",
+                        format!("`out` is a .psd file but `format` is '{format_str}'"),
+                        Some("Use format psd8 or psd16 for .psd outputs."),
+                    );
+                }
 
                 let mut base_opts = ExportOptions {
                     format,
