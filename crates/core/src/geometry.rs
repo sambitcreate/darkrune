@@ -153,7 +153,21 @@ impl LensParams {
     #[inline]
     pub fn distort_source_uv(&self, uv: [f32; 2], src_w: u32, src_h: u32) -> [f32; 2] {
         let z = self.hide_distorted_zoom(src_w, src_h);
-        let zuv = [0.5 + (uv[0] - 0.5) * z, 0.5 + (uv[1] - 0.5) * z];
+        self.distort_source_uv_with_zoom(uv, z, src_w, src_h)
+    }
+
+    /// [`Self::distort_source_uv`] with a precomputed [`Self::hide_distorted_zoom`] factor, for
+    /// per-pixel loops (the zoom bisection depends only on the lens + source size, so callers
+    /// hoist it out of the loop instead of re-solving it for every pixel).
+    #[inline]
+    pub fn distort_source_uv_with_zoom(
+        &self,
+        uv: [f32; 2],
+        zoom: f32,
+        src_w: u32,
+        src_h: u32,
+    ) -> [f32; 2] {
+        let zuv = [0.5 + (uv[0] - 0.5) * zoom, 0.5 + (uv[1] - 0.5) * zoom];
         apply_lens_distortion_uv(zuv, self.distortion, src_w, src_h)
     }
 

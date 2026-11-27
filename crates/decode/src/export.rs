@@ -1230,6 +1230,10 @@ struct ExportFrameMeta {
     src_size: [u32; 2],
     respect_crop: bool,
     geo_or_lens_active: bool,
+    /// Sanitized lens params + their precomputed `Hide Distorted Areas` zoom, hoisted out of
+    /// the per-pixel source-UV reconstruction.
+    lens: rune_editor_core::geometry::LensParams,
+    hide_zoom: f32,
 }
 
 struct PreparedLinearSource {
@@ -1272,6 +1276,10 @@ fn prepare_linear_source(
         src_size: [image.width.max(1), image.height.max(1)],
         respect_crop: options.respect_crop,
         geo_or_lens_active: geo_active || lens.distortion.abs() > 1e-6,
+        lens: recipe.lens.sanitized(),
+        hide_zoom: recipe
+            .lens
+            .hide_distorted_zoom(image.width.max(1), image.height.max(1)),
     };
 
     if geo_active || lens_warp_active || heal_active {
@@ -1340,6 +1348,7 @@ fn apply_geometry_and_lens_linear(
         .map(HealSpot::sanitized)
         .collect();
 
+    let hide_zoom = lens.hide_distorted_zoom(image.width, image.height);
     let mut out = vec![[0.0f32; 3]; ow * oh];
     out.par_chunks_exact_mut(ow)
         .enumerate()
@@ -1352,7 +1361,12 @@ fn apply_geometry_and_lens_linear(
                 } else {
                     [out_u, out_v]
                 };
-                let [lu, lv] = lens.distort_source_uv([su, sv], image.width, image.height);
+                let [lu, lv] = lens.distort_source_uv_with_zoom(
+                    [su, sv],
+                    hide_zoom,
+                    image.width,
+                    image.height,
+                );
                 if (0.0..=1.0).contains(&lu) && (0.0..=1.0).contains(&lv) {
                     let mut px = sample_bilinear_rgba16f_lens(
                         &image.rgba16f,
@@ -2640,8 +2654,9 @@ fn evaluate_export_pixel_srgb(
             } else {
                 [ori_u, ori_v]
             };
-            recipe.lens.sanitized().distort_source_uv(
+            frame_meta.lens.distort_source_uv_with_zoom(
                 [su, sv],
+                frame_meta.hide_zoom,
                 frame_meta.src_size[0],
                 frame_meta.src_size[1],
             )

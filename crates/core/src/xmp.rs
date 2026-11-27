@@ -426,8 +426,16 @@ pub fn write_xmp_sidecar(
             )));
         }
         if !overwrite_foreign {
-            let existing = std::fs::read(&path)?;
-            let text = String::from_utf8_lossy(&existing[..existing.len().min(MAX_XMP_BYTES)]);
+            // Bounded read: only the first `MAX_XMP_BYTES` matter for the ownership check, so a
+            // huge foreign `.xmp` is never pulled fully into memory.
+            let mut existing = Vec::new();
+            {
+                use std::io::Read as _;
+                std::fs::File::open(&path)?
+                    .take(MAX_XMP_BYTES as u64)
+                    .read_to_end(&mut existing)?;
+            }
+            let text = String::from_utf8_lossy(&existing);
             if !text.contains(RUNE_XMP_NS) {
                 return Err(CoreError::Validation(format!(
                     "Existing XMP sidecar '{}' was written by another application; refusing to overwrite (pass --xmp-overwrite / overwrite_foreign: true)",
