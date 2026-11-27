@@ -14,6 +14,7 @@ mod tools_export_output;
 pub mod tools_meta;
 mod tools_pickers;
 mod tools_proof;
+mod tools_session_template;
 
 use std::path::PathBuf;
 

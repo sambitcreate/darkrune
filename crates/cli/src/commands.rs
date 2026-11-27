@@ -78,13 +78,35 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
             } => cmd_session_scan(
                 &dir, recursive, picks, rejects, min_rating, color_tag, search, ext, opts,
             ),
-            SessionCmd::Init { dir } => cmd_session_init(&dir, opts),
+            SessionCmd::Init {
+                dir,
+                template: None,
+            } => cmd_session_init(&dir, opts),
+            SessionCmd::Init {
+                dir,
+                template: Some(t),
+            } => crate::cmd_session_template::cmd_session_init_with_template(
+                &dir,
+                &t,
+                &rune_editor_core::session_template::default_session_templates_dir(),
+                opts,
+            ),
+            SessionCmd::Template { sub } => crate::cmd_session_template::cmd_session_template(
+                sub,
+                &rune_editor_core::session_template::default_session_templates_dir(),
+                opts,
+            ),
             SessionCmd::Watch {
                 dir,
                 style,
                 once,
                 interval_ms,
-            } => cmd_session_watch(&dir, style.as_deref(), once, interval_ms, opts),
+            } => {
+                // Session Templates: fall back to the template's default User Style.
+                let style =
+                    style.or_else(|| crate::cmd_session_template::template_default_style_for(&dir));
+                cmd_session_watch(&dir, style.as_deref(), once, interval_ms, opts)
+            }
         },
         Command::Preset { sub } => cmd_preset(sub, opts),
         Command::Profile { sub } => cmd_profile(sub, opts),
@@ -141,6 +163,7 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd session scan <dir>", "summary": "Scan and filter a photo directory (`--picks`, `--min-rating`, `--color-tag`, `--search`)" },
         { "command": "rd session init <dir>", "summary": "Initialize a Capture One 4-folder session (`Capture/`, `Selects/`, `Output/`, `Trash/`)" },
         { "command": "rd session watch <dir>", "summary": "Watch a hot folder for incoming photos (`--style`, `--once`, `--interval-ms`)" },
+        { "command": "rd session template save|list|show|delete|schema", "summary": "Session Templates: save a session's folders, Smart Albums, default style/export/naming & IPTC as a named template; `rd session init <dir> --template NAME` creates sessions from it" },
         { "command": "rd preset list|show|apply|save", "summary": "Manage built-in and custom style presets" },
         { "command": "rd profile list|import|delete", "summary": "List bundled Calibration/Film Simulation & user profiles (`--camera`, `--make`), import `.dcp`/`.icc`/`.icm`/`.cube` (`--name`, `--overwrite`), or delete user profiles" },
         { "command": "rd preview <photo> -o <out.jpg>", "summary": "Render fast vision-agent preview (default 1280px JPEG q=85)" },
@@ -356,6 +379,10 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         (
             "rd session watch <dir>",
             "Hot-folder auto-ingest watcher (--style, --once, --interval-ms)",
+        ),
+        (
+            "rd session template save|list|show|delete",
+            "Session Templates (folders, Smart Albums, default style/export/IPTC); init with --template",
         ),
         (
             "rd preset list|show|apply|save",
