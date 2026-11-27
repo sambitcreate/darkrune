@@ -1661,6 +1661,13 @@ impl McpService {
     }
 
     fn tool_manage_workflow(&self, args: &Value) -> Value {
+        // Session Templates (`session_template_*`, `session_init` + `template`) live in their own module.
+        if let Some(result) = crate::tools_session_template::maybe_handle(
+            args,
+            &rune_editor_core::session_template::default_session_templates_dir(),
+        ) {
+            return result;
+        }
         if let Some(obj) = args.as_object() {
             const ALLOWED: &[&str] = &[
                 "action",
@@ -4949,7 +4956,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "rune_manage_workflow",
             title: "Manage Virtual Variants, User Styles, Camera Profiles & Selective Clipboard",
-            description: "Capture One Pro workflow operations: create/clone/select/delete non-destructive Virtual Variants (`variant_*`), save/list/apply/stack/delete reusable User Styles (`style_*`), copy selective or auto-detected adjusted tool groups across photos (`copy_selective_groups`), initialize 4-folder sessions (`session_init`), and list bundled + imported Camera Profiles (`profile_list` with optional EXIF `camera_make`/`camera_model` matching).",
+            description: "Capture One Pro workflow operations: create/clone/select/delete non-destructive Virtual Variants (`variant_*`), save/list/apply/stack/delete reusable User Styles (`style_*`), copy selective or auto-detected adjusted tool groups across photos (`copy_selective_groups`), initialize 4-folder sessions (`session_init`, optionally from a Session Template via `template`), save/list/show/delete Session Templates (`session_template_*`), and list bundled + imported Camera Profiles (`profile_list` with optional EXIF `camera_make`/`camera_model` matching).",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
@@ -4968,7 +4975,11 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                             "style_delete",
                             "copy_selective_groups",
                             "session_init",
-                            "profile_list"
+                            "profile_list",
+                            "session_template_list",
+                            "session_template_show",
+                            "session_template_save",
+                            "session_template_delete"
                         ]
                     },
                     "path": { "type": "string", "description": "Target photo path (optional when connected to a disk photo in the live GUI)." },
@@ -4984,7 +4995,15 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                     "stack": { "type": "boolean", "default": false, "description": "Additively stack User Style onto existing adjustments instead of replacing." },
                     "strength": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
                     "camera_make": { "type": "string", "description": "Optional EXIF camera make for `profile_list` (e.g. `Sony`, `Fujifilm`, `Apple`) to highlight camera-matched profiles." },
-                    "camera_model": { "type": "string", "description": "Optional EXIF camera model for `profile_list` (e.g. `ILCE-7RM5`, `X-T5`, `iPhone 16 Pro`) to sort camera-matched user profiles first." }
+                    "camera_model": { "type": "string", "description": "Optional EXIF camera model for `profile_list` (e.g. `ILCE-7RM5`, `X-T5`, `iPhone 16 Pro`) to sort camera-matched user profiles first." },
+                    "template": { "type": "string", "description": "Session Template name for `session_init` (built-in `Default` or a saved template); never overwrites existing folders/files." },
+                    "default_style": { "type": "string", "description": "`session_template_save`: User Style auto-applied on import / hot-folder ingest." },
+                    "default_export_recipe": { "type": "string", "description": "`session_template_save`: default export recipe name." },
+                    "naming_template": { "type": "string", "description": "`session_template_save`: default output naming template." },
+                    "creator": { "type": "string", "description": "`session_template_save`: default IPTC creator stamped on import when empty." },
+                    "copyright": { "type": "string", "description": "`session_template_save`: default IPTC copyright stamped on import when empty." },
+                    "extra_folders": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "`session_template_save`: extra single-component subfolders." },
+                    "overwrite": { "type": "boolean", "default": false, "description": "`session_template_save`: replace an existing template." }
                 }
             }),
             output_schema: json!({ "type": "object" }),

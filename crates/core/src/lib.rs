@@ -33,6 +33,7 @@ pub mod profile_io;
 pub mod profiles;
 pub mod registry;
 pub mod session;
+pub mod session_template;
 pub mod shortcut_sheet;
 pub mod similarity;
 pub mod smart;

@@ -1045,3 +1045,56 @@ Capture One "Additional Export Formats" parity: flattened **Adobe Photoshop (`.p
 rd export shot.ARW -o retouch/shot.psd --to psd16 --color-space adobe-rgb   # 16-bit PSD + Adobe RGB ICC
 rd export shot.ARW -o handoff/ --to psd8                                     # 8-bit RLE PSD into a folder
 ```
+
+## Session Templates (2026-11 parity wave 4)
+
+Capture One-style **Session Templates** (Session Builder): save the structure and defaults of an existing session as a named template, then create new sessions from it.
+
+**Template model** (`crates/core/src/session_template.rs`, versioned JSON, `#[serde(default)]` everywhere):
+
+| Field | Meaning |
+|---|---|
+| `folders.{capture,selects,output,trash}` | Names of the 4 standard folders (default `Capture`/`Selects`/`Output`/`Trash`) |
+| `extra_folders` | Up to 16 extra subfolders — single path components only (no `/`, `\`, `:`, `..`, leading `.`/`~`, control chars; ≤ 64 chars; case-insensitively unique) |
+| `default_style` | User Style / preset auto-applied by `rd session watch` when `--style` is omitted |
+| `default_export_recipe`, `naming_template` | Default export recipe name and output naming template |
+| `smart_albums` | Smart Album definitions seeded into the new session's `.rune-session.json` |
+| `default_iptc` | IPTC fields (`creator`, `copyright`, `credit`, `usage_terms`, keywords, …) stamped on import, **only filling empty fields** |
+
+**Storage:** `~/.config/rune-darkroom/session_templates/<slug>.json` (`$XDG_CONFIG_HOME` honored; `$RUNE_SESSION_TEMPLATES_DIR` overrides). Names are slug-validated (`[a-z0-9_-]`, traversal rejected), writes are atomic (temp dotfile + `sync_all` + `rename`), reads are capped at 256 KiB, and saving an existing name is refused unless `--overwrite` / `overwrite: true`. A read-only built-in **`Default`** template matches plain `rd session init` and cannot be saved over or deleted.
+
+**Creating a session never overwrites anything:** existing real folders are reused, a symlink or file in place of any session folder (or the root) is rejected before anything is created, and `.rune-session.json` (Smart Albums) / `.rune-session-template.json` (recorded defaults) are only written when absent (atomic no-clobber temp + `hard_link`). Originals are never touched.
+
+**CLI:**
+
+```bash
+rd session template list                       # Default + saved templates
+rd session template save ./Smith2026 --name "Wedding" \
+    --style warm-film --export-recipe "Web 2048" --naming "{name}_{counter:4}" \
+    --creator "Jane Doe" --copyright "© 2026 Jane Doe" --extra-folder Proofs [--overwrite]
+rd session template show wedding
+rd session template delete Wedding
+rd session template schema
+rd session init ./Jones2026 --template Wedding     # [--dry-run] prints the planned layout
+rd session watch ./Jones2026/Capture --once        # uses the template's default style
+```
+
+`save` captures the folder names/defaults recorded in `.rune-session-template.json` (or the standard 4), every extra real non-hidden subfolder (max 16), and the session's Smart Albums; flags override/add.
+
+**MCP** (`rune_manage_workflow`, per-action allow-listed arguments):
+
+| Action | Arguments |
+|---|---|
+| `session_template_list` | — |
+| `session_template_show` | `name` |
+| `session_template_save` | `name`, `dir` (existing session), optional `description`, `default_style`, `default_export_recipe`, `naming_template`, `creator`, `copyright`, `extra_folders[]`, `overwrite` (default `false`) |
+| `session_template_delete` | `name` |
+| `session_init` + `template` | `dir`, `template` — `dir` follows the same rules as plain `session_init` (non-empty, no NUL, no `..`, not a symlink/file) |
+
+```json
+{ "action": "session_init", "dir": "/Users/me/Sessions/Jones2026", "template": "Wedding" }
+```
+
+Response includes `root`, `capture`/`selects`/`output`/`trash`, `extra_folders`, `created`, `existing`, `smart_albums_seeded`, `session_file_preserved`, `defaults_file_preserved`.
+
+**GUI:** `File ▸ Session ▸ New Session from Template ▸ <template>…` picks a root folder, builds the session, opens its capture folder and starts the hot-folder watch. `File ▸ Session ▸ Save Session as Template` saves the open session (its root, resolving a `Capture/` folder to the parent) as a template named after the session folder. It never overwrites an existing template of the same name; use `rd session template save --overwrite` for that.

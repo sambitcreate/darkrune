@@ -11,6 +11,7 @@ mod cmd_masks;
 mod cmd_meta;
 mod cmd_pickers;
 mod cmd_proof;
+mod cmd_session_template;
 mod cmd_smart;
 mod commands;
 mod interop;
@@ -963,6 +964,14 @@ pub enum SessionCmd {
     Init {
         /// Root directory for the Capture One session.
         dir: PathBuf,
+        /// Create the session from a saved Session Template (`rd session template list`).
+        #[arg(long)]
+        template: Option<String>,
+    },
+    /// Save / list / show / delete Session Templates (Capture One Session Builder).
+    Template {
+        #[command(subcommand)]
+        sub: cmd_session_template::SessionTemplateCmd,
     },
     /// Watch a hot folder for newly arriving photos and auto-ingest them (optionally applying a Style).
     Watch {
