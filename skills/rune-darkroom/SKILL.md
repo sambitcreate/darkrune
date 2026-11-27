@@ -1096,3 +1096,5 @@ rd session watch ./Jones2026/Capture --once        # uses the template's default
 ```
 
 Response includes `root`, `capture`/`selects`/`output`/`trash`, `extra_folders`, `created`, `existing`, `smart_albums_seeded`, `session_file_preserved`, `defaults_file_preserved`.
+
+**GUI:** `File ▸ Session ▸ New Session from Template ▸ <template>…` picks a root folder, builds the session, opens its capture folder and starts the hot-folder watch. `File ▸ Session ▸ Save Session as Template` saves the open session (its root, resolving a `Capture/` folder to the parent) as a template named after the session folder. It never overwrites an existing template of the same name; use `rd session template save --overwrite` for that.

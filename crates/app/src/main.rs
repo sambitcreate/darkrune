@@ -30,6 +30,7 @@ mod metadata_view;
 mod normalize_ui;
 mod pickers_ui;
 mod proof_ui;
+mod session_templates_ui;
 mod settings_view;
 mod shortcuts_export;
 mod similar;

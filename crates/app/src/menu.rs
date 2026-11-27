@@ -191,6 +191,12 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
                     trigger_new_session(tx)
                 })
                 .id("file-new-session"),
+            ]
+            .into_iter()
+            .chain(crate::session_templates_ui::session_template_menu_items(
+                s.catalog.folder.is_some(),
+            ))
+            .chain([
                 MenuItem::new("Watch Hot Folder…", |_: &mut AppState, tx| {
                     trigger_watch_hot_folder(tx)
                 })
@@ -202,7 +208,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
                 .id("file-move-selects")
                 .key_equivalent(sc("cmd+j"))
                 .enabled(has_disk_photo),
-            ],
+            ]),
         )
         .id("file-session-submenu")
         .menu("File"),
