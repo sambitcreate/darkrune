@@ -279,7 +279,7 @@ mod tests {
             "expected 200 on chunked POST, got {status}"
         );
         let chunk_json: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(chunk_json["result"]["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(chunk_json["result"]["tools"].as_array().unwrap().len(), 16);
 
         // 8. DELETE /mcp terminates the session cleanly
         let del_req = format!(

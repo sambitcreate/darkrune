@@ -490,8 +490,10 @@ mod tests {
             .unwrap();
             paths.push(p);
         }
-        let mut s = AppState::default();
-        s.demo_mode = false;
+        let mut s = AppState {
+            demo_mode: false,
+            ..AppState::default()
+        };
         s.catalog.entries = paths
             .iter()
             .map(|p| SessionEntry::new(p.clone(), Default::default()))
@@ -534,8 +536,10 @@ mod tests {
         })
         .save(&dusty)
         .unwrap();
-        let mut s = AppState::default();
-        s.image = std::sync::Arc::new(rune_editor_decode::load_file_proxy(&dusty, None).unwrap());
+        let mut s = AppState {
+            image: std::sync::Arc::new(rune_editor_decode::load_file_proxy(&dusty, None).unwrap()),
+            ..AppState::default()
+        };
         s.recipe.heal_spots.clear();
         assert_eq!(s.remove_dust(), 1);
         assert_eq!(s.recipe.heal_spots.len(), 1);

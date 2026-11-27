@@ -5703,6 +5703,7 @@ mod tests {
                     unflag: false,
                     color_tag: Some("purple".to_owned()),
                     similar: Default::default(),
+                    assist: Default::default(),
                 },
                 &opts,
             )

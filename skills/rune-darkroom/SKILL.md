@@ -849,3 +849,56 @@ The GUI session browser (`G`) has a **Grid | List** switch on its second header 
 List View uses the same All / Picks / ★3+ filters, color-tag filters, search and Group Similar stacks as the grid. Clicking a row opens that photo, and rejected rows are dimmed.
 
 List View is a GUI layout only. Agents get the same per-photo data from `rd session scan <folder>` (folder-wide) or MCP `rune_inspect_photo` (per photo). Ratings, flags and tags are changed with `rd cull`, or with `rune_cull_or_export` over MCP.
+
+## AI-Assisted Culling & Dust Removal (2026-11 parity wave 2)
+
+One shared implementation drives GUI, CLI and MCP: `crates/core/src/cull_score.rs` (scores), `crates/core/src/dust.rs` (dust), `crates/decode/src/cull_assist.rs` (decode glue) and `crates/decode/src/vision_faces.rs` (Apple Vision faces).
+
+### AI Assisted Review scores
+
+Every photo is scored on a fixed **768 px** sRGB preview, so numbers are comparable across resolutions:
+
+| Field | Meaning |
+| --- | --- |
+| `sharpness` | 0–100 focus score = `100·(1−e^(−v/ref))` of the mean Laplacian variance of the sharpest 10% of 32 px tiles (shallow depth of field is not penalised) |
+| `global_sharpness` | same mapping on the whole-frame Laplacian variance |
+| `subject_sharpness` / `subject_source` | focus score inside the union of Apple Vision face boxes (+10%), `"face"`; `null` when no face |
+| `effective_sharpness` | `subject_sharpness` when present, else `sharpness` — used for sorting and auto-reject |
+| `verdict` | `sharp` (≥ 45), `soft` (20–45), `blurry` (< 20) |
+| `motion_blur` / `motion_angle_deg` | soft frame whose gradients share one orientation (structure-tensor `coherence ≥ 0.45`); angle = streak direction |
+| `highlights_clipped_pct` / `shadows_clipped_pct` / `exposure_flags` | % of pixels with max channel ≥ 0.996 / ≤ 0.008; flags at ≥ 1% / ≥ 2% |
+| `faces[]` | `bbox` (normalised, top-left origin), `left_ear` / `right_ear` (eye aspect ratio = contour extent across ÷ along the eye axis; open ≈ 0.3–0.55), `eyes_closed` (mean EAR < 0.2) |
+| `eyes_closed` | `true` when any face has closed eyes; `null` without faces |
+| `face_detection` | `ok`, `unavailable` (non-macOS / no Vision), or `error` |
+| `badges` | `blur`, `soft`, `motion`, `eyes closed`, `clipped` (what the GUI shows) |
+
+```bash
+rd cull ~/Shoot --score                                   # JSON per photo (input order)
+rd cull ~/Shoot --score --sort sharpness                  # sharpest first
+rd cull ~/Shoot --score --auto-reject-below 25            # DRY RUN: lists reject candidates
+rd cull ~/Shoot --score --auto-reject-below 25 --reject-eyes-closed --apply   # writes Reject flags
+```
+
+- `--auto-reject-below` without a value uses `25`. Nothing is written unless `--apply` (and the global `--dry-run` still wins). Max 2000 photos per call.
+- GUI: Grid browser → **AI Review** switch (scores the session in the background) → `blur 12` / `soft 31` / `motion` / `eyes closed` / `clipped` badges on grid & filmstrip cards; second header row: **Sort: Sharpness / Name**, **Reject blurry < 25** (sets Reject through the normal flag + sidecar path), **Undo reject** (restores the previous flags).
+- MCP `rune_cull_assist`:
+  - `{ "action": "score", "paths"?: [..≤64], "sort"?: "sharpness" }` (omit `paths` for the active GUI photo).
+  - `{ "action": "auto_reject", "paths"?: [...], "threshold"?: 25, "include_eyes_closed"?: false, "dry_run"?: true }` — **dry run by default**; with `dry_run: false` writes Reject flags and updates the live GUI.
+
+### Auto Dust Removal (Remove Dust)
+
+Finds sensor-dust shadows on the **undeveloped** linear luminance (≤ 1600 px): difference of Gaussians (σ 0.8 / 10 px) → local maxima → region grow, gated on size (radius 1–28 px), contrast (sensitivity-dependent floor, ≤ 35% ceiling so real dark objects are ignored), roundness (second moments), and a smooth, brighter surrounding annulus (rejects skin/foliage texture and edges). The best spots (≤ `max_spots`, ≤ 16 heal slots) become ordinary **Spot Heal** stamps with ids `dust-1…`, `mode: heal`, `feather: 0.5`, and a donor `source` chosen from 8 directions as the smoothest matching patch that avoids other dust — so rendering goes through the existing GPU/CPU heal pipeline (parity for free).
+
+- Re-running replaces previous `dust-*` stamps; manual stamps are kept and dust overlapping them is skipped.
+- `sensitivity` `0..=1` (default `0.5`): higher finds fainter spots on slightly more textured backgrounds.
+
+```bash
+rd heal auto-dust IMG_0420.CR3                     # adds dust-* stamps (history recorded)
+rd heal auto-dust IMG_0420.CR3 --sensitivity 0.8 --max-spots 8 --dry-run
+rd heal copy-dust --from IMG_0420.CR3 IMG_0421.CR3 IMG_0422.CR3   # same sensor dust on other frames
+```
+
+- GUI: Layers tab → **HEAL & CLONE** → **Remove Dust (⌥O)** (single ⌘Z-undoable step) and **Copy Dust → N** (copies the active photo's `dust-*` stamps to the other photos visible in the browser, with history).
+- MCP `rune_cull_assist`:
+  - `{ "action": "detect_dust", "path"?: "...", "sensitivity"?: 0.5, "max_spots"?: 16, "dry_run"?: false }` — omit `path` for the active GUI photo (live canvas, ⌘Z); honours the live-edit setting.
+  - `{ "action": "copy_dust", "from"?: "...", "targets": [..≤64], "dry_run"?: false }` — the source itself is skipped.
