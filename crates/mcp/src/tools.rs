@@ -93,6 +93,18 @@ pub trait McpHostBridge: Send + Sync {
         Ok(false)
     }
 
+    /// Reloads IPTC metadata / revision / history for `target_path` from its freshly written
+    /// `.rune-edit.json` into the live GUI catalog (so later GUI saves never clobber it).
+    fn apply_live_metadata(&self, _target_path: &Path) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// Informs the host that photos were renamed on disk (`(old, new)` pairs) so live catalog
+    /// paths can follow. Returns `true` if any GUI entry was updated.
+    fn on_photos_renamed(&self, _renamed: &[(PathBuf, PathBuf)]) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// Notifies the host (e.g., Settings UI) whenever an agent invokes an MCP tool.
     fn on_activity(&self, _tool_name: &str, _ok: bool) {}
 }
@@ -325,6 +337,9 @@ impl McpService {
             "rune_manage_workflow" => self.tool_manage_workflow(&args),
             "rune_edit_layers" => self.tool_edit_layers(&args),
             "rune_models" => self.tool_models(&args),
+            "rune_metadata" => crate::tools_meta::tool_metadata(self.host.as_ref(), &args),
+            "rune_batch_rename" => crate::tools_meta::tool_batch_rename(self.host.as_ref(), &args),
+            "rune_albums" => crate::tools_meta::tool_albums(self.host.as_ref(), &args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -4975,6 +4990,9 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                 open_world_hint: true,
             },
         },
+        crate::tools_meta::metadata_tool_def(),
+        crate::tools_meta::batch_rename_tool_def(),
+        crate::tools_meta::albums_tool_def(),
     ];
     crate::tools_export_output::extend_export_schema(&mut defs);
     defs

@@ -11,6 +11,7 @@ pub mod protocol;
 pub mod stdio;
 pub mod tools;
 mod tools_export_output;
+pub mod tools_meta;
 
 use std::path::PathBuf;
 
@@ -246,7 +247,7 @@ mod tests {
         assert!(status.contains("200"));
         let list_json: Value = serde_json::from_str(&body).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 13);
         assert!(
             tools
                 .iter()
@@ -275,7 +276,7 @@ mod tests {
             "expected 200 on chunked POST, got {status}"
         );
         let chunk_json: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(chunk_json["result"]["tools"].as_array().unwrap().len(), 10);
+        assert_eq!(chunk_json["result"]["tools"].as_array().unwrap().len(), 13);
 
         // 8. DELETE /mcp terminates the session cleanly
         let del_req = format!(
@@ -2749,7 +2750,7 @@ LUT_3D_SIZE 2
 
         // 1. Verify `tool_definitions()` exposes 10 tools including `rune_models` & `ai_select`.
         let defs = tools::tool_definitions();
-        assert_eq!(defs.len(), 10);
+        assert_eq!(defs.len(), 13);
         let models_def = defs
             .iter()
             .find(|t| t.name == "rune_models")

@@ -1120,6 +1120,8 @@ fn export_image_with_options_dims(
         }
 
         let encoded = crate::export_output::finish_encoded(sink.into_inner(), options, dest)?;
+        let encoded =
+            crate::xmp::embed_source_metadata_bytes(encoded, image.source_path.as_deref(), options);
         writer
             .write_all(&encoded)
             .map_err(|source| DecodeError::Io {

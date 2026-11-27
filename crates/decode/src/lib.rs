@@ -10,14 +10,17 @@ pub mod container;
 pub mod exif;
 pub mod export;
 pub mod export_output;
+pub mod facets;
 pub mod folder;
 pub mod icc_embed;
 pub mod model_manager;
 pub mod raw;
+pub mod rename;
 pub mod sam_ort;
 pub mod vision;
 #[cfg(target_os = "macos")]
 pub mod vision_apple;
+pub mod xmp;
 
 use std::path::{Path, PathBuf};
 

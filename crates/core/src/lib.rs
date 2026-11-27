@@ -6,12 +6,14 @@
 //! built-in styles, and scene-referred linear color math (including fast
 //! precompiled evaluation for live histograms and full-resolution export).
 
+pub mod albums;
 pub mod analysis;
 pub mod color_science;
 pub mod curves;
 pub mod export_output;
 pub mod geometry;
 pub mod layers;
+pub mod metadata;
 pub mod models;
 pub mod patch;
 pub mod profile_io;
@@ -19,6 +21,7 @@ pub mod profiles;
 pub mod registry;
 pub mod session;
 pub mod styles;
+pub mod xmp;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -47,6 +50,11 @@ pub use crate::layers::{
     MAX_RASTER_MASK_DIM, MaskCombineOp, MaskShape, apply_local_adjustments_linear,
     bake_layer_mask_atlas, decode_base64, encode_base64, evaluate_spatial_mask_shape,
     luma_range_mask,
+};
+pub use crate::metadata::{
+    IPTC_FIELDS, IptcFieldSpec, IptcMeta, MetaCopyOptions, MetaFileResult, MetaPatch,
+    MetaWriteOptions, apply_meta_patch, apply_meta_patch_to_file, copy_patch_from, find_iptc_field,
+    iptc_schema_json, normalize_keyword,
 };
 pub use crate::models::{
     AiModelConfig, MAX_PROMPT_POINTS, MODEL_SPECS, ModelFileSpec, ModelId, ModelInstallState,

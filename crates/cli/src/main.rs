@@ -4,7 +4,9 @@
 //! self-describing `rd schema` / `rd cli search`, quantitative `analyze` & CIEDE2000 `diff`)
 //! and humans (crisp TTY summaries, atomic `.rune-edit.json` sidecars, batch export).
 
+mod cmd_albums;
 mod cmd_export_output;
+mod cmd_meta;
 mod commands;
 
 use std::io::IsTerminal;
@@ -369,6 +371,20 @@ pub enum Command {
     Batch {
         #[command(subcommand)]
         sub: BatchCmd,
+    },
+    /// IPTC metadata, hierarchical keywords, Copy Metadata, and XMP sidecar sync (`get`, `set`, `keyword`, `copy`, `xmp`, `fields`).
+    Meta {
+        #[command(subcommand)]
+        sub: cmd_meta::MetaCmd,
+    },
+    /// Batch Rename photos with Dynamic Naming + IPTC tokens (dry-run unless `--apply`); moves sidecars and RAW+JPEG pairs together.
+    Rename(cmd_meta::RenameArgs),
+    /// Faceted counts (camera, lens, ISO bucket, month, orientation, rating, flag, color tag, keyword) for a folder.
+    Facets(cmd_albums::FacetsArgs),
+    /// Manage persisted Smart Albums in `<dir>/.rune-session.json` (`list`, `show`, `save`, `delete`, `schema`).
+    Album {
+        #[command(subcommand)]
+        sub: cmd_albums::AlbumCmd,
     },
     /// Launch Rune Darkroom GUI on a photo or folder for interactive review.
     Open {
@@ -1175,6 +1191,10 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Diff(_) => "diff",
         Command::Export(_) => "export",
         Command::Batch { .. } => "batch.run",
+        Command::Meta { .. } => "meta",
+        Command::Rename(_) => "rename",
+        Command::Facets(_) => "facets",
+        Command::Album { .. } => "album",
         Command::Open { .. } => "open",
         Command::Completions { .. } => "completions",
         Command::Mcp { .. } => "mcp",

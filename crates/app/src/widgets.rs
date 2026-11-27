@@ -5664,6 +5664,7 @@ pub fn right_inspector(s: &AppState, k: &Kit) -> El {
         InspectorTab::Crop => crop_tab_content(s, k),
         InspectorTab::Layers => crate::layers_panel::layers_tab_content(s, k),
         InspectorTab::Presets => presets_tab_content(s, k),
+        InspectorTab::Metadata => crate::metadata_view::metadata_tab_content(s, k),
     };
 
     let scroll_content = col()

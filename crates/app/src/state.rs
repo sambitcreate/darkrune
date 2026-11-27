@@ -135,18 +135,22 @@ pub enum InspectorTab {
     Crop,
     Layers,
     Presets,
+    Metadata,
 }
 
 impl InspectorTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Light,
         Self::Color,
         Self::Detail,
         Self::Crop,
         Self::Layers,
         Self::Presets,
+        Self::Metadata,
     ];
-    pub const LABELS: [&'static str; 6] = ["Light", "Color", "Detail", "Lens", "Layers", "Style"];
+    pub const LABELS: [&'static str; 7] = [
+        "Light", "Color", "Detail", "Lens", "Layers", "Style", "Meta",
+    ];
 
     pub fn index(self) -> usize {
         match self {
@@ -156,6 +160,7 @@ impl InspectorTab {
             Self::Crop => 3,
             Self::Layers => 4,
             Self::Presets => 5,
+            Self::Metadata => 6,
         }
     }
 
@@ -1400,6 +1405,10 @@ pub struct AppState {
     pub export_naming_edit: TextEdit,
     pub export_watermark_enabled: bool,
     pub export_watermark_edit: TextEdit,
+    /// Metadata inspector buffers (IPTC fields, keywords, metadata clipboard).
+    pub meta_editor: crate::metadata_view::MetadataEditor,
+    /// Smart Albums & facet filter state (Meta tab).
+    pub albums: crate::albums_view::AlbumsState,
     pub export_watermark_opacity: f32,
     pub export_watermark_position: WatermarkPosition,
     pub export_strip_metadata: bool,
@@ -1664,6 +1673,8 @@ impl Default for AppState {
             export_naming_edit: TextEdit::new("{ImageName}_{Recipe}"),
             export_watermark_enabled: false,
             export_watermark_edit: TextEdit::new("© Rune Darkroom"),
+            meta_editor: crate::metadata_view::MetadataEditor::default(),
+            albums: crate::albums_view::AlbumsState::default(),
             export_watermark_opacity: 0.45,
             export_watermark_position: WatermarkPosition::BottomRight,
             export_strip_metadata: false,
@@ -1723,6 +1734,8 @@ impl AppState {
             || self.export_naming_edit.focused
             || self.export_watermark_edit.focused
             || self.export_output.any_focused()
+            || self.meta_editor.any_focused()
+            || self.albums.name_edit.focused
     }
 
     pub fn set_show_export_tx(&mut self, show: bool, tx: &mut Tx) {
@@ -2743,6 +2756,9 @@ impl AppState {
 
     pub fn set_active_tab(&mut self, tab: InspectorTab) {
         self.active_tab = tab;
+        if tab == InspectorTab::Metadata {
+            crate::metadata_view::on_tab_opened(self);
+        }
         if tab != InspectorTab::Color {
             self.camera.view_color_range = -1;
             self.color_slice_picker_active = false;
@@ -5686,6 +5702,7 @@ impl AppState {
                 self.refresh_user_profiles();
                 self.clear_transient_interactions();
                 self.reset_ai_select_for_photo_switch();
+                crate::metadata_view::on_photo_switch(self);
                 self.history.clear();
                 self.camera.reset();
                 self.wb_eyedropper_active = false;
@@ -5743,7 +5760,7 @@ impl AppState {
 
     /// Auto-saves dirty `.rune-edit.json` sidecar edits for `index` before switching away
     /// in a real folder session so unsaved adjustments are never silently discarded.
-    fn autosave_dirty_entry_sidecar(&mut self, index: usize) {
+    pub(crate) fn autosave_dirty_entry_sidecar(&mut self, index: usize) {
         if self.demo_mode || !self.is_dirty() || self.image.source_path.is_none() {
             return;
         }
@@ -5801,7 +5818,7 @@ impl AppState {
         }
     }
 
-    fn load_active_catalog_photo_tx(&mut self, tx: &mut Tx) {
+    pub(crate) fn load_active_catalog_photo_tx(&mut self, tx: &mut Tx) {
         let Some(entry) = self.catalog.active_entry().cloned() else {
             return;
         };
@@ -5818,6 +5835,7 @@ impl AppState {
             self.saved_recipe = entry.meta.recipe;
             self.clear_transient_interactions();
             self.reset_ai_select_for_photo_switch();
+            crate::metadata_view::on_photo_switch(self);
             self.wb_eyedropper_active = false;
             self.color_slice_picker_active = false;
             self.skin_picker_active = false;
@@ -5859,6 +5877,7 @@ impl AppState {
                 self.refresh_user_profiles();
                 self.clear_transient_interactions();
                 self.reset_ai_select_for_photo_switch();
+                crate::metadata_view::on_photo_switch(self);
                 self.history.clear();
                 self.camera.reset();
                 self.wb_eyedropper_active = false;
@@ -6275,6 +6294,7 @@ fn build_demo_session(
         color_tag_filter: None,
         search_query: String::new(),
         clipboard: None,
+        album_filter: None,
     };
 
     (catalog, thumbs)

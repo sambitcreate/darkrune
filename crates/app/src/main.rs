@@ -11,6 +11,7 @@
 //!   ./target/release/rune-editor --chrome --snap bw.png --scene bw
 //!   ./target/release/rune-editor --chrome --snap warnings.png --scene warnings
 
+mod albums_view;
 mod browser;
 mod color_wheel_tex;
 mod compositor;
@@ -20,6 +21,7 @@ mod filmstrip;
 mod layers_panel;
 mod mcp_bridge;
 mod menu;
+mod metadata_view;
 mod settings_view;
 mod state;
 mod tokens;
@@ -2448,6 +2450,7 @@ fn main() {
             ("grain", scene_grain),
             ("warnings", scene_warnings),
             ("settings", scene_settings),
+            ("metadata", crate::metadata_view::scene_metadata),
             ("warm-film", |s| s.apply_preset("warm_film")),
             ("editorial-bw", |s| s.apply_preset("editorial_bw")),
         ],

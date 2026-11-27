@@ -449,3 +449,76 @@ Render many photos (each developed from its sidecar recipe through the shared ex
 rd export ./shoot --picks -o proofs/contact.jpg --contact-sheet --sheet-columns 5 --sheet-caption rating \
   --sheet-title "Client Proofs" --color-space display-p3
 ```
+---
+
+## Metadata, Keywords & Asset Management (2026-11 parity wave)
+
+Descriptive IPTC metadata lives in the `.rune-edit.json` sidecar (`PhotoMeta.iptc`, `#[serde(default)]` — older sidecars load unchanged). Every edit is sanitized (control / bidi characters stripped, per-field length caps), recorded in `history` as `meta.<field>` diffs, and advances `revision`. Originals are never touched.
+
+**Fields** (`rd meta fields` / MCP `action: "schema"`): `title`, `headline`, `caption`, `creator`, `creator_job_title`, `copyright`, `credit`, `source`, `usage_terms`, `city`, `state`, `country`, `job_id`, `instructions` (aliases: `description`, `author`, `rights`, …).
+
+**Keywords** are hierarchical paths joined by `|` (`Places|Europe|Paris`; `>` is accepted on input). Max 256 keywords, depth 8, 128 chars per segment, case-insensitive de-dup. Removing `Places` removes it and all descendants; removing a bare leaf (`Paris`) removes any keyword ending in that leaf.
+
+### CLI (`rd meta`)
+
+```bash
+rd meta get shots/ --recursive                       # all fields + keywords (JSON when piped)
+rd meta set a.jpg b.CR3 --set title="Sunset" --set creator="Ada" --set caption=   # empty clears
+rd meta set shots/ --patch '{"set":{"city":"Paris"},"add_keywords":["Places|Europe|Paris"]}'
+rd meta keyword add shots/*.ARW -k "Places|Europe|Paris" -k "Golden Hour"
+rd meta keyword remove a.jpg -k Places                # prefix → removes descendants too
+rd meta keyword list shots/ [--flat]                  # per-keyword photo counts
+rd meta copy hero.CR3 shots/ [--fields creator,copyright] [--merge-keywords] [--skip-empty] [--no-keywords]
+rd meta xmp write shots/ [--overwrite]                # write <stem>.xmp sidecars
+rd meta xmp import shots/ [--force]                   # import .xmp rating/label/keywords/IPTC into .rune-edit.json
+```
+
+All mutating subcommands accept `--from-stdin`, `-r/--recursive`, global `--dry-run`, and opt-in `--xmp` (also write `<stem>.xmp`) / `--xmp-overwrite`.
+
+### MCP (`rune_metadata`)
+
+`action`: `schema` | `get` | `set` | `add_keywords` | `remove_keywords` | `list_keywords` | `copy` | `write_xmp`. Targets: `path` or `paths` (≤ 500, existing supported photos, no `..`); omit both to target the photo open in the GUI (respects the live-edits toggle). `set` is an object `{field: string}`; keyword lists via `keywords` / `add_keywords` / `remove_keywords` / `clear_keywords`; `copy` takes `source` + optional `fields`, `copy_keywords`, `merge_keywords`, `skip_empty`. `xmp: true` syncs `<stem>.xmp`; `dry_run: true` writes nothing. Unknown arguments / fields fail with `UNKNOWN_ARGUMENT` / `UNKNOWN_FIELD`. Writes are pushed into the live GUI catalog so later GUI saves never clobber them.
+
+```json
+{"name":"rune_metadata","arguments":{"action":"set","paths":["/shoot/a.jpg"],"set":{"title":"Sunset"},"add_keywords":["Places|Europe|Paris"],"xmp":true}}
+```
+
+### GUI
+
+Inspector **Meta** tab: all IPTC fields, keyword list (add with `Places|Europe|Paris`, comma-separated for several; remove with ×), **Apply** (saves sidecar), **Revert**, **Copy** and **Paste (N)** (pastes non-empty fields + merged keywords onto every photo in the current filtered view — Capture One "Copy metadata to selection"), and a **Sync .xmp sidecar** switch. The filmstrip / browser search also matches IPTC text and keywords.
+
+### XMP sidecars
+
+`<stem>.xmp` (Lightroom / Capture One convention, so a RAW+JPEG pair shares one) holds `dc:title/description/creator/rights/subject`, `lr:hierarchicalSubject`, `photoshop:Headline/AuthorsPosition/Credit/Source/City/State/Country/TransmissionReference/Instructions`, `xmpRights:UsageTerms`, `xmp:Rating` (`-1` = Reject) and `xmp:Label` (color tag). Writing is opt-in, atomic, and refuses to replace an `.xmp` written by another application unless `--xmp-overwrite` / `xmp_overwrite: true`. On folder scan, photos without a `.rune-edit.json` import rating, label, keywords and IPTC from an existing `.xmp`. The reader is bounded (1 MiB) and rejects DTD / entity declarations.
+
+### Metadata embedded in exports
+
+Every export path (GUI Export…, `rd export`, `rd batch run`, multi-recipe export, MCP `rune_cull_or_export`) embeds the source photo's metadata (from `.rune-edit.json`, else `<stem>.xmp`) as an XMP packet: JPEG APP1 (`http://ns.adobe.com/xap/1.0/`), PNG `iTXt` (`XML:com.adobe.xmp`), TIFF tag 700. WebP output is left unchanged. `strip_metadata` / `--strip-metadata` / the GUI "Strip EXIF metadata" switch disables embedding. Photos with no IPTC, rating or color tag export unchanged. Embedding is best-effort and never fails an export.
+
+### Batch Rename
+
+Rename photos in place (same folder) from a template combining the export Dynamic Naming tokens (`{ImageName}`, `{Counter}` 4-digit, `{Date}`, `{Camera}`, `{Lens}`, `{ISO}`, `{Variant}`) with IPTC tokens (`{Title}`, `{Headline}`, `{Creator}`, `{Copyright}`, `{Credit}`, `{City}`, `{State}`, `{Country}`, `{JobID}`, `{Keyword}` = first keyword's leaf, `{Rating}` = `3star`, `{ColorTag}`). Missing IPTC values render as `NoCreator`, `NoKeyword`, …; metadata braces are neutralized so values cannot inject tokens. RAW+JPEG same-stem siblings are renamed together (each keeps its extension), and `.rune-edit.json` + shared `<stem>.xmp` sidecars move with them. Any collision (existing file, or two photos → one name) aborts the whole plan; moves are no-clobber (hard-link + unlink) with per-group rollback.
+
+```bash
+rd rename shoot/ -t "{Date}_{Creator}_{Counter}"            # dry-run preview (default)
+rd rename shoot/ -t "{Date}_{Creator}_{Counter}" --start 101 --apply
+```
+
+MCP: `rune_batch_rename` `{template, paths|path, start?, apply?: false}` → `{plan, renamed, applied}`; collisions return `RENAME_COLLISION`. GUI: Meta tab → **Batch Rename** (template field with live preview of the first three filtered photos; **Rename N photo(s)** applies to the current filtered view and updates catalog paths in place).
+
+### Faceted filters & Smart Albums
+
+Facets count photos per camera, lens, ISO bucket (`≤200`, `201–800`, `801–3200`, `3201–12800`, `>12800`), capture month (`YYYY-MM`), orientation (`landscape`/`portrait`/`square`), rating, flag, color tag, and ancestor-expanded keyword. Smart Albums are named `all`/`any` rule sets saved in `<session folder>/.rune-session.json` (atomic writes; ≤ 128 albums, ≤ 32 rules, names ≤ 64 chars). Rule fields: `min_rating`, `rating`, `flag`, `color_tag`, `keyword` (path, prefix or leaf), `camera`, `lens` (substring), `iso_at_least`, `iso_at_most`, `date` (prefix), `orientation`, `text` (filename + IPTC text).
+
+```bash
+rd facets shoot/ [-r] [--album "Paris Best"]
+rd album save shoot/ --name "Paris Best" --rule min_rating=4 --rule keyword=Paris [--any]
+rd album list shoot/            # with live member counts
+rd album show shoot/ --name "paris best"
+rd album delete shoot/ --name "Paris Best"
+rd album schema
+```
+
+MCP `rune_albums`: `{action: "schema"|"facets"|"list"|"show"|"save"|"delete", folder, recursive?, name?, album?}` where `album` is `{"name", "match_mode": "all"|"any", "rules": [{"field": "min_rating", "value": 4}, …]}` (unknown rule fields rejected; `folder` must be a real directory without `..`; ≤ 20k photos per scan).
+
+GUI: Meta tab → **Smart Albums & Facets**: album chips filter the filmstrip/browser (combined with the existing rating / color-tag / search filters; "All photos" clears), **Save** stores the current filmstrip filters (picks / min rating, color tag, search text) as a named album, and **Compute facets** shows clickable Rating / Camera / Orientation / Keyword facet chips that filter the view.
