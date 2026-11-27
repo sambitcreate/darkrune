@@ -1,6 +1,6 @@
 # Capture One Pro (16.9.1) vs. Rune Darkroom — Exhaustive Feature Parity Matrix
 
-> **Last updated:** November 27, 2026 (Capture One parity waves 1–3)  
+> **Last updated:** November 27, 2026 (Capture One parity waves 1–4)  
 > **Reference baseline:** Capture One Pro / Studio / Enterprise / Mobile **16.9.1** (verified against all 10 categories, 84 sections, and 1,299 published articles on `support.captureone.com` plus official 16.2–16.9.1 release notes).  
 > **Rune Darkroom baseline:** `main` (`0.1.0`, Rust + Anomaly Rune + single-pass `Rgba16Float` WGSL / Metal backend + `rd` CLI + Local MCP `2025-11-25`).
 
@@ -33,7 +33,7 @@
 | 10 | Multi-Image Computational | ⬜ | — | HDR Merge (linear DNG), Panorama Stitch, Focus Stacking |
 | 11 | Layers, Masks & Local Adjustments | 🟡 | **Adjustment Layers (up to 8)**, **Combine Masks (`Add`/`Subtract`/`Intersect`)**, **Linear (`L`), Radial (`T`), Luma Range, Brush (`B`)/Eraser (`E`)**, **Rubylith (`M`)/Grayscale (`⌥M`) Mask View**, **Spot Heal (`Q`) & Clone (`S`)** | Style Brushes, multi-stroke Heal layers (Magic Brush, Refine/Auto Mask, Copy Mask, 16 layers shipped) |
 | 12 | AI Masking & Portrait Retouching | 🟡 | **AI Subject & Background Masking** + **Interactive AI Select** (built-in macOS Apple Vision ANE + on-demand SAM 2.1 Hiera-Tiny & SAM 3 Tracker ONNX via `ort` + CoreML EP, `512×512` mask atlas) across GUI, `rd layer`/`rd model`, and MCP `rune_edit_layers`/`rune_models` | People 9 anatomical sub-masks, Face/Eye/Teeth/Hair Retouch |
-| 13 | Sessions, Catalogs, Variants & Stacks | 🟡 | **4-Folder Capture One Sessions** (`Capture/Selects/Output/Trash`, `⌘J`), `.rune-edit.json` sidecars, **Virtual Variants (`New`/`Clone`/`Select`/`Delete`)**, **14-Group Selective Adjustments Clipboard (`Autoselect Adjusted`)** | Variant Stacks & Multi-Edit, Session Templates, SQLite Catalogs |
+| 13 | Sessions, Catalogs, Variants & Stacks | 🟡 | **4-Folder Capture One Sessions** (`Capture/Selects/Output/Trash`, `⌘J`), `.rune-edit.json` sidecars, **Virtual Variants (`New`/`Clone`/`Select`/`Delete`)**, **14-Group Selective Adjustments Clipboard (`Autoselect Adjusted`)** | Variant Stacks & Multi-Edit, SQLite Catalogs (Session Templates & Smart Albums shipped) |
 | 14 | Culling, Ratings, Filters & Search | 🟡 | Filmstrip + **Grid Browser (`G`)**, 0–5★ ratings, Pick/Reject + **7 Color Tags** + **Auto-Advance**, **Compare Variant (`⌘⏎` orange border)**, **Color Tag & Text Search filters**, **Focus Mask (`⌘M`)** | Secondary Display, multi-select batch actions (Group Similar, AI focus/closed-eye review shipped) |
 | 15 | Metadata, Keywords & Naming | 🟡 | **macOS ImageIO EXIF telemetry** in status bar, **Dynamic Naming Tokens** (`{ImageName}`, `{Counter}`, `{Date}`, `{Camera}`, `{Lens}`, `{ISO}`, `{Variant}`, `{Recipe}`) | Import-time renaming/metadata presets, GPS editor |
 | 16 | Styles, Presets, Speed Edit & Automation | 🟡 | 6 Built-in Styles, **User Styles + Additive Style Stacking**, **Speed Edit**, **Custom Keyboard Shortcuts UI**, native macOS menus, **`rd` CLI + Local MCP (`2025-11-25`, 10 tools)** | Style Brushes, Custom Workspaces |
@@ -50,9 +50,9 @@
 
 ---
 
-## November 27, 2026 — Capture One Parity Waves 1–3
+## November 27, 2026 — Capture One Parity Waves 1–4
 
-Ten parallel feature/review branches (5 feature agents in wave 1; 3 feature + 2 adversarial-review agents in wave 2; 2 feature + 2 review/hardening agents in wave 3) merged on `feat/c1-parity-wave-2026-11`. Every feature ships across GUI ↔ `rd` CLI ↔ MCP, with GPU↔CPU parity `< 2e-3` where pixels are touched (measured max `8.2e-4`), and is documented in [`skills/rune-darkroom/SKILL.md`](../skills/rune-darkroom/SKILL.md) under the `(2026-11 parity wave)` / `(2026-11 parity wave 2)` sections.
+Ten parallel feature/review branches (5 feature agents in wave 1; 3 feature + 2 adversarial-review agents in wave 2; 2 feature + 2 review/hardening agents in wave 3; Session Templates + an end-to-end CLI/MCP smoke-test agent in wave 4) merged on `feat/c1-parity-wave-2026-11`. Every feature ships across GUI ↔ `rd` CLI ↔ MCP, with GPU↔CPU parity `< 2e-3` where pixels are touched (measured max `8.2e-4`), and is documented in [`skills/rune-darkroom/SKILL.md`](../skills/rune-darkroom/SKILL.md) under the `(2026-11 parity wave)` / `(2026-11 parity wave 2)` sections.
 
 | Area | Newly shipped (C1 parity) | Surfaces |
 | :--- | :--- | :--- |
@@ -65,6 +65,7 @@ Ten parallel feature/review branches (5 feature agents in wave 1; 3 feature + 2 
 | **Layers & Masking** | **Magic Brush** (ΔE tolerance, contiguous/global, add/subtract), **Refine Mask** (guided filter), edge-aware **Auto Mask** brush, **Copy Mask From** (+ Invert Copy), per-mask **Feather**, **16 adjustment layers** (4×4 `2048²` R8 mask atlas) | Layers tab · `rd layer magic/refine/auto-brush/copy-mask/feather` · `rune_edit_layers` |
 | **Proofing & Color** | **Soft proofing** (sRGB / Display P3 / Adobe RGB / naive CMYK print simulation with ink limit) + **Gamut Warning** (viewer-only, GPU↔CPU `1.4e-3`), **Normalize** (WB solve to neutral or picked target), enlarged **single Shadow / Midtone / Highlight color wheels** | Overlays + View → Proof Profile, Color tab · `rd preview --proof`, `rd normalize` · `rune_preview_photo proof`, `rune_edit_photo normalize` |
 | **Wave 3 additions** | **PSD export** (flattened 8/16-bit RGB, PackBits RLE, ICC `1039` + XMP `1060` resources; verified by macOS `sips`), **Pick Curve Point** eyedropper (pre-curve pipeline sample → point on RGB/Luma/R/G/B tab), output-extension format inference (`-o x.tif`/`.png`/`.webp`/`.psd`) | Export view format cycle, Tone Curve `◎` · `rd export --to psd8/psd16`, `rd curve pick` · MCP export `format`, `rune_edit_photo curve_pick` |
+| **Wave 4 additions** | **Session Templates** (save a session's folder structure, extra folders, default Style / export recipe / naming template, Smart Albums and default IPTC as a named template; built-in `Default`; no-clobber creation; hot-folder ingest applies the template Style and stamps default IPTC) | File ▸ Session ▸ New Session from Template / Save Session as Template · `rd session template save/list/show/delete`, `rd session init --template` · `rune_manage_workflow session_template_*` |
 | **Hardening** | 2 adversarial review passes (pixel/data + MCP/CLI/GUI): 13 bugs fixed with regression tests (sanitize gaps, EXIF non-ASCII panic, >10k px orientation ratio, live-bridge path canonicalisation, strict MCP arg types, `--dry-run` honoured, shortcut-focus gating, picker exclusivity, Group-Similar rename), plus exFAT-safe batch rename, bounded `.xmp` reads, per-export Hide-Distorted zoom; wave 3 closed 6 residual risks (truthful MCP live-bridge results, metadata-only Apply + autosave of typed IPTC on photo switch, typing-gated single-key menu shortcuts, strict `cull` args, grid-only style geometry, GUI autosave merging onto newer external sidecar revisions) |  |
 
 **Still open after this wave:** Crop Outside Image, Dehaze Pick Haze Shadow Tone, multi-image computational (HDR/Pano/Focus stacking), AI Enhanced Denoise, People sub-masks & portrait retouch, Style Brushes, Variant Stacks / multi-edit, SQLite Catalogs, Lensfun / LCC, AVIF/JXL export & Print, tethering/Live View.
