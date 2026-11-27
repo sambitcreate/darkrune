@@ -61,6 +61,12 @@ fn develop_tools_image(impulses: bool) -> LinearImage {
             let mut r = (base + wave + 0.02).max(0.01);
             let mut g = (base + wave * 0.6).max(0.01);
             let mut b = (base - wave * 0.5 + 0.04).max(0.01);
+            if impulses && (3..12).contains(&y) && (22..38).contains(&x) {
+                // Constant 2:1 R:G scene on a brightness ramp, red clipped at sensor white 1.0.
+                g = 0.30 + 0.025 * (x - 22) as f32;
+                r = (2.0 * g).min(1.0);
+                b = 0.5 * g;
+            }
             if impulses && (24..34).contains(&y) {
                 // Luma-neutral magenta/green alternating chroma checker (colour aliasing).
                 let s = if (x + y) % 2 == 0 { 1.0 } else { -1.0 };
@@ -171,6 +177,13 @@ fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
                     keystone_amount: 0.8,
                     ..rune_editor_core::GeometryParams::default()
                 },
+                ..DevelopRecipe::default()
+            },
+        ),
+        (
+            "highlight_recovery",
+            DevelopRecipe {
+                highlight_recovery: 1.0,
                 ..DevelopRecipe::default()
             },
         ),
@@ -390,4 +403,36 @@ fn cpu_lens_sharpening_is_radial_and_diffraction_global() {
         region_delta(&base, &diffraction, 22, 18) > 2e-3,
         "diffraction acts globally"
     );
+}
+
+#[test]
+fn cpu_highlight_recovery_rebuilds_clipped_red_ramp() {
+    let img = develop_tools_test_image();
+    let opts = rune_editor_decode::ExportOptions::default();
+    let render = |amount: f32| {
+        let recipe = DevelopRecipe {
+            highlight_recovery: amount,
+            ..DevelopRecipe::default()
+        };
+        rune_editor_decode::export::render_developed_srgb_f32(&img, &recipe, &opts)
+            .expect("render")
+            .2
+    };
+    let base = render(0.0);
+    let fixed = render(1.0);
+    // (31, 7): red clipped at 1.0 (true 1.05); its left 3px neighbour (R 0.9) is unclipped.
+    let idx = 7 * 40 + 31;
+    assert!(
+        fixed[idx][0] > base[idx][0] + 2e-3,
+        "clipped red should be reconstructed upward: {:?} -> {:?}",
+        base[idx],
+        fixed[idx]
+    );
+    assert!(
+        (fixed[idx][1] - base[idx][1]).abs() < 1e-6,
+        "unclipped green untouched"
+    );
+    // Far from any clipping: exact bypass.
+    let calm = 20 * 40 + 5;
+    assert_eq!(base[calm], fixed[calm]);
 }

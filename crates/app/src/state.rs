@@ -6446,6 +6446,7 @@ mod tests {
             "contrast",
             "brightness",
             "highlights",
+            "highlight_recovery",
             "shadows",
             "whites",
             "blacks",

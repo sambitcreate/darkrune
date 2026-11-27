@@ -111,6 +111,8 @@ pub struct DevelopUniforms {
     pub detail_nr: [f32; 4],
     /// Lens optics `[sharpness_falloff, diffraction, hide_distorted_zoom, keystone_skew]`.
     pub optics_ext: [f32; 4],
+    /// Reconstruction `[highlight_recovery, 0.0, 0.0, 0.0]`.
+    pub recon_ext: [f32; 4],
 }
 
 impl DevelopUniforms {
@@ -395,6 +397,7 @@ impl DevelopUniforms {
             profile_params,
             detail_nr: rune_editor_core::detail_ext::detail_nr_uniform(recipe),
             optics_ext: rune_editor_core::detail_ext::optics_ext_uniform(recipe, image_size),
+            recon_ext: rune_editor_core::detail_ext::recon_ext_uniform(recipe),
         }
     }
 }
@@ -899,7 +902,7 @@ mod tests {
     #[test]
     fn develop_uniforms_alignment_and_packing() {
         let size = std::mem::size_of::<DevelopUniforms>();
-        assert_eq!(size, 2240);
+        assert_eq!(size, 2256);
         assert_eq!(size % 16, 0);
 
         let mut recipe = DevelopRecipe {

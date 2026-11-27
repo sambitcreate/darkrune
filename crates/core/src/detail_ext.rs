@@ -84,6 +84,64 @@ pub fn lens_sharpen_apply(rgb: [f32; 3], y_b1: f32, y_b2: f32, fine: f32, mid: f
     [rgb[0] * gain, rgb[1] * gain, rgb[2] * gain]
 }
 
+/// Packs the reconstruction extensions into the `recon_ext` WGSL uniform:
+/// `[highlight_recovery, 0.0, 0.0, 0.0]`.
+pub fn recon_ext_uniform(recipe: &DevelopRecipe) -> [f32; 4] {
+    [clamp01(recipe.highlight_recovery), 0.0, 0.0, 0.0]
+}
+
+/// Highlight reconstruction cardinal ring radius in full-resolution pixels (diagonals at 2px).
+pub const HIGHLIGHT_RECON_RADIUS_PX: f32 = 3.0;
+
+#[inline]
+fn clipness(v: f32) -> f32 {
+    smoothstep_f32(0.90, 0.99, v)
+}
+
+/// RAW highlight reconstruction. Channels approaching the sensor clip (`0.90..0.99` of white)
+/// are rebuilt as `Y * chroma`, where `chroma` is the luma-normalised colour of the unclipped ring
+/// neighbours (neutral prior when none) and `Y` is the least-squares fit of that chroma to the
+/// pixel's still-reliable channels. Clipped channels are only ever raised (ratio-preserving).
+pub fn highlight_reconstruct(center: [f32; 3], ring: &[[f32; 3]; 8], amount: f32) -> [f32; 3] {
+    let amount = clamp01(amount);
+    if amount <= 0.001 {
+        return center;
+    }
+    let mc = [
+        1.0 - clipness(center[0]),
+        1.0 - clipness(center[1]),
+        1.0 - clipness(center[2]),
+    ];
+    if mc[0].min(mc[1]).min(mc[2]) >= 0.999 {
+        return center;
+    }
+    let mut sum = [0.05f32; 3];
+    let mut sum_w = 0.05f32;
+    for s in ring {
+        let ys = luma709(*s).max(1e-3);
+        let w = 1.0 - clipness(s[0].max(s[1]).max(s[2]));
+        for ch in 0..3 {
+            sum[ch] += (s[ch] / ys) * w;
+        }
+        sum_w += w;
+    }
+    let cn = [sum[0] / sum_w, sum[1] / sum_w, sum[2] / sum_w];
+    let denom = mc[0] * cn[0] * cn[0] + mc[1] * cn[1] * cn[1] + mc[2] * cn[2] * cn[2];
+    let max_c = center[0].max(center[1]).max(center[2]);
+    let max_cn = cn[0].max(cn[1]).max(cn[2]).max(1e-3);
+    let y = if denom > 1e-4 {
+        (mc[0] * cn[0] * center[0] + mc[1] * cn[1] * center[1] + mc[2] * cn[2] * center[2]) / denom
+    } else {
+        max_c / max_cn
+    };
+    let mut out = center;
+    for ch in 0..3 {
+        let rec = cn[ch] * y;
+        out[ch] = center[ch] + (rec - center[ch]).max(0.0) * (1.0 - mc[ch]) * amount;
+    }
+    out
+}
+
 /// Moiré chroma low-pass tap radius in full-resolution pixels for `pattern` (`0..=1` -> `2..=8`).
 #[inline]
 pub fn moire_radius_px(pattern: f32) -> f32 {
@@ -347,6 +405,7 @@ mod tests {
         let ids: &[(&str, &str)] = &[
             ("nr_details", "0.4"),
             ("nr_single_pixel", "0.3"),
+            ("highlight_recovery", "0.8"),
             ("moire_amount", "0.6"),
             ("moire_pattern", "0.2"),
             ("lens.sharpness_falloff", "0.5"),
@@ -375,6 +434,7 @@ mod tests {
         let patch: crate::RecipePatch = serde_json::from_value(serde_json::json!({
             "nr_details": 0.4,
             "nr_single_pixel": 0.3,
+            "highlight_recovery": 0.8,
             "moire_amount": 0.6,
             "moire_pattern": 0.2,
             "lens": { "sharpness_falloff": 0.5, "diffraction": 0.35, "hide_distorted": true },
@@ -518,6 +578,32 @@ mod tests {
         let legacy: GeometryParams = serde_json::from_str(r#"{"crop":[0,0,1,1]}"#).unwrap();
         assert_eq!(legacy.custom_ratio, [3.0, 2.0]);
         assert_eq!(legacy.keystone_skew, 0.0);
+    }
+
+    #[test]
+    fn highlight_reconstruct_rebuilds_clipped_channel_from_neighbour_ratio() {
+        // Warm neighbours (R:G:B = 1.6:1:0.7 relative); centre has R clipped at 1.0.
+        let ring = [[0.64, 0.40, 0.28]; 8];
+        let centre = [1.0, 0.80, 0.56];
+        let out = highlight_reconstruct(centre, &ring, 1.0);
+        assert!(
+            out[0] > 1.2,
+            "clipped red should be reconstructed above white: {out:?}"
+        );
+        assert!((out[1] - 0.80).abs() < 1e-5 && (out[2] - 0.56).abs() < 1e-5);
+        assert!(
+            (out[0] / out[1] - 1.6).abs() < 0.05,
+            "ratio preserved: {out:?}"
+        );
+        // Unclipped pixels and zero amount are exact bypasses.
+        assert_eq!(
+            highlight_reconstruct([0.5, 0.4, 0.3], &ring, 1.0),
+            [0.5, 0.4, 0.3]
+        );
+        assert_eq!(highlight_reconstruct(centre, &ring, 0.0), centre);
+        // Fully blown pixel never darkens.
+        let blown = highlight_reconstruct([1.0, 1.0, 1.0], &ring, 1.0);
+        assert!(blown.iter().all(|&c| c >= 1.0 - 1e-6), "{blown:?}");
     }
 
     #[test]

@@ -442,6 +442,16 @@ rd edit IMG_0042.CR3 --crop-ratio 7:5 --switch-orientation  # -> 5:7 portrait
 MCP: `{"patch": {"geometry": {"custom_ratio": [7, 5], "switch_orientation": true}}}`.
 GUI: type `7:5` in the *Custom W:H* field → **Set**; **⇄ Orient** button or `Shift+X` switches orientation.
 
+### RAW Highlight Reconstruction (Light tab → Exposure & Tone)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `highlight_recovery` | `0..1` | `0` | Rebuilds channels approaching sensor clip (`0.90..0.99` of white, scene-linear, pre-WB) as `Y × chroma`, where chroma comes from unclipped ring neighbours (3px) and `Y` is fitted to the pixel's still-reliable channels. Ratio-preserving and never darkens; fully blown pixels stay white. Pair with negative `highlights` to bring the recovered colour back into range. |
+
+```bash
+rd edit IMG_0042.CR3 --set highlight_recovery=1 --set highlights=-0.4   # alias: hl_recovery
+```
+
 <!-- develop-tools-wave:end -->
 
 ---

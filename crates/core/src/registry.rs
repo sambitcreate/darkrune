@@ -156,6 +156,21 @@ pub const SCALAR_PARAMS: &[ScalarParamSpec] = &[
         set: |r, v| r.highlights = v,
     },
     ScalarParamSpec {
+        id: "highlight_recovery",
+        label: "Highlight Reconstruction",
+        group: ParamGroup::Tone,
+        description: "RAW highlight reconstruction: rebuilds clipped channels from unclipped ones using neighbouring chroma (ratio-preserving) (0..1).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.0,
+        recommended_max: 1.0,
+        default: 0.0,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.highlight_recovery,
+        set: |r, v| r.highlight_recovery = v,
+    },
+    ScalarParamSpec {
         id: "shadows",
         label: "Shadows",
         group: ParamGroup::Tone,
@@ -573,6 +588,7 @@ pub fn canonical_param_key(raw: &str) -> String {
         "nr_detail" | "denoise_details" => "nr_details".to_owned(),
         "single_pixel" | "hot_pixel" | "hot_pixels" => "nr_single_pixel".to_owned(),
         "moire" => "moire_amount".to_owned(),
+        "highlight_reconstruction" | "hl_recovery" => "highlight_recovery".to_owned(),
         "halo" | "halo_suppression" => "sharpen_halo".to_owned(),
         "granularity" | "grain_granularity" => "grain_size".to_owned(),
         "vignette_style" => "vignette_method".to_owned(),
@@ -2242,6 +2258,7 @@ pub fn reset_recipe_group(recipe: &mut DevelopRecipe, group: &str) -> Result<(),
             recipe.contrast = d.contrast;
             recipe.brightness = d.brightness;
             recipe.highlights = d.highlights;
+            recipe.highlight_recovery = d.highlight_recovery;
             recipe.shadows = d.shadows;
             recipe.whites = d.whites;
             recipe.blacks = d.blacks;
@@ -2359,6 +2376,7 @@ pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
         || (recipe.contrast - d.contrast).abs() > 1e-6
         || (recipe.brightness - d.brightness).abs() > 1e-6
         || (recipe.highlights - d.highlights).abs() > 1e-6
+        || (recipe.highlight_recovery - d.highlight_recovery).abs() > 1e-6
         || (recipe.shadows - d.shadows).abs() > 1e-6
         || (recipe.whites - d.whites).abs() > 1e-6
         || (recipe.blacks - d.blacks).abs() > 1e-6
@@ -2453,6 +2471,7 @@ pub fn copy_recipe_groups(
                 dst.contrast = src.contrast;
                 dst.brightness = src.brightness;
                 dst.highlights = src.highlights;
+                dst.highlight_recovery = src.highlight_recovery;
                 dst.shadows = src.shadows;
                 dst.whites = src.whites;
                 dst.blacks = src.blacks;

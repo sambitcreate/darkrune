@@ -3996,6 +3996,7 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
         && r.contrast.abs() < 0.005
         && r.brightness.abs() < 0.005
         && r.highlights.abs() < 0.005
+        && r.highlight_recovery.abs() < 0.005
         && r.shadows.abs() < 0.005
         && r.whites.abs() < 0.005
         && r.blacks.abs() < 0.005;
@@ -4032,6 +4033,15 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
             r.highlights,
             format!("{:+.0}", r.highlights * 100.0),
             |rec, v| rec.highlights = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-highlight-recovery",
+            "highlight_recovery",
+            "HL Reconstruct",
+            r.highlight_recovery,
+            format!("{:.0}", r.highlight_recovery * 100.0),
+            |rec, v| rec.highlight_recovery = v,
         ))
         .child(develop_scalar_slider(
             k,
@@ -4102,6 +4112,7 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
                     rec.contrast = scalar_default("contrast");
                     rec.brightness = scalar_default("brightness");
                     rec.highlights = scalar_default("highlights");
+                    rec.highlight_recovery = scalar_default("highlight_recovery");
                     rec.shadows = scalar_default("shadows");
                     rec.whites = scalar_default("whites");
                     rec.blacks = scalar_default("blacks");

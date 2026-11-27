@@ -572,6 +572,11 @@ pub struct DevelopRecipe {
     /// (`0.0..=1.0`, default `0.5`).
     #[serde(default = "default_moire_pattern")]
     pub moire_pattern: f32,
+    /// RAW highlight reconstruction: rebuilds clipped scene-linear channels from the pixel's
+    /// unclipped channels using neighbouring unclipped chroma (ratio-preserving, never darkens)
+    /// (`0.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub highlight_recovery: f32,
     /// Capture One midtone-weighted luminance lift preserving black/white endpoints (`-1.0..=+1.0`).
     #[serde(default)]
     pub brightness: f32,
@@ -651,6 +656,7 @@ impl Default for DevelopRecipe {
             nr_single_pixel: 0.0,
             moire_amount: 0.0,
             moire_pattern: default_moire_pattern(),
+            highlight_recovery: 0.0,
             brightness: 0.0,
             structure: 0.0,
             dehaze: 0.0,
@@ -708,6 +714,7 @@ impl DevelopRecipe {
             && self.nr_single_pixel == 0.0
             && self.moire_amount == 0.0
             && (self.moire_pattern - d.moire_pattern).abs() <= 1e-6
+            && self.highlight_recovery == 0.0
             && self.brightness == 0.0
             && self.structure == 0.0
             && self.dehaze == 0.0

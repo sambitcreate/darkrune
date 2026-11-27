@@ -90,6 +90,8 @@ struct DevelopUniforms {
     detail_nr: vec4<f32>,
     // Lens optics: [sharpness_falloff (0..1), diffraction (0..1), hide_distorted_zoom (<=1), keystone_skew (-1..1)]
     optics_ext: vec4<f32>,
+    // Reconstruction: [highlight_recovery (0..1), 0.0, 0.0, 0.0]
+    recon_ext: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -694,6 +696,42 @@ fn single_pixel_suppress(center: vec3<f32>, nb: array<vec3<f32>, 8>, amount: f32
     return center + (med - center) * k;
 }
 
+// RAW highlight reconstruction (mirrors `detail_ext::highlight_reconstruct`).
+fn highlight_reconstruct(center: vec3<f32>, img_uv: vec2<f32>, texel: vec2<f32>, amount: f32) -> vec3<f32> {
+    let mc = vec3<f32>(1.0) - smoothstep(vec3<f32>(0.90), vec3<f32>(0.99), center);
+    if min(mc.x, min(mc.y, mc.z)) >= 0.999 {
+        return center;
+    }
+    let hr = texel * 3.0;
+    let hd = texel * 2.0;
+    var hoff = array<vec2<f32>, 8>(
+        vec2<f32>(hr.x, 0.0),
+        vec2<f32>(-hr.x, 0.0),
+        vec2<f32>(0.0, hr.y),
+        vec2<f32>(0.0, -hr.y),
+        vec2<f32>(hd.x, hd.y),
+        vec2<f32>(-hd.x, hd.y),
+        vec2<f32>(hd.x, -hd.y),
+        vec2<f32>(-hd.x, -hd.y),
+    );
+    var sum = vec3<f32>(0.05);
+    var sum_w = 0.05;
+    for (var i: u32 = 0u; i < 8u; i = i + 1u) {
+        let s = max(sample_clean_source(img_uv + hoff[i]), vec3<f32>(0.0));
+        let ys = max(luma709(s), 1e-3);
+        let w = 1.0 - smoothstep(0.90, 0.99, max(s.x, max(s.y, s.z)));
+        sum += (s / ys) * w;
+        sum_w += w;
+    }
+    let cn = sum / sum_w;
+    let denom = dot(mc, cn * cn);
+    let max_c = max(center.x, max(center.y, center.z));
+    let max_cn = max(max(cn.x, max(cn.y, cn.z)), 1e-3);
+    let y = select(max_c / max_cn, dot(mc, cn * center) / max(denom, 1e-12), denom > 1e-4);
+    let rec = cn * y;
+    return center + max(rec - center, vec3<f32>(0.0)) * (vec3<f32>(1.0) - mc) * amount;
+}
+
 // Fast single-pass spatial Detail (Noise Reduction, Clarity, Structure, Unsharp Mask Sharpening).
 // Completely bypassed when all controls are inactive (zero texture fetch overhead).
 fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f32>) -> vec3<f32> {
@@ -713,6 +751,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
     let moire_pattern = clamp(u.detail_nr.w, 0.0, 1.0);
     let sharp_falloff = clamp(u.optics_ext.x, 0.0, 1.0);
     let diffraction = clamp(u.optics_ext.y, 0.0, 1.0);
+    let hl_recovery = clamp(u.recon_ext.x, 0.0, 1.0);
 
     if abs(clarity) <= 0.001
         && sharpen <= 0.001
@@ -724,6 +763,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
         && moire_amount <= 0.001
         && sharp_falloff <= 0.001
         && diffraction <= 0.001
+        && hl_recovery <= 0.001
     {
         return center_rgb;
     }
@@ -749,6 +789,11 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
         n_dn = max(sample_clean_source(img_uv + vec2<f32>(0.0, texel.y)), vec3<f32>(0.0));
         n_lt = max(sample_clean_source(img_uv + vec2<f32>(-texel.x, 0.0)), vec3<f32>(0.0));
         n_rt = max(sample_clean_source(img_uv + vec2<f32>(texel.x, 0.0)), vec3<f32>(0.0));
+    }
+
+    // -1. RAW highlight reconstruction of clipped channels (ratio-preserving)
+    if hl_recovery > 0.001 {
+        rgb = highlight_reconstruct(rgb, img_uv, texel, hl_recovery);
     }
 
     // 0. NR Single Pixel: hot/dead impulse suppression (median of the 8 exact neighbours)

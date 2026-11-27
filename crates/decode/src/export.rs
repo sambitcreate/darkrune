@@ -1668,6 +1668,7 @@ struct SpatialDetailParams {
     moire_pattern: f32,
     sharpness_falloff: f32,
     diffraction: f32,
+    highlight_recovery: f32,
     structure: f32,
     purple_fringing: f32,
     active: bool,
@@ -1719,7 +1720,8 @@ impl SpatialDetailParams {
             || nr_single_pixel > 0.001
             || moire_amount > 0.001
             || recipe.lens.sanitized().sharpness_falloff > 0.001
-            || recipe.lens.sanitized().diffraction > 0.001;
+            || recipe.lens.sanitized().diffraction > 0.001
+            || clamp_pos(recipe.highlight_recovery) > 0.001;
         Self {
             clarity,
             clarity_method: recipe.clarity_method,
@@ -1735,6 +1737,7 @@ impl SpatialDetailParams {
             moire_pattern,
             sharpness_falloff: recipe.lens.sanitized().sharpness_falloff,
             diffraction: recipe.lens.sanitized().diffraction,
+            highlight_recovery: clamp_pos(recipe.highlight_recovery),
             structure,
             purple_fringing,
             active,
@@ -1799,6 +1802,31 @@ fn apply_spatial_detail_pixel(
         n_dn = src.sample_clamped_px(width, height, xi, yi + 1);
         n_lt = src.sample_clamped_px(width, height, xi - 1, yi);
         n_rt = src.sample_clamped_px(width, height, xi + 1, yi);
+    }
+
+    // -1. RAW highlight reconstruction of clipped channels (ratio-preserving)
+    if detail.highlight_recovery > 0.001 {
+        let r = rune_editor_core::detail_ext::HIGHLIGHT_RECON_RADIUS_PX;
+        let hrx = (r * sx).max(1.0);
+        let hry = (r * sy).max(1.0);
+        // Exact-texel ring at full resolution: cardinal 3px, diagonal (2px, 2px).
+        let hdx = (2.0 * sx).max(1.0);
+        let hdy = (2.0 * sy).max(1.0);
+        let ring = [
+            src.sample_bilinear_px(width, height, xf + hrx, yf),
+            src.sample_bilinear_px(width, height, xf - hrx, yf),
+            src.sample_bilinear_px(width, height, xf, yf + hry),
+            src.sample_bilinear_px(width, height, xf, yf - hry),
+            src.sample_bilinear_px(width, height, xf + hdx, yf + hdy),
+            src.sample_bilinear_px(width, height, xf - hdx, yf + hdy),
+            src.sample_bilinear_px(width, height, xf + hdx, yf - hdy),
+            src.sample_bilinear_px(width, height, xf - hdx, yf - hdy),
+        ];
+        rgb = rune_editor_core::detail_ext::highlight_reconstruct(
+            rgb,
+            &ring,
+            detail.highlight_recovery,
+        );
     }
 
     // 0. NR Single Pixel: hot/dead impulse suppression (median of the 8 exact neighbours)
