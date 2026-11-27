@@ -944,7 +944,8 @@ impl GeometryParams {
         let pair = match self.aspect_preset {
             CropAspect::Free => None,
             CropAspect::Square => Some([1.0, 1.0]),
-            CropAspect::Original => Some([ow, oh]),
+            // Normalised `W:1` (raw pixel extents above 10k px fail `sanitized_custom_ratio`).
+            CropAspect::Original => Some([ow / oh.max(1.0), 1.0]),
             CropAspect::FourThree => Some([4.0, 3.0]),
             CropAspect::ThreeTwo => Some([3.0, 2.0]),
             CropAspect::SixteenNine => Some([16.0, 9.0]),

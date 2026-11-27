@@ -580,6 +580,35 @@ mod tests {
         assert_eq!(legacy.keystone_skew, 0.0);
     }
 
+    /// Regression: `Switch Orientation` on the `Original` preset of a >10k px frame (e.g. a
+    /// 100 MP medium-format capture) must keep the swapped ratio instead of storing raw pixel
+    /// dimensions that `sanitized_custom_ratio` rejects (silently falling back to 3:2).
+    #[test]
+    fn switch_orientation_original_preset_survives_high_resolution_frames() {
+        use crate::{CropAspect, DevelopRecipe, GeometryParams};
+        let (w, h) = (11_648u32, 8_736u32);
+        let mut g = GeometryParams::default();
+        g.apply_aspect_preset(CropAspect::Original, w, h);
+        g.switch_crop_orientation(w, h);
+        assert_eq!(g.aspect_preset, CropAspect::Custom);
+        let portrait = h as f32 / w as f32;
+        let ratio = g.aspect_ratio(w as f32 / h as f32).unwrap();
+        assert!((ratio - portrait).abs() < 1e-3, "ratio {ratio}");
+        // Persisted (sanitized) recipes and re-applied presets keep the portrait ratio.
+        let clean = DevelopRecipe {
+            geometry: g,
+            ..DevelopRecipe::default()
+        }
+        .sanitized();
+        let ratio = clean.geometry.aspect_ratio(w as f32 / h as f32).unwrap();
+        assert!((ratio - portrait).abs() < 1e-3, "sanitized ratio {ratio}");
+        let mut again = clean.geometry;
+        again.apply_aspect_preset(again.aspect_preset, w, h);
+        let [_, _, cw, ch] = again.sanitized_crop();
+        let px = (cw * w as f32) / (ch * h as f32);
+        assert!((px - portrait).abs() < 1e-3, "re-applied crop ratio {px}");
+    }
+
     #[test]
     fn highlight_reconstruct_rebuilds_clipped_channel_from_neighbour_ratio() {
         // Warm neighbours (R:G:B = 1.6:1:0.7 relative); centre has R clipped at 1.0.
