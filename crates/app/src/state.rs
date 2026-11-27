@@ -1768,6 +1768,7 @@ impl AppState {
             || self.export_output.any_focused()
             || self.meta_editor.any_focused()
             || self.albums.name_edit.focused
+            || self.tool_presets.curve_name_edit.focused
     }
 
     pub fn set_show_export_tx(&mut self, show: bool, tx: &mut Tx) {
@@ -2839,6 +2840,7 @@ impl AppState {
     pub fn toggle_color_slice_picker_tx(&mut self, tx: &mut Tx) {
         self.color_slice_picker_active = !self.color_slice_picker_active;
         if self.color_slice_picker_active {
+            self.smart.levels_picker = None;
             self.wb_eyedropper_active = false;
             self.skin_picker_active = false;
             self.camera.crop_mode = false;
@@ -2859,6 +2861,7 @@ impl AppState {
     pub fn toggle_skin_picker_tx(&mut self, tx: &mut Tx) {
         self.skin_picker_active = !self.skin_picker_active;
         if self.skin_picker_active {
+            self.smart.levels_picker = None;
             self.wb_eyedropper_active = false;
             self.color_slice_picker_active = false;
             self.camera.crop_mode = false;
@@ -3032,6 +3035,7 @@ impl AppState {
     pub fn toggle_wb_eyedropper_tx(&mut self, tx: &mut Tx) {
         self.wb_eyedropper_active = !self.wb_eyedropper_active;
         if self.wb_eyedropper_active {
+            self.smart.levels_picker = None;
             self.color_slice_picker_active = false;
             self.skin_picker_active = false;
             self.camera.view_color_range = -1;
@@ -4941,6 +4945,7 @@ impl AppState {
     pub fn toggle_film_base_picker_tx(&mut self, tx: &mut Tx) {
         self.film_base_picker_active = !self.film_base_picker_active;
         if self.film_base_picker_active {
+            self.smart.levels_picker = None;
             self.wb_eyedropper_active = false;
             self.color_slice_picker_active = false;
             self.skin_picker_active = false;
@@ -5463,6 +5468,7 @@ impl AppState {
     pub fn toggle_readout_picker_tx(&mut self, tx: &mut Tx) {
         self.readout_picker_active = !self.readout_picker_active;
         if self.readout_picker_active {
+            self.smart.levels_picker = None;
             self.wb_eyedropper_active = false;
             self.color_slice_picker_active = false;
             self.skin_picker_active = false;

@@ -238,6 +238,8 @@ pub fn cmd_shortcuts(args: ShortcutsArgs, opts: &RuntimeOpts) -> Result<u8, CliE
         });
     }
     let written = match &args.html {
+        // Global `--dry-run`: validate (existence check above) but never touch the disk.
+        Some(_) if opts.dry_run => None,
         Some(out) => Some(write_shortcuts_html(out, &rows, args.overwrite)?),
         None => None,
     };
@@ -257,6 +259,8 @@ pub fn cmd_shortcuts(args: ShortcutsArgs, opts: &RuntimeOpts) -> Result<u8, CliE
     }
     if let Some(p) = &written {
         human.push_str(&format!("\nWrote {}", p.display()));
+    } else if let (Some(p), true) = (&args.html, opts.dry_run) {
+        human.push_str(&format!("\nWould write {} (dry run)", p.display()));
     }
     emit_ok(
         opts,
@@ -265,6 +269,7 @@ pub fn cmd_shortcuts(args: ShortcutsArgs, opts: &RuntimeOpts) -> Result<u8, CliE
             "rows": rows,
             "customized": customized,
             "html": written.map(|p| p.display().to_string()),
+            "dry_run": opts.dry_run,
         }),
         human.trim_start(),
     );
@@ -586,6 +591,14 @@ mod tests {
     }
 
     #[test]
+    fn whole_cli_definition_has_no_clap_conflicts() {
+        // Flags flattened in by independent feature waves (`--group-similar`, `--slideshow`,
+        // export `OutputArgs`, `--auto-tools`, …) must not collide or reference unknown ids.
+        use clap::CommandFactory;
+        crate::Cli::command().debug_assert();
+    }
+
+    #[test]
     fn shortcuts_html_respects_overwrite_and_settings_overrides() {
         let dir = std::env::temp_dir().join(format!("rune-cli-shortcuts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -598,6 +611,12 @@ mod tests {
             overwrite: false,
             settings: Some(settings),
         };
+        // Global `--dry-run` never writes the cheat sheet.
+        assert_eq!(
+            cmd_shortcuts(args.clone(), &opts(true)).unwrap(),
+            exit_code::OK
+        );
+        assert!(!out.exists(), "--dry-run must not write {}", out.display());
         assert_eq!(
             cmd_shortcuts(args.clone(), &opts(false)).unwrap(),
             exit_code::OK

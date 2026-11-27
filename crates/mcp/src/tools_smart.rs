@@ -184,6 +184,46 @@ pub(crate) fn apply_mcp_levels_pick(
 
 impl McpService {
     pub(crate) fn tool_smart_adjust(&self, args: &Value) -> Value {
+        const ALLOWED: &[&str] = &[
+            "reference",
+            "targets",
+            "exposure",
+            "wb",
+            "max_delta",
+            "dry_run",
+            "agent",
+        ];
+        let Some(obj) = args.as_object() else {
+            return tool_err("VALIDATION_ERROR", "Arguments must be an object.", None);
+        };
+        if let Some(bad) = obj.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
+            return tool_err(
+                "UNKNOWN_ARGUMENT",
+                format!("Unknown argument '{bad}' on rune_smart_adjust."),
+                None,
+            );
+        }
+        for key in ["reference", "agent"] {
+            if obj.get(key).is_some_and(|v| !v.is_string() && !v.is_null()) {
+                return tool_err(
+                    "VALIDATION_ERROR",
+                    format!("`{key}` must be a string."),
+                    None,
+                );
+            }
+        }
+        for key in ["exposure", "wb", "dry_run"] {
+            if obj
+                .get(key)
+                .is_some_and(|v| !v.is_boolean() && !v.is_null())
+            {
+                return tool_err(
+                    "VALIDATION_ERROR",
+                    format!("`{key}` must be a boolean."),
+                    None,
+                );
+            }
+        }
         let bool_arg = |k: &str, d: bool| args.get(k).and_then(Value::as_bool).unwrap_or(d);
         let match_exposure = bool_arg("exposure", true);
         let match_wb = bool_arg("wb", false);
@@ -473,6 +513,28 @@ mod tests {
         );
         // No active GUI canvas → missing reference is an error, not a silent no-op.
         assert_eq!(call(&svc, json!({ "targets": [b] }))["isError"], true);
+        // Strict arguments (schema has `additionalProperties: false`): unknown keys and
+        // mistyped flags fail loudly instead of silently writing sidecars.
+        assert_eq!(
+            call(&svc, json!({ "reference": r, "targets": [b], "bogus": 1 }))["isError"],
+            true
+        );
+        let before = std::fs::read(bright.with_file_name("bright.png.rune-edit.json")).ok();
+        assert_eq!(
+            call(
+                &svc,
+                json!({ "reference": r, "targets": [b], "dry_run": "true" })
+            )["isError"],
+            true
+        );
+        assert_eq!(
+            std::fs::read(bright.with_file_name("bright.png.rune-edit.json")).ok(),
+            before
+        );
+        assert_eq!(
+            call(&svc, json!({ "reference": 7, "targets": [b] }))["isError"],
+            true
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

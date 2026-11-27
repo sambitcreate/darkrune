@@ -117,6 +117,8 @@ pub fn on_tab_opened(s: &mut AppState) {
 /// Syncs metadata written to disk by MCP / CLI into matching catalog entries (and the editor
 /// buffers when they hold no unsaved edits). Returns `true` if anything changed.
 pub fn reload_entry_metadata(s: &mut AppState, path: &Path, disk: &PhotoMeta) -> bool {
+    let resolved = catalog_path_for(s, path);
+    let path = resolved.as_deref().unwrap_or(path);
     let editor_clean = s.meta_editor.for_path.as_deref() == Some(path)
         && !s.meta_editor.any_focused()
         && s.catalog
@@ -340,6 +342,19 @@ fn keyword_chip(k: &Kit, idx: usize, kw: &str) -> El {
 pub fn apply_renames(s: &mut AppState, renamed: &[(PathBuf, PathBuf)]) -> bool {
     let mut changed = false;
     for (from, to) in renamed {
+        // MCP / CLI callers pass agent-spelled paths; follow the catalog's spelling so the
+        // entry is found (and renamed under the same directory spelling).
+        let (from, to) = match catalog_path_for(s, from) {
+            Some(cat) if &cat != from => {
+                let to = match (cat.parent(), to.file_name()) {
+                    (Some(dir), Some(name)) => dir.join(name),
+                    _ => to.clone(),
+                };
+                (cat, to)
+            }
+            _ => (from.clone(), to.clone()),
+        };
+        let (from, to) = (&from, &to);
         for entry in s.catalog.entries.iter_mut().filter(|e| &e.path == from) {
             entry.path = to.clone();
             changed = true;
@@ -362,8 +377,51 @@ pub fn apply_renames(s: &mut AppState, renamed: &[(PathBuf, PathBuf)]) -> bool {
         if s.meta_editor.for_path.as_deref() == Some(from.as_path()) {
             s.meta_editor.for_path = Some(to.clone());
         }
+        // Group Similar stacks and the Smart Adjustments reference key on catalog paths: a
+        // renamed stack representative would otherwise hide the rest of its stack.
+        for p in s.similar.stacks.iter_mut().flatten() {
+            if p == from {
+                *p = to.clone();
+                changed = true;
+            }
+        }
+        if let Some(r) = s.smart.reference.as_mut()
+            && r.path.as_deref() == Some(from.as_path())
+        {
+            r.path = Some(to.clone());
+        }
     }
     changed
+}
+
+/// Canonical spelling of `p` that also works for files that no longer exist (renamed away):
+/// canonicalizes the parent directory and re-appends the file name.
+fn canonical_lossy(p: &Path) -> Option<PathBuf> {
+    if let Ok(c) = std::fs::canonicalize(p) {
+        return Some(c);
+    }
+    let name = p.file_name()?;
+    let parent = match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    std::fs::canonicalize(parent).ok().map(|d| d.join(name))
+}
+
+/// Resolves an externally supplied (agent / CLI) photo path to the matching catalog entry's
+/// path, tolerating symlinked parents (`/var` vs `/private/var`) and relative spellings.
+fn catalog_path_for(s: &AppState, p: &Path) -> Option<PathBuf> {
+    if let Some(e) = s.catalog.entries.iter().find(|e| e.path == p) {
+        return Some(e.path.clone());
+    }
+    let target = canonical_lossy(p)?;
+    let name = p.file_name()?;
+    s.catalog
+        .entries
+        .iter()
+        .filter(|e| e.path.file_name() == Some(name))
+        .find(|e| canonical_lossy(&e.path).as_deref() == Some(target.as_path()))
+        .map(|e| e.path.clone())
 }
 
 fn filtered_paths(s: &AppState) -> Vec<PathBuf> {
@@ -680,5 +738,68 @@ mod tests {
         assert!(apply_renames(&mut s, &[(path, new_path.clone())]));
         assert_eq!(s.catalog.active_path(), Some(new_path.as_path()));
         assert_eq!(s.meta_editor.for_path.as_deref(), Some(new_path.as_path()));
+    }
+
+    #[test]
+    fn renaming_a_stack_representative_keeps_its_stack_visible() {
+        let mut s = AppState::default();
+        s.catalog.entries = ["/tmp/rs-a.jpg", "/tmp/rs-b.jpg"]
+            .iter()
+            .map(|p| rune_editor_core::SessionEntry::new(PathBuf::from(p), Default::default()))
+            .collect();
+        s.catalog.active_index = Some(0);
+        s.similar.enabled = true;
+        s.similar.stacks = vec![vec!["/tmp/rs-a.jpg".into(), "/tmp/rs-b.jpg".into()]];
+        assert_eq!(crate::similar::collapse_visible(&s, vec![0, 1]), vec![0]);
+        assert!(apply_renames(
+            &mut s,
+            &[("/tmp/rs-a.jpg".into(), "/tmp/rs-z.jpg".into())]
+        ));
+        // The renamed representative still heads its (collapsed) stack.
+        assert_eq!(crate::similar::collapse_visible(&s, vec![0, 1]), vec![0]);
+        assert_eq!(
+            s.similar.stack_of(Path::new("/tmp/rs-z.jpg")),
+            Some((0, 0, 2))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_sync_matches_non_canonical_agent_paths() {
+        // macOS `/var` → `/private/var`: agents may spell a catalog photo's path differently.
+        let dir = std::env::temp_dir().join(format!("rune_meta_canon_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let canon_dir = std::fs::canonicalize(&dir).unwrap();
+        let photo = canon_dir.join("a.jpg");
+        std::fs::write(&photo, b"x").unwrap();
+        let mut s = AppState::default();
+        s.catalog.entries = vec![rune_editor_core::SessionEntry::new(
+            photo.clone(),
+            Default::default(),
+        )];
+        s.catalog.active_index = Some(0);
+        let link = canon_dir.with_file_name(format!("rune_meta_canon_link_{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&canon_dir, &link).unwrap();
+        let agent_spelling = link.join("a.jpg");
+        let mut disk = PhotoMeta {
+            revision: 4,
+            ..PhotoMeta::default()
+        };
+        disk.iptc.creator = "Agent".to_owned();
+        assert!(reload_entry_metadata(&mut s, &agent_spelling, &disk));
+        assert_eq!(s.catalog.entries[0].meta.iptc.creator, "Agent");
+        assert_eq!(s.catalog.entries[0].meta.revision, 4);
+
+        let renamed = canon_dir.join("b.jpg");
+        std::fs::rename(&photo, &renamed).unwrap();
+        assert!(apply_renames(
+            &mut s,
+            &[(link.join("a.jpg"), link.join("b.jpg"))]
+        ));
+        assert_eq!(s.catalog.entries[0].path, renamed);
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
