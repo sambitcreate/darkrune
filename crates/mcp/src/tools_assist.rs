@@ -273,11 +273,31 @@ impl McpService {
                             }
                         }
                     }
-                    let live = (*is_active || path.is_none())
-                        && self
-                            .host
-                            .apply_live_cull(path.as_deref(), None, Some(CullFlag::Reject), None)
-                            .unwrap_or(false);
+                    let live_result = if *is_active || path.is_none() {
+                        self.host.apply_live_cull(
+                            path.as_deref(),
+                            None,
+                            Some(CullFlag::Reject),
+                            None,
+                        )
+                    } else {
+                        Ok(false)
+                    };
+                    let live = matches!(live_result, Ok(true));
+                    if path.is_none() && !live {
+                        // A path-less active canvas has no sidecar: the live GUI update is the
+                        // only write, so a failed or refused bridge call means nothing changed.
+                        failed += 1;
+                        item["error"] = json!(match live_result {
+                            Err(e) => format!("LIVE_GUI_UPDATE_FAILED: {e}"),
+                            Ok(_) =>
+                                "LIVE_GUI_UPDATE_FAILED: the GUI did not apply the Reject flag"
+                                    .to_owned(),
+                        });
+                        item["live_gui_updated"] = json!(false);
+                        items.push(item);
+                        continue;
+                    }
                     item["flag"] = json!(CullFlag::Reject);
                     item["live_gui_updated"] = json!(live);
                     rejected += usize::from(!already);
@@ -619,6 +639,78 @@ mod tests {
         );
         let mb = PhotoMeta::load_sidecar(&b).unwrap().unwrap();
         assert_eq!(mb.recipe.heal_spots, meta.recipe.heal_spots);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_reject_pathless_canvas_counts_only_when_live_update_applies() {
+        use crate::{ActiveCanvasSnapshot, McpHostBridge};
+        use rune_editor_core::{ColorTag, CullFlag, DevelopRecipe};
+
+        struct PathlessHost {
+            image: Arc<rune_editor_decode::LinearImage>,
+            live: Result<bool, String>,
+        }
+        impl McpHostBridge for PathlessHost {
+            fn active_canvas(&self) -> Option<ActiveCanvasSnapshot> {
+                Some(ActiveCanvasSnapshot {
+                    display_name: "Untitled".to_owned(),
+                    source_path: None,
+                    image: self.image.clone(),
+                    recipe: DevelopRecipe::default(),
+                    rating: 0,
+                    flag: CullFlag::None,
+                    color_tag: ColorTag::None,
+                    demo_mode: true,
+                    folder: None,
+                    catalog_len: 1,
+                })
+            }
+            fn apply_live_cull(
+                &self,
+                _target: Option<&std::path::Path>,
+                _rating: Option<u8>,
+                _flag: Option<CullFlag>,
+                _color_tag: Option<ColorTag>,
+            ) -> Result<bool, String> {
+                self.live.clone()
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("rune-mcp-pathless-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sky = dir.join("sky.png");
+        write_sky(&sky, false);
+        let image = Arc::new(rune_editor_decode::load_file(&sky).unwrap());
+        let args = json!({ "action": "auto_reject", "dry_run": false });
+
+        for live in [Err("bridge closed".to_owned()), Ok(false)] {
+            let svc = McpService::new(Arc::new(PathlessHost {
+                image: image.clone(),
+                live,
+            }));
+            let r = call(&svc, args.clone());
+            let d = &r["structuredContent"];
+            assert_eq!(d["auto_reject"]["rejected"], 0, "{r}");
+            assert_eq!(d["failed"], 1, "{r}");
+            assert_eq!(d["ok"], false, "{r}");
+            assert!(
+                d["items"][0]["error"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("LIVE_GUI_UPDATE_FAILED"),
+                "{r}"
+            );
+        }
+
+        let svc = McpService::new(Arc::new(PathlessHost {
+            image,
+            live: Ok(true),
+        }));
+        let r = call(&svc, args);
+        assert_eq!(r["structuredContent"]["auto_reject"]["rejected"], 1, "{r}");
+        assert_eq!(r["structuredContent"]["items"][0]["live_gui_updated"], true);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
