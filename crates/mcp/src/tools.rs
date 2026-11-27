@@ -39,6 +39,9 @@ use crate::protocol::{
     negotiate_protocol_version, rpc_err, tool_err, tool_ok,
 };
 
+#[path = "tools_smart.rs"]
+mod smart_tools;
+
 /// Image extensions permitted for MCP file outputs (`out` on `rune_preview_photo` and `rune_cull_or_export`).
 const ALLOWED_MCP_OUTPUT_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff", "webp"];
 
@@ -325,6 +328,7 @@ impl McpService {
             "rune_manage_workflow" => self.tool_manage_workflow(&args),
             "rune_edit_layers" => self.tool_edit_layers(&args),
             "rune_models" => self.tool_models(&args),
+            "rune_smart_adjust" => self.tool_smart_adjust(&args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -4961,5 +4965,6 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                 open_world_hint: true,
             },
         },
+        smart_tools::smart_tool_definition(),
     ]
 }

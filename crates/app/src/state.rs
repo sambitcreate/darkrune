@@ -1386,6 +1386,8 @@ pub struct AppState {
     pub show_grid_browser: bool,
     pub browser_search_edit: TextEdit,
     pub compare_reference: Option<CompareReference>,
+    /// Smart Adjustments & Auto Analysis GUI state (`crate::smart_ui`).
+    pub smart: crate::smart_ui::SmartUiState,
     pub clipboard_groups: HashSet<String>,
     pub clipboard_open: bool,
     pub variants_open: bool,
@@ -1645,6 +1647,7 @@ impl Default for AppState {
             show_grid_browser: false,
             browser_search_edit: TextEdit::new(""),
             compare_reference: None,
+            smart: crate::smart_ui::SmartUiState::default(),
             clipboard_groups: ALL_CLIPBOARD_GROUPS
                 .iter()
                 .filter(|(id, _)| *id != "geometry")

@@ -4,6 +4,7 @@
 //! self-describing `rd schema` / `rd cli search`, quantitative `analyze` & CIEDE2000 `diff`)
 //! and humans (crisp TTY summaries, atomic `.rune-edit.json` sidecars, batch export).
 
+mod cmd_smart;
 mod commands;
 
 use std::io::IsTerminal;
@@ -358,6 +359,8 @@ pub enum Command {
         #[command(subcommand)]
         sub: ProfileCmd,
     },
+    /// Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo.
+    Smart(cmd_smart::SmartArgs),
     /// Render a fast vision-agent-optimized preview JPEG/PNG/WebP (default 1280px q=85).
     Preview(PreviewArgs),
     /// Compute deterministic CIEDE2000, exposure, clipping, and recipe diffs (with `--assert`).
@@ -1167,6 +1170,7 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Session { .. } => "session.scan",
         Command::Preset { .. } => "preset",
         Command::Profile { .. } => "profile",
+        Command::Smart(_) => "smart",
         Command::Preview(_) => "preview",
         Command::Diff(_) => "diff",
         Command::Export(_) => "export",

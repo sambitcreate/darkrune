@@ -380,3 +380,44 @@ Rune Darkroom ships a localhost-only (`127.0.0.1`) **MCP `2025-11-25`** server w
 | `4` | RAW/image decode failure |
 | `5` | Export/sidecar I/O error or concurrent `SIDECAR_CONFLICT` (pass `--force` to override) |
 | `6` | GPU backend unavailable when `--backend gpu` was explicitly requested |
+
+---
+
+## Smart Adjustments & Auto Analysis (2026-11 parity wave)
+
+All analysis runs on the same decoded linear proxy and CPU color science as exports
+(`rune_editor_core::smart`, `rune_editor_core::auto_adjust`). Results are applied as sparse
+`RecipePatch`es through the normal mutation path (undo history, `preset_name` cleared,
+monotonic sidecar `revision` + `history`). No new develop parameters are introduced — every
+tool writes existing params (`exposure`, `temperature`, `tint`, …).
+
+### Smart Adjustments (match exposure / WB to a reference)
+
+Measures the **reference** photo as developed (trimmed-mean `log2` luminance over a midtone
+mask, plus a grey-world/white-patch neutral balance) and solves each target's `exposure`
+(and with `--wb` `temperature`/`tint`) with a fixed-point solver that re-evaluates the full
+target recipe, so contrast/curves/levels/profiles are honoured.
+
+```bash
+# Match brightness of a set to A.ARW (reference itself is skipped if listed)
+rd smart --reference A.ARW B.ARW C.ARW
+# Also match white balance; preview first, cap per-photo change at ±2 EV
+rd smart --reference A.ARW ./shoot --wb --max-delta 2 --dry-run
+# White balance only
+rd smart --reference A.ARW B.ARW --wb --no-exposure
+```
+
+JSON items report `exposure.before/after`, `temperature`, `tint`, `wb_kelvin`,
+`residual_ev`, `residual_balance`, `clamped`, the applied `patch`, and `changed` diffs.
+
+MCP `rune_smart_adjust` (max **64** targets per call):
+
+```jsonc
+{ "reference": "/shoot/A.ARW", "targets": ["/shoot/B.ARW", "/shoot/C.ARW"], "wb": true, "dry_run": true }
+// Omit `reference` to use the active GUI photo; omit `targets` to adjust the active GUI photo (live, Cmd+Z undoable).
+```
+
+GUI: **Image → Smart Adjustments** → *Set as Smart Reference*, *Match Exposure*,
+*Match Exposure & White Balance* (current photo, undoable), and *Apply Smart Adjustments
+[+ WB] to Selection (Filtered Photos)* (runs on a background thread over the browser's
+filtered photos and saves their sidecars; photos edited meanwhile are skipped).

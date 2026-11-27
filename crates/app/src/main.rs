@@ -20,6 +20,7 @@ mod layers_panel;
 mod mcp_bridge;
 mod menu;
 mod settings_view;
+mod smart_ui;
 mod state;
 mod tokens;
 mod toolbar;
