@@ -1094,7 +1094,9 @@ impl McpService {
             return tool_err(
                 "VALIDATION_ERROR",
                 "Preview `out` cannot be a .psd file (previews are JPEG).",
-                Some("Use rune_export with format psd8/psd16 for Photoshop output."),
+                Some(
+                    "Use rune_cull_or_export with action \"export\" and format psd8/psd16 for Photoshop output.",
+                ),
             );
         }
 

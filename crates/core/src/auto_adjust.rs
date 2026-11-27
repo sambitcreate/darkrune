@@ -238,8 +238,10 @@ pub fn parse_auto_tools<S: AsRef<str>>(items: &[S]) -> Result<Vec<AutoTool>, Str
                 out.insert(t);
             }
             None => {
+                let valid: Vec<&str> = AutoTool::ALL.iter().map(|t| t.slug()).collect();
                 return Err(format!(
-                    "Unknown auto tool '{s}'. Valid: wb, exposure, hdr, contrast, levels, rotate, keystone"
+                    "Unknown auto tool '{s}'. Valid: {}",
+                    valid.join(", ")
                 ));
             }
         }
@@ -1091,6 +1093,18 @@ pub fn levels_from_picks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_auto_tool_error_lists_every_tool() {
+        let err = parse_auto_tools(&["wb", "nope"]).unwrap_err();
+        for tool in AutoTool::ALL {
+            assert!(
+                err.contains(tool.slug()),
+                "{err} is missing {}",
+                tool.slug()
+            );
+        }
+    }
 
     /// Renders an antialiased line drawing (segments in normalised coords) as RGBA16F.
     fn draw(w: u32, h: u32, segs: &[([f32; 2], [f32; 2])]) -> Vec<f16> {
