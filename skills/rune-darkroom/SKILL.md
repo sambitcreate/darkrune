@@ -278,7 +278,7 @@ Rune Darkroom ships a localhost-only (`127.0.0.1`) **MCP `2025-11-25`** server w
 | `rune_diff_photo` | Computes CIEDE2000 color delta, EV shift, clipping deltas, and field diffs (`against_preset` optional). Supports **`assertions`** (`max_highlight_clip_pct`, `max_shadow_clip_pct`, `max_skin_de2000`, `max_mean_de2000`) to enforce quantitative guardrails. |
 | `rune_cull_or_export` | `action: "cull"` (`rating` `0..5`, `flag`: `pick`/`reject`/`none`, **`color_tag`**: `none`/`red`/`orange`/`yellow`/`green`/`blue`/`purple`/`pink`) or `action: "export"` (`out`, `format`, `quality`, `max_edge`, **`naming_template`**, **`watermark`** `{text, opacity, scale, position}`, **`strip_metadata`**, **`color_space`** `srgb`/`display_p3`, **`recipes`** multi-recipe array, **`overwrite`** defaulting to `false`). Rejects RAW extensions, non-image extensions, traversal subfolders, and source-file paths. |
 | `rune_manage_workflow` | Capture One workflow operations (`action`): **`profile_list`** (optional EXIF `camera_make`/`camera_model` for camera-match sorting; pinned strictly to `~/.config/rune-darkroom/profiles` — untrusted `profiles_dir` is rejected), **`variant_list`**, **`variant_new`**, **`variant_clone`**, **`variant_select`**, **`variant_delete`**, **`style_list`**, **`style_save`** (`autoselect_adjusted`, traversal-safe slug), **`style_apply`** (`stack`, `strength`), **`style_delete`**, **`copy_selective_groups`** (`src_path`, `dst_path`, `groups`, `autoselect_adjusted`), and **`session_init`** (`dir`, traversal/symlink-safe 4-folder Capture One session creation). |
-| `rune_edit_layers` | Non-destructive Adjustment Layers (up to 8), Composable Masks (`add`/`subtract`/`intersect` for `filled`/`linear`/`radial`/`luma`/`brush`/`ai_subject`/`ai_background`/`ai_select`), Local Adjustments, and Spot Heal/Clone (up to 16) via `action`: **`layer_list`**, **`layer_add`**, **`layer_update`**, **`layer_remove`**, **`mask_add`**, **`mask_clear`**, **`ai_subject`** (optional `engine`), **`ai_background`** (optional `engine`), **`ai_select`** (`points: [{x, y, positive}]`, `box: [x0, y0, x1, y1]`, `invert`, `engine`, optional `layer_index`/`index`/`id`, `name`, `op`), **`heal_list`**, **`heal_add`**, **`heal_remove`**, **`heal_clear`** (live GUI `⌘Z` undo sync + segmentation telemetry: `engine_used`, `backend_label`, `elapsed_ms`, `instance_count`, `iou_score`, `fallback_note`). |
+| `rune_edit_layers` | Non-destructive Adjustment Layers (up to 16), Composable Masks (`add`/`subtract`/`intersect` for `filled`/`linear`/`radial`/`luma`/`brush`/`ai_subject`/`ai_background`/`ai_select`), Local Adjustments, and Spot Heal/Clone (up to 16) via `action`: **`layer_list`**, **`layer_add`**, **`layer_update`**, **`layer_remove`**, **`mask_add`**, **`mask_clear`**, **`ai_subject`** (optional `engine`), **`ai_background`** (optional `engine`), **`ai_select`** (`points: [{x, y, positive}]`, `box: [x0, y0, x1, y1]`, `invert`, `engine`, optional `layer_index`/`index`/`id`, `name`, `op`), **`heal_list`**, **`heal_add`**, **`heal_remove`**, **`heal_clear`** (live GUI `⌘Z` undo sync + segmentation telemetry: `engine_used`, `backend_label`, `elapsed_ms`, `instance_count`, `iou_score`, `fallback_note`). |
 | `rune_models` | Manage AI segmentation engines and on-demand ONNX models (built-in Apple Vision ANE + SAM 2.1 Hiera Tiny + SAM 3 Tracker Q4F16/FP16) via `action`: **`list`**, **`status`**, **`use`** (`engine`: `auto`/`apple_vision`/`sam2.1`/`sam3`/`heuristic`), **`download`** (`model`, `accept_license`), **`setup_local`** (`model`, `source_dir`, `accept_license`; rejects traversal/symlink paths), and **`remove`** (`model`). Enforces explicit `accept_license: true` for Meta SAM License (SAM 3) models. |
 
 ### Example MCP Tool Calls
@@ -947,3 +947,58 @@ Normalize makes a picked colour neutral grey, or matches it to a saved target co
 ### Enlarged single colour wheels (GUI)
 
 The Color tab → **COLOR BALANCE** switcher has five tabs: `3-Way · Master · Shadow · Mid · High`. Shadow, Mid and High each show one large wheel with hue/sat readout and a full-width Lightness slider, the same layout as Master. This only changes the layout: there are no new parameters. Agents keep using `shadows_wheel` / `midtones_wheel` / `highlights_wheel` / `master_wheel` through `rd edit --set` or MCP `rune_edit_photo`. To preview it: `--scene color-midtone`.
+## Layers & Masking (2026-11 parity wave 2)
+
+Capture One 16.x Magic Brush, Refine Mask, Auto Mask brush, Copy Mask From and per-mask Feather, plus a raised
+limit of **16 adjustment layers** (4×4 atlas of 512² mask tiles, `2048×2048` R8). All
+operations go through one shared core entry point (`rune_editor_core::mask_ops::apply_mask_op`),
+so GUI, CLI and MCP produce byte-identical recipes.
+
+**Parity & determinism.** Magic Brush, Refine Mask and the Auto Mask brush are baked once on the CPU into a
+`512×512` `raster_mask` (like AI masks) from a deterministic `512²` CIE Lab guide of the *source*
+image (`mask_guide_from_image`, CLI/MCP use the 1024-px proxy). The parameters are stored on the
+mask item as `source` provenance (`source.magic = {seed, tolerance, contiguous}`,
+`source.refine = {radius, epsilon}`), so the same image + parameters always give the same bytes.
+Feather is applied while baking the layer mask atlas, which `develop.wgsl` and `export.rs` sample
+identically (GPU↔CPU parity < 2e-3, covered by the engine parity test with 16 layers).
+
+**New mask-item fields** (both `#[serde(default)]`, omitted when unset; old sidecars load):
+`feather` (Gaussian sigma as a fraction of the image edge, `0..=0.1`) and `source` (provenance).
+
+| Operation | GUI (Layers tab) | CLI | MCP `rune_edit_layers` |
+|---|---|---|---|
+| Magic Brush | **Magic Brush** tool in MASK TOOLS: click = add, ⌥Click = subtract; Tolerance ΔE capsule, Contiguous/Global, + Add/− Subtract. Creates a "Magic Brush" layer when none is selected | `rd layer magic <photo> --at x,y [--layer N\|ID] [--tolerance 1..100 (12)] [--contiguous] [--subtract] [--feather 0..0.1]` (default is a **global** colour select; pass `--contiguous` for flood fill) | `action: "magic_brush"`, `at: [x, y]`, optional `index`/`layer_index`/`id` (omit → new layer), `tolerance` (12), `contiguous` (**default `true`**), `subtract`, `feather` |
+| Refine Mask | **Refine Mask** / **Refine Again** button on each spatial mask item | `rd layer refine <photo> --layer N [--mask M] [--radius 1..32 (8)] [--epsilon 0.00001..0.25 (0.01)]` | `action: "refine_mask"`, `index`, optional `mask`, `radius`, `epsilon` |
+| Copy Mask From | **Copy Mask From Layer** pills (one per other layer) + **Invert Copy** toggle under COMBINE MASKS | `rd layer copy-mask <photo> --from A --to B [--invert]` | `action: "copy_mask"`, `from`, `to`, `invert` |
+| Feather | **Mask Feather** slider on every mask item | `rd layer feather <photo> --layer N [--mask M] --amount 0..0.1` | `action: "mask_feather"`, `index`, optional `mask`, `amount` |
+| Auto Mask brush | **Auto Mask** toggle (+ Auto Mask ΔE) under Brush (B) / Erase (E); the stroke is applied edge-aware when the mouse is released | `rd layer auto-brush <photo> --layer N --dab x,y [--dab x,y …] [--radius 0.06] [--hardness 0.5] [--opacity 1] [--erase] [--tolerance 12]` | `action: "auto_brush"`, `index`, `strokes: [{x, y, radius, hardness, opacity, erase}]` (1..=1024), `tolerance` |
+
+Semantics:
+
+- **Magic Brush** selects guide cells whose CIEDE2000 ΔE to the seed colour (3×3 mean) is within
+  `0.8·tolerance` (full weight), fading to 0 at `1.2·tolerance`. Contiguous mode keeps only cells
+  4-connected to the seed. Adds a mask item with op `add` or `subtract`; max 4 masks per layer.
+- **Refine Mask** runs an edge-aware guided filter (He et al.) of the mask against image
+  luminance and converts the item to a pixel (`raster_mask`) mask, preserving op, inversion,
+  feather and any magic provenance. Luma Range masks are live and cannot be refined. Omitting
+  `mask` refines every spatial mask on the layer.
+- **Copy Mask From** *replaces* the destination's masks with an exact, editable copy of the
+  source's; `invert` sets the destination's layer inversion opposite to the source so the copy is
+  the exact complement (including live Luma Range items).
+- **Feather** blurs the rasterised mask item (triple-box Gaussian) before combining.
+- **Auto Mask brush** multiplies each dab's falloff by the colour similarity (CIEDE2000, same
+  0.8/1.2·tolerance ramp as Magic Brush) to the colour under the dab centre, and paints into the
+  layer's Auto Mask raster item (created on first use; later strokes are added to it). Every dab
+  and the tolerance are kept in `source.auto_brush`.
+
+Agent recipe — darken a blue sky, protecting the subject:
+
+```bash
+rd layer magic photo.jpg --at 0.5,0.08 --tolerance 18 --contiguous --feather 0.01
+rd layer refine photo.jpg --layer 0 --radius 8 --epsilon 0.005
+rd layer update photo.jpg --index 0 --set exposure=-0.5 --set saturation=0.15
+rd preview photo.jpg --out /tmp/sky.jpg
+```
+
+Limits: 16 adjustment layers (was 8), 4 masks per layer, all MCP numbers range-checked and
+indices bounds-checked; unknown arguments are rejected.

@@ -45,6 +45,8 @@ mod smart_tools;
 
 #[path = "tools_assist.rs"]
 mod assist_tools;
+#[path = "tools_masks.rs"]
+mod mask_tools;
 
 /// Image extensions permitted for MCP file outputs (`out` on `rune_preview_photo` and `rune_cull_or_export`).
 const ALLOWED_MCP_OUTPUT_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff", "webp"];
@@ -2385,6 +2387,16 @@ impl McpService {
                 "mode",
                 "dry_run",
                 "agent",
+                // 2026-11 wave 2: magic_brush / refine_mask / copy_mask / mask_feather.
+                "at",
+                "tolerance",
+                "contiguous",
+                "subtract",
+                "mask",
+                "epsilon",
+                "from",
+                "to",
+                "amount",
             ];
             for key in obj.keys() {
                 if !ALLOWED.contains(&key.as_str()) {
@@ -2402,7 +2414,7 @@ impl McpService {
                 "VALIDATION_ERROR",
                 "Missing required `action` on rune_edit_layers.",
                 Some(
-                    "Valid: layer_list, layer_add, layer_update, layer_remove, mask_add, mask_clear, ai_subject, ai_background, ai_select, heal_list, heal_add, heal_remove, heal_clear",
+                    "Valid: layer_list, layer_add, layer_update, layer_remove, mask_add, mask_clear, ai_subject, ai_background, ai_select, heal_list, heal_add, heal_remove, heal_clear, magic_brush, refine_mask, copy_mask, mask_feather, auto_brush",
                 ),
             );
         };
@@ -2416,22 +2428,24 @@ impl McpService {
             .and_then(Value::as_str)
             .unwrap_or("mcp-layers");
 
-        let needs_highres_proxy = matches!(action, "ai_subject" | "ai_background" | "ai_select")
-            || args.get("kind").and_then(Value::as_str).is_some_and(|k| {
-                let norm = k.trim().to_ascii_lowercase().replace('-', "_");
-                matches!(
-                    norm.as_str(),
-                    "ai_subject"
-                        | "subject"
-                        | "ai_background"
-                        | "background"
-                        | "ai_bg"
-                        | "ai_select"
-                        | "select"
-                        | "smart"
-                        | "smart_select"
-                )
-            });
+        let needs_highres_proxy = matches!(
+            action,
+            "ai_subject" | "ai_background" | "ai_select" | "magic_brush" | "refine_mask"
+        ) || args.get("kind").and_then(Value::as_str).is_some_and(|k| {
+            let norm = k.trim().to_ascii_lowercase().replace('-', "_");
+            matches!(
+                norm.as_str(),
+                "ai_subject"
+                    | "subject"
+                    | "ai_background"
+                    | "background"
+                    | "ai_bg"
+                    | "ai_select"
+                    | "select"
+                    | "smart"
+                    | "smart_select"
+            )
+        });
         let proxy_edge = if needs_highres_proxy { 1024 } else { 512 };
 
         let (path_opt, img, mut meta, is_active) = match self.resolve_target(args, proxy_edge) {
@@ -2530,6 +2544,50 @@ impl McpService {
         };
 
         match action {
+            a if mask_tools::MASK_OP_ACTIONS.contains(&a) => {
+                let op = match mask_tools::parse_mask_op(a, args, &meta.recipe.layers) {
+                    Ok(op) => op,
+                    Err(e) => return e,
+                };
+                let guide = op
+                    .needs_guide()
+                    .then(|| rune_editor_decode::mask_guide_from_image(&img));
+                match rune_editor_core::mask_ops::apply_mask_op(
+                    &mut meta.recipe.layers,
+                    &op,
+                    guide.as_ref(),
+                ) {
+                    Ok(out) => {
+                        meta.recipe.preset_name = None;
+                        extra.insert("index".to_owned(), json!(out.layer));
+                        extra.insert("mask_op".to_owned(), json!(op));
+                        extra.insert(
+                            "masks".to_owned(),
+                            json!(
+                                meta.recipe.layers[out.layer]
+                                    .masks
+                                    .iter()
+                                    .map(|m| json!({
+                                        "kind": m.shape.kind_label(),
+                                        "op": m.op.cli_slug(),
+                                        "inverted": m.inverted,
+                                        "feather": m.feather,
+                                        "source": m.source,
+                                    }))
+                                    .collect::<Vec<_>>()
+                            ),
+                        );
+                        extra.insert("summary".to_owned(), json!(out.summary));
+                        commit(
+                            &mut meta,
+                            before,
+                            format!("MCP {a}: {}", out.summary),
+                            extra,
+                        )
+                    }
+                    Err(e) => tool_err("VALIDATION_ERROR", e.to_string(), None),
+                }
+            }
             "layer_add" => {
                 if meta.recipe.layers.len() >= MAX_ADJUSTMENT_LAYERS {
                     return tool_err(
@@ -4891,8 +4949,8 @@ pub fn tool_definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "rune_edit_layers",
             title: "Edit Adjustment Layers, Combine Masks, AI Select & Heal/Clone",
-            description: "Non-destructively manages up to 8 Capture One-style Adjustment Layers, Composable Masks (`add`/`subtract`/`intersect` for Filled, Linear, Radial, Luma Range, Brush, AI Subject, AI Background, and interactive AI Select), Local Adjustments, and up to 16 Spot Heal & Clone stamps (live-updates the open GUI canvas with Cmd+Z undo and returns segmentation telemetry).",
-            input_schema: json!({
+            description: "Non-destructively manages up to 16 Capture One-style Adjustment Layers, Composable Masks (`add`/`subtract`/`intersect` for Filled, Linear, Radial, Luma Range, Brush, AI Subject, AI Background, and interactive AI Select), Local Adjustments, and up to 16 Spot Heal & Clone stamps (live-updates the open GUI canvas with Cmd+Z undo and returns segmentation telemetry).",
+            input_schema: mask_tools::with_mask_op_props(json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
@@ -4911,7 +4969,12 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                             "heal_list",
                             "heal_add",
                             "heal_remove",
-                            "heal_clear"
+                            "heal_clear",
+                            "magic_brush",
+                            "refine_mask",
+                            "copy_mask",
+                            "mask_feather",
+                            "auto_brush"
                         ]
                     },
                     "path": { "type": "string", "description": "Optional photo path; omit to target the live GUI canvas." },
@@ -4966,7 +5029,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                     "agent": { "type": "string", "default": "mcp-layers" },
                     "dry_run": { "type": "boolean", "default": false }
                 }
-            }),
+            })),
             output_schema: json!({ "type": "object" }),
             annotations: ToolAnnotations {
                 read_only_hint: false,

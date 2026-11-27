@@ -23,6 +23,7 @@ mod export_view;
 mod filmstrip;
 mod layers_panel;
 mod list_view;
+mod masks_ui;
 mod mcp_bridge;
 mod menu;
 mod metadata_view;
@@ -2308,6 +2309,8 @@ fn scene_layers_mask(s: &mut AppState) {
                 angle_deg: 0.0,
                 feather: 0.48,
             },
+            feather: 0.0,
+            source: None,
         },
     ];
     sky_layer.adjustments = LocalAdjustments {
@@ -2533,6 +2536,12 @@ fn main() {
             ("layers", scene_layers_ai_select),
             ("layers-ai-select", scene_layers_ai_select),
             ("layers-mask", scene_layers_mask),
+            ("layers-magic", crate::masks_ui::scene_layers_magic),
+            ("layers-auto-mask", crate::masks_ui::scene_layers_auto_mask),
+            (
+                "layers-magic-masks",
+                crate::masks_ui::scene_layers_magic_masks,
+            ),
             ("layers-grayscale", scene_layers_grayscale),
             ("heal-clone", scene_heal_clone),
             ("film-negative", scene_film_negative),

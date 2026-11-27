@@ -539,6 +539,7 @@ pub enum CanvasTool {
     RadialGradient,
     Heal,
     Clone,
+    MagicBrush,
 }
 
 impl CanvasTool {
@@ -552,6 +553,7 @@ impl CanvasTool {
             Self::RadialGradient => "Radial Mask",
             Self::Heal => "Heal",
             Self::Clone => "Clone",
+            Self::MagicBrush => "Magic Brush",
         }
     }
 
@@ -565,6 +567,7 @@ impl CanvasTool {
             Self::RadialGradient => "RADIAL MASK (T)",
             Self::Heal => "HEAL (Q)",
             Self::Clone => "CLONE (S)",
+            Self::MagicBrush => "MAGIC BRUSH (⌥ SUBTRACT)",
         }
     }
 
@@ -1379,6 +1382,8 @@ pub struct AppState {
     pub ai_select_bbox_preview: Option<PromptBox>,
     pub ai_select_invert: bool,
     pub ai_select_include_mode: bool,
+    /// 2026-11 wave 2: Magic Brush / Refine / Copy Mask tool settings (`masks_ui.rs`).
+    pub masks_ui: crate::masks_ui::MasksUiState,
     pub ai_select_target_layer: Option<usize>,
     pub last_ai_mask_status: Option<AiMaskStatus>,
     pub brush_radius: f32,
@@ -1663,6 +1668,7 @@ impl Default for AppState {
             ai_select_bbox_preview: None,
             ai_select_invert: false,
             ai_select_include_mode: true,
+            masks_ui: crate::masks_ui::MasksUiState::default(),
             ai_select_target_layer: None,
             last_ai_mask_status: None,
             brush_radius: 0.06,
@@ -4546,6 +4552,10 @@ impl AppState {
         let Some([su, sv]) = self.viewport_local_to_source_uv(local_x, local_y) else {
             return;
         };
+        if self.active_tool == CanvasTool::MagicBrush {
+            self.magic_brush_click([su.clamp(0.0, 1.0), sv.clamp(0.0, 1.0)]);
+            return;
+        }
         if self.active_tool == CanvasTool::AiSelect {
             self.layer_drag = Some(LayerDragState::AiSelect {
                 start_uv: [su, sv],
@@ -4562,7 +4572,7 @@ impl AppState {
             self.drag_undo_snapshot = Some(self.recipe.clone());
         }
         match self.active_tool {
-            CanvasTool::Hand | CanvasTool::AiSelect => {}
+            CanvasTool::Hand | CanvasTool::AiSelect | CanvasTool::MagicBrush => {}
             CanvasTool::Brush | CanvasTool::Eraser => {
                 let erase = self.active_tool == CanvasTool::Eraser;
                 let layer_idx = match self.active_layer_index {
@@ -4843,6 +4853,14 @@ impl AppState {
     }
 
     pub fn finish_canvas_tool_drag(&mut self) {
+        if let Some(LayerDragState::Brush {
+            layer_idx,
+            mask_idx,
+            ..
+        }) = self.layer_drag
+        {
+            self.auto_mask_finish_brush_drag(layer_idx, mask_idx);
+        }
         if let Some(LayerDragState::AiSelect {
             start_uv,
             current_uv,

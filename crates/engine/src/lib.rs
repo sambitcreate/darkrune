@@ -542,7 +542,7 @@ impl DevelopGpuResources {
         let curve_lut_view = curve_lut_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let layer_mask_atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor layer mask atlas 2048x1024 r8unorm"),
+            label: Some("rune-editor layer mask atlas 2048x2048 r8unorm"),
             size: wgpu::Extent3d {
                 width: LAYER_MASK_ATLAS_WIDTH,
                 height: LAYER_MASK_ATLAS_HEIGHT,
@@ -657,7 +657,7 @@ impl DevelopGpuResources {
         );
     }
 
-    /// Bakes and uploads the `2048×1024` `R8Unorm` layer mask atlas ONLY when layer masks
+    /// Bakes and uploads the `2048×2048` `R8Unorm` layer mask atlas ONLY when layer masks
     /// have changed since the last upload (zero re-bake or allocation on 120Hz local slider drags).
     pub fn ensure_layer_masks_uploaded(&mut self, queue: &wgpu::Queue, recipe: &DevelopRecipe) {
         let slice = &recipe.layers[..recipe.layers.len().min(MAX_ADJUSTMENT_LAYERS)];
@@ -912,7 +912,7 @@ mod tests {
     #[test]
     fn develop_uniforms_alignment_and_packing() {
         let size = std::mem::size_of::<DevelopUniforms>();
-        assert_eq!(size, 2272);
+        assert_eq!(size, 3040); // 2256 + 16 (soft_proof) + 48 vec4 for 16 adjustment layers (was 8)
         assert_eq!(size % 16, 0);
 
         let mut recipe = DevelopRecipe {
@@ -1909,6 +1909,8 @@ mod tests {
                 end: [0.5, 0.85],
                 feather: 0.4,
             },
+            feather: 0.0,
+            source: None,
         });
         combo_layer.masks.push(LayerMaskItem {
             enabled: true,
@@ -1920,6 +1922,8 @@ mod tests {
                 angle_deg: 0.0,
                 feather: 0.35,
             },
+            feather: 0.0,
+            source: None,
         });
         combo_layer.adjustments = LocalAdjustments {
             exposure: 0.65,
@@ -1941,6 +1945,8 @@ mod tests {
                 low_falloff: 0.15,
                 high_falloff: 0.0,
             },
+            feather: 0.0,
+            source: None,
         });
         luma_layer.adjustments = LocalAdjustments {
             highlights: -0.45,
@@ -1973,6 +1979,8 @@ mod tests {
                     },
                 ],
             },
+            feather: 0.0,
+            source: None,
         });
         brush_layer.adjustments = LocalAdjustments {
             exposure: 0.55,
@@ -2018,7 +2026,27 @@ mod tests {
             ..LocalAdjustments::default()
         };
 
-        let phase4_cases: [(&str, DevelopRecipe); 7] = [
+        // 2026-11 wave 2: 16-layer atlas (4×4 tiles) — a feathered combined mask on layer #13
+        // exercises the lower atlas rows and the bake-time Gaussian feather.
+        let mut sixteen_layers: Vec<AdjustmentLayer> = (0..MAX_ADJUSTMENT_LAYERS)
+            .map(|i| AdjustmentLayer::new(format!("n{i}"), format!("N{i}")))
+            .collect();
+        let mut feathered = combo_layer.clone();
+        for m in &mut feathered.masks {
+            m.feather = 0.03;
+        }
+        sixteen_layers[13] = feathered;
+        sixteen_layers[MAX_ADJUSTMENT_LAYERS - 1] = combo_layer.clone();
+        sixteen_layers[MAX_ADJUSTMENT_LAYERS - 1].opacity = 0.4;
+
+        let phase4_cases: [(&str, DevelopRecipe); 8] = [
+            (
+                "sixteen_layers_feathered_mask",
+                DevelopRecipe {
+                    layers: sixteen_layers,
+                    ..DevelopRecipe::default()
+                },
+            ),
             (
                 "linear_radial_combined_layer",
                 DevelopRecipe {

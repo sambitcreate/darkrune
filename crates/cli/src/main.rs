@@ -7,6 +7,7 @@
 mod cmd_albums;
 mod cmd_assist;
 mod cmd_export_output;
+mod cmd_masks;
 mod cmd_meta;
 mod cmd_proof;
 mod cmd_smart;
@@ -845,6 +846,16 @@ pub enum LayerCmd {
         #[arg(long)]
         index: String,
     },
+    /// Magic Brush: select similar colour (CIEDE2000 tolerance) from a seed point (`--at x,y`).
+    Magic(cmd_masks::MagicArgs),
+    /// Refine Mask: edge-aware guided-filter refinement against image luminance.
+    Refine(cmd_masks::RefineArgs),
+    /// Copy Mask From another layer (`--from`, `--to`, optional `--invert`).
+    CopyMask(cmd_masks::CopyMaskArgs),
+    /// Set the Gaussian feather of one or all masks on a layer.
+    Feather(cmd_masks::FeatherArgs),
+    /// Auto Mask brush: edge-aware dabs that only paint colours similar to each dab centre.
+    AutoBrush(cmd_masks::AutoBrushArgs),
 }
 
 #[derive(Subcommand, Debug)]
