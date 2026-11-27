@@ -104,6 +104,18 @@ impl McpService {
                 None,
             );
         }
+        if let Some(obj) = args.as_object()
+            && let Some(bad) = ["overwrite", "dry_run", "ignore_time"]
+                .into_iter()
+                .find(|k| obj.get(*k).is_some_and(|v| !v.is_boolean() && !v.is_null()))
+        {
+            // A mistyped `"dry_run": "true"` must never silently perform the real write.
+            return tool_err(
+                "VALIDATION_ERROR",
+                format!("`{bad}` must be a boolean."),
+                None,
+            );
+        }
         let hint = format!("Valid: {}", ACTIONS.join(", "));
         let Some(action) = args.get("action").and_then(Value::as_str) else {
             return tool_err(
@@ -772,6 +784,8 @@ mod tests {
             json!({ "action": "style_import", "path": format!("{}/../x.costyle", root.display()) }),
             json!({ "action": "style_import" }),
             json!({ "action": "style_import", "path": file, "bogus": true }),
+            json!({ "action": "style_import", "path": file, "dry_run": "true" }),
+            json!({ "action": "style_import", "path": file, "overwrite": 1 }),
             json!({ "action": "nope" }),
         ] {
             assert!(is_err(&svc.tool_interop(&bad)), "{bad}");
