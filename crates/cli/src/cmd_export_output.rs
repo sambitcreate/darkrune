@@ -301,6 +301,17 @@ pub fn batch_target_options(
         base.embed_icc = embed;
     }
     if let Some(logo) = &target.logo_watermark {
+        // Reject out-of-range values like `rd export --logo-*` and MCP do, instead of clamping.
+        let in_range = |v: f32, lo: f32, hi: f32| v.is_finite() && (lo..=hi).contains(&v);
+        if !in_range(logo.opacity, 0.0, 1.0)
+            || !in_range(logo.scale, 1.0, 100.0)
+            || !in_range(logo.offset_x, -50.0, 50.0)
+            || !in_range(logo.offset_y, -50.0, 50.0)
+        {
+            return Err(CliError::validation(format!(
+                "export target '{id}' logo_watermark: opacity must be within 0..=1, scale 1..=100, offset_x/offset_y -50..=50"
+            )));
+        }
         let logo = logo.sanitized();
         if logo.is_active() {
             validate_logo_path(&logo.path, source).map_err(|e| {
@@ -412,5 +423,22 @@ mod tests {
         }))
         .unwrap();
         assert!(batch_target_options(&bad, ExportOptions::default(), None).is_err());
+    }
+
+    #[test]
+    fn batch_target_rejects_out_of_range_logo_watermark() {
+        for logo in [
+            serde_json::json!({ "path": "/tmp/logo.png", "scale": 1000 }),
+            serde_json::json!({ "path": "/tmp/logo.png", "opacity": 7 }),
+            serde_json::json!({ "path": "/tmp/logo.png", "offset_x": -80 }),
+        ] {
+            let target: ExportTargetSpec = serde_json::from_value(serde_json::json!({
+                "id": "web", "output_dir": "/tmp", "format": "jpeg", "logo_watermark": logo
+            }))
+            .unwrap();
+            let err = batch_target_options(&target, ExportOptions::default(), None)
+                .expect_err("out-of-range logo_watermark must be rejected");
+            assert!(err.message.contains("logo_watermark"), "{}", err.message);
+        }
     }
 }
