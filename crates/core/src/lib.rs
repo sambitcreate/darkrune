@@ -858,6 +858,9 @@ impl DevelopRecipe {
         self.geometry.keystone_horizontal = kh;
         self.geometry.keystone_aspect = ka;
         self.geometry.keystone_amount = k_amt;
+        self.geometry.keystone_skew = self.geometry.sanitized_keystone_skew();
+        self.geometry.custom_ratio = self.geometry.sanitized_custom_ratio();
+        self.geometry.grid_orientation &= geometry::GRID_ORIENTATION_MASK;
         self.layers = self
             .layers
             .iter()
@@ -2036,6 +2039,41 @@ pub enum CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: out-of-range wave-1 geometry fields loaded from a sidecar must be sanitized,
+    /// otherwise `recipe_to_sparse_patch` emits `Set` ops that `RecipePatch::apply_to` rejects
+    /// (breaking style save / copy-paste of such recipes).
+    #[test]
+    fn sanitized_recipe_geometry_extensions_roundtrip_through_sparse_patch() {
+        let recipe = DevelopRecipe {
+            geometry: GeometryParams {
+                keystone_skew: 3.0,
+                custom_ratio: [0.0, 0.0],
+                aspect_preset: CropAspect::Custom,
+                grid_orientation: 13,
+                ..GeometryParams::default()
+            },
+            ..DevelopRecipe::default()
+        };
+        let clean = recipe.sanitized();
+        assert_eq!(clean.geometry.keystone_skew, 1.0);
+        assert_eq!(
+            clean.geometry.custom_ratio,
+            clean.geometry.sanitized_custom_ratio()
+        );
+        assert_eq!(clean.geometry.grid_orientation, 13 & 0b111);
+        let patch = crate::patch::recipe_to_sparse_patch(&clean);
+        let mut out = DevelopRecipe::default();
+        patch
+            .apply_to(&mut out, None)
+            .expect("sanitized recipe must round-trip through its sparse patch");
+        assert_eq!(out.geometry.keystone_skew, clean.geometry.keystone_skew);
+        assert_eq!(out.geometry.custom_ratio, clean.geometry.custom_ratio);
+        assert_eq!(
+            out.geometry.grid_orientation,
+            clean.geometry.grid_orientation
+        );
+    }
 
     #[test]
     fn crop_at_or_above_099_does_not_panic_and_stays_in_bounds() {
