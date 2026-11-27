@@ -599,6 +599,9 @@ pub fn export_multi_recipe(
     validate_linear_image(image)?;
     let effective_src = source_path.or(image.source_path.as_deref());
     let planned = plan_multi_recipe_paths(out_dir, recipes, base_ctx, effective_src, overwrite)?;
+    for (idx, _) in &planned {
+        crate::export_output::validate_logo_options(&recipes[*idx].options, effective_src)?;
+    }
 
     let mut written = Vec::with_capacity(planned.len());
     for (idx, dest) in planned {
@@ -879,6 +882,7 @@ pub fn export_image_to_jpeg_vec(
         prep.frame_meta,
         recipe,
         &options,
+        None,
         to_u8,
     );
     let mut out = Vec::new();
@@ -933,6 +937,8 @@ fn export_image_with_options_dims(
     options: &ExportOptions,
 ) -> Result<(u32, u32), DecodeError> {
     validate_linear_image(image)?;
+    // Validate + decode the optional logo watermark before any expensive work or file I/O.
+    let logo = crate::export_output::load_logo(options, image.source_path.as_deref())?;
 
     // Step 1: Optional linear-space geometry/crop/keystone/lens and Catmull-Rom downscaling.
     let prep = prepare_linear_source(image, recipe, options);
@@ -1009,6 +1015,7 @@ fn export_image_with_options_dims(
                     frame_meta,
                     recipe,
                     options,
+                    logo.as_ref(),
                     to_u8,
                 );
                 let mut encoder = JpegEncoder::new_with_quality(&mut sink, quality.clamp(1, 100));
@@ -1028,6 +1035,7 @@ fn export_image_with_options_dims(
                     frame_meta,
                     recipe,
                     options,
+                    logo.as_ref(),
                     to_u8,
                 );
                 let buf: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_raw(out_w, out_h, rgb8)
@@ -1051,6 +1059,7 @@ fn export_image_with_options_dims(
                     frame_meta,
                     recipe,
                     options,
+                    logo.as_ref(),
                     to_u16,
                 );
                 let buf: ImageBuffer<Rgb<u16>, Vec<u16>> =
@@ -1074,6 +1083,7 @@ fn export_image_with_options_dims(
                     frame_meta,
                     recipe,
                     options,
+                    logo.as_ref(),
                     to_u16,
                 );
                 let buf: ImageBuffer<Rgb<u16>, Vec<u16>> =
@@ -1097,6 +1107,7 @@ fn export_image_with_options_dims(
                     frame_meta,
                     recipe,
                     options,
+                    logo.as_ref(),
                     to_u8,
                 );
                 WebPEncoder::new_lossless(&mut sink)
@@ -1979,6 +1990,7 @@ fn render_export_quantized<T: Copy + Default + Send + Sync>(
     frame_meta: ExportFrameMeta,
     recipe: &DevelopRecipe,
     options: &ExportOptions,
+    logo: Option<&crate::export_output::LoadedLogo>,
     quantize: impl Fn(f32) -> T + Sync,
 ) -> Vec<T> {
     let w = width as usize;
@@ -1989,8 +2001,9 @@ fn render_export_quantized<T: Copy + Default + Send + Sync>(
     let do_sharpen =
         !matches!(finish, crate::export_output::OutputSharpen::None) && w >= 2 && h >= 2;
     let do_watermark = watermark.is_active();
+    let do_logo = logo.is_some();
 
-    if do_sharpen || do_watermark {
+    if do_sharpen || do_watermark || do_logo {
         let mut srgb = vec![[0.0f32; 3]; w * h];
         render_rows_par(
             &mut srgb,
@@ -2010,6 +2023,7 @@ fn render_export_quantized<T: Copy + Default + Send + Sync>(
         if let crate::export_output::OutputSharpen::Screen(sharpen) = finish
             && do_sharpen
             && !do_watermark
+            && !do_logo
         {
             return sharpen_and_quantize(&srgb, w, h, sharpen, quantize);
         }
@@ -2024,6 +2038,9 @@ fn render_export_quantized<T: Copy + Default + Send + Sync>(
         }
         if do_watermark {
             composite_text_watermark_srgb(&mut srgb, w, h, watermark);
+        }
+        if let Some(logo) = logo {
+            crate::export_output::composite_logo(&mut srgb, w, h, logo, color_space);
         }
         let mut out = vec![T::default(); w * h * 3];
         out.par_chunks_exact_mut(w * 3)

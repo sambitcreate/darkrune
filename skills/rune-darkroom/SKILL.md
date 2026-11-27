@@ -422,4 +422,17 @@ rd export shot.ARW -o prints/ --to tiff16 --resize 6000x4000 --sharpen-mode prin
 rd export shot.ARW -o web/shot.jpg --resize long:2048 --output-sharpen 0.25          # screen (default)
 ```
 
-`rd batch run` export targets accept the same fields (`scale`, `allow_upscale`, `sharpen_mode`, `print_viewing_distance_cm`, `print_ppi`, `color_space`, `embed_icc`). Multi-recipe specs (`--recipes` JSON, MCP `recipes`) carry them inside `options`; top-level flags fill recipes that keep their defaults. GUI: Export view → **Output Scaling & Sharpening** card (`Recipe` keeps each recipe's own setting).
+`rd batch run` export targets accept the same fields (`scale`, `allow_upscale`, `sharpen_mode`, `print_viewing_distance_cm`, `print_ppi`, `color_space`, `embed_icc`, `logo_watermark`). Multi-recipe specs (`--recipes` JSON, MCP `recipes`) carry them inside `options`; top-level flags fill recipes that keep their defaults. GUI: Export view → **Output Scaling & Sharpening** card (`Recipe` keeps each recipe's own setting).
+
+### Image (logo) watermarks
+
+- PNG / JPEG / WebP logo composited after scaling, sharpening and the text watermark, using **premultiplied-alpha "over" blending in linear light** (converted into the output gamut: sRGB / P3 / Adobe RGB).
+- Fields (`logo_watermark` in recipe/batch JSON and MCP): `path` (required), `enabled` (default `true` in MCP), `opacity` `0..=1` (default `0.8`), `scale` = logo long edge as `%` of the exported long edge `1..=100` (default `15`), `position` (`bottom_right` | `bottom_left` | `top_right` | `top_left` | `center`, 3.5% margins), `offset_x` / `offset_y` in `%` of output width/height `-50..=50`.
+- Safety: the path must be an existing **regular file** with a `.png` / `.jpg` / `.jpeg` / `.webp` extension, ≤ **64 MiB** and ≤ **50 MP**, content-sniffed as PNG/JPEG/WebP, and never the source photo (path or file identity). Validation runs before any output file is written (multi-recipe exports validate every recipe up front). MCP rejects unknown keys and out-of-range values.
+
+```bash
+rd export shot.ARW -o web/ --resize long:2048 --logo ~/brand/logo.png --logo-scale 12 \
+  --logo-opacity 0.7 --logo-position bottom_right --logo-offset-x -1 --logo-offset-y -1
+```
+
+MCP: `{"action":"export","path":"shot.ARW","out":"web/shot.jpg","resize":"long:2048","logo_watermark":{"path":"/Users/me/brand/logo.png","scale":12,"opacity":0.7}}`. GUI: Export view → **Image Watermark** card (Choose Logo…, opacity, size, X/Y offset, anchor).

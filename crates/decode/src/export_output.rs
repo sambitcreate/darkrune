@@ -8,10 +8,12 @@
 use std::path::Path;
 
 use rayon::prelude::*;
-use rune_editor_core::export_output::{OutputScale, OutputSharpenMode, print_sharpen_sigma_px};
+use rune_editor_core::export_output::{
+    ImageWatermark, OutputScale, OutputSharpenMode, WatermarkPosition, print_sharpen_sigma_px,
+};
 
 use crate::DecodeError;
-use crate::export::ExportOptions;
+use crate::export::{ExportColorSpace, ExportOptions};
 
 /// Resolves the exported pixel size for a `w × h` (geometry-cropped) frame.
 ///
@@ -24,6 +26,318 @@ pub(crate) fn resolve_output_size(w: u32, h: u32, options: &ExportOptions) -> (u
             None => (w.max(1), h.max(1)),
         },
         scale => scale.target_size(w, h, options.allow_upscale),
+    }
+}
+
+/// Maximum logo watermark file size (64 MiB).
+pub const MAX_LOGO_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum logo watermark pixel count (50 MP).
+pub const MAX_LOGO_PIXELS: u64 = 50_000_000;
+/// Raster extensions accepted for logo watermarks.
+pub const LOGO_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
+/// Validates a logo watermark path: non-empty, allowed raster extension, existing regular file
+/// within [`MAX_LOGO_BYTES`], and never the source photo itself (path or file identity).
+pub fn validate_logo_path(path: &Path, source: Option<&Path>) -> Result<(), DecodeError> {
+    validate_logo_path_with_limit(path, source, MAX_LOGO_BYTES)
+}
+
+fn validate_logo_path_with_limit(
+    path: &Path,
+    source: Option<&Path>,
+    max_bytes: u64,
+) -> Result<(), DecodeError> {
+    if path.as_os_str().is_empty() {
+        return Err(DecodeError::InvalidPath(
+            "Logo watermark path is empty".to_owned(),
+        ));
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !LOGO_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(DecodeError::InvalidPath(format!(
+            "Logo watermark '{}' must be a .png, .jpg, .jpeg, or .webp raster",
+            path.display()
+        )));
+    }
+    let meta = std::fs::metadata(path).map_err(|e| {
+        DecodeError::InvalidPath(format!(
+            "Logo watermark '{}' is not readable: {e}",
+            path.display()
+        ))
+    })?;
+    if !meta.is_file() {
+        return Err(DecodeError::InvalidPath(format!(
+            "Logo watermark '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    if meta.len() > max_bytes {
+        return Err(DecodeError::InvalidPath(format!(
+            "Logo watermark '{}' is {} bytes (limit {max_bytes})",
+            path.display(),
+            meta.len()
+        )));
+    }
+    if let Some(src) = source {
+        let same_identity = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(src)
+                    .map(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
+                    .unwrap_or(false)
+            }
+            #[cfg(not(unix))]
+            {
+                false
+            }
+        };
+        let same_path = match (std::fs::canonicalize(src), std::fs::canonicalize(path)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => src == path,
+        };
+        if same_identity || same_path {
+            return Err(DecodeError::InvalidPath(
+                "Logo watermark cannot be the source photo being exported".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates the logo watermark of `options` (when active) before any file is written.
+pub fn validate_logo_options(
+    options: &ExportOptions,
+    source: Option<&Path>,
+) -> Result<(), DecodeError> {
+    if options.logo_watermark.is_active() {
+        validate_logo_path(&options.logo_watermark.path, source)?;
+    }
+    Ok(())
+}
+
+/// Decoded logo watermark ready for compositing (straight-alpha sRGB 8-bit RGBA).
+pub(crate) struct LoadedLogo {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    wm: ImageWatermark,
+}
+
+/// Loads and validates the active logo watermark of `options` (`None` when inactive).
+pub(crate) fn load_logo(
+    options: &ExportOptions,
+    source: Option<&Path>,
+) -> Result<Option<LoadedLogo>, DecodeError> {
+    load_logo_with_limits(options, source, MAX_LOGO_BYTES, MAX_LOGO_PIXELS)
+}
+
+fn load_logo_with_limits(
+    options: &ExportOptions,
+    source: Option<&Path>,
+    max_bytes: u64,
+    max_pixels: u64,
+) -> Result<Option<LoadedLogo>, DecodeError> {
+    let wm = options.logo_watermark.sanitized();
+    if !wm.is_active() {
+        return Ok(None);
+    }
+    validate_logo_path_with_limit(&wm.path, source, max_bytes)?;
+    let image_err = |source| DecodeError::Image {
+        path: wm.path.clone(),
+        source,
+    };
+    let io_err = |source| DecodeError::Io {
+        path: wm.path.clone(),
+        source,
+    };
+    let open = || -> Result<image::ImageReader<std::io::BufReader<std::fs::File>>, DecodeError> {
+        let reader = image::ImageReader::open(&wm.path)
+            .map_err(io_err)?
+            .with_guessed_format()
+            .map_err(io_err)?;
+        match reader.format() {
+            Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP) => {
+                Ok(reader)
+            }
+            _ => Err(DecodeError::InvalidPath(format!(
+                "Logo watermark '{}' is not a PNG, JPEG, or WebP image",
+                wm.path.display()
+            ))),
+        }
+    };
+    let (w, h) = open()?.into_dimensions().map_err(image_err)?;
+    if w == 0 || h == 0 || w as u64 * h as u64 > max_pixels {
+        return Err(DecodeError::InvalidPath(format!(
+            "Logo watermark '{}' is {w}×{h} (limit {max_pixels} pixels)",
+            wm.path.display()
+        )));
+    }
+    let mut reader = open()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(w);
+    limits.max_image_height = Some(h);
+    limits.max_alloc = Some(max_pixels.saturating_mul(16).max(1 << 20));
+    reader.limits(limits);
+    let rgba = reader.decode().map_err(image_err)?.to_rgba8();
+    Ok(Some(LoadedLogo {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+        wm,
+    }))
+}
+
+fn srgb8_to_linear_lut() -> &'static [f32; 256] {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0.0f32; 256];
+        for (i, v) in t.iter_mut().enumerate() {
+            *v = crate::icc_embed::srgb_decode(i as f32 / 255.0);
+        }
+        t
+    })
+}
+
+/// Separable tent-filter taps (area-averaging when downscaling, bilinear when upscaling).
+fn tent_taps(src_len: usize, dst_len: usize) -> Vec<Vec<(usize, f32)>> {
+    let scale = src_len as f32 / dst_len.max(1) as f32;
+    let support = scale.max(1.0);
+    (0..dst_len)
+        .map(|i| {
+            let center = (i as f32 + 0.5) * scale - 0.5;
+            let lo = (center - support).floor().max(0.0) as usize;
+            let hi = ((center + support).ceil() as usize).min(src_len - 1);
+            let mut taps: Vec<(usize, f32)> = (lo..=hi)
+                .filter_map(|si| {
+                    let wgt = 1.0 - (si as f32 - center).abs() / support;
+                    (wgt > 0.0).then_some((si, wgt))
+                })
+                .collect();
+            let sum: f32 = taps.iter().map(|t| t.1).sum();
+            if sum > 0.0 {
+                for t in &mut taps {
+                    t.1 /= sum;
+                }
+            } else {
+                let nearest = (center.round().max(0.0) as usize).min(src_len - 1);
+                taps = vec![(nearest, 1.0)];
+            }
+            taps
+        })
+        .collect()
+}
+
+/// Resamples straight-alpha sRGB8 RGBA into premultiplied linear-light `[r, g, b, a]`.
+fn resample_logo_premul_linear(logo: &LoadedLogo, tw: usize, th: usize) -> Vec<[f32; 4]> {
+    let (lw, lh) = (logo.width as usize, logo.height as usize);
+    let lut = srgb8_to_linear_lut();
+    let xt = tent_taps(lw, tw);
+    let yt = tent_taps(lh, th);
+    let mut horiz = vec![[0.0f32; 4]; tw * lh];
+    horiz
+        .par_chunks_exact_mut(tw)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let base = y * lw * 4;
+            for (x, out) in row.iter_mut().enumerate() {
+                let mut acc = [0.0f32; 4];
+                for &(sx, wgt) in &xt[x] {
+                    let p = &logo.rgba[base + sx * 4..base + sx * 4 + 4];
+                    let a = p[3] as f32 / 255.0;
+                    acc[0] += lut[p[0] as usize] * a * wgt;
+                    acc[1] += lut[p[1] as usize] * a * wgt;
+                    acc[2] += lut[p[2] as usize] * a * wgt;
+                    acc[3] += a * wgt;
+                }
+                *out = acc;
+            }
+        });
+    let mut out = vec![[0.0f32; 4]; tw * th];
+    out.par_chunks_exact_mut(tw)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, dst) in row.iter_mut().enumerate() {
+                let mut acc = [0.0f32; 4];
+                for &(sy, wgt) in &yt[y] {
+                    let p = horiz[sy * tw + x];
+                    for c in 0..4 {
+                        acc[c] += p[c] * wgt;
+                    }
+                }
+                *dst = acc.map(|v| v.max(0.0));
+            }
+        });
+    out
+}
+
+/// Composites a loaded logo onto an encoded output buffer (`cs` transfer + gamut) using
+/// premultiplied-alpha "over" blending in linear light.
+pub(crate) fn composite_logo(
+    buf: &mut [[f32; 3]],
+    width: usize,
+    height: usize,
+    logo: &LoadedLogo,
+    cs: ExportColorSpace,
+) {
+    if width == 0 || height == 0 || logo.width == 0 || logo.height == 0 {
+        return;
+    }
+    let wm = &logo.wm;
+    let out_long = width.max(height) as f32;
+    let logo_long = logo.width.max(logo.height) as f32;
+    let f = (wm.scale / 100.0 * out_long / logo_long).max(1e-6);
+    let tw = ((logo.width as f32 * f).round() as usize).clamp(1, width * 2);
+    let th = ((logo.height as f32 * f).round() as usize).clamp(1, height * 2);
+    let premul = resample_logo_premul_linear(logo, tw, th);
+
+    let mx = (width as f32 * 0.035).round() as isize;
+    let my = (height as f32 * 0.035).round() as isize;
+    let (w, h, tw_i, th_i) = (width as isize, height as isize, tw as isize, th as isize);
+    let (bx, by) = match wm.position {
+        WatermarkPosition::BottomRight => (w - tw_i - mx, h - th_i - my),
+        WatermarkPosition::BottomLeft => (mx, h - th_i - my),
+        WatermarkPosition::TopRight => (w - tw_i - mx, my),
+        WatermarkPosition::TopLeft => (mx, my),
+        WatermarkPosition::Center => ((w - tw_i) / 2, (h - th_i) / 2),
+    };
+    let ox = bx + (wm.offset_x / 100.0 * width as f32).round() as isize;
+    let oy = by + (wm.offset_y / 100.0 * height as f32).round() as isize;
+    let opacity = wm.opacity;
+
+    for ly in 0..th_i {
+        let py = oy + ly;
+        if py < 0 || py >= h {
+            continue;
+        }
+        for lx in 0..tw_i {
+            let px = ox + lx;
+            if px < 0 || px >= w {
+                continue;
+            }
+            let p = premul[(ly * tw_i + lx) as usize];
+            let a = (p[3] * opacity).clamp(0.0, 1.0);
+            if a <= 1e-5 {
+                continue;
+            }
+            let lin_srgb = [p[0] * opacity, p[1] * opacity, p[2] * opacity];
+            let col = match cs {
+                ExportColorSpace::Srgb => lin_srgb,
+                ExportColorSpace::DisplayP3 => crate::export::linear_srgb_to_display_p3(lin_srgb),
+                ExportColorSpace::AdobeRgb => crate::icc_embed::linear_srgb_to_adobe_rgb(lin_srgb),
+            };
+            let idx = py as usize * width + px as usize;
+            let dst = buf[idx];
+            let mut out = [0.0f32; 3];
+            for c in 0..3 {
+                let d = crate::icc_embed::decode_output_trc(cs, dst[c]);
+                out[c] = crate::icc_embed::encode_output_trc(cs, col[c] + d * (1.0 - a));
+            }
+            buf[idx] = out;
+        }
     }
 }
 
@@ -437,6 +751,153 @@ mod tests {
         opts_b.sharpen_mode = OutputSharpenMode::Off;
         export_image_with_options(&img, &DevelopRecipe::default(), &b, &opts_b).unwrap();
         assert_ne!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_logo(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        // 20×10 logo: left half opaque pure red, right half fully transparent.
+        let mut img = image::RgbaImage::new(20, 10);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = if x < 10 {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 255, 0, 0])
+            };
+        }
+        let path = dir.join(name);
+        img.save(&path).unwrap();
+        path
+    }
+
+    fn solid_gray(w: u32, h: u32) -> crate::LinearImage {
+        let mut img = gradient_image(w, h);
+        for (i, v) in img.rgba16f.iter_mut().enumerate() {
+            if i % 4 != 3 {
+                *v = half::f16::from_f32(0.18);
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn logo_watermark_composites_premultiplied_in_linear_light() {
+        use rune_editor_core::export_output::{ImageWatermark, WatermarkPosition};
+        let dir = temp_dir("logo");
+        let logo_path = write_logo(&dir, "logo.png");
+        let img = solid_gray(200, 100);
+        let render = |wm: ImageWatermark, cs| {
+            let opts = ExportOptions {
+                logo_watermark: wm,
+                color_space: cs,
+                format: ExportFormat::Png16,
+                ..ExportOptions::default()
+            };
+            let dest = dir.join(format!("out_{}.png", std::process::id()));
+            let _ = std::fs::remove_file(&dest);
+            export_image_with_options(&img, &DevelopRecipe::default(), &dest, &opts).unwrap();
+            image::open(&dest).unwrap().to_rgb16()
+        };
+        let base = ImageWatermark {
+            enabled: true,
+            path: logo_path.clone(),
+            opacity: 1.0,
+            scale: 20.0,
+            position: WatermarkPosition::TopLeft,
+            ..ImageWatermark::default()
+        };
+        let plain = render(ImageWatermark::default(), ExportColorSpace::Srgb);
+        let marked = render(base.clone(), ExportColorSpace::Srgb);
+        // Logo long edge = 20% of 200 = 40 px → 40×20 at margin (7, 4).
+        let red = marked.get_pixel(7 + 5, 4 + 10);
+        assert!(
+            red[0] > 60_000 && red[1] < 2_000 && red[2] < 2_000,
+            "opaque half: {red:?}"
+        );
+        // Transparent half and untouched areas keep the photo.
+        assert_eq!(
+            marked.get_pixel(7 + 35, 4 + 10),
+            plain.get_pixel(7 + 35, 4 + 10)
+        );
+        assert_eq!(marked.get_pixel(150, 80), plain.get_pixel(150, 80));
+        // Half opacity blends in linear light: result ≈ encode(0.5·1 + 0.5·lin(gray)).
+        let half = render(
+            ImageWatermark {
+                opacity: 0.5,
+                ..base.clone()
+            },
+            ExportColorSpace::Srgb,
+        );
+        let g = plain.get_pixel(12, 14)[0] as f32 / 65535.0;
+        let expect = rune_editor_core::linear_to_srgb(0.5 + 0.5 * crate::icc_embed::srgb_decode(g));
+        let got = half.get_pixel(12, 14)[0] as f32 / 65535.0;
+        assert!((got - expect).abs() < 2e-3, "{got} vs {expect}");
+        // X/Y offsets move the logo.
+        let shifted = render(
+            ImageWatermark {
+                offset_x: 25.0,
+                ..base.clone()
+            },
+            ExportColorSpace::Srgb,
+        );
+        assert_eq!(shifted.get_pixel(12, 14), plain.get_pixel(12, 14));
+        assert!(shifted.get_pixel(12 + 50, 14)[0] > 60_000);
+        // Adobe RGB output encodes sRGB red at its Adobe RGB coordinates (R < 1).
+        let adobe = render(base, ExportColorSpace::AdobeRgb);
+        let ar = adobe.get_pixel(12, 14);
+        let expect_r = crate::icc_embed::adobe_rgb_encode(0.715_125_6);
+        assert!((ar[0] as f32 / 65535.0 - expect_r).abs() < 2e-3, "{ar:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn logo_watermark_validation_rejects_unsafe_inputs() {
+        use super::{load_logo_with_limits, validate_logo_path};
+        use rune_editor_core::export_output::ImageWatermark;
+        let dir = temp_dir("logo_bad");
+        let logo = write_logo(&dir, "logo.png");
+        assert!(validate_logo_path(&logo, None).is_ok());
+        assert!(validate_logo_path(&dir.join("missing.png"), None).is_err());
+        let as_dir = dir.join("folder.png");
+        std::fs::create_dir_all(&as_dir).unwrap();
+        assert!(validate_logo_path(&as_dir, None).is_err());
+        let txt = dir.join("notes.txt");
+        std::fs::write(&txt, b"hello").unwrap();
+        assert!(validate_logo_path(&txt, None).is_err());
+        let raw = dir.join("photo.cr3");
+        std::fs::write(&raw, b"raw").unwrap();
+        assert!(validate_logo_path(&raw, None).is_err());
+        // Never the source photo, even through a different spelling of the path.
+        let src_alias = dir.join(".").join("logo.png");
+        assert!(validate_logo_path(&logo, Some(&src_alias)).is_err());
+        // Content sniffing: a text file renamed to .png is rejected at decode.
+        let fake = dir.join("fake.png");
+        std::fs::write(&fake, b"definitely not a png").unwrap();
+        let opts = |p: &std::path::Path| ExportOptions {
+            logo_watermark: ImageWatermark {
+                enabled: true,
+                path: p.to_path_buf(),
+                ..ImageWatermark::default()
+            },
+            ..ExportOptions::default()
+        };
+        assert!(load_logo_with_limits(&opts(&fake), None, 1 << 20, 1 << 20).is_err());
+        // Size caps.
+        assert!(load_logo_with_limits(&opts(&logo), None, 10, 1 << 20).is_err());
+        assert!(load_logo_with_limits(&opts(&logo), None, 1 << 20, 100).is_err());
+        assert!(
+            load_logo_with_limits(&opts(&logo), None, 1 << 20, 1 << 20)
+                .unwrap()
+                .is_some()
+        );
+        // Failing validation aborts the export before any file is written.
+        let dest = dir.join("never.jpg");
+        let err = export_image_with_options(
+            &gradient_image(16, 16),
+            &DevelopRecipe::default(),
+            &dest,
+            &opts(&txt),
+        );
+        assert!(err.is_err() && !dest.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

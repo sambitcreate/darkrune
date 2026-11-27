@@ -2152,6 +2152,10 @@ fn scene_export_output(s: &mut AppState) {
     s.export_output.scale_b = rune::TextEdit::new("1080");
     s.export_output.sharpen_mode = 3;
     s.export_output.sharpen_amount = 0.4;
+    s.export_output.logo_enabled = true;
+    s.export_output.logo_path = Some(std::path::PathBuf::from("studio-logo.png"));
+    s.export_output.logo_position = WatermarkPosition::TopLeft;
+    s.export_output.logo_offset_x = 4.0;
     s.status_message =
         Some("Process Recipe Output • Fit Box, Print Sharpening & Adobe RGB".to_owned());
 }

@@ -1,13 +1,20 @@
 //! Export view "Output" card: Capture One Process Recipe scaling modes, Screen / Print output
-//! sharpening, and embedded ICC profile toggle. GUI-side state lives in [`ExportOutputUi`]
+//! sharpening, embedded ICC profile toggle, plus the "Image Watermark" (logo) card. GUI-side state lives in [`ExportOutputUi`]
 //! (one field on `AppState`) and is applied onto every enabled recipe at export time.
 
+use std::path::PathBuf;
+
+use rune::file_dialog::FileDialogOptions;
 use rune::{Cursor, Drag, El, Phase, TextEdit, col, el, row, text};
 use rune_editor_core::export_output::{
-    OutputScale, OutputSharpenMode, PRINT_DISTANCE_RANGE_CM, PRINT_PPI_RANGE,
+    ImageWatermark, OutputScale, OutputSharpenMode, PRINT_DISTANCE_RANGE_CM, PRINT_PPI_RANGE,
+    WatermarkPosition,
 };
 use rune_editor_decode::ExportOptions;
-use rune_kit::{Divider, Kit, SegmentedControl, Switch, TextInput};
+use rune_editor_decode::export_output::validate_logo_path;
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Divider, Kit, SegmentedControl, Switch, TextInput,
+};
 
 use crate::state::AppState;
 use crate::tokens::{border, color, size, space, ty};
@@ -31,6 +38,14 @@ pub struct ExportOutputUi {
     pub print_distance: TextEdit,
     pub print_ppi: TextEdit,
     pub embed_icc: bool,
+    pub logo_enabled: bool,
+    pub logo_path: Option<PathBuf>,
+    pub logo_opacity: f32,
+    /// Logo long edge as % of the exported long edge (`1..=100`).
+    pub logo_scale: f32,
+    pub logo_position: WatermarkPosition,
+    pub logo_offset_x: f32,
+    pub logo_offset_y: f32,
 }
 
 impl Default for ExportOutputUi {
@@ -45,6 +60,13 @@ impl Default for ExportOutputUi {
             print_distance: TextEdit::new("50"),
             print_ppi: TextEdit::new("300"),
             embed_icc: true,
+            logo_enabled: false,
+            logo_path: None,
+            logo_opacity: 0.8,
+            logo_scale: 15.0,
+            logo_position: WatermarkPosition::BottomRight,
+            logo_offset_x: 0.0,
+            logo_offset_y: 0.0,
         }
     }
 }
@@ -55,6 +77,7 @@ pub struct ExportOutputOverrides {
     pub scale: Option<(OutputScale, bool)>,
     pub sharpen: Option<(OutputSharpenMode, f32, f32, u32)>,
     pub embed_icc: bool,
+    pub logo: Option<ImageWatermark>,
 }
 
 impl ExportOutputOverrides {
@@ -72,6 +95,9 @@ impl ExportOutputOverrides {
             opts.print_ppi = ppi;
         }
         opts.embed_icc = self.embed_icc;
+        if let Some(logo) = &self.logo {
+            opts.logo_watermark = logo.clone();
+        }
     }
 }
 
@@ -92,8 +118,8 @@ impl ExportOutputUi {
             || self.print_ppi.focused
     }
 
-    /// Parses and validates the text fields into [`ExportOutputOverrides`].
-    pub fn resolve(&self) -> Result<ExportOutputOverrides, String> {
+    /// Parses the scaling fields (`None` keeps each recipe's own size).
+    pub fn resolve_scale(&self) -> Result<Option<(OutputScale, bool)>, String> {
         let scale = match self.scale_mode {
             0 => None,
             1 => {
@@ -124,10 +150,15 @@ impl ExportOutputUi {
                 height: parse_u32(&self.scale_b, "Box height")?,
             }),
         };
-        let scale = match scale {
-            Some(s) => Some((s.validated()?, self.allow_upscale)),
-            None => None,
-        };
+        match scale {
+            Some(s) => Ok(Some((s.validated()?, self.allow_upscale))),
+            None => Ok(None),
+        }
+    }
+
+    /// Parses and validates the text fields into [`ExportOutputOverrides`].
+    pub fn resolve(&self) -> Result<ExportOutputOverrides, String> {
+        let scale = self.resolve_scale()?;
 
         let sharpen = match self.sharpen_mode {
             0 => None,
@@ -154,10 +185,32 @@ impl ExportOutputUi {
                 Some((mode, self.sharpen_amount.clamp(0.0, 1.0), cm, ppi))
             }
         };
+        let logo = if self.logo_enabled {
+            let path = self
+                .logo_path
+                .clone()
+                .ok_or_else(|| "Choose a logo file for the image watermark".to_owned())?;
+            validate_logo_path(&path, None).map_err(|e| e.to_string())?;
+            Some(
+                ImageWatermark {
+                    enabled: true,
+                    path,
+                    opacity: self.logo_opacity,
+                    scale: self.logo_scale,
+                    position: self.logo_position,
+                    offset_x: self.logo_offset_x,
+                    offset_y: self.logo_offset_y,
+                }
+                .sanitized(),
+            )
+        } else {
+            None
+        };
         Ok(ExportOutputOverrides {
             scale,
             sharpen,
             embed_icc: self.embed_icc,
+            logo,
         })
     }
 }
@@ -274,8 +327,8 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
         })
         .build(k);
 
-    let summary = match ui.resolve() {
-        Ok(o) => match o.scale {
+    let summary = match ui.resolve_scale() {
+        Ok(scale) => match scale {
             Some((sc, up)) => {
                 let [w, h] = s
                     .recipe
@@ -312,7 +365,8 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
                 .child(
                     text(summary)
                         .font(ty::mono_compact(k))
-                        .color(k.c.text_accent),
+                        .color(k.c.text_accent)
+                        .truncate(),
                 ),
         )
         .child(Divider::horizontal().build(k))
@@ -446,6 +500,201 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
         ))
 }
 
+fn choose_logo(tx: &mut rune::Tx) {
+    let options = FileDialogOptions {
+        title: "Choose Logo Watermark".into(),
+        ..Default::default()
+    }
+    .filter("Logo image", &["png", "jpg", "jpeg", "webp"]);
+    tx.open_file(options, |s: &mut AppState, result, _tx| match result {
+        Ok(Some(path)) => match validate_logo_path(&path, s.image.source_path.as_deref()) {
+            Ok(()) => {
+                s.export_output.logo_path = Some(path);
+                s.export_output.logo_enabled = true;
+            }
+            Err(err) => s.status_message = Some(format!("Logo watermark: {err}")),
+        },
+        Ok(None) => {}
+        Err(err) => s.status_message = Some(format!("Logo dialog error: {err}")),
+    });
+}
+
+/// Export view "Image Watermark" card (PNG/JPEG/WebP logo).
+pub fn logo_card(s: &AppState, k: &Kit) -> El {
+    let ui = &s.export_output;
+    let mut card = col()
+        .key("export-logo-card")
+        .w_full()
+        .px(space::XXL)
+        .py(space::XL)
+        .gap(space::MD)
+        .radius(k.radius.lg)
+        .continuous_corners()
+        .fill(k.c.bg_base)
+        .border(border::REGULAR, k.c.border_base)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    col()
+                        .gap(space::MICRO)
+                        .child(
+                            text("Image Watermark")
+                                .font(ty::dialog_title(k))
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text("Composite a PNG/JPEG logo in premultiplied linear light")
+                                .font(ty::caption(k))
+                                .color(k.c.text_muted),
+                        ),
+                )
+                .child(
+                    Switch::new(ui.logo_enabled)
+                        .label("Enable image watermark")
+                        .hide_label()
+                        .on_toggle(|s: &mut AppState| {
+                            s.export_output.logo_enabled = !s.export_output.logo_enabled;
+                        })
+                        .build(k),
+                ),
+        );
+    if !ui.logo_enabled {
+        return card;
+    }
+    let path_label = ui
+        .logo_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "No logo selected".to_owned());
+    let mut pos_row = row().w_full().gap(space::XS);
+    for pos in WatermarkPosition::ALL {
+        let active = ui.logo_position == pos;
+        pos_row = pos_row.child(
+            row()
+                .key(format!("logo-pos-{}", pos.cli_slug()))
+                .role("radio")
+                .label(format!("Logo position {}", pos.label()))
+                .checked(active)
+                .cursor(Cursor::Pointer)
+                .grow(1.0)
+                .min_w(0.0)
+                .h(size::PILL_H)
+                .center()
+                .radius(k.radius.sm)
+                .fill(color::pill_fill(k, active))
+                .hover(k.c.hover)
+                .border(
+                    if active {
+                        border::REGULAR
+                    } else {
+                        border::HAIRLINE
+                    },
+                    color::pill_border(k, active),
+                )
+                .child(
+                    text(pos.label())
+                        .font(ty::section_header(k))
+                        .color(if active {
+                            k.c.text_accent
+                        } else {
+                            k.c.text_muted
+                        }),
+                )
+                .on_press(move |s: &mut AppState| {
+                    s.export_output.logo_position = pos;
+                }),
+        );
+    }
+    let logo_error = ui
+        .logo_path
+        .as_ref()
+        .and_then(|p| validate_logo_path(p, s.image.source_path.as_deref()).err())
+        .map(|e| e.to_string());
+    let mut path_col = col().gap(space::MICRO).min_w(0.0).shrink().child(
+        text(path_label)
+            .font(ty::mono_compact(k))
+            .color(k.c.text_muted)
+            .truncate(),
+    );
+    if let Some(err) = logo_error {
+        path_col = path_col.child(
+            text(err)
+                .font(ty::caption(k))
+                .color(k.c.text_faint)
+                .truncate(),
+        );
+    }
+    card = card
+        .child(Divider::horizontal().build(k))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .child(path_col)
+                .child(
+                    Button::new("Choose Logo…")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .on_press_tx(|_: &mut AppState, tx| choose_logo(tx))
+                        .build(k),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .child(capsule_slider(
+                    k,
+                    "sl-export-logo-opacity",
+                    "Opacity",
+                    ui.logo_opacity,
+                    format!("{}%", (ui.logo_opacity * 100.0).round() as i32),
+                    |s, v| s.export_output.logo_opacity = v,
+                ))
+                .child(capsule_slider(
+                    k,
+                    "sl-export-logo-scale",
+                    "Size",
+                    (ui.logo_scale - 1.0) / 49.0,
+                    format!("{:.0}%", ui.logo_scale),
+                    |s, v| s.export_output.logo_scale = (1.0 + v * 49.0).round(),
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .child(capsule_slider(
+                    k,
+                    "sl-export-logo-offset-x",
+                    "Offset X",
+                    (ui.logo_offset_x + 50.0) / 100.0,
+                    format!("{:+.0}%", ui.logo_offset_x),
+                    |s, v| s.export_output.logo_offset_x = (v * 100.0 - 50.0).round(),
+                ))
+                .child(capsule_slider(
+                    k,
+                    "sl-export-logo-offset-y",
+                    "Offset Y",
+                    (ui.logo_offset_y + 50.0) / 100.0,
+                    format!("{:+.0}%", ui.logo_offset_y),
+                    |s, v| s.export_output.logo_offset_y = (v * 100.0 - 50.0).round(),
+                )),
+        )
+        .child(pos_row);
+    card
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,5 +756,10 @@ mod tests {
             ..ExportOutputUi::default()
         };
         assert!(bad_ppi.resolve().is_err());
+        let no_logo = ExportOutputUi {
+            logo_enabled: true,
+            ..ExportOutputUi::default()
+        };
+        assert!(no_logo.resolve().is_err());
     }
 }

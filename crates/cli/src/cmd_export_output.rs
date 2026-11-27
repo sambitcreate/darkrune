@@ -2,13 +2,15 @@
 //! image/logo watermark), flattened into `ExportArgs` and applied onto [`ExportOptions`], plus
 //! the matching `rd batch run` export-target mapping.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use rune_editor_core::export_output::{
-    OutputScale, OutputSharpenMode, PRINT_DISTANCE_RANGE_CM, PRINT_PPI_RANGE,
+    ImageWatermark, OutputScale, OutputSharpenMode, PRINT_DISTANCE_RANGE_CM, PRINT_PPI_RANGE,
+    WatermarkPosition,
 };
 use rune_editor_core::patch::ExportTargetSpec;
+use rune_editor_decode::export_output::validate_logo_path;
 use rune_editor_decode::{ExportColorSpace, ExportOptions};
 
 use crate::CliError;
@@ -36,6 +38,25 @@ pub struct OutputArgs {
     /// Print sharpening resolution in pixels per inch (`72..=1200`, default `300`).
     #[arg(long, value_name = "PPI")]
     pub print_ppi: Option<u32>,
+    /// Image (logo) watermark: path to a `.png`, `.jpg`, `.jpeg`, or `.webp` file
+    /// (≤ 64 MiB, ≤ 50 MP, never the source photo).
+    #[arg(long, value_name = "PATH")]
+    pub logo: Option<PathBuf>,
+    /// Logo opacity `0.0..=1.0` (default `0.8`).
+    #[arg(long, default_value_t = 0.8)]
+    pub logo_opacity: f32,
+    /// Logo long edge as % of the exported long edge, `1..=100` (default `15`).
+    #[arg(long, default_value_t = 15.0)]
+    pub logo_scale: f32,
+    /// Logo anchor (`bottom_right`, `bottom_left`, `top_right`, `top_left`, `center`).
+    #[arg(long, default_value = "bottom_right")]
+    pub logo_position: String,
+    /// Horizontal logo offset from the anchor, % of output width (`-50..=50`).
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+    pub logo_offset_x: f32,
+    /// Vertical logo offset from the anchor, % of output height (`-50..=50`).
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+    pub logo_offset_y: f32,
 }
 
 /// Validates a print viewing distance (cm).
@@ -90,7 +111,48 @@ impl OutputArgs {
         if let Some(ppi) = self.print_ppi {
             opts.print_ppi = validate_print_ppi(ppi)?;
         }
+        if let Some(path) = &self.logo {
+            opts.logo_watermark = self.logo_watermark(path)?;
+        }
         Ok(())
+    }
+
+    fn logo_watermark(&self, path: &Path) -> Result<ImageWatermark, CliError> {
+        let in_range = |v: f32, lo: f32, hi: f32| v.is_finite() && (lo..=hi).contains(&v);
+        if !in_range(self.logo_opacity, 0.0, 1.0) {
+            return Err(CliError::validation(format!(
+                "--logo-opacity must be within 0.0..=1.0 (got {})",
+                self.logo_opacity
+            )));
+        }
+        if !in_range(self.logo_scale, 1.0, 100.0) {
+            return Err(CliError::validation(format!(
+                "--logo-scale must be within 1..=100 (got {})",
+                self.logo_scale
+            )));
+        }
+        if !in_range(self.logo_offset_x, -50.0, 50.0) || !in_range(self.logo_offset_y, -50.0, 50.0)
+        {
+            return Err(CliError::validation(
+                "--logo-offset-x/--logo-offset-y must be within -50..=50",
+            ));
+        }
+        let position = WatermarkPosition::from_cli_str(&self.logo_position).ok_or_else(|| {
+            CliError::validation(format!(
+                "Unsupported --logo-position '{}' (expected bottom_right|bottom_left|top_right|top_left|center)",
+                self.logo_position
+            ))
+        })?;
+        validate_logo_path(path, None).map_err(|e| CliError::validation(e.to_string()))?;
+        Ok(ImageWatermark {
+            enabled: true,
+            path: path.to_path_buf(),
+            opacity: self.logo_opacity,
+            scale: self.logo_scale,
+            position,
+            offset_x: self.logo_offset_x,
+            offset_y: self.logo_offset_y,
+        })
     }
 }
 
@@ -98,7 +160,7 @@ impl OutputArgs {
 pub fn batch_target_options(
     target: &ExportTargetSpec,
     mut base: ExportOptions,
-    _source: Option<&Path>,
+    source: Option<&Path>,
 ) -> Result<ExportOptions, CliError> {
     let id = &target.id;
     base.scale = target
@@ -129,7 +191,13 @@ pub fn batch_target_options(
         base.embed_icc = embed;
     }
     if let Some(logo) = &target.logo_watermark {
-        base.logo_watermark = logo.sanitized();
+        let logo = logo.sanitized();
+        if logo.is_active() {
+            validate_logo_path(&logo.path, source).map_err(|e| {
+                CliError::validation(format!("export target '{id}' logo_watermark: {e}"))
+            })?;
+        }
+        base.logo_watermark = logo;
     }
     Ok(base)
 }
@@ -180,6 +248,16 @@ mod tests {
         assert!(bad(
             OutputArgs {
                 sharpen_mode: Some("blurry".into()),
+                ..OutputArgs::default()
+            },
+            ExportOptions::default()
+        ));
+        assert!(bad(
+            OutputArgs {
+                logo: Some(PathBuf::from("/definitely/missing/logo.png")),
+                logo_opacity: 0.8,
+                logo_scale: 15.0,
+                logo_position: "bottom_right".into(),
                 ..OutputArgs::default()
             },
             ExportOptions::default()

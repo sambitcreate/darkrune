@@ -42,6 +42,7 @@ pub fn export_view(s: &AppState, k: &Kit) -> El {
         .child(naming_card(s, k))
         .child(crate::export_output_view::output_card(s, k))
         .child(watermark_card(s, k))
+        .child(crate::export_output_view::logo_card(s, k))
         .child(color_and_metadata_card(s, k))
         .child(export_action_bar(s, k, enabled_count));
 
