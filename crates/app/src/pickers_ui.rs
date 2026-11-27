@@ -193,4 +193,33 @@ mod tests {
             assert!(CurvePickChannel::from_slug(slug).is_some());
         }
     }
+
+    #[test]
+    fn curve_picker_adds_point_on_active_tab_then_selects_and_disarms() {
+        let mut s = AppState {
+            viewport_rect_pts: [800.0, 600.0],
+            viewport_scale: 1.0,
+            ..AppState::default()
+        };
+        assert!(!s.pick_wave3_at_viewport(400.0, 300.0), "not armed");
+        s.curve_channel = CurveChannel::Green;
+        s.smart.levels_picker = Some(true);
+        s.disarm_other_pickers();
+        s.pickers.armed = Some(PickTarget::CurvePoint);
+        assert!(s.smart.levels_picker.is_none(), "other pickers disarmed");
+        assert!(
+            s.pick_wave3_at_viewport(400.0, 300.0),
+            "{:?}",
+            s.status_message
+        );
+        assert!(s.pickers.armed.is_none(), "one-shot picker disarms");
+        assert_eq!(s.recipe.curves.green.len(), 3, "point added on G tab");
+        assert_eq!(s.recipe.curves.luma.len(), 2, "other tabs untouched");
+        assert!(s.history.can_undo());
+        // Same spot again selects the existing point without a new edit.
+        s.pickers.armed = Some(PickTarget::CurvePoint);
+        assert!(s.pick_wave3_at_viewport(400.0, 300.0));
+        assert_eq!(s.recipe.curves.green.len(), 3);
+        assert!(s.pickers_hud().is_none());
+    }
 }
