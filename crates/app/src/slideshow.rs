@@ -116,12 +116,15 @@ impl AppState {
         }
     }
 
-    pub fn start_slideshow_tx(&mut self, interval_secs: f32, tx: &mut Tx) {
-        if self.start_slideshow(interval_secs) {
+    /// Returns whether the slideshow is running afterwards (`false` with no visible photos).
+    pub fn start_slideshow_tx(&mut self, interval_secs: f32, tx: &mut Tx) -> bool {
+        let started = self.start_slideshow(interval_secs);
+        if started {
             tx.set_full_screen(true);
             self.spawn_slideshow_ticker();
         }
         self.sync_window_state(tx);
+        started
     }
 
     pub fn stop_slideshow_tx(&mut self, tx: &mut Tx) {
