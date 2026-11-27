@@ -1418,6 +1418,8 @@ pub struct AppState {
     pub tool_presets: crate::tool_presets_ui::ToolPresetsUi,
     /// Browser Group Similar stacks — see `similar.rs`.
     pub similar: crate::similar::SimilarUi,
+    /// AI Review scores / auto-reject / dust removal — see `assist_ui.rs`.
+    pub assist: crate::assist_ui::AssistUi,
     /// Full-screen slideshow — see `slideshow.rs`.
     pub slideshow: crate::slideshow::SlideshowState,
     /// Color probe secondary readout: `false` = HSL · Lab, `true` = CMYK (see `color_probe.rs`).
@@ -1695,6 +1697,7 @@ impl Default for AppState {
             crop_ratio_edit: TextEdit::new(""),
             tool_presets: Default::default(),
             similar: Default::default(),
+            assist: Default::default(),
             slideshow: Default::default(),
             probe_cmyk: false,
             stack_styles: false,

@@ -1632,7 +1632,8 @@ fn heal_clone_card(s: &AppState, k: &Kit) -> El {
             format!("{:.0}%", s.heal_feather * 100.0),
             0.42,
             |s, v| s.heal_feather = v,
-        ));
+        ))
+        .child(crate::assist_ui::dust_row(s, k));
 
     if !s.recipe.heal_spots.is_empty() {
         let mut list = col().w_full().gap(space::XS);

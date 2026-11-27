@@ -12,6 +12,7 @@
 //!   ./target/release/rune-editor --chrome --snap warnings.png --scene warnings
 
 mod albums_view;
+mod assist_ui;
 mod browser;
 mod color_probe;
 mod color_wheel_tex;
@@ -1401,6 +1402,10 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.toggle_loupe_tx(tx);
             true
         }
+        Key::Text(ch) if !cmd && ev.mods.alt && ch.eq_ignore_ascii_case("o") => {
+            s.remove_dust_tx(tx);
+            true
+        }
         Key::Text(ch) if !cmd && !ev.mods.alt && s.shortcuts.matches(ShortcutAction::Loupe, ch) => {
             s.toggle_loupe_tx(tx);
             true
@@ -2159,6 +2164,11 @@ fn scene_grid_browser(s: &mut AppState) {
     s.status_message = Some("Grid Browser • 7 Color Tags • Variants & Auto-Advance".to_owned());
 }
 
+fn scene_ai_review(s: &mut AppState) {
+    scene_grid_browser(s);
+    crate::assist_ui::seed_demo_scores(s);
+}
+
 fn scene_list_view(s: &mut AppState) {
     scene_grid_browser(s);
     s.browser_list_view = true;
@@ -2494,6 +2504,7 @@ fn main() {
             ("filmstrip", scene_filmstrip),
             ("grid-browser", scene_grid_browser),
             ("list-view", scene_list_view),
+            ("ai-review", scene_ai_review),
             ("compare-variant", scene_compare_variant),
             ("clipboard-styles", scene_clipboard_styles),
             ("export-recipes", scene_export_recipes),
