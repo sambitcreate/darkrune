@@ -2219,7 +2219,7 @@ fn sharpen_srgb_buffer(src: &[[f32; 3]], w: usize, h: usize, amount: f32) -> Vec
 }
 
 /// Returns a crisp 5×7 bitmap glyph (7 rows of 5 bits, MSB on left).
-fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
+pub(crate) fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
     match ch.to_ascii_uppercase() {
         'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
         'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],

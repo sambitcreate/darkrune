@@ -436,3 +436,16 @@ rd export shot.ARW -o web/ --resize long:2048 --logo ~/brand/logo.png --logo-sca
 ```
 
 MCP: `{"action":"export","path":"shot.ARW","out":"web/shot.jpg","resize":"long:2048","logo_watermark":{"path":"/Users/me/brand/logo.png","scale":12,"opacity":0.7}}`. GUI: Export view → **Image Watermark** card (Choose Logo…, opacity, size, X/Y offset, anchor).
+
+### Contact sheets
+
+Render many photos (each developed from its sidecar recipe through the shared export renderer) as one labelled grid file in the chosen format, output color space, and embedded ICC profile. Destination must match the format extension; sources are never overwritten (`guard_not_source`), and an existing file is refused unless `--overwrite` / `overwrite: true`. Photos that fail to decode are reported (`failed`) and left as empty cells.
+
+- CLI: `rd export <paths...> -o sheet.jpg --contact-sheet [--sheet-columns 1..12] [--sheet-cell 64..1600] [--sheet-caption none|filename|rating] [--sheet-title TEXT]` (≤ 500 photos; supports `--recursive`, `--picks`, `--min-rating`, `--to`, `--color-space`, `--no-icc`, `--dry-run`).
+- MCP: `rune_cull_or_export` `{"action":"export","out":"/abs/sheet.jpg","contact_sheet":{"paths":[...≤200],"columns":4,"cell_px":360,"caption":"rating","title":"Client Proofs"}}`.
+- GUI: Export view → **Contact Sheet** card (columns, captions, *Export Contact Sheet…*; renders the current catalog in the background).
+
+```bash
+rd export ./shoot --picks -o proofs/contact.jpg --contact-sheet --sheet-columns 5 --sheet-caption rating \
+  --sheet-title "Client Proofs" --color-space display-p3
+```

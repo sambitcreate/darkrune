@@ -13,7 +13,14 @@ use rune_editor_core::patch::ExportTargetSpec;
 use rune_editor_decode::export_output::validate_logo_path;
 use rune_editor_decode::{ExportColorSpace, ExportOptions};
 
-use crate::CliError;
+use rune_editor_core::PhotoMeta;
+use rune_editor_decode::contact_sheet::{
+    ContactSheetEntry, ContactSheetOptions, MAX_CONTACT_SHEET_ITEMS, SheetCaption,
+    export_contact_sheet,
+};
+use serde_json::json;
+
+use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
 
 #[derive(Args, Debug, Default, Clone)]
 pub struct OutputArgs {
@@ -57,6 +64,21 @@ pub struct OutputArgs {
     /// Vertical logo offset from the anchor, % of output height (`-50..=50`).
     #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
     pub logo_offset_y: f32,
+    /// Render all input photos as one labelled contact sheet grid written to `--out` (a file).
+    #[arg(long)]
+    pub contact_sheet: bool,
+    /// Contact sheet columns (`1..=12`, default `4`).
+    #[arg(long, default_value_t = 4)]
+    pub sheet_columns: u32,
+    /// Contact sheet cell size in pixels (`64..=1600`, default `360`).
+    #[arg(long, default_value_t = 360)]
+    pub sheet_cell: u32,
+    /// Contact sheet caption: `none`, `filename` (default), or `rating` (filename + N/5).
+    #[arg(long, default_value = "filename")]
+    pub sheet_caption: String,
+    /// Optional contact sheet title.
+    #[arg(long)]
+    pub sheet_title: Option<String>,
 }
 
 /// Validates a print viewing distance (cm).
@@ -154,6 +176,94 @@ impl OutputArgs {
             offset_y: self.logo_offset_y,
         })
     }
+}
+
+/// `rd export --contact-sheet`: renders `files` as one labelled grid into `out`.
+pub fn run_contact_sheet(
+    files: &[PathBuf],
+    out: &Path,
+    overwrite: bool,
+    args: &OutputArgs,
+    export_opts: &ExportOptions,
+    opts: &RuntimeOpts,
+) -> Result<u8, CliError> {
+    let caption = SheetCaption::from_slug(&args.sheet_caption).ok_or_else(|| {
+        CliError::validation(format!(
+            "Unsupported --sheet-caption '{}' (expected none, filename, or rating)",
+            args.sheet_caption
+        ))
+    })?;
+    let sheet = ContactSheetOptions {
+        columns: args.sheet_columns,
+        cell_px: args.sheet_cell,
+        caption,
+        title: args.sheet_title.clone().unwrap_or_default(),
+    }
+    .validated()?;
+    if files.len() > MAX_CONTACT_SHEET_ITEMS {
+        return Err(CliError::validation(format!(
+            "--contact-sheet supports at most {MAX_CONTACT_SHEET_ITEMS} photos (got {})",
+            files.len()
+        )));
+    }
+    let entries: Vec<ContactSheetEntry> = files
+        .iter()
+        .map(|p| {
+            let meta = PhotoMeta::load_sidecar(p)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            ContactSheetEntry {
+                path: p.clone(),
+                recipe: meta.recipe,
+                rating: meta.rating,
+            }
+        })
+        .collect();
+    if opts.dry_run {
+        emit_ok(
+            opts,
+            "export",
+            json!({ "contact_sheet": true, "dest": out, "photos": entries.len(), "status": "dry_run" }),
+            &format!(
+                "Would write contact sheet of {} photo(s) to {}",
+                entries.len(),
+                out.display()
+            ),
+        );
+        return Ok(exit_code::OK);
+    }
+    let res = export_contact_sheet(&entries, out, &sheet, export_opts, overwrite)?;
+    let failed: Vec<_> = res
+        .failed
+        .iter()
+        .map(|(p, e)| json!({ "path": p, "message": e }))
+        .collect();
+    emit_ok(
+        opts,
+        "export",
+        json!({
+            "contact_sheet": true,
+            "dest": res.path,
+            "width": res.width,
+            "height": res.height,
+            "rendered": res.rendered,
+            "failed": failed,
+        }),
+        &format!(
+            "Wrote {}×{} contact sheet of {} photo(s) to {} ({} failed)",
+            res.width,
+            res.height,
+            res.rendered,
+            res.path.display(),
+            res.failed.len()
+        ),
+    );
+    Ok(if res.failed.is_empty() {
+        exit_code::OK
+    } else {
+        exit_code::PARTIAL_OR_ASSERT
+    })
 }
 
 /// Maps the Process Recipe fields of a `rd batch run` export target onto `base`.

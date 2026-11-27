@@ -2555,6 +2555,16 @@ fn cmd_export(args: ExportArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     };
     let mut export_opts = export_opts;
     args.output.apply(&mut export_opts)?;
+    if args.output.contact_sheet {
+        return crate::cmd_export_output::run_contact_sheet(
+            &files,
+            &args.out,
+            args.overwrite,
+            &args.output,
+            &export_opts,
+            opts,
+        );
+    }
 
     if let Some(recipes_raw) = &args.recipes {
         return run_multi_recipe_export(&files, &args, recipes_raw, &export_opts, opts);

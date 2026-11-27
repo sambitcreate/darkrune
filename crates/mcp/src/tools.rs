@@ -1399,6 +1399,11 @@ impl McpService {
                 {
                     return e;
                 }
+                if let Some(sheet) = args.get("contact_sheet") {
+                    return crate::tools_export_output::mcp_contact_sheet(
+                        sheet, &dest, overwrite, &base_opts,
+                    );
+                }
 
                 let (src_img, meta, src_path, display_stem) = if let Some(p_str) = args
                     .get("path")
@@ -4185,7 +4190,7 @@ fn parse_mcp_export_recipes(
 /// - Delegates source-overwrite checks to shared `rune_editor_decode::guard_not_source`
 ///   (canonicalizing ancestors, symlinks, and lexical `..` traversal through non-existent dirs).
 /// - Rejects overwriting any existing file/symlink unless `overwrite: true` is explicitly provided.
-fn validate_mcp_output_path(
+pub(crate) fn validate_mcp_output_path(
     dest: &Path,
     src_opt: Option<&Path>,
     overwrite: bool,

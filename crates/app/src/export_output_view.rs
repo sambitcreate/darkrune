@@ -10,8 +10,11 @@ use rune_editor_core::export_output::{
     ImageWatermark, OutputScale, OutputSharpenMode, PRINT_DISTANCE_RANGE_CM, PRINT_PPI_RANGE,
     WatermarkPosition,
 };
-use rune_editor_decode::ExportOptions;
+use rune_editor_decode::contact_sheet::{
+    ContactSheetEntry, ContactSheetOptions, SheetCaption, export_contact_sheet,
+};
 use rune_editor_decode::export_output::validate_logo_path;
+use rune_editor_decode::{ExportFormat, ExportOptions};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Divider, Kit, SegmentedControl, Switch, TextInput,
 };
@@ -46,6 +49,9 @@ pub struct ExportOutputUi {
     pub logo_position: WatermarkPosition,
     pub logo_offset_x: f32,
     pub logo_offset_y: f32,
+    pub sheet_columns: u32,
+    pub sheet_caption: SheetCaption,
+    pub sheet_busy: bool,
 }
 
 impl Default for ExportOutputUi {
@@ -67,6 +73,9 @@ impl Default for ExportOutputUi {
             logo_position: WatermarkPosition::BottomRight,
             logo_offset_x: 0.0,
             logo_offset_y: 0.0,
+            sheet_columns: 4,
+            sheet_caption: SheetCaption::Filename,
+            sheet_busy: false,
         }
     }
 }
@@ -693,6 +702,210 @@ pub fn logo_card(s: &AppState, k: &Kit) -> El {
         )
         .child(pos_row);
     card
+}
+
+const SHEET_COLUMNS: [u32; 4] = [2, 3, 4, 6];
+
+/// Photos for a GUI contact sheet: every catalog entry, or the open photo when no catalog.
+fn sheet_entries(s: &AppState) -> Vec<ContactSheetEntry> {
+    let mut entries: Vec<ContactSheetEntry> = s
+        .catalog
+        .entries
+        .iter()
+        .map(|e| ContactSheetEntry {
+            path: e.path.clone(),
+            recipe: e.meta.recipe.clone(),
+            rating: e.meta.rating,
+        })
+        .collect();
+    if entries.is_empty()
+        && let Some(p) = s.image.source_path.clone()
+    {
+        entries.push(ContactSheetEntry {
+            path: p,
+            recipe: s.recipe.clone(),
+            rating: 0,
+        });
+    }
+    entries
+}
+
+fn format_for_dest(dest: &std::path::Path) -> ExportFormat {
+    match dest
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => ExportFormat::Png8,
+        Some("tif" | "tiff") => ExportFormat::Tiff16,
+        Some("webp") => ExportFormat::WebP,
+        _ => ExportFormat::Jpeg { quality: 90 },
+    }
+}
+
+fn run_contact_sheet(s: &mut AppState, dest: PathBuf) {
+    let entries = sheet_entries(s);
+    if entries.is_empty() {
+        s.status_message = Some("Contact sheet: open a folder or photo first".to_owned());
+        return;
+    }
+    let output = ExportOptions {
+        format: format_for_dest(&dest),
+        color_space: s.export_color_space,
+        embed_icc: s.export_output.embed_icc,
+        ..ExportOptions::default()
+    };
+    let layout = ContactSheetOptions {
+        columns: s.export_output.sheet_columns,
+        caption: s.export_output.sheet_caption,
+        title: s
+            .catalog
+            .entries
+            .first()
+            .and_then(|e| e.path.parent())
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        ..ContactSheetOptions::default()
+    };
+    let count = entries.len();
+    let Some(handle) = s.app_handle.clone() else {
+        s.status_message = Some(
+            match export_contact_sheet(&entries, &dest, &layout, &output, false) {
+                Ok(r) => format!("Wrote contact sheet of {} photo(s)", r.rendered),
+                Err(e) => format!("Contact sheet failed: {e}"),
+            },
+        );
+        return;
+    };
+    s.export_output.sheet_busy = true;
+    s.status_message = Some(format!("Rendering contact sheet of {count} photo(s)…"));
+    std::thread::spawn(move || {
+        let result = export_contact_sheet(&entries, &dest, &layout, &output, false);
+        handle.update_if(move |s, tx| {
+            s.export_output.sheet_busy = false;
+            let msg = match result {
+                Ok(r) => format!(
+                    "Wrote {}×{} contact sheet of {} photo(s) to {}{}",
+                    r.width,
+                    r.height,
+                    r.rendered,
+                    r.path.display(),
+                    if r.failed.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({} failed)", r.failed.len())
+                    }
+                ),
+                Err(e) => format!("Contact sheet failed: {e}"),
+            };
+            s.status_message = Some(msg.clone());
+            tx.announce(msg, rune::LiveRegion::Polite);
+            true
+        });
+    });
+}
+
+fn choose_contact_sheet_dest(tx: &mut rune::Tx) {
+    let options = FileDialogOptions {
+        title: "Save Contact Sheet".into(),
+        file_name: Some("Contact_Sheet.jpg".into()),
+        ..Default::default()
+    }
+    .filter(
+        "Contact sheet",
+        &["jpg", "jpeg", "png", "tif", "tiff", "webp"],
+    );
+    tx.save_file(options, |s: &mut AppState, result, _tx| match result {
+        Ok(Some(dest)) => run_contact_sheet(s, dest),
+        Ok(None) => {}
+        Err(err) => s.status_message = Some(format!("Contact sheet dialog error: {err}")),
+    });
+}
+
+/// Export view "Contact Sheet" card.
+pub fn contact_sheet_card(s: &AppState, k: &Kit) -> El {
+    let ui = &s.export_output;
+    let count = sheet_entries(s).len();
+    let col_idx = SHEET_COLUMNS.iter().position(|c| *c == ui.sheet_columns);
+    let cols_seg = SegmentedControl::new(&["2", "3", "4", "6"], col_idx)
+        .label("Contact sheet columns")
+        .fit()
+        .on_pick(|s: &mut AppState, i, _| {
+            s.export_output.sheet_columns = SHEET_COLUMNS[i.min(SHEET_COLUMNS.len() - 1)];
+        })
+        .build(k);
+    let cap_idx = match ui.sheet_caption {
+        SheetCaption::None => 0,
+        SheetCaption::Filename => 1,
+        SheetCaption::FilenameRating => 2,
+    };
+    let caption_seg = SegmentedControl::new(&["None", "Filename", "+ Rating"], Some(cap_idx))
+        .label("Contact sheet captions")
+        .fit()
+        .on_pick(|s: &mut AppState, i, _| {
+            s.export_output.sheet_caption = match i {
+                0 => SheetCaption::None,
+                1 => SheetCaption::Filename,
+                _ => SheetCaption::FilenameRating,
+            };
+        })
+        .build(k);
+    col()
+        .key("export-contact-sheet-card")
+        .w_full()
+        .px(space::XXL)
+        .py(space::XL)
+        .gap(space::MD)
+        .radius(k.radius.lg)
+        .continuous_corners()
+        .fill(k.c.bg_base)
+        .border(border::REGULAR, k.c.border_base)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .child(
+                    col()
+                        .gap(space::MICRO)
+                        .min_w(0.0)
+                        .shrink()
+                        .child(
+                            text("Contact Sheet")
+                                .font(ty::dialog_title(k))
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(format!(
+                                "Labelled grid of {count} photo(s) in the output color space"
+                            ))
+                            .font(ty::caption(k))
+                            .color(k.c.text_muted),
+                        ),
+                )
+                .child(
+                    Button::new(if ui.sheet_busy {
+                        "Rendering…"
+                    } else {
+                        "Export Contact Sheet…"
+                    })
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .disabled(ui.sheet_busy || count == 0)
+                    .on_press_tx(|_: &mut AppState, tx| choose_contact_sheet_dest(tx))
+                    .build(k),
+                ),
+        )
+        .child(Divider::horizontal().build(k))
+        .child(setting_row(k, "Columns", "Grid columns", cols_seg))
+        .child(setting_row(
+            k,
+            "Captions",
+            "Printed under every cell",
+            caption_seg,
+        ))
 }
 
 #[cfg(test)]
