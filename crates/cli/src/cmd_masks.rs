@@ -30,9 +30,13 @@ pub struct MagicArgs {
     /// CIEDE2000 colour tolerance (`1..=100`).
     #[arg(long, default_value_t = MAGIC_DEFAULT_TOLERANCE)]
     pub tolerance: f32,
-    /// Contiguous flood fill from the seed (default: global colour select).
-    #[arg(long, default_value_t = false)]
+    /// Contiguous flood fill from the seed (the default, matching the GUI and MCP).
+    /// Accepted for explicitness; conflicts with `--global`.
+    #[arg(long, default_value_t = false, conflicts_with = "global")]
     pub contiguous: bool,
+    /// Global colour select across the whole frame instead of a contiguous flood fill.
+    #[arg(long, default_value_t = false)]
+    pub global: bool,
     /// Subtract the selection from the layer mask instead of adding it.
     #[arg(long, default_value_t = false)]
     pub subtract: bool,
@@ -170,7 +174,7 @@ fn build_op(meta: &PhotoMeta, cmd: &MaskCmd) -> Result<MaskOp, CliError> {
                 params: MagicMaskParams {
                     seed: parse_xy(&a.at)?,
                     tolerance: a.tolerance,
-                    contiguous: a.contiguous,
+                    contiguous: !a.global,
                 },
                 subtract: a.subtract,
                 feather: a.feather,
@@ -369,6 +373,7 @@ mod tests {
                     at: "0.5,0.2".to_owned(),
                     tolerance: 20.0,
                     contiguous: true,
+                    global: false,
                     subtract,
                     feather: 0.01,
                 }),

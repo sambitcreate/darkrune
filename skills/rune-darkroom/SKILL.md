@@ -967,7 +967,7 @@ identically (GPU↔CPU parity < 2e-3, covered by the engine parity test with 16 
 
 | Operation | GUI (Layers tab) | CLI | MCP `rune_edit_layers` |
 |---|---|---|---|
-| Magic Brush | **Magic Brush** tool in MASK TOOLS: click = add, ⌥Click = subtract; Tolerance ΔE capsule, Contiguous/Global, + Add/− Subtract. Creates a "Magic Brush" layer when none is selected | `rd layer magic <photo> --at x,y [--layer N\|ID] [--tolerance 1..100 (12)] [--contiguous] [--subtract] [--feather 0..0.1]` (default is a **global** colour select; pass `--contiguous` for flood fill) | `action: "magic_brush"`, `at: [x, y]`, optional `index`/`layer_index`/`id` (omit → new layer), `tolerance` (12), `contiguous` (**default `true`**), `subtract`, `feather` |
+| Magic Brush | **Magic Brush** tool in MASK TOOLS: click = add, ⌥Click = subtract; Tolerance ΔE capsule, Contiguous/Global, + Add/− Subtract. Creates a "Magic Brush" layer when none is selected | `rd layer magic <photo> --at x,y [--layer N\|ID] [--tolerance 1..100 (12)] [--global] [--subtract] [--feather 0..0.1]` (default is a **contiguous** flood fill like the GUI and MCP; pass `--global` for a whole-frame colour select) | `action: "magic_brush"`, `at: [x, y]`, optional `index`/`layer_index`/`id` (omit → new layer), `tolerance` (12), `contiguous` (**default `true`**), `subtract`, `feather` |
 | Refine Mask | **Refine Mask** / **Refine Again** button on each spatial mask item | `rd layer refine <photo> --layer N [--mask M] [--radius 1..32 (8)] [--epsilon 0.00001..0.25 (0.01)]` | `action: "refine_mask"`, `index`, optional `mask`, `radius`, `epsilon` |
 | Copy Mask From | **Copy Mask From Layer** pills (one per other layer) + **Invert Copy** toggle under COMBINE MASKS | `rd layer copy-mask <photo> --from A --to B [--invert]` | `action: "copy_mask"`, `from`, `to`, `invert` |
 | Feather | **Mask Feather** slider on every mask item | `rd layer feather <photo> --layer N [--mask M] --amount 0..0.1` | `action: "mask_feather"`, `index`, optional `mask`, `amount` |
@@ -994,7 +994,7 @@ Semantics:
 Agent recipe — darken a blue sky, protecting the subject:
 
 ```bash
-rd layer magic photo.jpg --at 0.5,0.08 --tolerance 18 --contiguous --feather 0.01
+rd layer magic photo.jpg --at 0.5,0.08 --tolerance 18 --feather 0.01
 rd layer refine photo.jpg --layer 0 --radius 8 --epsilon 0.005
 rd layer update photo.jpg --index 0 --set exposure=-0.5 --set saturation=0.15
 rd preview photo.jpg --out /tmp/sky.jpg
