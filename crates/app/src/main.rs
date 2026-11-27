@@ -28,6 +28,7 @@ mod mcp_bridge;
 mod menu;
 mod metadata_view;
 mod normalize_ui;
+mod pickers_ui;
 mod proof_ui;
 mod settings_view;
 mod shortcuts_export;
@@ -97,6 +98,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
     let cursor = if s.wb_eyedropper_active
         || s.normalize.picker.is_some()
         || s.smart.levels_picker.is_some()
+        || s.pickers.armed.is_some()
         || s.film_base_picker_active
         || s.color_slice_picker_active
         || s.skin_picker_active
@@ -177,6 +179,12 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             if s.smart.levels_picker.is_some() {
                 if matches!(d.phase, Phase::Down) {
                     s.pick_levels_at_viewport_tx(d.x, d.y, tx);
+                }
+                return;
+            }
+            if s.pickers.armed.is_some() {
+                if matches!(d.phase, Phase::Down) {
+                    s.pick_wave3_at_viewport_tx(d.x, d.y, tx);
                 }
                 return;
             }
@@ -588,12 +596,15 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
     } else if s.wb_eyedropper_active
         || s.normalize.picker.is_some()
         || s.smart.levels_picker.is_some()
+        || s.pickers.armed.is_some()
         || s.film_base_picker_active
         || s.color_slice_picker_active
         || s.skin_picker_active
         || s.readout_picker_active
     {
         let (badge, hint) = if let Some(hud) = s.normalize_picker_hud() {
+            hud
+        } else if let Some(hud) = s.pickers_hud() {
             hud
         } else if let Some(white) = s.smart.levels_picker {
             (
@@ -1308,6 +1319,10 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if s.smart.levels_picker.take().is_some() {
                 s.status_message = Some("Cancelled Levels eyedropper".to_owned());
+                return true;
+            }
+            if s.pickers.armed.take().is_some() {
+                s.status_message = Some("Cancelled picker".to_owned());
                 return true;
             }
             if s.wb_eyedropper_active {

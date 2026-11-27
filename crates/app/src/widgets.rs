@@ -1587,9 +1587,20 @@ fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
         .items_center()
         .child(ch_row)
         .child(
-            text(format!("{} pts", active_pts.len()))
-                .font(ty::mono_compact(k))
-                .color(k.c.text_faint),
+            row()
+                .gap(space::ROW_GAP)
+                .items_center()
+                .child(
+                    text(format!("{} pts", active_pts.len()))
+                        .font(ty::mono_compact(k))
+                        .color(k.c.text_faint),
+                )
+                .child(crate::pickers_ui::picker_btn(
+                    s,
+                    k,
+                    crate::pickers_ui::PickTarget::CurvePoint,
+                    |s, tx| s.toggle_curve_picker_tx(tx),
+                )),
         );
 
     let body = col()

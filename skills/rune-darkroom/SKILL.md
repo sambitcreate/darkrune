@@ -1002,3 +1002,25 @@ rd preview photo.jpg --out /tmp/sky.jpg
 
 Limits: 16 adjustment layers (was 8), 4 masks per layer, all MCP numbers range-checked and
 indices bounds-checked; unknown arguments are rejected.
+
+## Curve & Haze Pickers (2026-11 parity wave 3)
+
+### Pick Curve Point (Tone Curve eyedropper)
+
+Capture One's *Pick Curve Point*: sample a pixel and add a control point on a curve tab at the
+value that pixel has **at the tone-curve stage** (after WB/Exposure, Tones, Contrast, Levels and
+Dehaze — the exact CPU pipeline used by exports, `rune_editor_core::curve_pick`). Inputs are in
+the curve's perceptual (gamma 2.2) space: Luma sees `linear^(1/2.2)`, R/G/B see the Luma-curved
+channel, RGB sees the R/G/B-curved channels (RGB/Luma collapse channels with Rec.709 weights).
+
+- If an existing point lies within `0.025` of the sampled input it is **selected** (no new point;
+  an explicit `output` moves it vertically). Otherwise a point is inserted (max **12** per channel,
+  x kept within `0.025..=0.975`); its output defaults to the current curve value (identity on a
+  flat curve), so picking never changes the look until you drag/set it.
+- **GUI:** `◎` button on the TONE CURVE card (next to the point count) arms the picker for the
+  active tab; click the photo, then drag the new point vertically in the curve. `Esc` cancels.
+  Mutually exclusive with WB / Levels / Normalize / Color / Skin / Film Base pickers and crop.
+- **CLI:** `rd curve pick <photo> --at x,y [--channel rgb|luma|r|g|b] [--output 0..1] [--force] [--agent]`
+  (`x,y` are normalised cropped-output coordinates; default channel `luma`).
+- **MCP:** `rune_edit_photo` `curve_pick: { "at": [x, y], "channel": "luma", "output": 0.6 }`
+  (`at` required, strictly finite `0..=1`; unknown fields rejected; applied after `levels_pick`).

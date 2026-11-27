@@ -15,6 +15,7 @@ pub mod cmyk;
 pub mod color_science;
 pub mod costyle;
 pub mod cull_score;
+pub mod curve_pick;
 pub mod curves;
 pub mod detail_ext;
 pub mod dust;

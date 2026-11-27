@@ -9,6 +9,7 @@ mod cmd_assist;
 mod cmd_export_output;
 mod cmd_masks;
 mod cmd_meta;
+mod cmd_pickers;
 mod cmd_proof;
 mod cmd_smart;
 mod commands;
@@ -373,6 +374,11 @@ pub enum Command {
     },
     /// Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo.
     Smart(cmd_smart::SmartArgs),
+    /// Tone Curve eyedropper: `rd curve pick <photo> --at x,y [--channel rgb|luma|r|g|b] [--output 0..1]`.
+    Curve {
+        #[command(subcommand)]
+        sub: cmd_pickers::CurveCmd,
+    },
     /// Normalize: neutralise (or match `--target`) the colour at `--at x,y` via WB temp/tint.
     Normalize(cmd_proof::NormalizeArgs),
     /// Render a fast vision-agent-optimized preview JPEG/PNG/WebP (default 1280px q=85).
@@ -1266,6 +1272,7 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Profile { .. } => "profile",
         Command::Levels { .. } => "levels",
         Command::Smart(_) => "smart",
+        Command::Curve { .. } => "curve",
         Command::Preview(_) => "preview",
         Command::Normalize(_) => "normalize",
         Command::Diff(_) => "diff",

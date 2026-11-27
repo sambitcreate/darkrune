@@ -305,6 +305,7 @@ impl AppState {
             self.status_message = Some("Cancelled Levels eyedropper".to_owned());
         } else {
             self.smart.levels_picker = Some(white);
+            self.pickers.armed = None;
             self.wb_eyedropper_active = false;
             self.film_base_picker_active = false;
             self.color_slice_picker_active = false;
