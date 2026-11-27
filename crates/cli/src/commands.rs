@@ -367,8 +367,24 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
             "Conditional batch rules and multi-target exports",
         ),
         (
+            "rd meta get|set|keyword|copy|xmp|fields <paths...>",
+            "IPTC metadata, hierarchical keywords, Copy Metadata, and XMP sidecar sync",
+        ),
+        (
+            "rd rename <paths...> -t <template> [--start N] [--apply]",
+            "Batch Rename with naming + IPTC tokens (dry-run by default, collision-checked)",
+        ),
+        (
+            "rd facets <dir> [--album NAME]",
+            "Faceted counts: camera, lens, ISO, month, orientation, rating, flag, color tag, keyword",
+        ),
+        (
+            "rd album list|show|save|delete|schema <dir>",
+            "Persisted Smart Albums (rules over rating, keyword, camera, lens, ISO, date) in .rune-session.json",
+        ),
+        (
             "rd open [path]",
-            "Launch Rune Darkroom GUI on a photo or folder",
+            "Launch Rune Darkroom GUI on a photo or folder (--slideshow [--interval SECS])",
         ),
         (
             "rd tool-preset list|save-curve",
