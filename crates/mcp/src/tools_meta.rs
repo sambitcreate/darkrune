@@ -649,10 +649,17 @@ pub fn tool_batch_rename(host: &dyn McpHostBridge, args: &Value) -> Value {
         Ok(b) => b,
         Err(e) => return e,
     };
-    let (targets, _) = match resolve_targets(host, args) {
+    let (targets, is_live) = match resolve_targets(host, args) {
         Ok(t) => t,
         Err(e) => return e,
     };
+    if is_live && apply && !host.allows_live_edits() {
+        return tool_err(
+            "LIVE_EDITS_DISABLED",
+            "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+            Some("Pass explicit `path`/`paths` or enable live edits."),
+        );
+    }
     let code = |e: &RenameError| match e {
         RenameError::DestinationExists(_) | RenameError::DuplicateDestination(_) => {
             "RENAME_COLLISION"
@@ -754,6 +761,47 @@ mod rename_tests {
         assert_eq!(r["isError"], json!(true));
         let r = tool_batch_rename(&host, &json!({ "template": "", "paths": [] }));
         assert_eq!(r["isError"], json!(true));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    struct LockedLiveHost(PathBuf);
+    impl McpHostBridge for LockedLiveHost {
+        fn allows_live_edits(&self) -> bool {
+            false
+        }
+        fn active_canvas(&self) -> Option<crate::ActiveCanvasSnapshot> {
+            Some(crate::ActiveCanvasSnapshot {
+                display_name: "live.jpg".to_owned(),
+                source_path: Some(self.0.clone()),
+                image: std::sync::Arc::new(rune_editor_decode::generate_demo_hdr_scene(8, 8)),
+                recipe: rune_editor_core::DevelopRecipe::default(),
+                rating: 0,
+                flag: rune_editor_core::CullFlag::None,
+                color_tag: rune_editor_core::ColorTag::None,
+                demo_mode: false,
+                folder: None,
+                catalog_len: 1,
+            })
+        }
+    }
+
+    #[test]
+    fn rename_of_live_photo_respects_live_edits_toggle() {
+        let d = std::env::temp_dir().join(format!("rune_mcp_rename_live_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let a = d.join("live.jpg");
+        std::fs::write(&a, b"a").unwrap();
+        let host = LockedLiveHost(a.clone());
+        // Dry-run preview of the open photo is still allowed.
+        let r = tool_batch_rename(&host, &json!({ "template": "X_{Counter}" }));
+        assert_ne!(r["isError"], json!(true), "{r}");
+        let r = tool_batch_rename(&host, &json!({ "template": "X_{Counter}", "apply": true }));
+        assert_eq!(r["isError"], json!(true), "{r}");
+        assert!(
+            a.is_file(),
+            "live photo must not be renamed while live edits are off"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }
