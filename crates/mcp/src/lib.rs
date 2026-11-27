@@ -250,7 +250,7 @@ mod tests {
         assert!(status.contains("200"));
         let list_json: Value = serde_json::from_str(&body).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 15);
+        assert_eq!(tools.len(), 16);
         assert!(
             tools
                 .iter()
@@ -2753,7 +2753,7 @@ LUT_3D_SIZE 2
 
         // 1. Verify `tool_definitions()` exposes 11 tools including `rune_models`, `rune_interop` & `ai_select`.
         let defs = tools::tool_definitions();
-        assert_eq!(defs.len(), 15);
+        assert_eq!(defs.len(), 16);
         let models_def = defs
             .iter()
             .find(|t| t.name == "rune_models")
