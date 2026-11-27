@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use rune::{Cursor, El, TextEdit, Tx, col, el, row, text};
 use rune_editor_core::{
-    EditActor, IPTC_FIELDS, IptcMeta, MetaCopyOptions, MetaPatch, PhotoMeta, apply_meta_patch,
-    copy_patch_from,
+    EditActor, IPTC_FIELDS, IptcMeta, MetaCopyOptions, MetaPatch, MetaWriteOptions, PhotoMeta,
+    apply_meta_patch, apply_meta_patch_to_file, copy_patch_from,
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch, TextInput,
@@ -36,6 +36,9 @@ pub struct MetadataEditor {
     pub rename_edit: TextEdit,
     /// Cached Batch Rename preview lines (refreshed on template edits / photo switches).
     pub rename_preview: Vec<String>,
+    /// The metadata the buffers were loaded from: only fields typed away from it are written,
+    /// so an apply / auto-save never reverts fields an agent or `rd meta` changed meanwhile.
+    pub baseline: IptcMeta,
 }
 
 impl Default for MetadataEditor {
@@ -50,6 +53,7 @@ impl Default for MetadataEditor {
             status: None,
             rename_edit: TextEdit::new("{ImageName}_{Counter}"),
             rename_preview: Vec::new(),
+            baseline: IptcMeta::default(),
         }
     }
 }
@@ -69,6 +73,7 @@ impl MetadataEditor {
         self.keyword_edit = TextEdit::new("");
         self.keywords = iptc.keywords.clone();
         self.status = None;
+        self.baseline = iptc.clone().sanitized();
     }
 
     /// Current buffered state as a sanitized `IptcMeta`.
@@ -96,6 +101,7 @@ fn active_iptc(s: &AppState) -> IptcMeta {
 /// Reloads the editor buffers from the active catalog entry (call on every photo switch).
 pub fn on_photo_switch(s: &mut AppState) {
     let path = s.catalog.active_path().map(Path::to_path_buf);
+    autosave_outgoing_buffers(s, path.as_deref());
     let iptc = active_iptc(s);
     s.meta_editor.load(path, &iptc);
     if s.albums.loaded_for != s.catalog.folder {
@@ -139,33 +145,106 @@ pub fn reload_entry_metadata(s: &mut AppState, path: &Path, disk: &PhotoMeta) ->
     changed
 }
 
-fn persist_entry(s: &mut AppState, idx: usize) -> Result<(), String> {
+/// Metadata-only update of `path`'s sidecar through the same core path as `rd meta` / MCP
+/// `rune_metadata`: the patch is applied to the ON-DISK sidecar (recipe, revision, history and
+/// variants preserved), then only `iptc` / `revision` / `history` are merged back into matching
+/// catalog entries, so a dirty, unsaved develop recipe is never persisted as a side effect.
+fn write_meta_patch(s: &mut AppState, path: &Path, patch: &MetaPatch) -> Result<bool, String> {
     if s.demo_mode {
-        return Ok(());
-    }
-    s.catalog
-        .save_entry_sidecar_mut(idx)
-        .map_err(|e| e.to_string())?;
-    if s.meta_editor.write_xmp
-        && let Some(entry) = s.catalog.entries.get(idx)
-    {
-        rune_editor_core::xmp::write_xmp_sidecar(&entry.path, &entry.meta, false)
+        let Some(entry) = s.catalog.entries.iter_mut().find(|e| e.path == path) else {
+            return Ok(false);
+        };
+        let diffs = apply_meta_patch(&mut entry.meta, patch, EditActor::Human)
             .map_err(|e| e.to_string())?;
+        return Ok(!diffs.is_empty());
     }
-    Ok(())
+    let res = apply_meta_patch_to_file(
+        path,
+        patch,
+        EditActor::Human,
+        MetaWriteOptions {
+            dry_run: false,
+            write_xmp: s.meta_editor.write_xmp,
+            xmp_overwrite_foreign: false,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    for entry in s.catalog.entries.iter_mut().filter(|e| e.path == path) {
+        entry.meta.iptc = res.meta.iptc.clone();
+        entry.meta.revision = res.meta.revision;
+        entry.meta.history = res.meta.history.clone();
+    }
+    Ok(!res.diffs.is_empty())
 }
 
 fn patch_entry(s: &mut AppState, idx: usize, patch: &MetaPatch) -> Result<bool, String> {
-    let Some(entry) = s.catalog.entries.get_mut(idx) else {
+    let Some(path) = s.catalog.entries.get(idx).map(|e| e.path.clone()) else {
         return Ok(false);
     };
-    let diffs =
-        apply_meta_patch(&mut entry.meta, patch, EditActor::Human).map_err(|e| e.to_string())?;
-    if diffs.is_empty() {
-        return Ok(false);
+    write_meta_patch(s, &path, patch)
+}
+
+/// Patch for the fields the user typed away from the loaded baseline (an emptied field clears,
+/// edited keywords replace). `None` when nothing was typed.
+fn editor_patch(s: &AppState) -> Result<Option<MetaPatch>, String> {
+    let ed = &s.meta_editor;
+    let now = ed.to_iptc();
+    let fields: Vec<String> = IPTC_FIELDS
+        .iter()
+        .filter(|f| f.get(&now) != f.get(&ed.baseline))
+        .map(|f| f.id.to_owned())
+        .collect();
+    let keywords = now.keywords != ed.baseline.keywords;
+    if fields.is_empty() && !keywords {
+        return Ok(None);
     }
-    persist_entry(s, idx)?;
-    Ok(true)
+    copy_patch_from(
+        &now,
+        &MetaCopyOptions {
+            fields: Some(fields),
+            keywords,
+            merge_keywords: false,
+            skip_empty: false,
+        },
+    )
+    .map(Some)
+    .map_err(|e| e.to_string())
+}
+
+/// Auto-applies typed-but-unapplied buffers to the photo they were loaded for before the editor
+/// switches to `incoming` (ENGINEERING_GUIDELINES §3: switching photos never silently drops
+/// edits). Returns `true` when buffers were written.
+fn autosave_outgoing_buffers(s: &mut AppState, incoming: Option<&Path>) -> bool {
+    let Some(outgoing) = s.meta_editor.for_path.clone() else {
+        return false;
+    };
+    if Some(outgoing.as_path()) == incoming {
+        return false;
+    }
+    if !s.catalog.entries.iter().any(|e| e.path == outgoing) {
+        return false;
+    }
+    let result = match editor_patch(s) {
+        Ok(None) => return false,
+        Ok(Some(patch)) => write_meta_patch(s, &outgoing, &patch),
+        Err(e) => Err(e),
+    };
+    let name = outgoing
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match result {
+        Ok(written) => {
+            if written {
+                s.status_message = Some(format!("Metadata auto-saved for {name}"));
+            }
+            written
+        }
+        Err(e) => {
+            s.status_message = Some(format!("Metadata auto-save failed for {name}: {e}"));
+            false
+        }
+    }
 }
 
 /// Commits the buffered editor fields to the active photo's sidecar.
@@ -179,23 +258,15 @@ pub fn apply_editor_tx(s: &mut AppState, tx: &mut Tx) {
         on_photo_switch(s);
         return;
     }
-    let target = s.meta_editor.to_iptc();
-    let patch = match copy_patch_from(
-        &target,
-        &MetaCopyOptions {
-            fields: None,
-            keywords: true,
-            merge_keywords: false,
-            skip_empty: false,
-        },
-    ) {
-        Ok(p) => p,
+    let result = match editor_patch(s) {
+        Ok(None) => Ok(false),
+        Ok(Some(patch)) => patch_entry(s, idx, &patch),
         Err(e) => {
-            s.meta_editor.status = Some(e.to_string());
+            s.meta_editor.status = Some(e);
             return;
         }
     };
-    s.meta_editor.status = Some(match patch_entry(s, idx, &patch) {
+    s.meta_editor.status = Some(match result {
         Ok(true) => "Metadata saved".to_owned(),
         Ok(false) => "No metadata changes".to_owned(),
         Err(e) => format!("Metadata save failed: {e}"),
@@ -711,6 +782,66 @@ mod tests {
         // Copy → clipboard holds the saved (not buffered) metadata.
         copy_metadata(&mut s);
         assert_eq!(s.meta_editor.clipboard.as_ref().unwrap().title, "Saved");
+    }
+
+    #[test]
+    fn meta_apply_is_metadata_only_and_switch_autosaves_typed_fields() {
+        let dir = std::env::temp_dir().join(format!("rune_meta_apply_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.jpg");
+        let b = dir.join("b.jpg");
+        std::fs::write(&a, b"x").unwrap();
+        std::fs::write(&b, b"y").unwrap();
+        let mut s = AppState {
+            demo_mode: false,
+            ..AppState::default()
+        };
+        s.catalog
+            .load_paths(Some(dir.clone()), vec![a.clone(), b.clone()]);
+        s.catalog.select_index(0);
+        on_photo_switch(&mut s);
+
+        // Unsaved develop edit in memory (as `update_active_recipe` leaves it).
+        let saved_exposure = s.catalog.active_meta().unwrap().recipe.exposure;
+        s.catalog.active_meta_mut().unwrap().recipe.exposure = saved_exposure + 1.5;
+
+        // "Apply metadata" writes IPTC only; the on-disk recipe stays the saved one.
+        s.meta_editor.fields[0] = TextEdit::new("Title A");
+        let patch = editor_patch(&s).unwrap().unwrap();
+        assert!(write_meta_patch(&mut s, &a, &patch).unwrap());
+        s.meta_editor.load(
+            Some(a.clone()),
+            &s.catalog.active_meta().unwrap().iptc.clone(),
+        );
+        let disk = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
+        assert_eq!(disk.iptc.title, "Title A");
+        assert!((disk.recipe.exposure - saved_exposure).abs() < 1e-6);
+        let entry = s.catalog.active_meta().unwrap();
+        assert_eq!(entry.revision, disk.revision);
+        assert!((entry.recipe.exposure - (saved_exposure + 1.5)).abs() < 1e-6);
+
+        // Typed-but-unapplied fields are auto-applied to the outgoing photo on switch, without
+        // reverting a field `rd meta` changed on disk meanwhile.
+        s.meta_editor.fields[0] = TextEdit::new("Typed, never applied");
+        let mut external = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
+        external.iptc.city = "Paris".to_owned();
+        external.save_sidecar_in_place(&a).unwrap();
+        let disk = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
+        let rev_before = disk.revision;
+        s.catalog.select_index(1);
+        on_photo_switch(&mut s);
+        let disk = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
+        assert_eq!(disk.iptc.title, "Typed, never applied");
+        assert_eq!(disk.iptc.city, "Paris");
+        assert!(disk.revision > rev_before);
+        assert_eq!(s.catalog.entries[0].meta.iptc.title, "Typed, never applied");
+        assert_eq!(s.meta_editor.for_path.as_deref(), Some(b.as_path()));
+        // A clean switch writes nothing for `b`.
+        s.catalog.select_index(0);
+        on_photo_switch(&mut s);
+        assert!(PhotoMeta::load_sidecar(&b).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
