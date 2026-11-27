@@ -1,0 +1,459 @@
+//! Capture One-style Metadata inspector tab: IPTC fields, hierarchical keywords,
+//! Copy / Paste Metadata to the filtered selection, and opt-in `.xmp` sidecar sync.
+//!
+//! The editor buffers text edits in [`MetadataEditor`] and commits them through the same
+//! core `MetaPatch` / `apply_meta_patch` path used by `rd meta` and MCP `rune_metadata`.
+
+use std::path::{Path, PathBuf};
+
+use rune::{Cursor, El, TextEdit, Tx, col, el, row, text};
+use rune_editor_core::{
+    EditActor, IPTC_FIELDS, IptcMeta, MetaCopyOptions, MetaPatch, PhotoMeta, apply_meta_patch,
+    copy_patch_from,
+};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch, TextInput,
+};
+use rune_theme_opencode::icons;
+
+use crate::state::AppState;
+use crate::tokens::{border, space, ty};
+
+/// Buffered GUI metadata editor state (one `TextEdit` per registered IPTC field).
+pub struct MetadataEditor {
+    /// Photo whose metadata is loaded into the buffers.
+    pub for_path: Option<PathBuf>,
+    pub fields: Vec<TextEdit>,
+    pub keyword_edit: TextEdit,
+    pub keywords: Vec<String>,
+    /// Metadata clipboard for Copy / Paste Metadata.
+    pub clipboard: Option<IptcMeta>,
+    /// Also write `<stem>.xmp` sidecars when applying.
+    pub write_xmp: bool,
+    pub status: Option<String>,
+}
+
+impl Default for MetadataEditor {
+    fn default() -> Self {
+        Self {
+            for_path: None,
+            fields: IPTC_FIELDS.iter().map(|_| TextEdit::new("")).collect(),
+            keyword_edit: TextEdit::new(""),
+            keywords: Vec::new(),
+            clipboard: None,
+            write_xmp: false,
+            status: None,
+        }
+    }
+}
+
+impl MetadataEditor {
+    pub fn any_focused(&self) -> bool {
+        self.keyword_edit.focused || self.fields.iter().any(|f| f.focused)
+    }
+
+    pub fn load(&mut self, path: Option<PathBuf>, iptc: &IptcMeta) {
+        self.for_path = path;
+        for (edit, spec) in self.fields.iter_mut().zip(IPTC_FIELDS) {
+            *edit = TextEdit::new(spec.get(iptc));
+        }
+        self.keyword_edit = TextEdit::new("");
+        self.keywords = iptc.keywords.clone();
+        self.status = None;
+    }
+
+    /// Current buffered state as a sanitized `IptcMeta`.
+    pub fn to_iptc(&self) -> IptcMeta {
+        let mut m = IptcMeta::default();
+        for (edit, spec) in self.fields.iter().zip(IPTC_FIELDS) {
+            *spec.get_mut(&mut m) = edit.text.clone();
+        }
+        m.keywords = self.keywords.clone();
+        m.sanitized()
+    }
+
+    pub fn is_dirty(&self, saved: &IptcMeta) -> bool {
+        &self.to_iptc() != saved
+    }
+}
+
+fn active_iptc(s: &AppState) -> IptcMeta {
+    s.catalog
+        .active_meta()
+        .map(|m| m.iptc.clone())
+        .unwrap_or_default()
+}
+
+/// Reloads the editor buffers from the active catalog entry (call on every photo switch).
+pub fn on_photo_switch(s: &mut AppState) {
+    let path = s.catalog.active_path().map(Path::to_path_buf);
+    let iptc = active_iptc(s);
+    s.meta_editor.load(path, &iptc);
+}
+
+/// Syncs metadata written to disk by MCP / CLI into matching catalog entries (and the editor
+/// buffers when they hold no unsaved edits). Returns `true` if anything changed.
+pub fn reload_entry_metadata(s: &mut AppState, path: &Path, disk: &PhotoMeta) -> bool {
+    let mut changed = false;
+    for entry in s.catalog.entries.iter_mut().filter(|e| e.path == path) {
+        entry.meta.iptc = disk.iptc.clone();
+        entry.meta.revision = disk.revision;
+        entry.meta.history = disk.history.clone();
+        changed = true;
+    }
+    if s.meta_editor.for_path.as_deref() == Some(path) && !s.meta_editor.any_focused() {
+        s.meta_editor.load(Some(path.to_path_buf()), &disk.iptc);
+    }
+    changed
+}
+
+fn persist_entry(s: &mut AppState, idx: usize) -> Result<(), String> {
+    if s.demo_mode {
+        return Ok(());
+    }
+    s.catalog
+        .save_entry_sidecar_mut(idx)
+        .map_err(|e| e.to_string())?;
+    if s.meta_editor.write_xmp
+        && let Some(entry) = s.catalog.entries.get(idx)
+    {
+        rune_editor_core::xmp::write_xmp_sidecar(&entry.path, &entry.meta, false)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn patch_entry(s: &mut AppState, idx: usize, patch: &MetaPatch) -> Result<bool, String> {
+    let Some(entry) = s.catalog.entries.get_mut(idx) else {
+        return Ok(false);
+    };
+    let diffs =
+        apply_meta_patch(&mut entry.meta, patch, EditActor::Human).map_err(|e| e.to_string())?;
+    if diffs.is_empty() {
+        return Ok(false);
+    }
+    persist_entry(s, idx)?;
+    Ok(true)
+}
+
+/// Commits the buffered editor fields to the active photo's sidecar.
+pub fn apply_editor_tx(s: &mut AppState, tx: &mut Tx) {
+    let Some(idx) = s.catalog.active_index else {
+        return;
+    };
+    if s.meta_editor.for_path.as_deref() != s.catalog.active_path() {
+        on_photo_switch(s);
+        return;
+    }
+    let target = s.meta_editor.to_iptc();
+    let patch = match copy_patch_from(
+        &target,
+        &MetaCopyOptions {
+            fields: None,
+            keywords: true,
+            merge_keywords: false,
+            skip_empty: false,
+        },
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            s.meta_editor.status = Some(e.to_string());
+            return;
+        }
+    };
+    s.meta_editor.status = Some(match patch_entry(s, idx, &patch) {
+        Ok(true) => "Metadata saved".to_owned(),
+        Ok(false) => "No metadata changes".to_owned(),
+        Err(e) => format!("Metadata save failed: {e}"),
+    });
+    let iptc = active_iptc(s);
+    let path = s.meta_editor.for_path.clone();
+    let status = s.meta_editor.status.take();
+    s.meta_editor.load(path, &iptc);
+    s.meta_editor.status = status;
+    s.sync_window_state(tx);
+}
+
+pub fn add_keyword_from_edit(s: &mut AppState) {
+    let raw = s.meta_editor.keyword_edit.text.clone();
+    let mut m = IptcMeta {
+        keywords: s.meta_editor.keywords.clone(),
+        ..IptcMeta::default()
+    };
+    for part in raw.split(',') {
+        m.add_keyword(part);
+    }
+    s.meta_editor.keywords = m.keywords;
+    s.meta_editor.keyword_edit.clear();
+}
+
+/// Copies the active photo's saved metadata into the metadata clipboard.
+pub fn copy_metadata(s: &mut AppState) {
+    s.meta_editor.clipboard = Some(active_iptc(s));
+    s.meta_editor.status = Some("Metadata copied".to_owned());
+}
+
+/// Pastes the clipboard (non-empty fields, merged keywords) onto every photo in the current
+/// filtered view — Capture One "Copy metadata to selection".
+pub fn paste_metadata_to_filtered_tx(s: &mut AppState, tx: &mut Tx) {
+    let Some(clip) = s.meta_editor.clipboard.clone() else {
+        return;
+    };
+    let patch = match copy_patch_from(
+        &clip,
+        &MetaCopyOptions {
+            fields: None,
+            keywords: true,
+            merge_keywords: true,
+            skip_empty: true,
+        },
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            s.meta_editor.status = Some(e.to_string());
+            return;
+        }
+    };
+    let mut changed = 0usize;
+    let mut failed = 0usize;
+    for idx in s.catalog.filtered_indices() {
+        match patch_entry(s, idx, &patch) {
+            Ok(true) => changed += 1,
+            Ok(false) => {}
+            Err(_) => failed += 1,
+        }
+    }
+    on_photo_switch(s);
+    s.meta_editor.status = Some(if failed == 0 {
+        format!("Pasted metadata onto {changed} photo(s)")
+    } else {
+        format!("Pasted onto {changed} photo(s), {failed} failed")
+    });
+    s.sync_window_state(tx);
+}
+
+fn field_row(s: &AppState, k: &Kit, idx: usize) -> El {
+    let spec = &IPTC_FIELDS[idx];
+    col()
+        .key(format!("meta-field-{}", spec.id))
+        .w_full()
+        .gap(space::XXS)
+        .child(text(spec.label).font(ty::caption(k)).color(k.c.text_muted))
+        .child(
+            TextInput::new(&s.meta_editor.fields[idx])
+                .placeholder(spec.label)
+                .label(spec.label)
+                .width(None)
+                .on_edit(move |s: &mut AppState| &mut s.meta_editor.fields[idx])
+                .on_submit(apply_editor_tx)
+                .build(k),
+        )
+}
+
+fn keyword_chip(k: &Kit, idx: usize, kw: &str) -> El {
+    let depth = kw.matches('|').count();
+    let leaf = kw.rsplit('|').next().unwrap_or(kw).to_owned();
+    let parent = kw.rsplit_once('|').map(|(p, _)| p.replace('|', " › "));
+    row()
+        .key(format!("meta-kw-{idx}"))
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(space::XS)
+        .px(space::MD)
+        .py(space::XXS)
+        .radius(k.radius.sm)
+        .fill(k.c.layer_01)
+        .border(border::HAIRLINE, k.c.border_base)
+        .child(
+            row()
+                .min_w(0.0)
+                .shrink()
+                .gap(space::XS)
+                .items_center()
+                .child(
+                    text(leaf)
+                        .font(ty::control_label(k))
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text(parent.unwrap_or_else(|| {
+                        if depth == 0 {
+                            String::new()
+                        } else {
+                            kw.to_owned()
+                        }
+                    }))
+                    .font(ty::mono_micro(k))
+                    .color(k.c.text_faint)
+                    .truncate(),
+                ),
+        )
+        .child(
+            IconButton::new(&icons::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Mini)
+                .label(format!("Remove keyword {kw}"))
+                .on_press(move |s: &mut AppState| {
+                    if idx < s.meta_editor.keywords.len() {
+                        s.meta_editor.keywords.remove(idx);
+                    }
+                })
+                .build(k),
+        )
+}
+
+/// Inspector "Meta" tab body.
+pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
+    let saved = active_iptc(s);
+    let dirty = s.meta_editor.is_dirty(&saved);
+    let has_photo = s.catalog.active_index.is_some();
+
+    let mut fields = col().w_full().gap(space::SM);
+    for idx in 0..IPTC_FIELDS.len() {
+        fields = fields.child(field_row(s, k, idx));
+    }
+
+    let add_row = row()
+        .w_full()
+        .items_center()
+        .gap(space::XS)
+        .child(
+            el().grow(1.0).min_w(0.0).child(
+                TextInput::new(&s.meta_editor.keyword_edit)
+                    .placeholder("Add keyword (Places|Europe|Paris)…")
+                    .label("Add keyword")
+                    .width(None)
+                    .on_edit(|s: &mut AppState| &mut s.meta_editor.keyword_edit)
+                    .on_submit(|s: &mut AppState, _tx| add_keyword_from_edit(s))
+                    .build(k),
+            ),
+        )
+        .child(
+            Button::new("Add")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(add_keyword_from_edit)
+                .build(k),
+        );
+
+    let mut kw_list = col().w_full().gap(space::PILL_GAP);
+    if s.meta_editor.keywords.is_empty() {
+        kw_list = kw_list.child(
+            text("No keywords yet.")
+                .font(ty::caption(k))
+                .color(k.c.text_faint),
+        );
+    } else {
+        for (idx, kw) in s.meta_editor.keywords.iter().enumerate() {
+            kw_list = kw_list.child(keyword_chip(k, idx, kw));
+        }
+    }
+
+    let filtered = s.catalog.filtered_indices().len();
+    let actions = row()
+        .w_full()
+        .gap(space::XS)
+        .child(
+            Button::new(if dirty { "Apply •" } else { "Apply" })
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press_tx(apply_editor_tx)
+                .build(k),
+        )
+        .child(
+            Button::new("Revert")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(on_photo_switch)
+                .build(k),
+        )
+        .child(
+            Button::new("Copy")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(copy_metadata)
+                .build(k),
+        )
+        .child(
+            Button::new(format!("Paste ({filtered})"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press_tx(paste_metadata_to_filtered_tx)
+                .build(k),
+        );
+
+    let xmp_row = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(
+            text("Sync .xmp sidecar")
+                .font(ty::control_label(k))
+                .color(k.c.text_muted),
+        )
+        .child(
+            Switch::new(s.meta_editor.write_xmp)
+                .label("Sync .xmp sidecar")
+                .hide_label()
+                .on_toggle(|s: &mut AppState| s.meta_editor.write_xmp = !s.meta_editor.write_xmp)
+                .build(k),
+        );
+
+    let mut body = col().key("meta-tab").w_full().gap(space::MD).child(
+        text("IPTC METADATA")
+            .font(ty::section_header(k))
+            .color(k.c.text_muted),
+    );
+    if !has_photo {
+        return body.child(
+            text("Open a photo to edit its metadata.")
+                .font(ty::caption(k))
+                .color(k.c.text_faint),
+        );
+    }
+    body = body
+        .child(fields)
+        .child(
+            text("KEYWORDS")
+                .font(ty::section_header(k))
+                .color(k.c.text_muted),
+        )
+        .child(add_row)
+        .child(kw_list)
+        .child(xmp_row)
+        .child(actions);
+    if let Some(status) = &s.meta_editor.status {
+        body = body.child(
+            text(status.as_str())
+                .font(ty::caption(k))
+                .color(k.c.text_accent),
+        );
+    }
+    body.child(
+        el().cursor(Cursor::Default).child(
+            text("CLI: rd meta  ·  MCP: rune_metadata")
+                .font(ty::mono_micro(k))
+                .color(k.c.text_faint),
+        ),
+    )
+}
+
+/// Headless `--scene metadata` snapshot: Meta tab with sample IPTC fields & keywords.
+pub fn scene_metadata(s: &mut AppState) {
+    s.set_active_tab(crate::state::InspectorTab::Metadata);
+    if let Some(meta) = s.catalog.active_meta_mut() {
+        meta.iptc.title = "Alpine Twilight".to_owned();
+        meta.iptc.headline = "Last light over the ridge".to_owned();
+        meta.iptc.creator = "Rune Studio".to_owned();
+        meta.iptc.copyright = "© 2026 Rune Studio".to_owned();
+        meta.iptc.city = "Zermatt".to_owned();
+        meta.iptc.country = "Switzerland".to_owned();
+        meta.iptc.add_keyword("Places|Europe|Switzerland|Zermatt");
+        meta.iptc.add_keyword("Landscape|Mountains");
+        meta.iptc.add_keyword("Golden Hour");
+    }
+    on_photo_switch(s);
+    s.meta_editor.clipboard = Some(active_iptc(s));
+}

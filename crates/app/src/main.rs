@@ -19,6 +19,7 @@ mod filmstrip;
 mod layers_panel;
 mod mcp_bridge;
 mod menu;
+mod metadata_view;
 mod settings_view;
 mod state;
 mod tokens;
@@ -2430,6 +2431,7 @@ fn main() {
             ("grain", scene_grain),
             ("warnings", scene_warnings),
             ("settings", scene_settings),
+            ("metadata", crate::metadata_view::scene_metadata),
             ("warm-film", |s| s.apply_preset("warm_film")),
             ("editorial-bw", |s| s.apply_preset("editorial_bw")),
         ],

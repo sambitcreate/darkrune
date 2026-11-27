@@ -380,3 +380,45 @@ Rune Darkroom ships a localhost-only (`127.0.0.1`) **MCP `2025-11-25`** server w
 | `4` | RAW/image decode failure |
 | `5` | Export/sidecar I/O error or concurrent `SIDECAR_CONFLICT` (pass `--force` to override) |
 | `6` | GPU backend unavailable when `--backend gpu` was explicitly requested |
+
+---
+
+## Metadata, Keywords & Asset Management (2026-11 parity wave)
+
+Descriptive IPTC metadata lives in the `.rune-edit.json` sidecar (`PhotoMeta.iptc`, `#[serde(default)]` — older sidecars load unchanged). Every edit is sanitized (control / bidi characters stripped, per-field length caps), recorded in `history` as `meta.<field>` diffs, and advances `revision`. Originals are never touched.
+
+**Fields** (`rd meta fields` / MCP `action: "schema"`): `title`, `headline`, `caption`, `creator`, `creator_job_title`, `copyright`, `credit`, `source`, `usage_terms`, `city`, `state`, `country`, `job_id`, `instructions` (aliases: `description`, `author`, `rights`, …).
+
+**Keywords** are hierarchical paths joined by `|` (`Places|Europe|Paris`; `>` is accepted on input). Max 256 keywords, depth 8, 128 chars per segment, case-insensitive de-dup. Removing `Places` removes it and all descendants; removing a bare leaf (`Paris`) removes any keyword ending in that leaf.
+
+### CLI (`rd meta`)
+
+```bash
+rd meta get shots/ --recursive                       # all fields + keywords (JSON when piped)
+rd meta set a.jpg b.CR3 --set title="Sunset" --set creator="Ada" --set caption=   # empty clears
+rd meta set shots/ --patch '{"set":{"city":"Paris"},"add_keywords":["Places|Europe|Paris"]}'
+rd meta keyword add shots/*.ARW -k "Places|Europe|Paris" -k "Golden Hour"
+rd meta keyword remove a.jpg -k Places                # prefix → removes descendants too
+rd meta keyword list shots/ [--flat]                  # per-keyword photo counts
+rd meta copy hero.CR3 shots/ [--fields creator,copyright] [--merge-keywords] [--skip-empty] [--no-keywords]
+rd meta xmp write shots/ [--overwrite]                # write <stem>.xmp sidecars
+rd meta xmp import shots/ [--force]                   # import .xmp rating/label/keywords/IPTC into .rune-edit.json
+```
+
+All mutating subcommands accept `--from-stdin`, `-r/--recursive`, global `--dry-run`, and opt-in `--xmp` (also write `<stem>.xmp`) / `--xmp-overwrite`.
+
+### MCP (`rune_metadata`)
+
+`action`: `schema` | `get` | `set` | `add_keywords` | `remove_keywords` | `list_keywords` | `copy` | `write_xmp`. Targets: `path` or `paths` (≤ 500, existing supported photos, no `..`); omit both to target the photo open in the GUI (respects the live-edits toggle). `set` is an object `{field: string}`; keyword lists via `keywords` / `add_keywords` / `remove_keywords` / `clear_keywords`; `copy` takes `source` + optional `fields`, `copy_keywords`, `merge_keywords`, `skip_empty`. `xmp: true` syncs `<stem>.xmp`; `dry_run: true` writes nothing. Unknown arguments / fields fail with `UNKNOWN_ARGUMENT` / `UNKNOWN_FIELD`. Writes are pushed into the live GUI catalog so later GUI saves never clobber them.
+
+```json
+{"name":"rune_metadata","arguments":{"action":"set","paths":["/shoot/a.jpg"],"set":{"title":"Sunset"},"add_keywords":["Places|Europe|Paris"],"xmp":true}}
+```
+
+### GUI
+
+Inspector **Meta** tab: all IPTC fields, keyword list (add with `Places|Europe|Paris`, comma-separated for several; remove with ×), **Apply** (saves sidecar), **Revert**, **Copy** and **Paste (N)** (pastes non-empty fields + merged keywords onto every photo in the current filtered view — Capture One "Copy metadata to selection"), and a **Sync .xmp sidecar** switch. The filmstrip / browser search also matches IPTC text and keywords.
+
+### XMP sidecars
+
+`<stem>.xmp` (Lightroom / Capture One convention, so a RAW+JPEG pair shares one) holds `dc:title/description/creator/rights/subject`, `lr:hierarchicalSubject`, `photoshop:Headline/AuthorsPosition/Credit/Source/City/State/Country/TransmissionReference/Instructions`, `xmpRights:UsageTerms`, `xmp:Rating` (`-1` = Reject) and `xmp:Label` (color tag). Writing is opt-in, atomic, and refuses to replace an `.xmp` written by another application unless `--xmp-overwrite` / `xmp_overwrite: true`. On folder scan, photos without a `.rune-edit.json` import rating, label, keywords and IPTC from an existing `.xmp`. The reader is bounded (1 MiB) and rejects DTD / entity declarations.

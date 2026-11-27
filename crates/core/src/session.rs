@@ -172,6 +172,9 @@ pub struct PhotoMeta {
     /// Persistent non-destructive provenance & 1-click revert log (capped at 64 entries).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<EditHistoryEntry>,
+    /// IPTC / descriptive metadata & hierarchical keywords (see `crate::metadata`).
+    #[serde(default, skip_serializing_if = "crate::metadata::IptcMeta::is_empty")]
+    pub iptc: crate::metadata::IptcMeta,
 }
 
 impl Default for PhotoMeta {
@@ -186,6 +189,7 @@ impl Default for PhotoMeta {
             active_variant_index: 0,
             variants: Vec::new(),
             history: Vec::new(),
+            iptc: crate::metadata::IptcMeta::default(),
         }
     }
 }
@@ -413,6 +417,7 @@ impl PhotoMeta {
         to_write.revision = to_write.revision.max(disk_rev).saturating_add(1);
         to_write.rating = to_write.rating.min(5);
         to_write.recipe = to_write.recipe.sanitized();
+        to_write.iptc = to_write.iptc.sanitized();
         to_write.sync_active_to_variants();
 
         let json = serde_json::to_string_pretty(&to_write)?;
@@ -425,6 +430,7 @@ impl PhotoMeta {
         self.recipe = to_write.recipe;
         self.active_variant_index = to_write.active_variant_index;
         self.variants = to_write.variants;
+        self.iptc = to_write.iptc;
         Ok(sidecar)
     }
 
@@ -447,6 +453,7 @@ impl PhotoMeta {
             let mut meta: Self = serde_json::from_value(value)?;
             meta.rating = meta.rating.min(5);
             meta.recipe = meta.recipe.sanitized();
+            meta.iptc = meta.iptc.sanitized();
             if !meta.variants.is_empty() {
                 if meta.active_variant_index >= meta.variants.len() {
                     meta.active_variant_index = meta.variants.len() - 1;
@@ -471,6 +478,7 @@ impl PhotoMeta {
                 active_variant_index: 0,
                 variants: Vec::new(),
                 history: Vec::new(),
+                iptc: crate::metadata::IptcMeta::default(),
             })
         }
     }
@@ -698,7 +706,15 @@ impl SessionCatalog {
             .into_iter()
             .map(|path| match PhotoMeta::load_sidecar(&path) {
                 Ok(Some(meta)) => SessionEntry::new(path, meta),
-                Ok(None) => SessionEntry::new(path, PhotoMeta::default()),
+                Ok(None) => {
+                    // Import rating / label / keywords / IPTC from a `<stem>.xmp` sidecar
+                    // written by another application when no `.rune-edit.json` exists yet.
+                    let meta = match crate::xmp::load_xmp_sidecar(&path) {
+                        Ok(Some(data)) => crate::xmp::photo_meta_from_xmp(data),
+                        _ => PhotoMeta::default(),
+                    };
+                    SessionEntry::new(path, meta)
+                }
                 Err(_) => {
                     let mut entry = SessionEntry::new(path, PhotoMeta::default());
                     entry.sidecar_corrupt = true;
@@ -763,7 +779,9 @@ impl SessionCatalog {
                     .label()
                     .to_ascii_lowercase()
                     .contains(query_lower);
-            if !(fname_match || cam_match || lens_match || preset_match || tag_match) {
+            let iptc_match = entry.meta.iptc.matches_query(query_lower);
+            if !(fname_match || cam_match || lens_match || preset_match || tag_match || iptc_match)
+            {
                 return false;
             }
         }

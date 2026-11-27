@@ -94,6 +94,7 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
         Command::Batch { sub } => match sub {
             BatchCmd::Run { manifest, jobs } => cmd_batch_run(&manifest, jobs, opts),
         },
+        Command::Meta { sub } => crate::cmd_meta::cmd_meta(sub, opts),
         Command::Open { path } => cmd_open(path, opts),
         Command::Completions { shell } => {
             let mut cmd = Cli::command();
@@ -128,6 +129,7 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd diff <photo> [baseline]", "summary": "Compute CIEDE2000, EV shift, clipping delta, and `--assert` guardrails" },
         { "command": "rd export <paths...> -o <dest>", "summary": "Full-res, resized, watermarked, Display P3, or simultaneous Multi-Recipe export (`--recipes`, `--naming-template`, `--watermark`, `--color-space`)" },
         { "command": "rd batch run <job.json|->", "summary": "Execute declarative conditional batch rules + multi-target exports" },
+        { "command": "rd meta get|set|keyword|copy|xmp|fields <paths...>", "summary": "IPTC metadata & hierarchical keywords (`--set title=…`, `keyword add -k \"Places|Paris\"`, `copy <src> <dst...>`, `--xmp` sidecar sync, `xmp import`)" },
         { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI" }
     ]);
 
@@ -3245,7 +3247,7 @@ fn ensure_exists(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn expand_input_paths(
+pub(crate) fn expand_input_paths(
     inputs: &[PathBuf],
     recursive: bool,
     extensions: &[String],

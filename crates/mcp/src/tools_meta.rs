@@ -1,0 +1,606 @@
+//! MCP `rune_metadata` tool: IPTC fields, hierarchical keywords, Copy Metadata, XMP sync.
+//!
+//! All inputs are untrusted: argument keys are allow-listed, path counts / string sizes are
+//! capped, paths must be existing supported photos without `..` components, and only
+//! `.rune-edit.json` / `<stem>.xmp` sidecars are ever written (never the photo).
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use rune_editor_core::xmp::{load_xmp_sidecar, photo_meta_from_xmp};
+use rune_editor_core::{
+    EditActor, MetaCopyOptions, MetaPatch, MetaWriteOptions, PhotoMeta, apply_meta_patch_to_file,
+    copy_patch_from, iptc_schema_json,
+};
+use rune_editor_decode::is_supported_photo;
+use serde_json::{Value, json};
+
+use crate::protocol::{ToolAnnotations, ToolDef, tool_err, tool_ok};
+use crate::tools::McpHostBridge;
+
+/// Maximum photos accepted per `rune_metadata` call.
+pub const MAX_META_PATHS: usize = 500;
+const MAX_STRING_BYTES: usize = 16 * 1024;
+
+const ALLOWED_ARGS: &[&str] = &[
+    "action",
+    "path",
+    "paths",
+    "set",
+    "keywords",
+    "add_keywords",
+    "remove_keywords",
+    "clear_keywords",
+    "source",
+    "fields",
+    "merge_keywords",
+    "skip_empty",
+    "copy_keywords",
+    "xmp",
+    "xmp_overwrite",
+    "dry_run",
+    "agent",
+];
+
+fn validate_photo_path(raw: &str) -> Result<PathBuf, Value> {
+    if raw.len() > 4096 || raw.contains('\0') {
+        return Err(tool_err("VALIDATION_ERROR", "Invalid path.", None));
+    }
+    let p = PathBuf::from(raw);
+    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(tool_err(
+            "VALIDATION_ERROR",
+            format!("Path traversal (`..`) is not allowed: {raw}"),
+            None,
+        ));
+    }
+    match std::fs::symlink_metadata(&p) {
+        Ok(md) if md.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(tool_err(
+                "VALIDATION_ERROR",
+                format!("Not a regular file: {raw}"),
+                None,
+            ));
+        }
+        Err(_) => {
+            return Err(tool_err(
+                "INPUT_NOT_FOUND",
+                format!("Not found: {raw}"),
+                None,
+            ));
+        }
+    }
+    if !is_supported_photo(&p) {
+        return Err(tool_err(
+            "VALIDATION_ERROR",
+            format!("Unsupported photo format: {raw}"),
+            None,
+        ));
+    }
+    Ok(p)
+}
+
+fn string_list(args: &Value, key: &str) -> Result<Vec<String>, Value> {
+    let Some(v) = args.get(key) else {
+        return Ok(Vec::new());
+    };
+    let Some(arr) = v.as_array() else {
+        return Err(tool_err(
+            "VALIDATION_ERROR",
+            format!("`{key}` must be an array of strings."),
+            None,
+        ));
+    };
+    if arr.len() > rune_editor_core::metadata::MAX_PATCH_ENTRIES {
+        return Err(tool_err(
+            "VALIDATION_ERROR",
+            format!("`{key}` has too many entries."),
+            None,
+        ));
+    }
+    arr.iter()
+        .map(|x| match x.as_str() {
+            Some(s) if s.len() <= MAX_STRING_BYTES => Ok(s.to_owned()),
+            _ => Err(tool_err(
+                "VALIDATION_ERROR",
+                format!("`{key}` entries must be strings <= 16 KiB."),
+                None,
+            )),
+        })
+        .collect()
+}
+
+fn opt_bool(args: &Value, key: &str) -> Result<bool, Value> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(tool_err(
+            "VALIDATION_ERROR",
+            format!("`{key}` must be a boolean."),
+            None,
+        )),
+    }
+}
+
+/// Resolves explicit `path` / `paths`, or falls back to the photo open in the GUI.
+fn resolve_targets(host: &dyn McpHostBridge, args: &Value) -> Result<(Vec<PathBuf>, bool), Value> {
+    let mut raw: Vec<String> = string_list(args, "paths")?;
+    if let Some(p) = args.get("path") {
+        match p.as_str() {
+            Some(s) if !s.is_empty() => raw.push(s.to_owned()),
+            Some(_) => {}
+            None => {
+                return Err(tool_err(
+                    "VALIDATION_ERROR",
+                    "`path` must be a string.",
+                    None,
+                ));
+            }
+        }
+    }
+    if raw.len() > MAX_META_PATHS {
+        return Err(tool_err(
+            "VALIDATION_ERROR",
+            format!("At most {MAX_META_PATHS} paths per call."),
+            None,
+        ));
+    }
+    if raw.is_empty() {
+        let Some(active) = host.active_canvas().and_then(|c| c.source_path) else {
+            return Err(tool_err(
+                "VALIDATION_ERROR",
+                "Missing `path`/`paths` and no on-disk photo is open in Rune Darkroom.",
+                None,
+            ));
+        };
+        return Ok((vec![active], true));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for r in &raw {
+        out.push(validate_photo_path(r)?);
+    }
+    out.dedup();
+    Ok((out, false))
+}
+
+fn load_lenient(path: &Path) -> Result<PhotoMeta, Value> {
+    match PhotoMeta::load_sidecar(path) {
+        Ok(Some(m)) => Ok(m),
+        Ok(None) => Ok(load_xmp_sidecar(path)
+            .ok()
+            .flatten()
+            .map(photo_meta_from_xmp)
+            .unwrap_or_default()),
+        Err(e) => Err(tool_err(
+            "SIDECAR_CORRUPT",
+            format!("Corrupt sidecar for '{}': {e}", path.display()),
+            None,
+        )),
+    }
+}
+
+fn build_patch(args: &Value) -> Result<MetaPatch, Value> {
+    let mut patch = MetaPatch::default();
+    if let Some(set) = args.get("set") {
+        let Some(obj) = set.as_object() else {
+            return Err(tool_err(
+                "VALIDATION_ERROR",
+                "`set` must be an object of field → string.",
+                None,
+            ));
+        };
+        let mut map = BTreeMap::new();
+        for (k, v) in obj {
+            let Some(s) = v.as_str().filter(|s| s.len() <= MAX_STRING_BYTES) else {
+                return Err(tool_err(
+                    "VALIDATION_ERROR",
+                    format!("`set.{k}` must be a string <= 16 KiB."),
+                    None,
+                ));
+            };
+            let Some(f) = rune_editor_core::find_iptc_field(k) else {
+                return Err(tool_err(
+                    "UNKNOWN_FIELD",
+                    format!("Unknown metadata field '{k}'."),
+                    Some("Call `rune_metadata` with `action: \"schema\"` for valid field ids."),
+                ));
+            };
+            map.insert(f.id.to_owned(), s.to_owned());
+        }
+        patch.set = map;
+    }
+    if args.get("keywords").is_some() {
+        patch.keywords = Some(string_list(args, "keywords")?);
+    }
+    patch.add_keywords = string_list(args, "add_keywords")?;
+    patch.remove_keywords = string_list(args, "remove_keywords")?;
+    patch.clear_keywords = opt_bool(args, "clear_keywords")?;
+    patch
+        .validate()
+        .map_err(|e| tool_err("VALIDATION_ERROR", e.to_string(), None))?;
+    Ok(patch)
+}
+
+/// Executes `rune_metadata`.
+pub fn tool_metadata(host: &dyn McpHostBridge, args: &Value) -> Value {
+    if let Some(obj) = args.as_object() {
+        for key in obj.keys() {
+            if !ALLOWED_ARGS.contains(&key.as_str()) {
+                return tool_err(
+                    "UNKNOWN_ARGUMENT",
+                    format!("Unknown argument '{key}' on rune_metadata."),
+                    None,
+                );
+            }
+        }
+    } else {
+        return tool_err("VALIDATION_ERROR", "Arguments must be an object.", None);
+    }
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("get");
+    if action == "schema" {
+        return tool_ok(
+            json!({ "ok": true, "schema": iptc_schema_json() }),
+            None,
+            None,
+        );
+    }
+    let (targets, is_live) = match resolve_targets(host, args) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    let dry_run = match opt_bool(args, "dry_run") {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let agent = args
+        .get("agent")
+        .and_then(Value::as_str)
+        .map(|s| rune_editor_core::metadata::sanitize_meta_text(s, 64, false))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "mcp".to_owned());
+
+    match action {
+        "get" | "list_keywords" => {
+            let mut items = Vec::new();
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for p in &targets {
+                let meta = match load_lenient(p) {
+                    Ok(m) => m,
+                    Err(e) => return e,
+                };
+                for k in meta.iptc.hierarchical_keywords_expanded() {
+                    *counts.entry(k).or_default() += 1;
+                }
+                items.push(json!({
+                    "path": p,
+                    "rating": meta.rating,
+                    "flag": meta.flag,
+                    "color_tag": meta.color_tag,
+                    "revision": meta.revision,
+                    "metadata": meta.iptc.to_json(),
+                }));
+            }
+            let kw: Vec<Value> = counts
+                .iter()
+                .map(|(k, c)| json!({ "keyword": k, "count": c }))
+                .collect();
+            if action == "list_keywords" {
+                tool_ok(
+                    json!({ "ok": true, "photos": targets.len(), "keywords": kw }),
+                    None,
+                    None,
+                )
+            } else {
+                tool_ok(
+                    json!({ "ok": true, "count": items.len(), "items": items }),
+                    None,
+                    None,
+                )
+            }
+        }
+        "set" | "add_keywords" | "remove_keywords" | "copy" | "write_xmp" => {
+            if is_live && !host.allows_live_edits() && !dry_run {
+                return tool_err(
+                    "LIVE_EDITS_DISABLED",
+                    "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                    Some("Pass an explicit `path` or enable live edits."),
+                );
+            }
+            let patch = match action {
+                "copy" => {
+                    let Some(src_raw) = args.get("source").and_then(Value::as_str) else {
+                        return tool_err(
+                            "VALIDATION_ERROR",
+                            "`copy` requires `source` photo path.",
+                            None,
+                        );
+                    };
+                    let src = match validate_photo_path(src_raw) {
+                        Ok(p) => p,
+                        Err(e) => return e,
+                    };
+                    let src_meta = match load_lenient(&src) {
+                        Ok(m) => m,
+                        Err(e) => return e,
+                    };
+                    let fields = match string_list(args, "fields") {
+                        Ok(f) => f,
+                        Err(e) => return e,
+                    };
+                    let copy_kw = match args.get("copy_keywords") {
+                        None => true,
+                        Some(_) => match opt_bool(args, "copy_keywords") {
+                            Ok(b) => b,
+                            Err(e) => return e,
+                        },
+                    };
+                    let (merge, skip) = match (
+                        opt_bool(args, "merge_keywords"),
+                        opt_bool(args, "skip_empty"),
+                    ) {
+                        (Ok(a), Ok(b)) => (a, b),
+                        (Err(e), _) | (_, Err(e)) => return e,
+                    };
+                    match copy_patch_from(
+                        &src_meta.iptc,
+                        &MetaCopyOptions {
+                            fields: (!fields.is_empty()).then_some(fields),
+                            keywords: copy_kw,
+                            merge_keywords: merge,
+                            skip_empty: skip,
+                        },
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => return tool_err("VALIDATION_ERROR", e.to_string(), None),
+                    }
+                }
+                "write_xmp" => MetaPatch::default(),
+                _ => match build_patch(args) {
+                    Ok(mut p) => {
+                        if action == "add_keywords" && p.add_keywords.is_empty() {
+                            p.add_keywords = p.keywords.take().unwrap_or_default();
+                        }
+                        if action == "remove_keywords" && p.remove_keywords.is_empty() {
+                            p.remove_keywords = p.keywords.take().unwrap_or_default();
+                        }
+                        p
+                    }
+                    Err(e) => return e,
+                },
+            };
+            let (write_xmp, xmp_overwrite) =
+                match (opt_bool(args, "xmp"), opt_bool(args, "xmp_overwrite")) {
+                    (Ok(a), Ok(b)) => (a || action == "write_xmp", b),
+                    (Err(e), _) | (_, Err(e)) => return e,
+                };
+            let source_path = args
+                .get("source")
+                .and_then(Value::as_str)
+                .map(PathBuf::from);
+            let mut items = Vec::new();
+            let mut changed = 0usize;
+            let mut live_updated = false;
+            for p in &targets {
+                if action == "copy" && source_path.as_deref() == Some(p.as_path()) {
+                    continue;
+                }
+                let res = match apply_meta_patch_to_file(
+                    p,
+                    &patch,
+                    EditActor::Agent {
+                        name: agent.clone(),
+                        job_id: None,
+                    },
+                    MetaWriteOptions {
+                        dry_run,
+                        write_xmp,
+                        xmp_overwrite_foreign: xmp_overwrite,
+                    },
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return tool_err(
+                            "META_WRITE_FAILED",
+                            format!("{}: {e}", p.display()),
+                            None,
+                        );
+                    }
+                };
+                if !res.diffs.is_empty() {
+                    changed += 1;
+                    if !dry_run {
+                        live_updated |= host.apply_live_metadata(p).unwrap_or(false);
+                    }
+                }
+                items.push(json!({
+                    "path": p,
+                    "changed": !res.diffs.is_empty(),
+                    "diffs": res.diffs,
+                    "revision": res.meta.revision,
+                    "xmp": res.xmp,
+                    "metadata": res.meta.iptc.to_json(),
+                }));
+            }
+            host.on_activity("rune_metadata", true);
+            tool_ok(
+                json!({
+                    "ok": true,
+                    "action": action,
+                    "dry_run": dry_run,
+                    "count": items.len(),
+                    "changed": changed,
+                    "live_gui_updated": live_updated,
+                    "items": items,
+                }),
+                None,
+                None,
+            )
+        }
+        other => tool_err(
+            "VALIDATION_ERROR",
+            format!("Unknown `action` '{other}'."),
+            Some(
+                "Valid: schema, get, set, add_keywords, remove_keywords, list_keywords, copy, write_xmp",
+            ),
+        ),
+    }
+}
+
+/// MCP tool descriptor for `rune_metadata`.
+pub fn metadata_tool_def() -> ToolDef {
+    ToolDef {
+        name: "rune_metadata",
+        title: "IPTC Metadata, Keywords & XMP",
+        description: "Read and edit IPTC descriptive metadata (title, headline, caption, creator, creator_job_title, copyright, credit, source, usage_terms, city, state, country, job_id, instructions) and hierarchical keywords (`Places|Europe|Paris`) stored in `.rune-edit.json` sidecars; batch over `paths` (<= 500), Copy Metadata from a `source` photo, list keyword counts, and opt-in `<stem>.xmp` sidecar sync (`xmp: true`; refuses to overwrite another app's XMP unless `xmp_overwrite: true`). Never modifies the photo. Omit `path` to target the photo open in the GUI.",
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["schema", "get", "set", "add_keywords", "remove_keywords", "list_keywords", "copy", "write_xmp"],
+                    "default": "get"
+                },
+                "path": { "type": "string" },
+                "paths": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_META_PATHS },
+                "set": {
+                    "type": "object",
+                    "description": "Field id → value (empty string clears). Ids: title, headline, caption, creator, creator_job_title, copyright, credit, source, usage_terms, city, state, country, job_id, instructions.",
+                    "additionalProperties": { "type": "string" }
+                },
+                "keywords": { "type": "array", "items": { "type": "string" }, "description": "Replace the keyword list (or the keywords to add/remove for the keyword actions)." },
+                "add_keywords": { "type": "array", "items": { "type": "string" } },
+                "remove_keywords": { "type": "array", "items": { "type": "string" }, "description": "Exact path, hierarchy prefix (removes descendants), or bare leaf name." },
+                "clear_keywords": { "type": "boolean", "default": false },
+                "source": { "type": "string", "description": "Source photo for `action: \"copy\"`." },
+                "fields": { "type": "array", "items": { "type": "string" }, "description": "Restrict `copy` to these field ids." },
+                "copy_keywords": { "type": "boolean", "default": true },
+                "merge_keywords": { "type": "boolean", "default": false },
+                "skip_empty": { "type": "boolean", "default": false },
+                "xmp": { "type": "boolean", "default": false, "description": "Also write `<stem>.xmp` sidecars." },
+                "xmp_overwrite": { "type": "boolean", "default": false },
+                "dry_run": { "type": "boolean", "default": false },
+                "agent": { "type": "string", "description": "Agent name recorded in provenance history." }
+            }
+        }),
+        output_schema: json!({ "type": "object" }),
+        annotations: ToolAnnotations {
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::HeadlessHostBridge;
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rune_mcp_meta_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn set_get_keywords_copy_and_xmp() {
+        let d = tmpdir("flow");
+        let a = d.join("a.jpg");
+        let b = d.join("b.jpg");
+        std::fs::write(&a, b"jpeg-a").unwrap();
+        std::fs::write(&b, b"jpeg-b").unwrap();
+        let host = HeadlessHostBridge;
+
+        let r = tool_metadata(
+            &host,
+            &json!({
+                "action": "set",
+                "path": a.to_str().unwrap(),
+                "set": { "title": "Hello\u{0007}", "author": "Ada" },
+                "add_keywords": ["Places|Europe|Paris", "Travel"]
+            }),
+        );
+        assert_ne!(r["isError"], json!(true), "{r}");
+        let meta = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
+        assert_eq!(meta.iptc.title, "Hello");
+        assert_eq!(meta.iptc.creator, "Ada");
+        assert_eq!(meta.revision, 1);
+        assert_eq!(meta.history.len(), 1);
+
+        let r = tool_metadata(
+            &host,
+            &json!({ "action": "remove_keywords", "path": a.to_str().unwrap(), "keywords": ["travel"] }),
+        );
+        assert_ne!(r["isError"], json!(true), "{r}");
+        let meta = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
+        assert_eq!(meta.iptc.keywords, vec!["Places|Europe|Paris"]);
+        assert_eq!(meta.revision, 2);
+
+        let r = tool_metadata(
+            &host,
+            &json!({ "action": "copy", "source": a.to_str().unwrap(), "paths": [b.to_str().unwrap()], "xmp": true }),
+        );
+        assert_ne!(r["isError"], json!(true), "{r}");
+        let mb = PhotoMeta::load_sidecar(&b).unwrap().unwrap();
+        assert_eq!(mb.iptc.title, "Hello");
+        assert!(d.join("b.xmp").is_file());
+        assert_eq!(std::fs::read(&b).unwrap(), b"jpeg-b");
+
+        let r = tool_metadata(
+            &host,
+            &json!({ "action": "list_keywords", "paths": [a.to_str().unwrap(), b.to_str().unwrap()] }),
+        );
+        let kws = r["structuredContent"]["keywords"].as_array().unwrap();
+        assert!(
+            kws.iter()
+                .any(|k| k["keyword"] == "Places" && k["count"] == 2)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rejects_untrusted_inputs() {
+        let d = tmpdir("bad");
+        let a = d.join("a.jpg");
+        std::fs::write(&a, b"x").unwrap();
+        let host = HeadlessHostBridge;
+        let is_err = |v: Value| v.get("isError").and_then(Value::as_bool) == Some(true);
+        assert!(is_err(tool_metadata(&host, &json!({ "bogus": 1 }))));
+        assert!(is_err(tool_metadata(
+            &host,
+            &json!({ "action": "set", "path": a.to_str().unwrap(), "set": { "exposure": "1" } })
+        )));
+        let trav = format!(
+            "{}/../{}/a.jpg",
+            d.display(),
+            d.file_name().unwrap().to_string_lossy()
+        );
+        assert!(is_err(tool_metadata(
+            &host,
+            &json!({ "action": "get", "path": trav })
+        )));
+        assert!(is_err(tool_metadata(
+            &host,
+            &json!({ "action": "set", "path": d.join("a.rune-edit.json").to_str().unwrap(), "set": {"title": "x"} })
+        )));
+        let many: Vec<String> = (0..600).map(|_| a.to_string_lossy().into_owned()).collect();
+        assert!(is_err(tool_metadata(
+            &host,
+            &json!({ "action": "get", "paths": many })
+        )));
+        // No path and headless → error.
+        assert!(is_err(tool_metadata(&host, &json!({ "action": "get" }))));
+        // Dry run writes nothing.
+        let r = tool_metadata(
+            &host,
+            &json!({ "action": "set", "path": a.to_str().unwrap(), "set": {"title": "x"}, "dry_run": true }),
+        );
+        assert_ne!(r["isError"], json!(true), "{r}");
+        assert!(PhotoMeta::load_sidecar(&a).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

@@ -135,18 +135,22 @@ pub enum InspectorTab {
     Crop,
     Layers,
     Presets,
+    Metadata,
 }
 
 impl InspectorTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Light,
         Self::Color,
         Self::Detail,
         Self::Crop,
         Self::Layers,
         Self::Presets,
+        Self::Metadata,
     ];
-    pub const LABELS: [&'static str; 6] = ["Light", "Color", "Detail", "Lens", "Layers", "Style"];
+    pub const LABELS: [&'static str; 7] = [
+        "Light", "Color", "Detail", "Lens", "Layers", "Style", "Meta",
+    ];
 
     pub fn index(self) -> usize {
         match self {
@@ -156,6 +160,7 @@ impl InspectorTab {
             Self::Crop => 3,
             Self::Layers => 4,
             Self::Presets => 5,
+            Self::Metadata => 6,
         }
     }
 
@@ -1400,6 +1405,8 @@ pub struct AppState {
     pub export_naming_edit: TextEdit,
     pub export_watermark_enabled: bool,
     pub export_watermark_edit: TextEdit,
+    /// Metadata inspector buffers (IPTC fields, keywords, metadata clipboard).
+    pub meta_editor: crate::metadata_view::MetadataEditor,
     pub export_watermark_opacity: f32,
     pub export_watermark_position: WatermarkPosition,
     pub export_strip_metadata: bool,
@@ -1663,6 +1670,7 @@ impl Default for AppState {
             export_naming_edit: TextEdit::new("{ImageName}_{Recipe}"),
             export_watermark_enabled: false,
             export_watermark_edit: TextEdit::new("© Rune Darkroom"),
+            meta_editor: crate::metadata_view::MetadataEditor::default(),
             export_watermark_opacity: 0.45,
             export_watermark_position: WatermarkPosition::BottomRight,
             export_strip_metadata: false,
@@ -1720,6 +1728,7 @@ impl AppState {
             || self.style_name_edit.focused
             || self.export_naming_edit.focused
             || self.export_watermark_edit.focused
+            || self.meta_editor.any_focused()
     }
 
     pub fn set_show_export_tx(&mut self, show: bool, tx: &mut Tx) {
@@ -5675,6 +5684,7 @@ impl AppState {
                 self.refresh_user_profiles();
                 self.clear_transient_interactions();
                 self.reset_ai_select_for_photo_switch();
+                crate::metadata_view::on_photo_switch(self);
                 self.history.clear();
                 self.camera.reset();
                 self.wb_eyedropper_active = false;
@@ -5807,6 +5817,7 @@ impl AppState {
             self.saved_recipe = entry.meta.recipe;
             self.clear_transient_interactions();
             self.reset_ai_select_for_photo_switch();
+            crate::metadata_view::on_photo_switch(self);
             self.wb_eyedropper_active = false;
             self.color_slice_picker_active = false;
             self.skin_picker_active = false;
@@ -5848,6 +5859,7 @@ impl AppState {
                 self.refresh_user_profiles();
                 self.clear_transient_interactions();
                 self.reset_ai_select_for_photo_switch();
+                crate::metadata_view::on_photo_switch(self);
                 self.history.clear();
                 self.camera.reset();
                 self.wb_eyedropper_active = false;
