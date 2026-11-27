@@ -92,6 +92,8 @@ struct DevelopUniforms {
     optics_ext: vec4<f32>,
     // Reconstruction: [highlight_recovery (0..1), 0.0, 0.0, 0.0]
     recon_ext: vec4<f32>,
+    // Viewer soft proof: [profile (0=off,1=sRGB,2=P3,3=AdobeRGB,4=CMYK), gamut_warning (0/1), ink_limit (1.5..4), 0.0]
+    soft_proof: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -1992,6 +1994,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 }
             }
 
+            // --- Soft proof (View → Proof Profile; viewer-only, see apply_soft_proof below) ---
+            out_linear = apply_soft_proof(out_linear);
+
             // Exposure & Shadow Clipping Warning overlay (red >= 0.992, blue <= 0.004 in sRGB)
             if u.overlay_flags.x > 0.5 {
                 let s = linear_to_srgb(out_linear);
@@ -2067,4 +2072,126 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(linear_to_srgb(out_linear), 1.0);
     }
     return vec4<f32>(clamp(out_linear, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+
+// =====================================================================================
+// Soft proofing (Capture One View → Proof Profile) — viewer-only final stage.
+// CPU twin: `rune_editor_core::soft_proof::apply_soft_proof` (parity < 2e-3).
+// =====================================================================================
+
+fn proof_srgb_decode(v: f32) -> f32 {
+    let c = clamp(v, 0.0, 1.0);
+    if c <= 0.04045 {
+        return c / 12.92;
+    }
+    return pow((c + 0.055) / 1.055, 2.4);
+}
+
+fn proof_out_of_rgb_gamut(t: vec3<f32>) -> bool {
+    let eps = 1e-3;
+    return any(t < vec3<f32>(-eps)) || any(t > vec3<f32>(1.0 + eps));
+}
+
+// Returns proofed rgb in .xyz and out-of-gamut flag (0/1) in .w.
+fn soft_proof_pixel(rgb: vec3<f32>, profile: u32, ink_limit: f32) -> vec4<f32> {
+    if profile == 1u {
+        let oog = select(0.0, 1.0, proof_out_of_rgb_gamut(rgb));
+        return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), oog);
+    }
+    if profile == 2u || profile == 3u {
+        // WGSL mat3x3 constructors are column-major: columns listed below.
+        var fwd = mat3x3<f32>(
+            vec3<f32>(0.822462, 0.0331942, 0.0170826),
+            vec3<f32>(0.177538, 0.9668058, 0.0723974),
+            vec3<f32>(0.0, 0.0, 0.910520),
+        );
+        var inv = mat3x3<f32>(
+            vec3<f32>(1.2249401, -0.04205695, -0.01963751),
+            vec3<f32>(-0.2249401, 1.0420569, -0.078636),
+            vec3<f32>(0.0, 0.0, 1.0982735),
+        );
+        if profile == 3u {
+            fwd = mat3x3<f32>(
+                vec3<f32>(0.7151256, 0.0, 0.0),
+                vec3<f32>(0.2848744, 1.0, 0.0411619),
+                vec3<f32>(0.0, 0.0, 0.9588381),
+            );
+            inv = mat3x3<f32>(
+                vec3<f32>(1.3983558, 0.0, 0.0),
+                vec3<f32>(-0.39835576, 1.0, -0.04292894),
+                vec3<f32>(0.0, 0.0, 1.0429289),
+            );
+        }
+        let t = fwd * rgb;
+        let oog = select(0.0, 1.0, proof_out_of_rgb_gamut(t));
+        let back = inv * clamp(t, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(max(back, vec3<f32>(0.0)), oog);
+    }
+    // profile == 4: naive full-GCR CMYK print simulation.
+    let s = linear_to_srgb(rgb);
+    let k = 1.0 - max(s.r, max(s.g, s.b));
+    var cmy = vec3<f32>(0.0);
+    if k < 1.0 - 1e-6 {
+        cmy = clamp((vec3<f32>(1.0) - s - vec3<f32>(k)) / (1.0 - k), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let paper = vec3<f32>(0.955, 0.950, 0.925);
+    let kd = 0.90;
+    let kt = 1.0 - kd * k;
+    // Impure-ink absorption matrix: absorb[ink][channel].
+    var absorb = array<vec3<f32>, 3>(
+        vec3<f32>(0.95, 0.22, 0.06),
+        vec3<f32>(0.08, 0.92, 0.30),
+        vec3<f32>(0.02, 0.06, 0.90),
+    );
+    // Colour-managed separation solve (6 Jacobi iterations; matches SEPARATION_ITERATIONS).
+    let target_t = clamp((kd * s + vec3<f32>(1.0 - kd)) / kt, vec3<f32>(0.0), vec3<f32>(1.0));
+    for (var it = 0; it < 6; it = it + 1) {
+        let prev = cmy;
+        var next = vec3<f32>(0.0);
+        for (var ch = 0; ch < 3; ch = ch + 1) {
+            var others = 1.0;
+            for (var i = 0; i < 3; i = i + 1) {
+                if i != ch {
+                    others = others * (1.0 - absorb[i][ch] * prev[i]);
+                }
+            }
+            let own_t = target_t[ch] / max(others, 1e-4);
+            next[ch] = clamp((1.0 - own_t) / absorb[ch][ch], 0.0, 1.0);
+        }
+        cmy = next;
+    }
+    let limit = clamp(ink_limit, 1.5, 4.0);
+    let cmy_sum = cmy.x + cmy.y + cmy.z;
+    let total = cmy_sum + k;
+    var tac_limited = false;
+    if total > limit && cmy_sum > 1e-6 {
+        cmy = cmy * clamp(max(limit - k, 0.0) / cmy_sum, 0.0, 1.0);
+        tac_limited = total - limit > 0.005;
+    }
+    let printed = paper * kt
+        * (vec3<f32>(1.0) - absorb[0] * cmy.x)
+        * (vec3<f32>(1.0) - absorb[1] * cmy.y)
+        * (vec3<f32>(1.0) - absorb[2] * cmy.z);
+    let black = paper * (1.0 - kd);
+    let rel = (printed - black) / (paper - black);
+    let dev = abs(rel - s);
+    let oog = tac_limited || max(dev.x, max(dev.y, dev.z)) > 0.04;
+    let lin = vec3<f32>(
+        proof_srgb_decode(printed.x),
+        proof_srgb_decode(printed.y),
+        proof_srgb_decode(printed.z),
+    );
+    return vec4<f32>(lin, select(0.0, 1.0, oog));
+}
+
+fn apply_soft_proof(rgb: vec3<f32>) -> vec3<f32> {
+    let profile = u32(round(u.soft_proof.x));
+    if profile == 0u || profile > 4u {
+        return rgb;
+    }
+    let p = soft_proof_pixel(rgb, profile, u.soft_proof.z);
+    if u.soft_proof.y > 0.5 && p.w > 0.5 {
+        return mix(p.xyz, vec3<f32>(0.80, 0.02, 0.62), 0.85);
+    }
+    return p.xyz;
 }

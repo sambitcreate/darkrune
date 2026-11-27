@@ -1815,6 +1815,9 @@ impl AppState {
         if self.camera.loupe_enabled {
             count += 1;
         }
+        if self.camera.soft_proof.is_active() {
+            count += 1;
+        }
         if self.camera.crop_mode
             && self.recipe.geometry.grid != rune_editor_core::CompositionGrid::None
         {

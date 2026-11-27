@@ -390,6 +390,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         )
         .id("view-overlays-submenu")
         .menu("View"),
+        crate::proof_ui::proof_profile_menu(s),
         MenuItem::submenu(
             "Proof Margin",
             [

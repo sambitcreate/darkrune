@@ -849,3 +849,25 @@ The GUI session browser (`G`) has a **Grid | List** switch on its second header 
 List View uses the same All / Picks / ★3+ filters, color-tag filters, search and Group Similar stacks as the grid. Clicking a row opens that photo, and rejected rows are dimmed.
 
 List View is a GUI layout only. Agents get the same per-photo data from `rd session scan <folder>` (folder-wide) or MCP `rune_inspect_photo` (per photo). Ratings, flags and tags are changed with `rd cull`, or with `rune_cull_or_export` over MCP.
+
+## Proofing, Normalize & Color Tools (2026-11 parity wave 2)
+
+### Soft proofing (View → Proof Profile)
+
+Soft proofing simulates an output space **in the viewer only**. It never changes the recipe, sidecars or real exports. The GPU applies it as the last stage of `develop.wgsl` (`apply_soft_proof`), and `rune_editor_core::soft_proof` is the CPU reference. GPU and CPU agree within `< 2e-3`, pinned by `soft_proof_gpu_matches_cpu_reference`.
+
+| Proof | What it shows |
+|-------|---------------|
+| `srgb`, `display-p3`, `adobe-rgb` | Converts to the proof primaries (the same matrices as the ICC/export path), clips to `[0, 1]` and converts back. The film curve already keeps develop output inside the sRGB cube, so these proofs look identical for in-gamut colours. The gamut warning flags anything that would clip. |
+| `cmyk` | A **naive** print simulation, not an ICC press profile. Steps: full-GCR separation, an impure-ink separation solve, a total ink limit (`ink_limit_pct`, `150..=400`, default `240`), then a warm paper white and a 90% maximum black density. You see paper contrast and saturated-colour loss. The gamut warning flags colours the inks cannot reach (more than 0.04 paper-relative error) and pixels that hit the ink limit. Neutrals never warn. |
+
+Out-of-gamut pixels are painted magenta when **Gamut Warning** is on.
+
+- **GUI:**
+  - **View → Proof Profile** has: Soft Proof toggle, sRGB / Display P3 / Adobe RGB (1998) / CMYK (naive print), and Gamut Warning.
+  - The titlebar **Overlays ▾** popover has **Soft Proof** and **Gamut Warning** toggles and a **Proof Space** picker.
+  - Turning proofing on picks the current export recipe's colour space.
+  - A `PROOF …` HUD pill shows while proofing is active.
+  - To preview it: `--scene soft-proof`.
+- **CLI:** `rd preview photo.jpg -o /tmp/proof.jpg --proof cmyk --gamut-warning --ink-limit 260`. Accepted `--proof` values are `srgb`, `display-p3`, `adobe-rgb`, `cmyk` and `off`. The render goes through the shared export path. The JSON result gains `"proof": {profile, gamut_warning, ink_limit_pct, out_of_gamut_pct, viewer_only: true}`. Passing `--gamut-warning` / `--ink-limit` without `--proof` is a validation error.
+- **MCP:** `rune_preview_photo` with `"proof": "cmyk"`, plus optional `"gamut_warning": true` and `"ink_limit_pct": 260`. The inline JPEG is the proofed render, and `structuredContent.proof` reports `out_of_gamut_pct`.

@@ -473,7 +473,24 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                             let next = CompositionGrid::ALL[(idx + 1) % CompositionGrid::ALL.len()];
                             s.update_geometry_slider_tx(true, tx, |r| r.geometry.grid = next);
                         },
-                    )),
+                    ))
+                    .child(toggle_row(
+                        "ov-soft-proof",
+                        "Soft Proof",
+                        s.camera.soft_proof.profile.short_label(),
+                        s.camera.soft_proof.is_active(),
+                        k.c.text_accent,
+                        |s, tx| s.toggle_soft_proof_tx(tx),
+                    ))
+                    .child(toggle_row(
+                        "ov-gamut-warning",
+                        "Gamut Warning",
+                        "Proof",
+                        s.camera.soft_proof.gamut_warning,
+                        color::gamut_warning(),
+                        |s, tx| s.toggle_gamut_warning_tx(tx),
+                    ))
+                    .child(crate::proof_ui::proof_space_row(s, k)),
             )
             .child(el().w_full().h(border::HAIRLINE).fill(k.c.border_muted))
             .child(

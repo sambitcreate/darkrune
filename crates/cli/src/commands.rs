@@ -2388,6 +2388,12 @@ fn cmd_preview(args: PreviewArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     let img = load_file_proxy(&args.photo, Some(max_edge))?;
 
     let format = infer_format_from_ext(&args.out, args.quality);
+    let proof = crate::cmd_proof::parse_proof_flags(
+        args.proof.as_deref(),
+        args.gamut_warning,
+        args.ink_limit,
+    )?;
+    let mut proof_block = Value::Null;
     if !opts.dry_run {
         guard_not_source(&args.photo, &args.out)?;
         if !args.overwrite && (args.out.exists() || args.out.symlink_metadata().is_ok()) {
@@ -2396,18 +2402,25 @@ fn cmd_preview(args: PreviewArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 args.out.display()
             )));
         }
-        export_image_with_options(
-            &img,
-            &meta.recipe,
-            &args.out,
-            &ExportOptions {
-                format,
-                max_edge: Some(max_edge),
-                respect_crop: !args.no_crop,
-                output_sharpen: 0.15,
-                ..ExportOptions::default()
-            },
-        )?;
+        let options = ExportOptions {
+            format,
+            max_edge: Some(max_edge),
+            respect_crop: !args.no_crop,
+            output_sharpen: 0.15,
+            ..ExportOptions::default()
+        };
+        if let Some(proof) = &proof {
+            let stats = crate::cmd_proof::write_proofed_preview(
+                &img,
+                &meta.recipe,
+                &args.out,
+                &options,
+                proof,
+            )?;
+            proof_block = crate::cmd_proof::proof_json(proof, &stats);
+        } else {
+            export_image_with_options(&img, &meta.recipe, &args.out, &options)?;
+        }
     }
 
     let elapsed_ms = start.elapsed().as_millis();
@@ -2423,6 +2436,7 @@ fn cmd_preview(args: PreviewArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
             "highlight_clip_pct": (hist.highlight_clip_pct * 100.0).round() / 100.0,
         },
         "recipe_overrides": recipe_non_default_map(&meta.recipe),
+        "proof": proof_block,
     });
     let human = format!(
         "Rendered preview {} ({}ms, clip S={:.2}% H={:.2}%)",
@@ -7079,6 +7093,9 @@ DOMAIN_MAX 1.0 1.0 1.0
                     quality: 80,
                     no_crop: false,
                     overwrite: false,
+                    proof: None,
+                    gamut_warning: false,
+                    ink_limit: None,
                 },
                 &opts,
             )

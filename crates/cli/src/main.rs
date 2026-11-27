@@ -7,6 +7,7 @@
 mod cmd_albums;
 mod cmd_export_output;
 mod cmd_meta;
+mod cmd_proof;
 mod cmd_smart;
 mod commands;
 mod interop;
@@ -1035,6 +1036,15 @@ pub struct PreviewArgs {
     /// Allow overwriting an existing file at `--out` (never permits overwriting source/RAW files).
     #[arg(long)]
     pub overwrite: bool,
+    /// Soft proof (viewer-only simulation): `srgb`, `display-p3`, `adobe-rgb`, `cmyk` or `off`.
+    #[arg(long)]
+    pub proof: Option<String>,
+    /// With `--proof`: paint out-of-gamut pixels magenta and report `out_of_gamut_pct`.
+    #[arg(long)]
+    pub gamut_warning: bool,
+    /// With `--proof cmyk`: total ink limit in percent (`150..=400`, default `240`).
+    #[arg(long)]
+    pub ink_limit: Option<f32>,
 }
 
 #[derive(Args, Debug)]

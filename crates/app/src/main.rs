@@ -25,6 +25,7 @@ mod list_view;
 mod mcp_bridge;
 mod menu;
 mod metadata_view;
+mod proof_ui;
 mod settings_view;
 mod shortcuts_export;
 mod similar;
@@ -364,6 +365,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
     }
 
     if s.camera.exposure_warning
+        || s.camera.soft_proof.is_active()
         || s.camera.focus_mask
         || s.camera.crop_mode
         || s.camera.view_color_range >= 0
@@ -468,6 +470,9 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
         }
         if s.camera.crop_mode {
             diag_row = diag_row.child(diagnostic_hud_pill(k, "hud-crop", "CROP", k.c.text_accent));
+        }
+        if let Some(label) = s.proof_hud_label() {
+            diag_row = diag_row.child(diagnostic_hud_pill(k, "hud-proof", label, k.c.text_accent));
         }
         if s.camera.view_color_range >= 0 {
             diag_row = diag_row.child(diagnostic_hud_pill(
@@ -2519,6 +2524,7 @@ fn main() {
             ("warnings", scene_warnings),
             ("settings", scene_settings),
             ("metadata", crate::metadata_view::scene_metadata),
+            ("soft-proof", crate::proof_ui::scene_soft_proof),
             ("warm-film", |s| s.apply_preset("warm_film")),
             ("editorial-bw", |s| s.apply_preset("editorial_bw")),
             ("slideshow", |s| {

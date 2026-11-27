@@ -377,7 +377,7 @@ static SHEET_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Encodes an already-developed `[0, 1]` RGB buffer in `options.format`, embeds the ICC profile,
 /// and writes it atomically (temp dotfile + `sync_all` + `rename`).
-fn write_encoded_rgb_atomic(
+pub(crate) fn write_encoded_rgb_atomic(
     dest: &Path,
     w: u32,
     h: u32,
