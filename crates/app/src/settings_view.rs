@@ -383,8 +383,9 @@ fn agent_mcp_section(s: &AppState, k: &Kit) -> El {
     let activity_label = match &s.mcp_last_activity {
         Some(last) => format!("{} tool call(s) · Last: {last}", s.mcp_request_count),
         None => format!(
-            "{} tool call(s) · {MCP_PROTOCOL_LATEST} · 10 tools · {param_count} synced params",
-            s.mcp_request_count
+            "{} tool call(s) · {MCP_PROTOCOL_LATEST} · {} tools · {param_count} synced params",
+            s.mcp_request_count,
+            rune_editor_mcp::tool_definitions().len()
         ),
     };
 

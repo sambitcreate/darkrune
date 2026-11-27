@@ -5331,7 +5331,15 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
 
     let stack_mod =
         usize::from(s.stack_styles) + usize::from((s.style_strength - 1.0).abs() > 0.01);
-    let mut user_styles_body = col().w_full().gap(space::ROW_GAP).child(save_row);
+    let mut user_styles_body = col().w_full().gap(space::ROW_GAP).child(save_row).child(
+        Button::new("Import Capture One Style…")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press_tx(|_s: &mut AppState, tx| {
+                crate::styles_interop::trigger_import_costyle_dialog(tx)
+            })
+            .build(k),
+    );
     if s.user_styles.is_empty() {
         user_styles_body = user_styles_body.child(
             text("No saved user styles yet.")

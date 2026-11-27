@@ -5,6 +5,7 @@
 //! and humans (crisp TTY summaries, atomic `.rune-edit.json` sidecars, batch export).
 
 mod commands;
+mod interop;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -321,7 +322,7 @@ pub enum Command {
         #[command(subcommand)]
         sub: VariantCmd,
     },
-    /// Manage reusable User Styles and additive Style Stacking (`list`, `save`, `apply`, `delete`).
+    /// Manage reusable User Styles and additive Style Stacking (`list`, `save`, `apply`, `delete`, `import`).
     Style {
         #[command(subcommand)]
         sub: StyleCmd,
@@ -631,6 +632,15 @@ pub enum StyleCmd {
     /// Delete a saved User Style by name or slug.
     Delete {
         name: String,
+        #[arg(long)]
+        styles_dir: Option<PathBuf>,
+    },
+    /// Import a Capture One `.costyle` or `.costylepack` as regular User Style(s) with a per-key report.
+    Import {
+        file: PathBuf,
+        /// Replace existing User Styles with the same slug (default: skip and report).
+        #[arg(long)]
+        overwrite: bool,
         #[arg(long)]
         styles_dir: Option<PathBuf>,
     },

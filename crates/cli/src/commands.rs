@@ -114,7 +114,7 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd edit <paths...>", "summary": "Non-destructively update `.rune-edit.json` sidecars (`--set`, `--preset`, `--profile`, `--profile-strength`, `--wb-preset`, `--film-curve`, `--processing-mode`, `--pick-film-base`, `--vignette-method`, `--pick-skin`, `--pick-color-slice`, `--auto`, `--patch`, `--reset`)" },
         { "command": "rd cull <paths...>", "summary": "Batch-set star ratings, Pick/Reject flags, and 7 Color Tags (`--color-tag`)" },
         { "command": "rd variant list|new|clone|select|delete <photo>", "summary": "Manage non-destructive Virtual Variants inside `.rune-edit.json`" },
-        { "command": "rd style list|save|apply|delete", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`)" },
+        { "command": "rd style list|save|apply|delete|import", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`); import Capture One `.costyle`/`.costylepack` (`--overwrite`)" },
         { "command": "rd copy-look <src> <dst...>", "summary": "Selective Adjustments Clipboard (`--groups` or `--autoselect-adjusted`)" },
         { "command": "rd layer list|add|update|mask-add|mask-clear|remove <photo>", "summary": "Manage Adjustment Layers, Combine Masks (`add`/`subtract`/`intersect`), Linear/Radial/Luma, AI Subject/Background, and interactive AI Select (`--kind ai-select --point --box --engine --invert`) masks" },
         { "command": "rd model list|status|setup|use|remove", "summary": "Manage AI segmentation engines (Apple Vision ANE built-in, SAM 2.1, SAM 3 ONNX): list, status, download/setup (`--accept-license`, `--from-dir`), select active engine, or remove weights" },
@@ -282,8 +282,8 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
             "Manage Virtual Variants on a photo sidecar",
         ),
         (
-            "rd style list|save|apply|delete",
-            "Save, apply, or additively stack reusable User Styles",
+            "rd style list|save|apply|delete|import",
+            "Save, apply, or additively stack reusable User Styles; import Capture One .costyle/.costylepack",
         ),
         (
             "rd copy-look <src> <dst...>",
@@ -1303,6 +1303,11 @@ fn cmd_variant(sub: VariantCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
 
 fn cmd_style(sub: StyleCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
     match sub {
+        StyleCmd::Import {
+            file,
+            overwrite,
+            styles_dir,
+        } => crate::interop::cmd_style_import(&file, overwrite, styles_dir, opts),
         StyleCmd::List { styles_dir } => {
             let dir = styles_dir.unwrap_or_else(default_styles_dir);
             let styles = list_user_styles_in_dir(&dir)?;

@@ -8,6 +8,7 @@
 
 pub mod analysis;
 pub mod color_science;
+pub mod costyle;
 pub mod curves;
 pub mod geometry;
 pub mod layers;

@@ -34,6 +34,8 @@ use rune_editor_decode::{
 };
 use serde_json::{Value, json};
 
+mod interop;
+
 use crate::protocol::{
     JsonRpcRequest, ToolAnnotations, ToolDef, jsonrpc_error, jsonrpc_ok,
     negotiate_protocol_version, rpc_err, tool_err, tool_ok,
@@ -325,6 +327,7 @@ impl McpService {
             "rune_manage_workflow" => self.tool_manage_workflow(&args),
             "rune_edit_layers" => self.tool_edit_layers(&args),
             "rune_models" => self.tool_models(&args),
+            "rune_interop" => self.tool_interop(&args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -4961,5 +4964,6 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                 open_world_hint: true,
             },
         },
+        interop::tool_definition(),
     ]
 }

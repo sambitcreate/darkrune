@@ -21,6 +21,7 @@ mod mcp_bridge;
 mod menu;
 mod settings_view;
 mod state;
+mod styles_interop;
 mod tokens;
 mod toolbar;
 mod widgets;

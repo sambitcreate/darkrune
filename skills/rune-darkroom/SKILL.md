@@ -380,3 +380,24 @@ Rune Darkroom ships a localhost-only (`127.0.0.1`) **MCP `2025-11-25`** server w
 | `4` | RAW/image decode failure |
 | `5` | Export/sidecar I/O error or concurrent `SIDECAR_CONFLICT` (pass `--force` to override) |
 | `6` | GPU backend unavailable when `--backend gpu` was explicitly requested |
+
+---
+
+## Styles Interop, Viewer & Culling (2026-11 parity wave)
+
+### Capture One `.costyle` / `.costylepack` import
+
+Imported styles become **regular User Styles** (`~/.config/rune-darkroom/styles/<slug>.json`) and are then used with `rd style apply` / `rune_manage_workflow` `style_apply` like any other.
+
+```bash
+rd style import "Warm Matte.costyle"            # single style
+rd style import Looks.costylepack --dry-run     # report only, nothing written
+rd style import Looks.costylepack --overwrite   # replace styles with the same slug
+```
+
+- GUI: Style tab → **User Styles** → **Import Capture One Style…** (status bar shows mapped / unsupported / unknown counts).
+- MCP: `rune_interop` `{ "action": "style_import", "path": "/abs/Looks.costylepack", "overwrite": false, "dry_run": false }`. `path` must be a regular file (no symlinks, no `..`) ending in `.costyle`/`.costylepack`.
+- Every `<E K=… V=…/>` key is reported in exactly one bucket per style: `mapped` (with Rune `target` + `converted` value), `ignored` (metadata such as `Name`/`UUID`; geometry such as `Rotation`/`Flip`/`Crop` is never imported), `unsupported` (known C1 tools without a faithful mapping — absolute Kelvin WB, Color Editor `ColorCorrections`, ICC/film curve, lens/keystone, method selectors, B&W — and invalid values), or `unknown`. Nested `E` entries (style layers) are counted in `warnings`.
+- Existing styles are **skipped** unless `--overwrite` / `overwrite: true`; `rd style import` exits `1` when any style was skipped.
+- Value scales (C1 → Rune): `Exposure` EV 1:1; `Contrast`, `Brightness`, `Saturation`, `Clarity(Amount)`, `ClarityStructure`, `Dehaze` → `v/100`; `HighlightRecovery` → `highlights = −v/100`; `ShadowRecovery` → `shadows = v/100`; `WhiteRecovery` → `whites = −v/100`; `BlackRecovery` → `blacks = v/100`; `Vignetting` EV → `vignette = v/4`; `FilmGrainAmount`/`FilmGrainGranularity` → `grain`/`grain_size = v/100`; `UsmAmount` → `sharpen = v/1000`; `UsmRadius` px 1:1 (clamped `0.5..=4`); `UsmThreshold` → `v/10`; `UsmHaloSuppression` → `v/100`; `NoiseReductionLuminance`/`Color` → `v/100`; `ColorBalance{,Shadow,Midtone,Highlight}` `r;g;b` gains → master/shadows/midtones/highlights wheel via the exact inverse of Rune's wheel gain model; `GradationCurve{,Red,Green,Blue,Y}` `x,y;x,y…` (0..1 or 0..255) → `curves.{rgb,red,green,blue,luma}`; `LevelsShadow`/`LevelsHighlight` (0..255) → `levels.in_black`/`in_white`, `LevelsMidtone` gamma → `levels.in_mid = log2(g)`, `LevelsTargetShadow`/`Highlight` → `out_black`/`out_white` (an `r;g;b` triplet is applied per channel).
+- Safety: 1 MiB per style, 32 MiB per pack, ≤512 ZIP entries, ≤64 MiB total inflated (checked before inflating, inflate output hard-limited, CRC-32 verified), stored/deflate only, encrypted/Zip64/multi-disk rejected, nothing extracted to disk. XML `<!DOCTYPE`/`<!ENTITY`/CDATA are rejected and only the 5 predefined entities + numeric references are decoded.
