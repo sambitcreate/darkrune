@@ -1,6 +1,6 @@
 # Capture One Pro (16.9.1) vs. Rune Darkroom — Exhaustive Feature Parity Matrix
 
-> **Last updated:** November 27, 2026 (Capture One parity waves 1–2)  
+> **Last updated:** November 27, 2026 (Capture One parity waves 1–3)  
 > **Reference baseline:** Capture One Pro / Studio / Enterprise / Mobile **16.9.1** (verified against all 10 categories, 84 sections, and 1,299 published articles on `support.captureone.com` plus official 16.2–16.9.1 release notes).  
 > **Rune Darkroom baseline:** `main` (`0.1.0`, Rust + Anomaly Rune + single-pass `Rgba16Float` WGSL / Metal backend + `rd` CLI + Local MCP `2025-11-25`).
 
@@ -24,7 +24,7 @@
 | 1 | Base Characteristics & RAW Engine | 🟡 | macOS `CIRAWFilter` + `rawler` linear FP16 (**738-camera dual-illuminant Bradford matrix calibration**), **14 MIT Camera Profiles** (`Rune ProStandard` OKLab hue-invariant + 9 Film Simulations) + pure-Rust **`.dcp`/`.icc`/`.icm`/`.cube` import w/ EXIF auto-match** (`33³` GPU↔CPU 3D LUT), **Base Characteristics Film Curves** (`Standard`/`Extra Shadow`/`High Contrast`/`Linear`), **Film Negative Conversion (`ProcessingMode` + Base Picker)** | Proprietary manufacturer `.dcp`/`.icc` profiles (user-imported, not redistributed), custom X-Trans/GPU demosaic |
 | 2 | White Balance & Calibration | 🟡 | **Kelvin readout (`2,000–14,000 K`)**, **8 WB Presets**, Temp/Tint, WB Eyedropper (`3×3`), Auto WB (`A`) | Match Look (Normalize & Smart Adjustments shipped) |
 | 3 | Exposure, HDR & Tone | ✅ | Exposure (`±5 EV`), Contrast, **Brightness**, HDR H/S/W/B, Auto Tone (`A`), **Exposure/Shadow Clipping Overlay (`⌘E`)** | Dehaze shadow tone picker |
-| 4 | Levels & Tone Curves | 🟡 | **Master + Per-Channel R/G/B Levels** (+ Auto 0.1% clip + histogram), **5-Tab Fritsch-Carlson RGB/Luma/R/G/B Curves** (`256×1` LUT) + **Live Hover Tonal Indicator** | Curve eyedropper (Levels pickers, Target Levels & curve/levels presets shipped) |
+| 4 | Levels & Tone Curves | 🟡 | **Master + Per-Channel R/G/B Levels** (+ Auto 0.1% clip + histogram), **5-Tab Fritsch-Carlson RGB/Luma/R/G/B Curves** (`256×1` LUT) + **Live Hover Tonal Indicator** | — (Levels pickers, Target Levels, Pick Curve Point & curve/levels presets shipped) |
 | 5 | Color Balance, Color Editor & B&W | 🟡 | **3-Way + Master Color Wheels**, **3-Tab Color Editor** (8-Band Basic + **4-Slice Advanced w/ Uniformity & View Selected Color Range** + **Skin Tone Uniformity**), **6-Channel B&W + Split Tones** | Direct Cursor Tool (`D`), unlimited slices & 2D wireframe wheel, Masked Layer export |
 | 6 | Clarity, Dehaze & Vignetting | 🟡 | Spatial Clarity + **4 Clarity Methods** (`Natural`/`Punch`/`Neutral`/`Classic`), **Structure**, **Dehaze**, **Crop-Aware Vignetting** (`Elliptic Crop`/`Circular Crop`/`Circular`) | Pick Haze Shadow Tone |
 | 7 | Detail, Noise, Grain & Artifacts | 🟡 | **Full 4-Param Sharpening** (`Amount`/`Radius`/`Threshold`/`Halo`), **Luminance + Color NR**, **6 Film Grain Types + Granularity**, **Purple Fringing** | AI Enhanced Denoise (NR Details/Single Pixel, Moiré & Auto Dust Removal shipped) |
@@ -38,7 +38,7 @@
 | 15 | Metadata, Keywords & Naming | 🟡 | **macOS ImageIO EXIF telemetry** in status bar, **Dynamic Naming Tokens** (`{ImageName}`, `{Counter}`, `{Date}`, `{Camera}`, `{Lens}`, `{ISO}`, `{Variant}`, `{Recipe}`) | Import-time renaming/metadata presets, GPS editor |
 | 16 | Styles, Presets, Speed Edit & Automation | 🟡 | 6 Built-in Styles, **User Styles + Additive Style Stacking**, **Speed Edit**, **Custom Keyboard Shortcuts UI**, native macOS menus, **`rd` CLI + Local MCP (`2025-11-25`, 10 tools)** | Style Brushes, Custom Workspaces |
 | 17 | Viewer, Scopes & Proofing | 🟡 | Live RGB+Luma Histogram, **Live + 4 Pinned RGB/HSL/Lab Color Readout Markers**, **120Hz GPU Loupe (`O` / `⌥L`)**, **Proof Margin (`Compact`/`Studio`/`Exhibition`, `⌘⇧M`)**, **Clipping Warning**, **Focus Mask**, Before/After Split, 120Hz Metal | Wide-Gamut Display P3 swapchain & XDR/EDR (soft-proofing + gamut warning shipped) |
-| 18 | Export, Recipes, External Edit & Print | 🟡 | `rayon` parallel **JPEG/PNG-8/PNG-16/TIFF-16/WebP** export, **Simultaneous Multi-Recipe Queue**, **Dynamic Naming Tokens**, **Text Watermarks**, **Metadata Strip**, **Display P3 matrix**, **`Edit With…` 16-bit TIFF handoff**, Crop/Rotate/Flip/Resize/Output Sharpen | AVIF/JXL, PSD, Print module |
+| 18 | Export, Recipes, External Edit & Print | 🟡 | `rayon` parallel **JPEG/PNG-8/PNG-16/TIFF-16/WebP** export, **Simultaneous Multi-Recipe Queue**, **Dynamic Naming Tokens**, **Text Watermarks**, **Metadata Strip**, **Display P3 matrix**, **`Edit With…` 16-bit TIFF handoff**, Crop/Rotate/Flip/Resize/Output Sharpen | AVIF/JXL, Print module (PSD 8/16 shipped) |
 | 19 | Tethering, Live View, Collaboration & Studio | 🟡 / ➖ | **Hot Folder Auto-Ingest (`HotFolderWatcher`, GUI toggle + `rd session watch`, optional auto-Style)** | USB/Wi-Fi Camera Tethering, Live View, Overlay, LAN/Web Client Review |
 
 > **Where Rune Darkroom Aims to Leapfrog Capture One:**
@@ -50,9 +50,9 @@
 
 ---
 
-## November 27, 2026 — Capture One Parity Waves 1–2
+## November 27, 2026 — Capture One Parity Waves 1–3
 
-Ten parallel feature/review branches (5 feature agents in wave 1; 3 feature + 2 adversarial-review agents in wave 2) merged on `feat/c1-parity-wave-2026-11`. Every feature ships across GUI ↔ `rd` CLI ↔ MCP, with GPU↔CPU parity `< 2e-3` where pixels are touched (measured max `8.2e-4`), and is documented in [`skills/rune-darkroom/SKILL.md`](../skills/rune-darkroom/SKILL.md) under the `(2026-11 parity wave)` / `(2026-11 parity wave 2)` sections.
+Ten parallel feature/review branches (5 feature agents in wave 1; 3 feature + 2 adversarial-review agents in wave 2; 2 feature + 2 review/hardening agents in wave 3) merged on `feat/c1-parity-wave-2026-11`. Every feature ships across GUI ↔ `rd` CLI ↔ MCP, with GPU↔CPU parity `< 2e-3` where pixels are touched (measured max `8.2e-4`), and is documented in [`skills/rune-darkroom/SKILL.md`](../skills/rune-darkroom/SKILL.md) under the `(2026-11 parity wave)` / `(2026-11 parity wave 2)` sections.
 
 | Area | Newly shipped (C1 parity) | Surfaces |
 | :--- | :--- | :--- |
@@ -64,9 +64,10 @@ Ten parallel feature/review branches (5 feature agents in wave 1; 3 feature + 2 
 | **AI-Assisted Culling & Dust** | **Focus/sharpness scoring** (whole-frame + face-region, motion-blur hint, clipping flags), **closed-eyes detection** (Apple Vision face landmarks, EAR), **Auto-reject blurry** (dry-run default, undoable), **Auto Dust Removal (`⌥O`)** → Spot Heal stamps, **Copy dust spots** to other photos | Browser AI Review + Heal card · `rd cull --score`, `rd heal auto-dust/copy-dust` · `rune_cull_assist` |
 | **Layers & Masking** | **Magic Brush** (ΔE tolerance, contiguous/global, add/subtract), **Refine Mask** (guided filter), edge-aware **Auto Mask** brush, **Copy Mask From** (+ Invert Copy), per-mask **Feather**, **16 adjustment layers** (4×4 `2048²` R8 mask atlas) | Layers tab · `rd layer magic/refine/auto-brush/copy-mask/feather` · `rune_edit_layers` |
 | **Proofing & Color** | **Soft proofing** (sRGB / Display P3 / Adobe RGB / naive CMYK print simulation with ink limit) + **Gamut Warning** (viewer-only, GPU↔CPU `1.4e-3`), **Normalize** (WB solve to neutral or picked target), enlarged **single Shadow / Midtone / Highlight color wheels** | Overlays + View → Proof Profile, Color tab · `rd preview --proof`, `rd normalize` · `rune_preview_photo proof`, `rune_edit_photo normalize` |
-| **Hardening** | 2 adversarial review passes (pixel/data + MCP/CLI/GUI): 13 bugs fixed with regression tests (sanitize gaps, EXIF non-ASCII panic, >10k px orientation ratio, live-bridge path canonicalisation, strict MCP arg types, `--dry-run` honoured, shortcut-focus gating, picker exclusivity, Group-Similar rename), plus exFAT-safe batch rename, bounded `.xmp` reads, per-export Hide-Distorted zoom |  |
+| **Wave 3 additions** | **PSD export** (flattened 8/16-bit RGB, PackBits RLE, ICC `1039` + XMP `1060` resources; verified by macOS `sips`), **Pick Curve Point** eyedropper (pre-curve pipeline sample → point on RGB/Luma/R/G/B tab), output-extension format inference (`-o x.tif`/`.png`/`.webp`/`.psd`) | Export view format cycle, Tone Curve `◎` · `rd export --to psd8/psd16`, `rd curve pick` · MCP export `format`, `rune_edit_photo curve_pick` |
+| **Hardening** | 2 adversarial review passes (pixel/data + MCP/CLI/GUI): 13 bugs fixed with regression tests (sanitize gaps, EXIF non-ASCII panic, >10k px orientation ratio, live-bridge path canonicalisation, strict MCP arg types, `--dry-run` honoured, shortcut-focus gating, picker exclusivity, Group-Similar rename), plus exFAT-safe batch rename, bounded `.xmp` reads, per-export Hide-Distorted zoom; wave 3 closed 6 residual risks (truthful MCP live-bridge results, metadata-only Apply + autosave of typed IPTC on photo switch, typing-gated single-key menu shortcuts, strict `cull` args, grid-only style geometry, GUI autosave merging onto newer external sidecar revisions) |  |
 
-**Still open after this wave:** Crop Outside Image, multi-image computational (HDR/Pano/Focus stacking), AI Enhanced Denoise, People sub-masks & portrait retouch, Style Brushes, Variant Stacks / multi-edit, SQLite Catalogs, Lensfun / LCC, AVIF/JXL/PSD export & Print, tethering/Live View.
+**Still open after this wave:** Crop Outside Image, Dehaze Pick Haze Shadow Tone, multi-image computational (HDR/Pano/Focus stacking), AI Enhanced Denoise, People sub-masks & portrait retouch, Style Brushes, Variant Stacks / multi-edit, SQLite Catalogs, Lensfun / LCC, AVIF/JXL export & Print, tethering/Live View.
 
 ---
 
