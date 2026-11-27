@@ -455,4 +455,4 @@ Naive, device-independent **full-GCR** CMYK from display sRGB (not an ICC press 
 
 - GUI: Crop tab → **COMPOSITION GRID** card. The first row has `Off · Thirds · Golden · Diag`, the second has `Spiral · Triangles`, and when one of those two is active an orientation row appears with **Flip H** / **Flip V** / **↻ Rotate**. The spiral row is the only one with Flip V and Rotate. The titlebar **Overlays ▾ → Composition Grid** cycles through all six modes.
 - CLI: `rd edit photo.jpg --set geometry.grid=spiral --set geometry.grid_orientation=5`. `rd cli search spiral` finds the orientation parameter.
-- MCP: `rune_edit` / `rune_apply_patch` with `{"geometry": {"grid": "GoldenSpiral", "grid_orientation": 1}}`. You can also use the `set` form `geometry.grid=triangles`.
+- MCP: `rune_edit_photo` with `"patch": {"geometry": {"grid": "GoldenSpiral", "grid_orientation": 1}}`, or `"set": {"geometry.grid": "triangles", "geometry.grid_orientation": 1}`.
