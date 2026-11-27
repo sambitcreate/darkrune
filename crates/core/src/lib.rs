@@ -21,6 +21,7 @@ pub mod geometry;
 pub mod layers;
 pub mod metadata;
 pub mod models;
+pub mod normalize;
 pub mod patch;
 pub mod profile_io;
 pub mod profiles;

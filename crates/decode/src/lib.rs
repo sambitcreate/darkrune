@@ -5,6 +5,7 @@
 //! linear `Rgba16Float` buffers ready for direct upload into the GPU develop
 //! pipeline, plus downsampled proxies for sub-millisecond live histogram evaluation.
 
+pub mod color_pick;
 pub mod contact_sheet;
 pub mod container;
 pub mod exif;

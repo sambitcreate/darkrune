@@ -1,5 +1,5 @@
 //! MCP soft-proof arguments for `rune_preview_photo` (`proof`, `gamut_warning`, `ink_limit_pct`)
-//! and the `rune_normalize_color` tool. All inputs are untrusted and bounds-checked.
+//! and the `rune_edit_photo` `normalize` argument (Capture One Normalize). All inputs are untrusted and bounds-checked.
 
 use rune_editor_core::soft_proof::{INK_LIMIT_RANGE_PCT, ProofProfile, SoftProofSettings};
 use rune_editor_decode::LinearImage;
@@ -122,6 +122,83 @@ fn proof_schema_properties() -> [(&'static str, Value); 3] {
     ]
 }
 
+/// JSON schema for the `rune_edit_photo` `normalize` argument.
+pub(crate) fn normalize_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at"],
+        "description": "Capture One Normalize: neutralise the colour at normalised cropped-output `at: [x, y]` (or match it to `target: [r, g, b]` display sRGB 0..1 / 0..255) by solving WB temperature/tint through the real develop pipeline.",
+        "properties": {
+            "at": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 }, "minItems": 2, "maxItems": 2 },
+            "target": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 255.0 }, "minItems": 3, "maxItems": 3 },
+            "radius": { "type": "integer", "minimum": 0, "maximum": 8, "default": 2, "description": "Eyedropper patch radius in source pixels." }
+        }
+    })
+}
+
+/// Applies `rune_edit_photo` `normalize` (`{at: [x, y], target?: [r, g, b], radius?: 0..=8}`).
+pub(crate) fn apply_mcp_normalize(
+    args: &Value,
+    img: &LinearImage,
+    recipe: &mut rune_editor_core::DevelopRecipe,
+) -> Result<(), Value> {
+    use rune_editor_core::normalize::{normalize_target_rgb, normalize_white_balance};
+    let Some(n) = args.get("normalize") else {
+        return Ok(());
+    };
+    let err = |m: &str| invalid(format!("`normalize`: {m}"));
+    let obj = n.as_object().ok_or_else(|| err("must be an object"))?;
+    if let Some(k) = obj
+        .keys()
+        .find(|k| !["at", "target", "radius"].contains(&k.as_str()))
+    {
+        return Err(err(&format!("unknown field `{k}`")));
+    }
+    let nums = |v: &Value, len: usize| -> Option<Vec<f32>> {
+        let a = v.as_array()?;
+        if a.len() != len {
+            return None;
+        }
+        a.iter()
+            .map(|x| x.as_f64().map(|f| f as f32).filter(|f| f.is_finite()))
+            .collect()
+    };
+    let at = obj
+        .get("at")
+        .and_then(|v| nums(v, 2))
+        .filter(|a| a.iter().all(|c| (0.0..=1.0).contains(c)))
+        .ok_or_else(|| err("`at` must be [x, y] within 0..=1"))?;
+    let target = match obj.get("target") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let t = nums(v, 3).ok_or_else(|| err("`target` must be [r, g, b]"))?;
+            Some(normalize_target_rgb([t[0], t[1], t[2]]).map_err(|e| err(&e))?)
+        }
+    };
+    let radius = match obj.get("radius") {
+        None | Some(Value::Null) => 2,
+        Some(v) => {
+            v.as_i64()
+                .filter(|r| (0..=8).contains(r))
+                .ok_or_else(|| err("`radius` must be an integer within 0..=8"))? as i32
+        }
+    };
+    let raw =
+        rune_editor_decode::color_pick::sample_raw_patch_at_uv(img, at[0], at[1], recipe, radius)
+            .ok_or_else(|| err("no image data at `at`"))?;
+    let result = normalize_white_balance(raw, recipe, target)
+        .ok_or_else(|| err("the sampled colour is too dark (or invalid) to normalise"))?;
+    result
+        .patch
+        .apply_to(recipe, None)
+        .map_err(|e| err(&e.to_string()))?;
+    if result.patch != rune_editor_core::RecipePatch::default() {
+        recipe.preset_name = None;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +225,51 @@ mod tests {
             json!({"proof": "x".repeat(64)}),
         ] {
             assert!(parse_proof_args(&bad).is_err(), "{bad}");
+        }
+    }
+
+    fn cast_image() -> LinearImage {
+        let mut rgba = Vec::new();
+        for _ in 0..(16 * 16) {
+            for v in [0.21_f32, 0.18, 0.15, 1.0] {
+                rgba.push(half::f16::from_f32(v));
+            }
+        }
+        LinearImage {
+            width: 16,
+            height: 16,
+            rgba16f: rgba,
+            histogram_proxy: vec![[0.18; 3]],
+            display_name: "cast".to_owned(),
+            source_path: None,
+            format_label: "TEST".to_owned(),
+            exif: None,
+            camera_calibration: None,
+        }
+    }
+
+    #[test]
+    fn normalize_argument_neutralises_and_validates() {
+        let img = cast_image();
+        let mut recipe = rune_editor_core::DevelopRecipe::default();
+        apply_mcp_normalize(&json!({"normalize": {"at": [0.5, 0.5]}}), &img, &mut recipe).unwrap();
+        assert!(
+            recipe.temperature < -0.05,
+            "warm cast cools: {}",
+            recipe.temperature
+        );
+        let dev = rune_editor_core::normalize::develop_display_linear([0.21, 0.18, 0.15], &recipe);
+        assert!((dev[0] - dev[2]).abs() < 0.01, "{dev:?}");
+        for bad in [
+            json!({"normalize": {"at": [2.0, 0.5]}}),
+            json!({"normalize": {"at": [0.5]}}),
+            json!({"normalize": {"at": [0.5, 0.5], "target": [0, 0, 0]}}),
+            json!({"normalize": {"at": [0.5, 0.5], "radius": 99}}),
+            json!({"normalize": {"at": [0.5, 0.5], "bogus": 1}}),
+            json!({"normalize": "x"}),
+        ] {
+            let mut r = rune_editor_core::DevelopRecipe::default();
+            assert!(apply_mcp_normalize(&bad, &img, &mut r).is_err(), "{bad}");
         }
     }
 }

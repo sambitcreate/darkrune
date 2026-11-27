@@ -1405,6 +1405,8 @@ pub struct AppState {
     pub compare_reference: Option<CompareReference>,
     /// Smart Adjustments & Auto Analysis GUI state (`crate::smart_ui`).
     pub smart: crate::smart_ui::SmartUiState,
+    /// Color tab → Normalize eyedroppers + saved target colour.
+    pub normalize: crate::normalize_ui::NormalizeUiState,
     pub clipboard_groups: HashSet<String>,
     pub clipboard_open: bool,
     pub variants_open: bool,
@@ -1681,6 +1683,7 @@ impl Default for AppState {
             browser_list_view: false,
             compare_reference: None,
             smart: crate::smart_ui::SmartUiState::with_auto_settings(persisted.auto_adjust.clone()),
+            normalize: crate::normalize_ui::NormalizeUiState::default(),
             clipboard_groups: ALL_CLIPBOARD_GROUPS
                 .iter()
                 .filter(|(id, _)| *id != "geometry")

@@ -295,7 +295,7 @@ pub enum LevelsCmd {
     },
 }
 
-fn parse_xy(raw: &str, flag: &str) -> Result<[f32; 2], CliError> {
+pub(crate) fn parse_xy(raw: &str, flag: &str) -> Result<[f32; 2], CliError> {
     let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
     let parsed: Vec<f32> = parts.iter().filter_map(|p| p.parse::<f32>().ok()).collect();
     match parsed.as_slice() {
@@ -308,15 +308,15 @@ fn parse_xy(raw: &str, flag: &str) -> Result<[f32; 2], CliError> {
     }
 }
 
-struct PersistCtx<'a> {
-    base_revision: u64,
-    force: bool,
-    agent: &'a str,
-    opts: &'a RuntimeOpts,
+pub(crate) struct PersistCtx<'a> {
+    pub(crate) base_revision: u64,
+    pub(crate) force: bool,
+    pub(crate) agent: &'a str,
+    pub(crate) opts: &'a RuntimeOpts,
 }
 
 /// Saves a recipe change with history + optimistic revision check (no-op on dry run / no diff).
-fn persist_change(
+pub(crate) fn persist_change(
     path: &Path,
     meta: &mut PhotoMeta,
     before: DevelopRecipe,

@@ -871,3 +871,23 @@ Out-of-gamut pixels are painted magenta when **Gamut Warning** is on.
   - To preview it: `--scene soft-proof`.
 - **CLI:** `rd preview photo.jpg -o /tmp/proof.jpg --proof cmyk --gamut-warning --ink-limit 260`. Accepted `--proof` values are `srgb`, `display-p3`, `adobe-rgb`, `cmyk` and `off`. The render goes through the shared export path. The JSON result gains `"proof": {profile, gamut_warning, ink_limit_pct, out_of_gamut_pct, viewer_only: true}`. Passing `--gamut-warning` / `--ink-limit` without `--proof` is a validation error.
 - **MCP:** `rune_preview_photo` with `"proof": "cmyk"`, plus optional `"gamut_warning": true` and `"ink_limit_pct": 260`. The inline JPEG is the proofed render, and `structuredContent.proof` reports `out_of_gamut_pct`.
+
+### Normalize (Color tab)
+
+Normalize makes a picked colour neutral grey, or matches it to a saved target colour. It does this by solving White Balance `temperature` / `tint` through the **real CPU develop pipeline** (`rune_editor_core::normalize`): it runs a Newton iteration with a finite-difference Jacobian, so contrast, curves, colour balance and profiles applied after WB are all taken into account.
+
+- Only colour is matched. Luminance is left to the exposure tools.
+- WB range is limited: temperature/tint `±1` ≈ `±0.9` stops of R/B. When a cast is stronger than that, the result reports `clamped: true` together with the remaining `residual`.
+- The edit is a normal undoable recipe change that sets `temperature`, `tint` and `wb_preset: custom`. No new recipe fields are added.
+
+- **GUI:** Color tab → **NORMALIZE** card.
+  - **Normalize** arms an eyedropper. Click the colour that should be neutral; the result is averaged over a 5×5 patch.
+  - **Pick Target** stores the developed display colour under the cursor as the target.
+  - **Grey** clears the target.
+  - Esc cancels an armed eyedropper.
+- **CLI:** `rd normalize photo.jpg --at 0.42,0.61 [--target 200,170,150] [--radius 2] [--force] [--agent NAME]`.
+  - `--at` is in normalised cropped-output coordinates.
+  - `--target` takes display sRGB as `0..1` or `0..255`.
+  - The command saves the sidecar with history and an optimistic revision check, and honours `--dry-run`.
+  - The JSON result contains `normalize: {temperature_before/after, tint_before/after, source_before_srgb, source_after_srgb, target_srgb, residual, iterations, clamped}` and `changed`.
+- **MCP:** call `rune_edit_photo` with `"normalize": {"at": [x, y], "target"?: [r, g, b], "radius"?: 0..=8}`. Omit `path` to work on the live GUI canvas, which supports ⌘Z undo. Unknown fields and out-of-range values are rejected.

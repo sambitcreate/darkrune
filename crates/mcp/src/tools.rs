@@ -648,6 +648,7 @@ impl McpService {
                 "auto",
                 "auto_tools",
                 "levels_pick",
+                "normalize",
                 "camera_profile",
                 "profile_strength",
                 "wb_pick",
@@ -890,6 +891,9 @@ impl McpService {
         }
 
         if let Err(e) = self::smart_tools::apply_mcp_levels_pick(args, &img, &mut meta.recipe) {
+            return e;
+        }
+        if let Err(e) = crate::tools_proof::apply_mcp_normalize(args, &img, &mut meta.recipe) {
             return e;
         }
         let auto_outcome =
@@ -4647,6 +4651,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                             "target_white": { "type": "number", "minimum": 0.5, "maximum": 1.0, "default": 1.0 }
                         }
                     },
+                    "normalize": crate::tools_proof::normalize_schema(),
                     "auto_tools": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze", "ca"] }, "description": "Tools that `auto: [\"all\"]` runs (overrides the persisted Auto Adjust checklist)." },
                     "camera_profile": {
                         "type": "string",

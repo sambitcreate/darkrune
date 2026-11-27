@@ -4213,6 +4213,7 @@ fn color_tab_content(s: &AppState, k: &Kit) -> El {
         .w_full()
         .gap(space::CARD_GAP)
         .child(color_wheels_section(s, k))
+        .child(crate::normalize_ui::normalize_section(s, k))
         .child(collapsible_section_card(
             k,
             "sec-presence",

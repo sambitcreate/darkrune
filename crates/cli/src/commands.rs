@@ -94,6 +94,7 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
             crate::cmd_smart::cmd_smart(args, targets, opts)
         }
         Command::Preview(args) => cmd_preview(args, opts),
+        Command::Normalize(args) => crate::cmd_proof::cmd_normalize(args, opts),
         Command::Diff(args) => cmd_diff(args, opts),
         Command::Export(args) => cmd_export(args, opts),
         Command::Batch { sub } => match sub {

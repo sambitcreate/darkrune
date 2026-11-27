@@ -25,6 +25,7 @@ mod list_view;
 mod mcp_bridge;
 mod menu;
 mod metadata_view;
+mod normalize_ui;
 mod proof_ui;
 mod settings_view;
 mod shortcuts_export;
@@ -92,6 +93,7 @@ fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Colo
 /// color-critical canvases.
 fn photo_viewport(s: &AppState, k: &Kit) -> El {
     let cursor = if s.wb_eyedropper_active
+        || s.normalize.picker.is_some()
         || s.smart.levels_picker.is_some()
         || s.film_base_picker_active
         || s.color_slice_picker_active
@@ -164,6 +166,12 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             true
         })
         .on_drag(|s: &mut AppState, d: &mut Drag, tx| {
+            if s.normalize.picker.is_some() {
+                if matches!(d.phase, Phase::Down) {
+                    s.pick_normalize_at_viewport_tx(d.x, d.y, tx);
+                }
+                return;
+            }
             if s.smart.levels_picker.is_some() {
                 if matches!(d.phase, Phase::Down) {
                     s.pick_levels_at_viewport_tx(d.x, d.y, tx);
@@ -576,13 +584,16 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .child(pill),
         );
     } else if s.wb_eyedropper_active
+        || s.normalize.picker.is_some()
         || s.smart.levels_picker.is_some()
         || s.film_base_picker_active
         || s.color_slice_picker_active
         || s.skin_picker_active
         || s.readout_picker_active
     {
-        let (badge, hint) = if let Some(white) = s.smart.levels_picker {
+        let (badge, hint) = if let Some(hud) = s.normalize_picker_hud() {
+            hud
+        } else if let Some(white) = s.smart.levels_picker {
             (
                 if white {
                     "LEVELS WHITE POINT"
@@ -1287,6 +1298,10 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if s.speed_edit.is_some() {
                 s.end_speed_edit_tx(tx);
+                return true;
+            }
+            if s.normalize.picker.take().is_some() {
+                s.status_message = Some("Cancelled Normalize eyedropper".to_owned());
                 return true;
             }
             if s.smart.levels_picker.take().is_some() {
