@@ -845,6 +845,54 @@ mod tests {
     }
 
     #[test]
+    fn gui_autosave_merges_onto_newer_external_sidecar_revision() {
+        let dir = std::env::temp_dir().join(format!("rune_autosave_merge_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.jpg");
+        std::fs::write(&a, b"x").unwrap();
+        let mut s = AppState {
+            demo_mode: false,
+            ..AppState::default()
+        };
+        s.catalog.load_paths(Some(dir.clone()), vec![a.clone()]);
+        s.catalog.select_index(0);
+        Arc::make_mut(&mut s.image).source_path = Some(a.clone());
+        s.saved_recipe = s.catalog.entries[0].meta.recipe.clone();
+        s.recipe = s.saved_recipe.clone();
+        s.recipe.exposure += 1.0;
+        assert_eq!(s.catalog.entries[0].meta.revision, 0);
+
+        // `rd meta` / `rd cull` write while the GUI holds the photo open.
+        let mut external = PhotoMeta::default();
+        external.iptc.creator = "CLI".to_owned();
+        external.rating = 4;
+        external.save_sidecar_in_place(&a).unwrap();
+        let ext_rev = PhotoMeta::load_sidecar(&a).unwrap().unwrap().revision;
+
+        s.autosave_dirty_entry_sidecar(0);
+        let disk = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
+        assert_eq!(disk.iptc.creator, "CLI", "GUI autosave clobbered rd meta");
+        assert_eq!(disk.rating, 4);
+        assert!((disk.recipe.exposure - s.recipe.exposure).abs() < 1e-6);
+        assert!(disk.revision > ext_rev);
+        assert_eq!(s.catalog.entries[0].meta.iptc.creator, "CLI");
+        assert_eq!(s.catalog.entries[0].meta.revision, disk.revision);
+        assert!(!s.is_dirty());
+
+        // `rd rename` moved the photo: no orphan sidecar under the old name.
+        std::fs::rename(&a, dir.join("c.jpg")).unwrap();
+        s.recipe.exposure += 0.5;
+        s.autosave_dirty_entry_sidecar(0);
+        assert_eq!(
+            PhotoMeta::load_sidecar(&a).unwrap().unwrap().revision,
+            disk.revision
+        );
+        assert!(s.is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn external_metadata_and_renames_sync_into_catalog() {
         let mut s = AppState::default();
         on_photo_switch(&mut s);
