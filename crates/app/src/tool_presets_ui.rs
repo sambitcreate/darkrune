@@ -281,6 +281,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn typing_a_curve_preset_name_suppresses_shortcuts() {
+        let mut s = AppState::default();
+        assert!(!s.any_text_input_focused());
+        s.tool_presets.curve_name_edit.focused = true;
+        assert!(
+            s.any_text_input_focused(),
+            "letters typed into the curve preset name must not trigger single-key shortcuts"
+        );
+    }
+
+    #[test]
     fn gui_curve_and_levels_presets_are_undoable_and_user_save_refreshes() {
         let mut s = AppState::default();
         s.apply_curve_preset("strong_contrast").unwrap();

@@ -1768,6 +1768,7 @@ impl AppState {
             || self.export_output.any_focused()
             || self.meta_editor.any_focused()
             || self.albums.name_edit.focused
+            || self.tool_presets.curve_name_edit.focused
     }
 
     pub fn set_show_export_tx(&mut self, show: bool, tx: &mut Tx) {
