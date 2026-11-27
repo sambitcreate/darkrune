@@ -626,10 +626,6 @@ pub fn export_multi_recipe(
 /// as `src` (even across symlinks, hardlinks, case-insensitive filesystems, or relative `..`
 /// segments), and unconditionally rejects any destination using a camera RAW/HEIF extension.
 pub fn guard_not_source(src: &Path, dest: &Path) -> Result<(), DecodeError> {
-    if is_raw_extension(dest) {
-        return Err(DecodeError::SourceOverwrite(dest.to_path_buf()));
-    }
-
     // Compare OS file identity `(dev, ino)` when both files exist on Unix — catches hardlinks,
     // bind mounts, symlinks, and case-insensitive volumes (APFS, exFAT, SMB, ext4 casefold).
     #[cfg(unix)]
@@ -654,6 +650,11 @@ pub fn guard_not_source(src: &Path, dest: &Path) -> Result<(), DecodeError> {
         .eq_ignore_ascii_case(&c_dest.to_string_lossy())
     {
         return Err(DecodeError::SourceOverwrite(src.to_path_buf()));
+    }
+    // Checked after the identity checks so overwriting the original itself still reports
+    // `SourceOverwrite`; any other RAW/HEIF-extension destination gets a format-specific error.
+    if is_raw_extension(dest) {
+        return Err(DecodeError::RawDestination(dest.to_path_buf()));
     }
     Ok(())
 }

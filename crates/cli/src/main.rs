@@ -142,6 +142,7 @@ impl From<rune_editor_decode::DecodeError> for CliError {
             }
             rune_editor_decode::DecodeError::Io { .. } => Self::io(err.to_string()),
             rune_editor_decode::DecodeError::SourceOverwrite(_)
+            | rune_editor_decode::DecodeError::RawDestination(_)
             | rune_editor_decode::DecodeError::InvalidPath(_)
             | rune_editor_decode::DecodeError::DestinationExists(_) => {
                 Self::validation(err.to_string())

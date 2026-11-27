@@ -126,6 +126,10 @@ pub enum DecodeError {
         "Refusing to overwrite original source photo '{0}'. Export to a different path or directory."
     )]
     SourceOverwrite(PathBuf),
+    #[error(
+        "Refusing to write export '{0}': camera RAW/HEIF extensions are never valid export outputs. Use .jpg, .png, .tif, .webp or .psd."
+    )]
+    RawDestination(PathBuf),
     #[error("Invalid export path: {0}")]
     InvalidPath(String),
     #[error("Duplicate export destination '{0}'")]
@@ -1317,11 +1321,11 @@ mod tests {
         let other_raw = real_sub.join("other.NEF");
         assert!(matches!(
             guard_not_source(&other, &other_raw),
-            Err(DecodeError::SourceOverwrite(_))
+            Err(DecodeError::RawDestination(_))
         ));
         assert!(matches!(
             guard_not_source(&other, &real_sub.join("other.heic")),
-            Err(DecodeError::SourceOverwrite(_))
+            Err(DecodeError::RawDestination(_))
         ));
 
         #[cfg(unix)]

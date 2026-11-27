@@ -215,6 +215,7 @@ fn build_contact_sheet(
         let code = match e {
             rune_editor_decode::DecodeError::DestinationExists(_) => "FILE_EXISTS",
             rune_editor_decode::DecodeError::SourceOverwrite(_) => "SOURCE_OVERWRITE",
+            rune_editor_decode::DecodeError::RawDestination(_) => "VALIDATION_ERROR",
             _ => "EXPORT_FAILED",
         };
         tool_err(code, e.to_string(), None)
