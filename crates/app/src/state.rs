@@ -1395,6 +1395,8 @@ pub struct AppState {
     pub style_name_edit: TextEdit,
     /// Per-tool (Curve / Levels) preset disclosures — see `tool_presets_ui.rs`.
     pub tool_presets: crate::tool_presets_ui::ToolPresetsUi,
+    /// Browser Group Similar stacks — see `similar.rs`.
+    pub similar: crate::similar::SimilarUi,
     pub stack_styles: bool,
     pub style_strength: f32,
     pub show_export: bool,
@@ -1659,6 +1661,7 @@ impl Default for AppState {
             user_styles_open: false,
             style_name_edit: TextEdit::new(""),
             tool_presets: Default::default(),
+            similar: Default::default(),
             stack_styles: false,
             style_strength: 1.0,
             show_export: false,

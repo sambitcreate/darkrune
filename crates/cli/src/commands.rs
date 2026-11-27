@@ -113,7 +113,7 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd inspect <photo>", "summary": "Fast metadata, EXIF, and sidecar inspection" },
         { "command": "rd analyze <paths...>", "summary": "Quantitative tonal, color cast, skin, palette, sharpness, and auto suggestions" },
         { "command": "rd edit <paths...>", "summary": "Non-destructively update `.rune-edit.json` sidecars (`--set`, `--preset`, `--profile`, `--profile-strength`, `--wb-preset`, `--film-curve`, `--processing-mode`, `--pick-film-base`, `--vignette-method`, `--pick-skin`, `--pick-color-slice`, `--auto`, `--patch`, `--reset`)" },
-        { "command": "rd cull <paths...>", "summary": "Batch-set star ratings, Pick/Reject flags, and 7 Color Tags (`--color-tag`)" },
+        { "command": "rd cull <paths...>", "summary": "Batch-set star ratings, Pick/Reject flags, and 7 Color Tags (`--color-tag`); `--group-similar [--threshold N] [--max-gap SECS|--ignore-time]` reports near-duplicate stacks" },
         { "command": "rd variant list|new|clone|select|delete <photo>", "summary": "Manage non-destructive Virtual Variants inside `.rune-edit.json`" },
         { "command": "rd style list|save|apply|delete|import", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`); import Capture One `.costyle`/`.costylepack` (`--overwrite`)" },
         { "command": "rd copy-look <src> <dst...>", "summary": "Selective Adjustments Clipboard (`--groups` or `--autoselect-adjusted`)" },
@@ -1110,6 +1110,11 @@ fn edit_single_photo(
 }
 
 fn cmd_cull(args: CullArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
+    if args.similar.group_similar {
+        return crate::interop::cmd_group_similar(&args, opts, |inputs| {
+            expand_input_paths(inputs, false, &[])
+        });
+    }
     if args.rate.is_none() && !args.pick && !args.reject && !args.unflag && args.color_tag.is_none()
     {
         return Err(CliError::validation(
@@ -5637,6 +5642,7 @@ mod tests {
                     reject: false,
                     unflag: false,
                     color_tag: Some("purple".to_owned()),
+                    similar: Default::default(),
                 },
                 &opts,
             )

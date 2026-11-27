@@ -570,6 +570,9 @@ pub struct CullArgs {
     /// Set Capture One Color Tag (`none`, `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`).
     #[arg(long)]
     pub color_tag: Option<String>,
+    /// Group Similar (read-only): report near-duplicate stacks instead of culling.
+    #[command(flatten)]
+    pub similar: interop::GroupSimilarArgs,
 }
 
 #[derive(Subcommand, Debug)]

@@ -11,6 +11,7 @@ pub mod folder;
 pub mod model_manager;
 pub mod raw;
 pub mod sam_ort;
+pub mod similarity_scan;
 pub mod vision;
 #[cfg(target_os = "macos")]
 pub mod vision_apple;

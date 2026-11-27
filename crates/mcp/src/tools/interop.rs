@@ -20,7 +20,10 @@ const ACTIONS: &[&str] = &[
     "tool_preset_list",
     "tool_preset_apply",
     "curve_preset_save",
+    "group_similar",
 ];
+/// Maximum explicit `paths` accepted by `group_similar`.
+const MAX_GROUP_SIMILAR_PATHS: usize = 5000;
 /// Every argument accepted by `rune_interop` (unknown keys fail loudly, mirroring `deny_unknown_fields`).
 const ALLOWED_KEYS: &[&str] = &[
     "action",
@@ -30,6 +33,11 @@ const ALLOWED_KEYS: &[&str] = &[
     "curve_preset",
     "levels_preset",
     "name",
+    "folder",
+    "paths",
+    "threshold",
+    "max_time_gap_secs",
+    "ignore_time",
 ];
 
 /// Validates an untrusted, agent-supplied input file path: non-empty, no `..` components,
@@ -105,6 +113,7 @@ impl McpService {
             ),
             "tool_preset_apply" => self.interop_tool_preset_apply(args),
             "curve_preset_save" => self.interop_curve_preset_save(args),
+            "group_similar" => interop_group_similar(args),
             other => tool_err(
                 "VALIDATION_ERROR",
                 format!("Unknown rune_interop action '{other}'."),
@@ -298,6 +307,156 @@ impl McpService {
     }
 }
 
+/// Validates an agent-supplied directory: no `..`, not a symlink, an existing directory.
+fn validate_input_dir(raw: &str) -> Result<PathBuf, Value> {
+    let p = PathBuf::from(raw.trim());
+    if raw.trim().is_empty() || raw.contains('\0') {
+        return Err(tool_err("VALIDATION_ERROR", "Invalid `folder`.", None));
+    }
+    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(tool_err(
+            "VALIDATION_ERROR",
+            "`folder` must not contain `..` components.",
+            None,
+        ));
+    }
+    match std::fs::symlink_metadata(&p) {
+        Ok(m) if m.file_type().is_symlink() => Err(tool_err(
+            "VALIDATION_ERROR",
+            "`folder` must not be a symlink.",
+            None,
+        )),
+        Ok(m) if m.is_dir() => Ok(p),
+        _ => Err(tool_err(
+            "INPUT_NOT_FOUND",
+            format!("Folder does not exist: {}", p.display()),
+            None,
+        )),
+    }
+}
+
+fn interop_group_similar(args: &Value) -> Value {
+    use rune_editor_core::similarity::{
+        DEFAULT_HASH_THRESHOLD, DEFAULT_MAX_TIME_GAP_SECS, SimilarityOptions,
+    };
+    use rune_editor_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
+
+    let threshold = match args.get("threshold") {
+        None | Some(Value::Null) => DEFAULT_HASH_THRESHOLD,
+        Some(v) => match v.as_u64().filter(|t| *t <= 64) {
+            Some(t) => t as u32,
+            None => {
+                return tool_err(
+                    "VALIDATION_ERROR",
+                    "`threshold` must be an integer within 0..=64.",
+                    None,
+                );
+            }
+        },
+    };
+    let gap = match args.get("max_time_gap_secs") {
+        None | Some(Value::Null) => DEFAULT_MAX_TIME_GAP_SECS,
+        Some(v) => match v.as_f64().filter(|g| g.is_finite() && *g >= 0.0) {
+            Some(g) => g,
+            None => {
+                return tool_err(
+                    "VALIDATION_ERROR",
+                    "`max_time_gap_secs` must be a non-negative number.",
+                    None,
+                );
+            }
+        },
+    };
+    let ignore_time = args
+        .get("ignore_time")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let opts = SimilarityOptions {
+        threshold,
+        max_time_gap_secs: (!ignore_time).then_some(gap),
+    };
+
+    let files: Vec<PathBuf> = match (args.get("folder"), args.get("paths")) {
+        (Some(f), None) => {
+            let Some(raw) = f.as_str() else {
+                return tool_err("VALIDATION_ERROR", "`folder` must be a string.", None);
+            };
+            let dir = match validate_input_dir(raw) {
+                Ok(d) => d,
+                Err(e) => return e,
+            };
+            match rune_editor_decode::scan_photo_folder(&dir) {
+                Ok(v) => v,
+                Err(e) => return tool_err("IO_ERROR", e.to_string(), None),
+            }
+        }
+        (None, Some(Value::Array(arr))) => {
+            if arr.len() > MAX_GROUP_SIMILAR_PATHS {
+                return tool_err(
+                    "VALIDATION_ERROR",
+                    format!("`paths` accepts at most {MAX_GROUP_SIMILAR_PATHS} entries."),
+                    None,
+                );
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for v in arr {
+                match validate_input_file(v.as_str(), "paths[]") {
+                    Ok(p) => out.push(p),
+                    Err(e) => return e,
+                }
+            }
+            out
+        }
+        _ => {
+            return tool_err(
+                "VALIDATION_ERROR",
+                "Provide exactly one of `folder` (string) or `paths` (array of strings).",
+                None,
+            );
+        }
+    };
+    if files.len() > MAX_GROUP_SIMILAR_PATHS {
+        return tool_err(
+            "VALIDATION_ERROR",
+            format!(
+                "Folder holds {} photos; `group_similar` is capped at {MAX_GROUP_SIMILAR_PATHS}.",
+                files.len()
+            ),
+            None,
+        );
+    }
+    let fps = fingerprint_photos(&files);
+    let stacks = group_fingerprints(&fps, &opts);
+    let grouped: usize = stacks.iter().map(|s| s.members.len()).sum();
+    let unhashed: Vec<&PathBuf> = fps
+        .iter()
+        .filter(|f| f.hash.is_none())
+        .map(|f| &f.path)
+        .collect();
+    tool_ok(
+        json!({
+            "ok": true,
+            "action": "group_similar",
+            "threshold": opts.threshold,
+            "max_time_gap_secs": opts.max_time_gap_secs,
+            "photo_count": files.len(),
+            "grouped_count": grouped,
+            "groups": stacks.iter().map(|s| json!({
+                "count": s.members.len(),
+                "representative": s.members[0],
+                "members": s.members,
+            })).collect::<Vec<_>>(),
+            "unhashed": unhashed,
+        }),
+        Some(format!(
+            "{} similar stack(s) covering {grouped}/{} photo(s)",
+            stacks.len(),
+            files.len()
+        )),
+        None,
+    )
+}
+
 fn display_name(p: &Path) -> String {
     p.file_name()
         .map(|f| f.to_string_lossy().into_owned())
@@ -311,7 +470,7 @@ pub(super) fn tool_definition() -> ToolDef {
     ToolDef {
         name: "rune_interop",
         title: "Styles Interop, Tool Presets & Culling Helpers",
-        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`.",
+        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`. `group_similar` (read-only; `folder` or `paths`, `threshold` bits 0..=64 default 10, `max_time_gap_secs` default 30, `ignore_time`): Capture One-style Group Similar near-duplicate stacks via perceptual dHash + capture-time proximity.",
         input_schema: json!({
             "type": "object",
             "required": ["action"],
@@ -334,6 +493,34 @@ pub(super) fn tool_definition() -> ToolDef {
                 "name": {
                     "type": "string",
                     "description": "`curve_preset_save`: user curve preset name."
+                },
+                "folder": {
+                    "type": "string",
+                    "description": "`group_similar`: photo folder to scan (non-recursive; no symlinks or `..`)."
+                },
+                "paths": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "maxItems": MAX_GROUP_SIMILAR_PATHS,
+                    "description": "`group_similar`: explicit photo files (alternative to `folder`)."
+                },
+                "threshold": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 64,
+                    "default": 10,
+                    "description": "`group_similar`: max dHash Hamming distance in bits."
+                },
+                "max_time_gap_secs": {
+                    "type": "number",
+                    "minimum": 0,
+                    "default": 30,
+                    "description": "`group_similar`: max capture-time gap between linked frames."
+                },
+                "ignore_time": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "`group_similar`: hash-only grouping."
                 },
                 "overwrite": {
                     "type": "boolean",
@@ -483,6 +670,62 @@ mod tests {
             json!({ "action": "tool_preset_apply", "path": photo, "curve_preset": "nope" }),
             json!({ "action": "curve_preset_save", "path": photo }),
             json!({ "action": "curve_preset_save", "path": photo, "name": "../x" }),
+        ] {
+            assert!(is_err(&svc.tool_interop(&bad)), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn group_similar_folder_and_validation() {
+        let root = std::env::temp_dir().join(format!("rune-mcp-similar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let svc = service(&root.join("styles"));
+        for (name, bright) in [("a.png", 0u8), ("b.png", 6), ("c.png", 0)] {
+            let checker = name == "c.png";
+            image::RgbImage::from_fn(64, 48, |x, y| {
+                let v = if checker {
+                    if (x / 8 + y / 8).is_multiple_of(2) {
+                        10
+                    } else {
+                        240
+                    }
+                } else {
+                    ((x * 4) as u8).saturating_add(bright)
+                };
+                image::Rgb([v, v, v])
+            })
+            .save(root.join(name))
+            .unwrap();
+        }
+        let res = svc.tool_interop(&json!({ "action": "group_similar", "folder": root }));
+        assert!(!is_err(&res), "{res}");
+        let sc = &res["structuredContent"];
+        assert_eq!(sc["photo_count"], 3);
+        assert_eq!(sc["groups"].as_array().unwrap().len(), 1);
+        assert_eq!(sc["groups"][0]["count"], 2);
+
+        let by_paths = svc.tool_interop(&json!({
+            "action": "group_similar",
+            "paths": [root.join("a.png"), root.join("c.png")],
+            "ignore_time": true,
+        }));
+        assert_eq!(
+            by_paths["structuredContent"]["groups"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        for bad in [
+            json!({ "action": "group_similar" }),
+            json!({ "action": "group_similar", "folder": root, "paths": [] }),
+            json!({ "action": "group_similar", "folder": root, "threshold": 65 }),
+            json!({ "action": "group_similar", "folder": root, "max_time_gap_secs": -1 }),
+            json!({ "action": "group_similar", "folder": format!("{}/..", root.display()) }),
+            json!({ "action": "group_similar", "paths": [root.join("missing.png")] }),
         ] {
             assert!(is_err(&svc.tool_interop(&bad)), "{bad}");
         }

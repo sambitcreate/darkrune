@@ -19,3 +19,6 @@ rune-editor-decode.workspace = true
 rune-editor-mcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+image.workspace = true

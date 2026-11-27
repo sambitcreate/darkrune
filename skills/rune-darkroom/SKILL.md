@@ -418,3 +418,17 @@ rd tool-preset save-curve photo.ARW --name "My Fade"  # refuses to replace unles
 
 - GUI: Light tab → Tone Curve → **Curve Presets** disclosure (pills + "Save curve as…"); Levels → **Levels Presets**. Each application is a single undoable step.
 - MCP `rune_interop`: `{ "action": "tool_preset_list" }`, `{ "action": "tool_preset_apply", "path"?: "...", "curve_preset"?: "matte", "levels_preset"?: "faded_print" }` (omit `path` for the open GUI photo; honours the live-edit setting, records history), `{ "action": "curve_preset_save", "name": "My Fade", "path"?: "...", "overwrite"?: false }`.
+
+### Group Similar (near-duplicate culling stacks)
+
+Read-only grouping of near-duplicate frames: 64-bit perceptual **dHash** on a 64 px thumbnail (9×8 luma grid) plus **capture-time proximity** (EXIF `DateTimeOriginal`, falling back to file modification time). Two frames link when the hash Hamming distance is `<= threshold` (default `10` of 64 bits) **and** their capture times are within `max_time_gap_secs` (default `30`; skipped when unknown or `ignore_time`). Stacks are the transitive groups (≥ 2 frames, first frame = representative).
+
+```bash
+rd cull ./shoot --group-similar                      # JSON: { groups: [{count, representative, members}], unhashed, ... }
+rd cull ./shoot --group-similar --threshold 6 --max-gap 5
+rd cull ./shoot --group-similar --ignore-time         # hash only
+```
+
+- `--group-similar` never mutates sidecars and conflicts with `--rate/--pick/--reject/--unflag/--color-tag`.
+- MCP `rune_interop`: `{ "action": "group_similar", "folder": "/abs/shoot" }` or `{ "action": "group_similar", "paths": [...], "threshold": 8, "max_time_gap_secs": 10, "ignore_time": false }` (≤ 5000 photos; folder non-recursive, no symlinks / `..`).
+- GUI: Grid Browser header → **Group Similar** switch. Collapsed stacks show only their representative with a `▣ n` badge (grid + filmstrip); click the badge to expand (`k/n` badges) or collapse.

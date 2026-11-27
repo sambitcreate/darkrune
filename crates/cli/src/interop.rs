@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use rune_editor_core::costyle::import_style_file_into_dir;
 use rune_editor_core::tool_presets::{
     default_curve_presets_dir, merge_tool_preset_patches, save_user_curve_preset_in_dir,
@@ -12,7 +12,124 @@ use rune_editor_core::tool_presets::{
 use rune_editor_core::{PhotoMeta, RecipePatch, default_styles_dir};
 use serde_json::json;
 
-use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
+use crate::{CliError, CullArgs, RuntimeOpts, emit_ok, exit_code};
+
+/// `rd cull --group-similar` flags (flattened into `CullArgs`).
+#[derive(Args, Debug, Default, Clone)]
+pub struct GroupSimilarArgs {
+    /// Report near-duplicate stacks (perceptual dHash + capture-time proximity) instead of culling.
+    #[arg(long, conflicts_with_all = ["rate", "pick", "reject", "unflag", "color_tag"])]
+    pub group_similar: bool,
+    /// Max dHash Hamming distance in bits (`0..=64`, default 10). Lower = stricter.
+    #[arg(long, requires = "group_similar")]
+    pub threshold: Option<u32>,
+    /// Max capture-time gap in seconds between linked frames (default 30).
+    #[arg(long, requires = "group_similar", conflicts_with = "ignore_time")]
+    pub max_gap: Option<f64>,
+    /// Ignore capture time entirely (hash only).
+    #[arg(long, requires = "group_similar")]
+    pub ignore_time: bool,
+}
+
+/// Resolves and validates Group Similar options.
+pub fn similarity_options(
+    threshold: Option<u32>,
+    max_gap: Option<f64>,
+    ignore_time: bool,
+) -> Result<rune_editor_core::similarity::SimilarityOptions, CliError> {
+    use rune_editor_core::similarity::{DEFAULT_HASH_THRESHOLD, DEFAULT_MAX_TIME_GAP_SECS};
+    let threshold = threshold.unwrap_or(DEFAULT_HASH_THRESHOLD);
+    if threshold > 64 {
+        return Err(CliError::validation(format!(
+            "--threshold must be within 0..=64 (got {threshold})"
+        )));
+    }
+    let gap = max_gap.unwrap_or(DEFAULT_MAX_TIME_GAP_SECS);
+    if !gap.is_finite() || gap < 0.0 {
+        return Err(CliError::validation(format!(
+            "--max-gap must be a non-negative number of seconds (got {gap})"
+        )));
+    }
+    Ok(rune_editor_core::similarity::SimilarityOptions {
+        threshold,
+        max_time_gap_secs: (!ignore_time).then_some(gap),
+    })
+}
+
+/// `rd cull <paths…> --group-similar`: read-only near-duplicate stack report.
+pub fn cmd_group_similar(
+    args: &CullArgs,
+    opts: &RuntimeOpts,
+    expand: impl Fn(&[PathBuf]) -> Result<Vec<PathBuf>, CliError>,
+) -> Result<u8, CliError> {
+    use rune_editor_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
+    use std::io::BufRead;
+
+    let sim = similarity_options(
+        args.similar.threshold,
+        args.similar.max_gap,
+        args.similar.ignore_time,
+    )?;
+    let mut inputs = args.paths.clone();
+    if args.from_stdin {
+        for line in std::io::stdin().lock().lines() {
+            let line = line.map_err(|e| CliError::io(e.to_string()))?;
+            let t = line.trim();
+            if !t.is_empty() {
+                inputs.push(PathBuf::from(t));
+            }
+        }
+    }
+    let files = expand(&inputs)?;
+    if files.is_empty() {
+        return Err(CliError::not_found(
+            "No photo targets supplied to `rd cull --group-similar`.",
+        ));
+    }
+    let fps = fingerprint_photos(&files);
+    let stacks = group_fingerprints(&fps, &sim);
+    let unreadable: Vec<&PathBuf> = fps
+        .iter()
+        .filter(|f| f.hash.is_none())
+        .map(|f| &f.path)
+        .collect();
+    let grouped: usize = stacks.iter().map(|s| s.members.len()).sum();
+    let mut human = vec![format!(
+        "{} similar stack(s) covering {grouped}/{} photo(s) (threshold {} bits, {})",
+        stacks.len(),
+        files.len(),
+        sim.threshold,
+        sim.max_time_gap_secs
+            .map(|g| format!("max gap {g}s"))
+            .unwrap_or_else(|| "capture time ignored".to_owned())
+    )];
+    for (i, st) in stacks.iter().enumerate() {
+        human.push(format!("  Stack {} ({} frames):", i + 1, st.members.len()));
+        for m in &st.members {
+            human.push(format!("    {}", m.display()));
+        }
+    }
+    if !unreadable.is_empty() {
+        human.push(format!(
+            "  {} photo(s) could not be hashed",
+            unreadable.len()
+        ));
+    }
+    emit_ok(
+        opts,
+        "cull.group_similar",
+        json!({
+            "threshold": sim.threshold,
+            "max_time_gap_secs": sim.max_time_gap_secs,
+            "photo_count": files.len(),
+            "grouped_count": grouped,
+            "groups": stacks.iter().map(|s| json!({ "count": s.members.len(), "representative": s.members[0], "members": s.members })).collect::<Vec<_>>(),
+            "unhashed": unreadable,
+        }),
+        &human.join("\n"),
+    );
+    Ok(exit_code::OK)
+}
 
 /// `rd tool-preset …` — Capture One-style per-tool presets (Tone Curve & Levels).
 #[derive(Subcommand, Debug)]
@@ -282,6 +399,63 @@ mod tests {
         assert!((r.levels.in_black - 0.04).abs() < 1e-6);
         assert!(merge_edit_tool_presets(None, None, None).unwrap().is_none());
         assert!(merge_edit_tool_presets(None, Some("bogus"), None).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn group_similar_options_validate() {
+        assert!(similarity_options(Some(65), None, false).is_err());
+        assert!(similarity_options(None, Some(-1.0), false).is_err());
+        assert!(similarity_options(None, Some(f64::NAN), false).is_err());
+        let o = similarity_options(Some(4), Some(5.0), false).unwrap();
+        assert_eq!((o.threshold, o.max_time_gap_secs), (4, Some(5.0)));
+        assert_eq!(
+            similarity_options(None, None, true)
+                .unwrap()
+                .max_time_gap_secs,
+            None
+        );
+    }
+
+    #[test]
+    fn rd_cull_group_similar_reports_stacks() {
+        use clap::Parser;
+        let root = std::env::temp_dir().join(format!("rd-group-similar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, bright) in [("a.png", 0u8), ("b.png", 8)] {
+            image::RgbImage::from_fn(64, 48, |x, _| {
+                let v = ((x * 4) as u8).saturating_add(bright);
+                image::Rgb([v, v, v])
+            })
+            .save(root.join(name))
+            .unwrap();
+        }
+        let cli = crate::Cli::try_parse_from([
+            "rd",
+            "cull",
+            root.to_str().unwrap(),
+            "--group-similar",
+            "--threshold",
+            "8",
+        ])
+        .unwrap();
+        let crate::Command::Cull(args) = cli.command else {
+            panic!("expected cull");
+        };
+        let code = cmd_group_similar(&args, &opts(false), |inputs| {
+            Ok(inputs
+                .iter()
+                .flat_map(|d| std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()))
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(code, exit_code::OK);
+        // --group-similar conflicts with mutating cull flags.
+        assert!(
+            crate::Cli::try_parse_from(["rd", "cull", "x.jpg", "--group-similar", "--pick"])
+                .is_err()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

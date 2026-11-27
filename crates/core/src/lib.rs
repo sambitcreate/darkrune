@@ -18,6 +18,7 @@ pub mod profile_io;
 pub mod profiles;
 pub mod registry;
 pub mod session;
+pub mod similarity;
 pub mod styles;
 pub mod tool_presets;
 

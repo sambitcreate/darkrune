@@ -3601,6 +3601,7 @@ name = "rune-editor"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "image",
  "rune",
  "rune-editor-core",
  "rune-editor-decode",
@@ -3617,6 +3618,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
+ "image",
  "rayon",
  "rune-editor-core",
  "rune-editor-decode",

@@ -16,7 +16,7 @@ use crate::tokens::{border, color, radius, size, space, ty};
 
 pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
     let (total, picks, _rejects) = s.catalog.counts();
-    let visible = s.catalog.filtered_indices();
+    let visible = crate::similar::collapse_visible(s, s.catalog.filtered_indices());
 
     let title_str = s
         .catalog
@@ -234,6 +234,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                     row()
                         .items_center()
                         .gap(space::MD)
+                        .child(crate::similar::group_similar_toggle(s, k))
                         .child(auto_adv_row)
                         .child(hot_btn)
                         .child(
@@ -383,6 +384,10 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                         .color(k.c.text_base),
                 ),
         );
+    }
+
+    if let Some(badge) = crate::similar::stack_badge(s, k, idx) {
+        preview = preview.child(badge);
     }
 
     if picked {
