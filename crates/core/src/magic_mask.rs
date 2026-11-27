@@ -363,6 +363,14 @@ pub fn apply_auto_brush(
     tolerance: f32,
 ) -> Result<usize, CoreError> {
     let n = LAYER_MASK_TILE_SIZE;
+    // Record the tolerance actually used (a raw NaN would serialise as `null` and corrupt the
+    // sidecar on reload).
+    let tolerance = MagicMaskParams {
+        tolerance,
+        ..MagicMaskParams::default()
+    }
+    .sanitized()
+    .tolerance;
     let existing = layer.masks.iter().rposition(|m| {
         matches!(m.shape, MaskShape::RasterMask { .. })
             && m.source.as_ref().is_some_and(|p| p.auto_brush.is_some())
@@ -581,6 +589,35 @@ mod tests {
         assert_eq!(rec.dabs.len(), 2);
         let atlas = bake_layer_mask_atlas(&[layer]);
         assert!(atlas.sample_tile(0, 0.45, 0.2) < 0.05);
+    }
+
+    #[test]
+    fn auto_brush_records_sanitized_tolerance_so_sidecar_round_trips() {
+        // A non-finite / out-of-range tolerance used to be stored verbatim in the provenance
+        // record: NaN serialises as JSON `null`, which then fails to deserialise (corrupt sidecar).
+        let g = scene();
+        let dab = BrushDab {
+            x: 0.3,
+            y: 0.3,
+            radius: 0.05,
+            hardness: 0.5,
+            opacity: 1.0,
+            erase: false,
+        };
+        for (tol, want) in [
+            (f32::NAN, MAGIC_DEFAULT_TOLERANCE),
+            (f32::INFINITY, MAGIC_DEFAULT_TOLERANCE),
+            (1e9, MAGIC_TOLERANCE_RANGE.1),
+            (-4.0, MAGIC_TOLERANCE_RANGE.0),
+        ] {
+            let mut layer = AdjustmentLayer::new("a", "A");
+            apply_auto_brush(&mut layer, &g, &[dab], tol).unwrap();
+            let rec = layer.masks[0].source.as_ref().unwrap().auto_brush.clone();
+            assert_eq!(rec.unwrap().tolerance, want, "tolerance {tol}");
+            let json = serde_json::to_string(&layer).unwrap();
+            let back: AdjustmentLayer = serde_json::from_str(&json).expect("sidecar round-trip");
+            assert_eq!(back.masks.len(), 1);
+        }
     }
 
     #[test]
