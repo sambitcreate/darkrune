@@ -464,3 +464,19 @@ All three surfaces share one table, `rune_editor_core::shortcut_sheet`. It holds
 - GUI: **Settings → Shortcuts & Workflow → Keyboard Shortcuts → Export Shortcuts…**. This opens the native save panel and uses the live bindings. If the file name has no extension, `.html` is added.
 - CLI: `rd shortcuts` prints JSON rows, or a readable table with `--format text`. `rd shortcuts --html keys.html [--overwrite] [--settings FILE]` writes the page. An existing file fails with `OUTPUT_EXISTS` (exit 5) unless you pass `--overwrite`.
 - MCP `rune_interop`: `{ "action": "shortcuts", "out"?: "/abs/keys.html", "overwrite"?: false }`. `out` must end in `.html` / `.htm`, sit in an existing directory, and contain no `..`. It is never written through a symlink.
+
+### Browser List View
+
+The GUI session browser (`G`) has a **Grid | List** switch on its second header row. List View shows one compact row per photo with these columns:
+
+- thumbnail
+- file name
+- camera · lens
+- rating: clickable stars, and clicking the current rating clears it
+- Pick / Reject flag
+- color tag
+- **EDITS**: the number of modified tool groups (`modified_recipe_groups`), plus `V<n>` when the photo has variants
+
+List View uses the same All / Picks / ★3+ filters, color-tag filters, search and Group Similar stacks as the grid. Clicking a row opens that photo, and rejected rows are dimmed.
+
+List View is a GUI layout only. Agents get the same per-photo data from `rd session scan <folder>` (folder-wide) or MCP `rune_inspect_photo` (per photo). Ratings, flags and tags are changed with `rd cull`, or with `rune_cull_or_export` over MCP.

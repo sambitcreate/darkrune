@@ -1385,6 +1385,8 @@ pub struct AppState {
     pub auto_advance: bool,
     pub show_grid_browser: bool,
     pub browser_search_edit: TextEdit,
+    /// Session browser shows the compact List View instead of the card grid.
+    pub browser_list_view: bool,
     pub compare_reference: Option<CompareReference>,
     pub clipboard_groups: HashSet<String>,
     pub clipboard_open: bool,
@@ -1652,6 +1654,7 @@ impl Default for AppState {
             auto_advance: false,
             show_grid_browser: false,
             browser_search_edit: TextEdit::new(""),
+            browser_list_view: false,
             compare_reference: None,
             clipboard_groups: ALL_CLIPBOARD_GROUPS
                 .iter()

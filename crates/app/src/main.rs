@@ -19,6 +19,7 @@ mod compositor;
 mod export_view;
 mod filmstrip;
 mod layers_panel;
+mod list_view;
 mod mcp_bridge;
 mod menu;
 mod settings_view;
@@ -2129,6 +2130,12 @@ fn scene_grid_browser(s: &mut AppState) {
     s.status_message = Some("Grid Browser • 7 Color Tags • Variants & Auto-Advance".to_owned());
 }
 
+fn scene_list_view(s: &mut AppState) {
+    scene_grid_browser(s);
+    s.browser_list_view = true;
+    s.status_message = Some("Session Browser • List View".to_owned());
+}
+
 fn scene_compare_variant(s: &mut AppState) {
     scene_editorial(s);
     s.pin_compare_variant();
@@ -2441,6 +2448,7 @@ fn main() {
             ("split", scene_split),
             ("filmstrip", scene_filmstrip),
             ("grid-browser", scene_grid_browser),
+            ("list-view", scene_list_view),
             ("compare-variant", scene_compare_variant),
             ("clipboard-styles", scene_clipboard_styles),
             ("export-recipes", scene_export_recipes),
