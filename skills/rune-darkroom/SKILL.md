@@ -891,3 +891,7 @@ Normalize makes a picked colour neutral grey, or matches it to a saved target co
   - The command saves the sidecar with history and an optimistic revision check, and honours `--dry-run`.
   - The JSON result contains `normalize: {temperature_before/after, tint_before/after, source_before_srgb, source_after_srgb, target_srgb, residual, iterations, clamped}` and `changed`.
 - **MCP:** call `rune_edit_photo` with `"normalize": {"at": [x, y], "target"?: [r, g, b], "radius"?: 0..=8}`. Omit `path` to work on the live GUI canvas, which supports ⌘Z undo. Unknown fields and out-of-range values are rejected.
+
+### Enlarged single colour wheels (GUI)
+
+The Color tab → **COLOR BALANCE** switcher has five tabs: `3-Way · Master · Shadow · Mid · High`. Shadow, Mid and High each show one large wheel with hue/sat readout and a full-width Lightness slider, the same layout as Master. This only changes the layout: there are no new parameters. Agents keep using `shadows_wheel` / `midtones_wheel` / `highlights_wheel` / `master_wheel` through `rd edit --set` or MCP `rune_edit_photo`. To preview it: `--scene color-midtone`.

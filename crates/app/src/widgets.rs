@@ -1831,8 +1831,14 @@ fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
 
 /// Full-size interactive Master Color Balance wheel + global Lightness capsule.
 fn master_color_wheel_view(s: &AppState, k: &Kit) -> El {
-    let wheel = s.recipe.master_wheel;
-    let disc = color_wheel_disc(k, WheelSlot::Master, wheel, size::MASTER_WHEEL_DIAMETER);
+    large_color_wheel_view(s, k, WheelSlot::Master)
+}
+
+/// Enlarged single-wheel view (Capture One Color Balance `Master` / `Shadow` / `Midtone` /
+/// `Highlight` tabs): one large disc, hue/sat telemetry and a full-width Lightness slider.
+fn large_color_wheel_view(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
+    let wheel = slot.get(&s.recipe);
+    let disc = color_wheel_disc(k, slot, wheel, size::MASTER_WHEEL_DIAMETER);
     let mag = wheel.hue_x.hypot(wheel.hue_y).clamp(0.0, 1.0);
     let telemetry = if mag > 0.01 {
         let deg = wheel
@@ -1845,9 +1851,28 @@ fn master_color_wheel_view(s: &AppState, k: &Kit) -> El {
         "Neutral  ·  Drag wheel to tint".to_owned()
     };
 
+    let (luma_key, view_key, set_luma): (&'static str, &'static str, fn(&mut DevelopRecipe, f32)) =
+        match slot {
+            WheelSlot::Master => ("wheel-master-luma", "color-balance-master", |r, v| {
+                r.master_wheel.luma = v
+            }),
+            WheelSlot::Shadows => ("wheel-shadows-luma-lg", "color-balance-shadows", |r, v| {
+                r.shadows_wheel.luma = v
+            }),
+            WheelSlot::Midtones => (
+                "wheel-midtones-luma-lg",
+                "color-balance-midtones",
+                |r, v| r.midtones_wheel.luma = v,
+            ),
+            WheelSlot::Highlights => (
+                "wheel-highlights-luma-lg",
+                "color-balance-highlights",
+                |r, v| r.highlights_wheel.luma = v,
+            ),
+        };
     let luma_slider = develop_slider_inner(
         k,
-        "wheel-master-luma",
+        luma_key,
         "Lightness",
         None,
         wheel.luma,
@@ -1855,11 +1880,11 @@ fn master_color_wheel_view(s: &AppState, k: &Kit) -> El {
         format!("Y {:+.2}", wheel.luma),
         0.0,
         true,
-        |r, v| r.master_wheel.luma = v,
+        set_luma,
     );
 
     col()
-        .key("color-balance-master")
+        .key(view_key)
         .w_full()
         .items_center()
         .gap(space::MD)
@@ -1951,6 +1976,21 @@ fn color_wheels_section(s: &AppState, k: &Kit) -> El {
             ColorBalanceView::Master,
             "Master",
             master_modified,
+        ))
+        .child(mode_tab(
+            ColorBalanceView::Shadows,
+            "Shadow",
+            !s.recipe.shadows_wheel.is_neutral(),
+        ))
+        .child(mode_tab(
+            ColorBalanceView::Midtones,
+            "Mid",
+            !s.recipe.midtones_wheel.is_neutral(),
+        ))
+        .child(mode_tab(
+            ColorBalanceView::Highlights,
+            "High",
+            !s.recipe.highlights_wheel.is_neutral(),
         ));
 
     let content = match s.color_balance_view {
@@ -1962,6 +2002,9 @@ fn color_wheels_section(s: &AppState, k: &Kit) -> El {
             .child(single_color_wheel(s, k, WheelSlot::Midtones))
             .child(single_color_wheel(s, k, WheelSlot::Highlights)),
         ColorBalanceView::Master => master_color_wheel_view(s, k),
+        ColorBalanceView::Shadows => large_color_wheel_view(s, k, WheelSlot::Shadows),
+        ColorBalanceView::Midtones => large_color_wheel_view(s, k, WheelSlot::Midtones),
+        ColorBalanceView::Highlights => large_color_wheel_view(s, k, WheelSlot::Highlights),
     };
 
     let body = col()

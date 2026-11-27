@@ -2540,6 +2540,10 @@ fn main() {
             ("settings", scene_settings),
             ("metadata", crate::metadata_view::scene_metadata),
             ("soft-proof", crate::proof_ui::scene_soft_proof),
+            ("color-midtone", |s| {
+                scene_color(s);
+                s.color_balance_view = ColorBalanceView::Midtones;
+            }),
             ("warm-film", |s| s.apply_preset("warm_film")),
             ("editorial-bw", |s| s.apply_preset("editorial_bw")),
             ("slideshow", |s| {

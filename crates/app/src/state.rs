@@ -338,6 +338,12 @@ pub enum ColorBalanceView {
     #[default]
     ThreeWay,
     Master,
+    /// Enlarged single Shadows wheel (Capture One `Shadow` tab).
+    Shadows,
+    /// Enlarged single Midtones wheel.
+    Midtones,
+    /// Enlarged single Highlights wheel.
+    Highlights,
 }
 
 /// Active mode inside the Capture One-style 3-tab Color Editor (`Basic | Advanced | Skin Tone`).
