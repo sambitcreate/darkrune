@@ -29,7 +29,12 @@ pub struct MasksUiState {
     pub copy_invert: bool,
     /// Brush/Eraser "Auto Mask": on release, the stroke's dabs are re-applied edge-aware.
     pub auto_mask: bool,
-    guide_cache: Option<(usize, Arc<MaskGuide>)>,
+    /// Keyed by a `Weak` to the decoded image (not a raw address), so a later photo that is
+    /// allocated at the same address can never be served the previous photo's guide.
+    guide_cache: Option<(
+        std::sync::Weak<rune_editor_decode::LinearImage>,
+        Arc<MaskGuide>,
+    )>,
 }
 
 impl Default for MasksUiState {
@@ -49,14 +54,14 @@ impl Default for MasksUiState {
 impl AppState {
     /// Lazily builds (and caches per decoded image) the deterministic 512² Lab mask guide.
     fn mask_guide(&mut self) -> Arc<MaskGuide> {
-        let key = Arc::as_ptr(&self.image) as usize;
         if let Some((k, g)) = &self.masks_ui.guide_cache
-            && *k == key
+            && k.upgrade()
+                .is_some_and(|img| Arc::ptr_eq(&img, &self.image))
         {
             return g.clone();
         }
         let g = Arc::new(mask_guide_from_image(&self.image));
-        self.masks_ui.guide_cache = Some((key, g.clone()));
+        self.masks_ui.guide_cache = Some((Arc::downgrade(&self.image), g.clone()));
         g
     }
 
