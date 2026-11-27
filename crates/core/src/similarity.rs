@@ -120,7 +120,8 @@ pub fn hamming(a: u64, b: u64) -> u32 {
 /// into seconds since 1970-01-01 (naive local time; only differences matter).
 pub fn parse_exif_datetime(raw: &str) -> Option<i64> {
     let t = raw.trim();
-    if t.len() < 19 {
+    // Fields are sliced by byte offset below: require an ASCII prefix (untrusted EXIF input).
+    if t.len() < 19 || !t.as_bytes()[..19].is_ascii() {
         return None;
     }
     let num = |s: &str| s.parse::<i64>().ok();
@@ -298,5 +299,19 @@ mod tests {
         assert_eq!(leap, 2 * 86_400);
         assert!(parse_exif_datetime("garbage").is_none());
         assert!(parse_exif_datetime("2026:13:01 00:00:00").is_none());
+    }
+
+    /// Regression: EXIF date strings come from untrusted files; non-ASCII bytes straddling a
+    /// field boundary must yield `None`, not a `str` char-boundary panic.
+    #[test]
+    fn exif_datetime_rejects_non_ascii_without_panicking() {
+        for raw in [
+            "2026:11:2\u{e9} 05:35:00",
+            "2026:11:27 05:35:0\u{fffd}",
+            "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+            "2026:\u{1F4F7}:27 05:35:00",
+        ] {
+            assert_eq!(parse_exif_datetime(raw), None, "{raw:?}");
+        }
     }
 }
