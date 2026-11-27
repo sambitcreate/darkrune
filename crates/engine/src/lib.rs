@@ -106,6 +106,8 @@ pub struct DevelopUniforms {
     pub film_neg_b: [f32; 4],
     /// Camera Profile / Film Simulation 3D LUT `[profile_active (0/1), profile_strength (0..1), 0.0, 0.0]`.
     pub profile_params: [f32; 4],
+    /// Extended NR `[nr_details, nr_single_pixel, 0.0, 0.0]` (see `rune_editor_core::detail_ext`).
+    pub detail_nr: [f32; 4],
 }
 
 impl DevelopUniforms {
@@ -388,6 +390,7 @@ impl DevelopUniforms {
             film_neg_a,
             film_neg_b,
             profile_params,
+            detail_nr: rune_editor_core::detail_ext::detail_nr_uniform(recipe),
         }
     }
 }
@@ -878,6 +881,9 @@ impl DevelopGpuResources {
 }
 
 #[cfg(test)]
+mod parity_ext_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rune_editor_core::{
@@ -889,7 +895,7 @@ mod tests {
     #[test]
     fn develop_uniforms_alignment_and_packing() {
         let size = std::mem::size_of::<DevelopUniforms>();
-        assert_eq!(size, 2208);
+        assert_eq!(size, 2224);
         assert_eq!(size % 16, 0);
 
         let mut recipe = DevelopRecipe {
@@ -1021,7 +1027,7 @@ mod tests {
         assert!((mlen - 1.0).abs() < 1e-5 && uw.master_wheel[2] == 0.0);
     }
 
-    fn block_on_simple<F: std::future::Future>(fut: F) -> F::Output {
+    pub(crate) fn block_on_simple<F: std::future::Future>(fut: F) -> F::Output {
         use std::pin::pin;
         use std::task::{Context, Poll, Waker};
         let waker = Waker::noop();
@@ -1035,7 +1041,7 @@ mod tests {
         }
     }
 
-    fn render_offscreen_rgba32f(
+    pub(crate) fn render_offscreen_rgba32f(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         gpu: &mut DevelopGpuResources,

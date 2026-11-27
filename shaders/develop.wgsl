@@ -86,6 +86,8 @@ struct DevelopUniforms {
     film_neg_b: vec4<f32>,
     // Camera Profile / Film Simulation 3D LUT: [profile_active (0/1), profile_strength (0..1), 0.0, 0.0]
     profile_params: vec4<f32>,
+    // Extended NR: [nr_details (0..1), nr_single_pixel (0..1), 0.0, 0.0]
+    detail_nr: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -662,6 +664,34 @@ fn apply_bw_mixer(rgb: vec3<f32>) -> vec3<f32> {
     return max(vec3<f32>(y_out) * (vec3<f32>(1.0) + split_tint * 0.85), vec3<f32>(0.0));
 }
 
+// Component-wise compare-exchange for the per-channel median sorting network.
+fn cas8(v: ptr<function, array<vec3<f32>, 8>>, a: u32, b: u32) {
+    let lo = min((*v)[a], (*v)[b]);
+    let hi = max((*v)[a], (*v)[b]);
+    (*v)[a] = lo;
+    (*v)[b] = hi;
+}
+
+// NR `Single Pixel` hot/dead impulse suppression (mirrors `detail_ext::single_pixel_suppress`).
+fn single_pixel_suppress(center: vec3<f32>, nb: array<vec3<f32>, 8>, amount: f32) -> vec3<f32> {
+    var s = nb;
+    cas8(&s, 0u, 2u); cas8(&s, 1u, 3u); cas8(&s, 4u, 6u); cas8(&s, 5u, 7u);
+    cas8(&s, 0u, 4u); cas8(&s, 1u, 5u); cas8(&s, 2u, 6u); cas8(&s, 3u, 7u);
+    cas8(&s, 0u, 1u); cas8(&s, 2u, 3u); cas8(&s, 4u, 5u); cas8(&s, 6u, 7u);
+    cas8(&s, 2u, 4u); cas8(&s, 3u, 5u);
+    cas8(&s, 1u, 4u); cas8(&s, 3u, 6u);
+    cas8(&s, 1u, 2u); cas8(&s, 3u, 4u); cas8(&s, 5u, 6u);
+    let lo = s[0];
+    let hi = s[7];
+    let med = (s[3] + s[4]) * 0.5;
+    let o = max(center - hi, vec3<f32>(0.0)) + max(lo - center, vec3<f32>(0.0));
+    let over = max(o.x, max(o.y, o.z));
+    let excess = over / (max(luma709(med), 0.0) + 0.02);
+    let thr = 1.2 + (0.08 - 1.2) * amount;
+    let k = smoothstep(thr, thr * 1.5 + 0.02, excess);
+    return center + (med - center) * k;
+}
+
 // Fast single-pass spatial Detail (Noise Reduction, Clarity, Structure, Unsharp Mask Sharpening).
 // Completely bypassed when all controls are inactive (zero texture fetch overhead).
 fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
@@ -675,6 +705,8 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
     let nr_color = clamp(u.detail_ext.w, 0.0, 1.0);
     let purple_fringing = clamp(u.lens.z, 0.0, 1.0);
     let clarity_method = u32(round(u.style_modes.x));
+    let nr_details = clamp(u.detail_nr.x, 0.0, 1.0);
+    let nr_single_pixel = clamp(u.detail_nr.y, 0.0, 1.0);
 
     if abs(clarity) <= 0.001
         && sharpen <= 0.001
@@ -682,6 +714,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
         && nr_color <= 0.001
         && abs(structure) <= 0.001
         && purple_fringing <= 0.001
+        && nr_single_pixel <= 0.001
     {
         return center_rgb;
     }
@@ -698,12 +731,28 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
         || nr_color > 0.001
         || abs(structure) > 0.001
         || purple_fringing > 0.001
+        || nr_single_pixel > 0.001
         || (sharpen > 0.001 && abs(sharpen_radius - 1.0) <= 0.01);
     if need_tight_taps {
         n_up = max(sample_clean_source(img_uv + vec2<f32>(0.0, -texel.y)), vec3<f32>(0.0));
         n_dn = max(sample_clean_source(img_uv + vec2<f32>(0.0, texel.y)), vec3<f32>(0.0));
         n_lt = max(sample_clean_source(img_uv + vec2<f32>(-texel.x, 0.0)), vec3<f32>(0.0));
         n_rt = max(sample_clean_source(img_uv + vec2<f32>(texel.x, 0.0)), vec3<f32>(0.0));
+    }
+
+    // 0. NR Single Pixel: hot/dead impulse suppression (median of the 8 exact neighbours)
+    if nr_single_pixel > 0.001 {
+        let nb = array<vec3<f32>, 8>(
+            n_up,
+            n_dn,
+            n_lt,
+            n_rt,
+            max(sample_clean_source(img_uv + vec2<f32>(-texel.x, -texel.y)), vec3<f32>(0.0)),
+            max(sample_clean_source(img_uv + vec2<f32>(texel.x, -texel.y)), vec3<f32>(0.0)),
+            max(sample_clean_source(img_uv + vec2<f32>(-texel.x, texel.y)), vec3<f32>(0.0)),
+            max(sample_clean_source(img_uv + vec2<f32>(texel.x, texel.y)), vec3<f32>(0.0)),
+        );
+        rgb = single_pixel_suppress(rgb, nb, nr_single_pixel);
     }
 
     // 1. Edge-aware bilateral Chroma + Luma Noise Reduction
@@ -719,8 +768,14 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
         let sigma = 0.04 + nr_eff * 0.14;
         let inv_2s2 = 0.5 / (sigma * sigma);
 
+        // NR Details: tighter luminance range kernel + eased luma blend preserve fine texture
+        let sigma_l = sigma * (1.0 - 0.7 * nr_details);
+        let inv_2s2_l = 0.5 / (sigma_l * sigma_l);
+
         var sum_rgb = rgb;
         var sum_w = 1.0;
+        var sum_yl = luma709(rgb);
+        var sum_wl = 1.0;
 
         var taps = array<vec3<f32>, 8>(n_up, n_dn, n_lt, n_rt, d0, d1, d2, d3);
         for (var i: u32 = 0u; i < 8u; i = i + 1u) {
@@ -729,18 +784,22 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
             let w = exp(-(diff * diff) * inv_2s2);
             sum_rgb += s_rgb * w;
             sum_w += w;
+            let wl = exp(-(diff * diff) * inv_2s2_l);
+            sum_yl += luma709(s_rgb) * wl;
+            sum_wl += wl;
         }
         let denoised = sum_rgb / max(sum_w, 1e-5);
 
         let y_c = luma709(rgb);
         let y_d = luma709(denoised);
+        let y_dl = select(y_d, sum_yl / max(sum_wl, 1e-5), nr_details > 0.001);
         let chroma_c = rgb - vec3<f32>(y_c);
         let chroma_d = denoised - vec3<f32>(y_d);
 
         // Smooth chroma strongly while preserving fine luminance detail
-        let luma_mix = nr * 0.42;
+        let luma_mix = nr * 0.42 * (1.0 - 0.45 * nr_details);
         let chroma_mix = 1.0 - (1.0 - nr * 0.85) * (1.0 - nr_color * 0.95);
-        let y_out = mix(y_c, y_d, luma_mix);
+        let y_out = mix(y_c, y_dl, luma_mix);
         let chroma_out = mix(chroma_c, chroma_d, chroma_mix);
         rgb = max(vec3<f32>(y_out) + chroma_out, vec3<f32>(0.0));
     }

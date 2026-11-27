@@ -1663,6 +1663,8 @@ struct SpatialDetailParams {
     sharpen_halo: f32,
     nr: f32,
     nr_color: f32,
+    nr_details: f32,
+    nr_single_pixel: f32,
     structure: f32,
     purple_fringing: f32,
     active: bool,
@@ -1695,6 +1697,8 @@ impl SpatialDetailParams {
         let sharpen_halo = clamp_pos(recipe.sharpen_halo);
         let nr = clamp_pos(recipe.noise_reduction);
         let nr_color = clamp_pos(recipe.nr_color);
+        let nr_details = clamp_pos(recipe.nr_details);
+        let nr_single_pixel = clamp_pos(recipe.nr_single_pixel);
         let structure = clamp_signed(recipe.structure);
         let purple_fringing = clamp_pos(recipe.lens.purple_fringing);
         let active = clarity.abs() > 0.001
@@ -1702,7 +1706,8 @@ impl SpatialDetailParams {
             || nr > 0.001
             || nr_color > 0.001
             || structure.abs() > 0.001
-            || purple_fringing > 0.001;
+            || purple_fringing > 0.001
+            || nr_single_pixel > 0.001;
         Self {
             clarity,
             clarity_method: recipe.clarity_method,
@@ -1712,6 +1717,8 @@ impl SpatialDetailParams {
             sharpen_halo,
             nr,
             nr_color,
+            nr_details,
+            nr_single_pixel,
             structure,
             purple_fringing,
             active,
@@ -1765,12 +1772,28 @@ fn apply_spatial_detail_pixel(
         || detail.nr_color > 0.001
         || detail.structure.abs() > 0.001
         || detail.purple_fringing > 0.001
+        || detail.nr_single_pixel > 0.001
         || (detail.sharpen > 0.001 && (detail.sharpen_radius - 1.0).abs() <= 0.01);
     if need_tight_taps {
         n_up = src.sample_clamped_px(width, height, xi, yi - 1);
         n_dn = src.sample_clamped_px(width, height, xi, yi + 1);
         n_lt = src.sample_clamped_px(width, height, xi - 1, yi);
         n_rt = src.sample_clamped_px(width, height, xi + 1, yi);
+    }
+
+    // 0. NR Single Pixel: hot/dead impulse suppression (median of the 8 exact neighbours)
+    if detail.nr_single_pixel > 0.001 {
+        let nb = [
+            n_up,
+            n_dn,
+            n_lt,
+            n_rt,
+            src.sample_clamped_px(width, height, xi - 1, yi - 1),
+            src.sample_clamped_px(width, height, xi + 1, yi - 1),
+            src.sample_clamped_px(width, height, xi - 1, yi + 1),
+            src.sample_clamped_px(width, height, xi + 1, yi + 1),
+        ];
+        rgb = rune_editor_core::detail_ext::single_pixel_suppress(rgb, nb, detail.nr_single_pixel);
     }
 
     // 1. Edge-aware bilateral Chroma + Luma Noise Reduction
@@ -1787,8 +1810,16 @@ fn apply_spatial_detail_pixel(
         let sigma = 0.04 + nr_eff * 0.14;
         let inv_2s2 = 0.5 / (sigma * sigma);
 
+        // NR Details: tighter luminance range kernel + eased luma blend preserve fine texture.
+        let (sigma_scale, luma_mix_scale) =
+            rune_editor_core::detail_ext::nr_details_luma_params(detail.nr_details);
+        let sigma_l = sigma * sigma_scale;
+        let inv_2s2_l = 0.5 / (sigma_l * sigma_l);
+
         let mut sum_rgb = rgb;
         let mut sum_w = 1.0f32;
+        let mut sum_yl = luma709(rgb);
+        let mut sum_wl = 1.0f32;
         for s_rgb in [n_up, n_dn, n_lt, n_rt, d0, d1, d2, d3] {
             let diff = luma709(s_rgb).max(0.0).sqrt() - c_p;
             let w = (-(diff * diff) * inv_2s2).exp();
@@ -1796,15 +1827,23 @@ fn apply_spatial_detail_pixel(
             sum_rgb[1] += s_rgb[1] * w;
             sum_rgb[2] += s_rgb[2] * w;
             sum_w += w;
+            let wl = (-(diff * diff) * inv_2s2_l).exp();
+            sum_yl += luma709(s_rgb) * wl;
+            sum_wl += wl;
         }
         let inv_w = 1.0 / sum_w.max(1e-5);
         let denoised = [sum_rgb[0] * inv_w, sum_rgb[1] * inv_w, sum_rgb[2] * inv_w];
 
         let y_c = luma709(rgb);
         let y_d = luma709(denoised);
-        let luma_mix = detail.nr * 0.42;
+        let y_dl = if detail.nr_details > 0.001 {
+            sum_yl / sum_wl.max(1e-5)
+        } else {
+            y_d
+        };
+        let luma_mix = detail.nr * 0.42 * luma_mix_scale;
         let chroma_mix = 1.0 - (1.0 - detail.nr * 0.85) * (1.0 - detail.nr_color * 0.95);
-        let y_out = y_c + (y_d - y_c) * luma_mix;
+        let y_out = y_c + (y_dl - y_c) * luma_mix;
         for ch in 0..3 {
             let chroma_c = rgb[ch] - y_c;
             let chroma_d = denoised[ch] - y_d;

@@ -4372,7 +4372,10 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
     });
 
     // 3. NOISE REDUCTION (Luminance, Color)
-    let nr_neutral = r.noise_reduction.abs() < 0.005 && r.nr_color.abs() < 0.005;
+    let nr_neutral = r.noise_reduction.abs() < 0.005
+        && r.nr_color.abs() < 0.005
+        && r.nr_details.abs() < 0.005
+        && r.nr_single_pixel.abs() < 0.005;
     let nr_controls = col()
         .w_full()
         .gap(space::ROW_GAP)
@@ -4393,11 +4396,31 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
             r.nr_color,
             format!("{:.0}", r.nr_color * 100.0),
             |rec, v| rec.nr_color = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-nr-details",
+            "nr_details",
+            "Details",
+            r.nr_details,
+            format!("{:.0}", r.nr_details * 100.0),
+            |rec, v| rec.nr_details = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-nr-single-pixel",
+            "nr_single_pixel",
+            "Single Pixel",
+            r.nr_single_pixel,
+            format!("{:.0}", r.nr_single_pixel * 100.0),
+            |rec, v| rec.nr_single_pixel = v,
         ));
     let nr_reset = mini_reset_btn(k, "Reset Noise Reduction", nr_neutral, |s, tx| {
         s.update_slider_tx(true, tx, |rec| {
             rec.noise_reduction = scalar_default("noise_reduction");
             rec.nr_color = scalar_default("nr_color");
+            rec.nr_details = scalar_default("nr_details");
+            rec.nr_single_pixel = scalar_default("nr_single_pixel");
         });
     });
 
@@ -4581,7 +4604,7 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
                 title: "Noise Reduction",
                 shortcut: None,
                 description: "Separates edge-preserving luminance grain smoothing from chroma color-blotch denoising.",
-                cli_key: "noise_reduction [0..1]  ·  nr_color [0..1]",
+                cli_key: "noise_reduction  ·  nr_color  ·  nr_details  ·  nr_single_pixel [0..1]",
                 tier: "Tier 1 · Detail",
             },
             Some(nr_reset),

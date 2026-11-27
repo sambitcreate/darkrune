@@ -396,6 +396,36 @@ pub const SCALAR_PARAMS: &[ScalarParamSpec] = &[
         set: |r, v| r.nr_color = v,
     },
     ScalarParamSpec {
+        id: "nr_details",
+        label: "NR Details",
+        group: ParamGroup::Detail,
+        description: "Capture One NR Details: preserves fine luminance detail during luminance noise reduction (0..1).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.0,
+        recommended_max: 0.8,
+        default: 0.0,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.nr_details,
+        set: |r, v| r.nr_details = v,
+    },
+    ScalarParamSpec {
+        id: "nr_single_pixel",
+        label: "Single Pixel",
+        group: ParamGroup::Detail,
+        description: "Capture One NR Single Pixel: hot/dead impulse pixel suppression via median-of-neighbours replacement (0..1).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.0,
+        recommended_max: 0.7,
+        default: 0.0,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.nr_single_pixel,
+        set: |r, v| r.nr_single_pixel = v,
+    },
+    ScalarParamSpec {
         id: "vignette",
         label: "Vignette",
         group: ParamGroup::Effects,
@@ -510,6 +540,8 @@ pub fn canonical_param_key(raw: &str) -> String {
         "vib" => "vibrance".to_owned(),
         "denoise" | "nr" => "noise_reduction".to_owned(),
         "color_nr" | "chroma_nr" => "nr_color".to_owned(),
+        "nr_detail" | "denoise_details" => "nr_details".to_owned(),
+        "single_pixel" | "hot_pixel" | "hot_pixels" => "nr_single_pixel".to_owned(),
         "halo" | "halo_suppression" => "sharpen_halo".to_owned(),
         "granularity" | "grain_granularity" => "grain_size".to_owned(),
         "vignette_style" => "vignette_method".to_owned(),
@@ -2099,6 +2131,8 @@ pub fn reset_recipe_group(recipe: &mut DevelopRecipe, group: &str) -> Result<(),
             recipe.sharpen_halo = d.sharpen_halo;
             recipe.noise_reduction = d.noise_reduction;
             recipe.nr_color = d.nr_color;
+            recipe.nr_details = d.nr_details;
+            recipe.nr_single_pixel = d.nr_single_pixel;
         }
         "bw" => recipe.bw = d.bw,
         "effects" => {
@@ -2210,6 +2244,8 @@ pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
         || (recipe.sharpen_halo - d.sharpen_halo).abs() > 1e-6
         || (recipe.noise_reduction - d.noise_reduction).abs() > 1e-6
         || (recipe.nr_color - d.nr_color).abs() > 1e-6
+        || (recipe.nr_details - d.nr_details).abs() > 1e-6
+        || (recipe.nr_single_pixel - d.nr_single_pixel).abs() > 1e-6
     {
         out.push("detail");
     }
@@ -2302,6 +2338,8 @@ pub fn copy_recipe_groups(
                 dst.sharpen_halo = src.sharpen_halo;
                 dst.noise_reduction = src.noise_reduction;
                 dst.nr_color = src.nr_color;
+                dst.nr_details = src.nr_details;
+                dst.nr_single_pixel = src.nr_single_pixel;
             }
             "bw" => dst.bw = src.bw,
             "effects" => {

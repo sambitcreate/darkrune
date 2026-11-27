@@ -6416,6 +6416,8 @@ mod tests {
             "sharpen_halo",
             "noise_reduction",
             "nr_color",
+            "nr_details",
+            "nr_single_pixel",
             "vignette",
             "grain",
             "grain_size",

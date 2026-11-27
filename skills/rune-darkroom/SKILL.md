@@ -367,6 +367,29 @@ Rune Darkroom ships a localhost-only (`127.0.0.1`) **MCP `2025-11-25`** server w
 { "action": "use", "engine": "sam3" }
 ```
 
+## Develop Tools (2026-11 parity wave)
+
+New Capture One 16.9 develop-pipeline parameters. Every one is registered in the param registry
+(`rd schema`, `rd cli search`), editable via `rd edit --set <id>=<v>` / `--patch`, `rd batch`, the
+GUI inspector, and MCP `rune_edit` (`patch` or `set`), and is rendered identically by the GPU
+viewport and CPU export (`< 2e-3` sRGB parity). All default to a zero-cost bypass.
+
+### Noise Reduction — `Details` & `Single Pixel` (Detail tab → Noise Reduction)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `nr_details` | `0..1` | `0` | Preserves fine luminance texture during Luminance NR (tightens the bilateral range kernel, eases the luma blend). Only acts when `noise_reduction > 0`; chroma NR is unaffected. |
+| `nr_single_pixel` | `0..1` | `0` | Hot/dead/impulse pixel suppression: an isolated pixel outside its 8 neighbours' per-channel envelope is replaced by their median; higher = more sensitive. Edges and textures are untouched. |
+
+```bash
+rd edit IMG_0042.CR3 --set noise_reduction=0.35 --set nr_details=0.6 --set nr_single_pixel=0.4
+# aliases: single_pixel / hot_pixel -> nr_single_pixel, nr_detail -> nr_details
+```
+
+MCP: `{"patch": {"noise_reduction": 0.35, "nr_details": 0.6, "nr_single_pixel": 0.4}}`.
+
+<!-- develop-tools-wave:end -->
+
 ---
 
 ## 6. Exit Codes

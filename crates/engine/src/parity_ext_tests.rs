@@ -1,0 +1,191 @@
+//! GPU ↔ CPU parity for the 2026-11 Develop Tools wave (NR Details / Single Pixel, Moiré,
+//! Sharpness Falloff, Diffraction, Hide Distorted Areas, Keystone Skew, Crop Outside Image).
+//!
+//! Reuses the crate-private offscreen render helpers from `crate::tests`.
+
+use crate::tests::{block_on_simple, render_offscreen_rgba32f};
+use crate::*;
+use rune_editor_core::DevelopRecipe;
+
+/// Renders `recipe` on the GPU (1:1 40x40 interior of a 96x96 target) and on the CPU export path,
+/// returning the max sRGB abs difference over the 36x36 interior.
+fn max_spatial_parity_diff(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    gpu: &mut DevelopGpuResources,
+    img: &LinearImage,
+    recipe: &DevelopRecipe,
+) -> (f32, String) {
+    let cam = ViewportCamera::default();
+    let gpu_px = render_offscreen_rgba32f(device, queue, gpu, &cam, recipe, 96, 96);
+    let (cw, ch, cpu_srgb) = rune_editor_decode::export::render_developed_srgb_f32(
+        img,
+        recipe,
+        &rune_editor_decode::ExportOptions::default(),
+    )
+    .expect("render cpu parity");
+    assert_eq!((cw, ch), (40, 40));
+    let mut max_diff = 0.0_f32;
+    let mut worst = String::new();
+    for y in 2..38u32 {
+        for x in 2..38u32 {
+            let gp = gpu_px[((28 + y) * 96 + (28 + x)) as usize];
+            let cp = cpu_srgb[(y * cw + x) as usize];
+            for c in 0..3 {
+                let g = rune_editor_core::linear_to_srgb(gp[c]);
+                let d = (g - cp[c]).abs();
+                if d > max_diff {
+                    max_diff = d;
+                    worst = format!("({x},{y}) ch={c} gpu={g} cpu={}", cp[c]);
+                }
+            }
+        }
+    }
+    (max_diff, worst)
+}
+
+/// 40x40 textured scene with seeded hot/dead impulse pixels and a fine chroma checker band
+/// (moiré-like false colour) so every new Step 0 stage has signal to act on.
+fn develop_tools_test_image() -> LinearImage {
+    let mut rgba = Vec::with_capacity(40 * 40 * 4);
+    for y in 0..40u32 {
+        for x in 0..40u32 {
+            let base = if x < 20 { 0.14 } else { 0.34 };
+            let wave = ((x as f32 * 0.9).sin() * 0.04) + ((y as f32 * 1.1).cos() * 0.03);
+            let mut r = (base + wave + 0.02).max(0.01);
+            let mut g = (base + wave * 0.6).max(0.01);
+            let mut b = (base - wave * 0.5 + 0.04).max(0.01);
+            if (24..34).contains(&y) {
+                // Luma-neutral magenta/green alternating chroma checker (colour aliasing).
+                let s = if (x + y) % 2 == 0 { 1.0 } else { -1.0 };
+                r += 0.05 * s;
+                g -= 0.03 * s;
+                b += 0.05 * s;
+            }
+            if (x * 7 + y * 13) % 53 == 0 {
+                r = 2.5;
+                g = 2.2;
+                b = 2.4;
+            } else if (x * 11 + y * 5) % 61 == 0 {
+                r = 0.0;
+                g = 0.0;
+                b = 0.0;
+            }
+            for v in [r, g, b, 1.0] {
+                rgba.push(half::f16::from_f32(v));
+            }
+        }
+    }
+    LinearImage {
+        width: 40,
+        height: 40,
+        rgba16f: rgba,
+        histogram_proxy: vec![[0.2, 0.2, 0.2]],
+        display_name: "develop_tools_parity".to_owned(),
+        source_path: None,
+        format_label: "TEST".to_owned(),
+        exif: None,
+        camera_calibration: None,
+    }
+}
+
+fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
+    vec![
+        (
+            "nr_details",
+            DevelopRecipe {
+                noise_reduction: 0.55,
+                nr_details: 0.70,
+                ..DevelopRecipe::default()
+            },
+        ),
+        (
+            "nr_single_pixel",
+            DevelopRecipe {
+                nr_single_pixel: 0.60,
+                ..DevelopRecipe::default()
+            },
+        ),
+        (
+            "nr_full_stack",
+            DevelopRecipe {
+                noise_reduction: 0.40,
+                nr_color: 0.50,
+                nr_details: 0.35,
+                nr_single_pixel: 0.90,
+                sharpen: 0.4,
+                ..DevelopRecipe::default()
+            },
+        ),
+    ]
+}
+
+#[test]
+fn gpu_cpu_parity_develop_tools_wave() {
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) = block_on_simple(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    })) else {
+        return;
+    };
+    let Ok((device, queue)) =
+        block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+    else {
+        return;
+    };
+    let mut gpu = DevelopGpuResources::new(&device);
+    let img = develop_tools_test_image();
+    gpu.ensure_image_uploaded(&device, &queue, 77, &img);
+
+    let mut report = Vec::new();
+    for (label, recipe) in develop_tools_cases() {
+        let (max_diff, worst) = max_spatial_parity_diff(&device, &queue, &mut gpu, &img, &recipe);
+        report.push(format!("{label}: {max_diff:.2e}"));
+        assert!(
+            max_diff < 2e-3,
+            "GPU vs CPU parity drift for '{label}': max={max_diff} at {worst}"
+        );
+    }
+    eprintln!("develop-tools parity: {}", report.join(", "));
+}
+
+#[test]
+fn cpu_single_pixel_removes_seeded_hot_pixel() {
+    let img = develop_tools_test_image();
+    let opts = rune_editor_decode::ExportOptions::default();
+    let base = rune_editor_decode::export::render_developed_srgb_f32(
+        &img,
+        &DevelopRecipe::default(),
+        &opts,
+    )
+    .expect("base render");
+    let fixed = rune_editor_decode::export::render_developed_srgb_f32(
+        &img,
+        &DevelopRecipe {
+            nr_single_pixel: 0.5,
+            ..DevelopRecipe::default()
+        },
+        &opts,
+    )
+    .expect("single pixel render");
+    // (10, 15) is seeded as a hot pixel in `develop_tools_test_image`.
+    let idx = (15 * 40 + 10) as usize;
+    assert!(
+        base.2[idx][0] > 0.9,
+        "seeded hot pixel expected: {:?}",
+        base.2[idx]
+    );
+    assert!(
+        fixed.2[idx][0] < 0.75,
+        "hot pixel should be replaced by its neighbourhood median: {:?}",
+        fixed.2[idx]
+    );
+    // An ordinary textured pixel is untouched.
+    let calm = (5 * 40 + 5) as usize;
+    for c in 0..3 {
+        assert!((base.2[calm][c] - fixed.2[calm][c]).abs() < 1e-6);
+    }
+}

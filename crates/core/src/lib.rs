@@ -9,6 +9,7 @@
 pub mod analysis;
 pub mod color_science;
 pub mod curves;
+pub mod detail_ext;
 pub mod geometry;
 pub mod layers;
 pub mod models;
@@ -550,6 +551,14 @@ pub struct DevelopRecipe {
     /// Edge-aware color / chroma noise reduction (`0.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub nr_color: f32,
+    /// Capture One NR `Details`: preserves fine luminance detail during luminance NR by tightening
+    /// the bilateral range kernel and easing the luma blend (`0.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub nr_details: f32,
+    /// Capture One NR `Single Pixel`: hot/dead impulse pixel suppression via per-channel
+    /// median-of-8-neighbours replacement gated by a sensitivity threshold (`0.0..=1.0`).
+    #[serde(default)]
+    pub nr_single_pixel: f32,
     /// Capture One midtone-weighted luminance lift preserving black/white endpoints (`-1.0..=+1.0`).
     #[serde(default)]
     pub brightness: f32,
@@ -625,6 +634,8 @@ impl Default for DevelopRecipe {
             sharpen_halo: 0.0,
             noise_reduction: 0.0,
             nr_color: 0.0,
+            nr_details: 0.0,
+            nr_single_pixel: 0.0,
             brightness: 0.0,
             structure: 0.0,
             dehaze: 0.0,
@@ -678,6 +689,8 @@ impl DevelopRecipe {
             && self.sharpen_halo == 0.0
             && self.noise_reduction == 0.0
             && self.nr_color == 0.0
+            && self.nr_details == 0.0
+            && self.nr_single_pixel == 0.0
             && self.brightness == 0.0
             && self.structure == 0.0
             && self.dehaze == 0.0
