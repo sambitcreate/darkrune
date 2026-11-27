@@ -427,6 +427,21 @@ rd edit IMG_0042.CR3 --set geometry.keystone_vertical=0.3 --set geometry.keyston
 
 MCP: `{"patch": {"geometry": {"keystone_vertical": 0.3, "keystone_skew": -0.2}}}`.
 
+### Crop — Custom Ratios & `Switch Orientation` (Lens tab → Crop & Aspect)
+
+| id | value | effect |
+| :--- | :--- | :--- |
+| `geometry.custom_ratio` | `W:H` string (CLI/`set`) or `[w, h]` (patch) | Sets `aspect_preset = custom` and snaps the crop (centred) to the ratio. `w/h` must be in `0.05..=20`. `geometry.aspect_preset` also accepts a bare `W:H`. |
+| `geometry.switch_orientation` | action `true` | Capture One `Shift+X`: swaps the crop landscape ↔ portrait around its centre; fixed ratios become the inverse custom ratio (`3:2` → `2:3`), `free` swaps pixel extents, `1:1` unchanged. Needs source dimensions (probed automatically by `rd`). |
+
+```bash
+rd edit IMG_0042.CR3 --crop-ratio 7:5                     # == --set geometry.custom_ratio=7:5 / --aspect 7:5
+rd edit IMG_0042.CR3 --crop-ratio 7:5 --switch-orientation  # -> 5:7 portrait
+```
+
+MCP: `{"patch": {"geometry": {"custom_ratio": [7, 5], "switch_orientation": true}}}`.
+GUI: type `7:5` in the *Custom W:H* field → **Set**; **⇄ Orient** button or `Shift+X` switches orientation.
+
 <!-- develop-tools-wave:end -->
 
 ---

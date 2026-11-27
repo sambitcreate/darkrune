@@ -4780,11 +4780,49 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
         s.update_geometry_slider_tx(true, tx, |rec| rec.geometry.reset());
     });
 
+    let custom_active = geo.aspect_preset == CropAspect::Custom;
+    let custom_label = if custom_active {
+        format!(
+            "Custom {}",
+            rune_editor_core::format_crop_ratio(geo.sanitized_custom_ratio())
+        )
+    } else {
+        "Custom W:H".to_owned()
+    };
+    let custom_ratio_row = row()
+        .w_full()
+        .items_center()
+        .gap(space::XS)
+        .child(
+            el().grow(1.0).min_w(0.0).child(
+                TextInput::new(&s.crop_ratio_edit)
+                    .placeholder(custom_label)
+                    .width(None)
+                    .on_edit(|s: &mut AppState| &mut s.crop_ratio_edit)
+                    .on_submit(|s: &mut AppState, tx| s.apply_custom_crop_ratio_tx(tx))
+                    .build(k),
+            ),
+        )
+        .child(
+            Button::new("Set")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press_tx(|s: &mut AppState, tx| s.apply_custom_crop_ratio_tx(tx))
+                .build(k),
+        )
+        .child(
+            Button::new("⇄ Orient")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press_tx(|s: &mut AppState, tx| s.switch_crop_orientation_tx(tx))
+                .build(k),
+        );
     let mut crop_body = col()
         .w_full()
         .gap(space::ROW_GAP)
         .child(crop_toggle)
-        .child(build_aspect_row(primary_aspects));
+        .child(build_aspect_row(primary_aspects))
+        .child(custom_ratio_row);
     if !more_aspects.is_empty() {
         crop_body = crop_body.child(advanced_disclosure_row(
             k,
@@ -5108,7 +5146,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 title: "Crop & Aspect Ratio",
                 shortcut: Some("C"),
                 description: "Non-destructive crop frame with aspect presets. Drag corners or edges directly on the photo, then press C to apply.",
-                cli_key: "geometry.{crop,aspect_preset}",
+                cli_key: "geometry.{crop,aspect_preset,custom_ratio,switch_orientation}  ·  ⇧X switch",
                 tier: "Tier 0 · Geometry",
             },
             Some(crop_reset),

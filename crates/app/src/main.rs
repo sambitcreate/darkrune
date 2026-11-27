@@ -1438,6 +1438,10 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.sync_window_state(tx);
             true
         }
+        Key::Text(ch) if !cmd && !ev.mods.alt && ev.mods.shift && ch.eq_ignore_ascii_case("x") => {
+            s.switch_crop_orientation_tx(tx);
+            true
+        }
         Key::Text(ch) if !cmd && !ev.mods.alt && s.shortcuts.matches(ShortcutAction::Crop, ch) => {
             s.toggle_crop_mode_tx(tx);
             true

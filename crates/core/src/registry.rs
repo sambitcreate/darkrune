@@ -591,6 +591,8 @@ pub fn canonical_param_key(raw: &str) -> String {
         "straighten" => "geometry.straighten_deg".to_owned(),
         "rotate" => "geometry.rotate_90".to_owned(),
         "aspect" => "geometry.aspect_preset".to_owned(),
+        "crop_ratio" | "custom_ratio" => "geometry.custom_ratio".to_owned(),
+        "switch_orientation" => "geometry.switch_orientation".to_owned(),
         _ => lower,
     }
 }
@@ -1015,9 +1017,34 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
         enum_values: Some(
             CropAspect::ALL
                 .iter()
+                .chain(std::iter::once(&CropAspect::Custom))
                 .map(|a| a.cli_slug().to_owned())
                 .collect(),
         ),
+    });
+    out.push(ParamDescriptor {
+        id: "geometry.custom_ratio".to_owned(),
+        label: "Custom Crop Ratio".to_owned(),
+        group: ParamGroup::Geometry.as_str().to_owned(),
+        kind: "ratio".to_owned(),
+        description: "Custom crop aspect ratio W:H (e.g. 7:5, 1.85:1); sets aspect_preset=custom and snaps the crop. Also accepted directly by geometry.aspect_preset.".to_owned(),
+        min: Some(0.05),
+        max: Some(20.0),
+        default: Some(json!([3.0, 2.0])),
+        unit: None,
+        enum_values: None,
+    });
+    out.push(ParamDescriptor {
+        id: "geometry.switch_orientation".to_owned(),
+        label: "Switch Crop Orientation".to_owned(),
+        group: ParamGroup::Geometry.as_str().to_owned(),
+        kind: "action".to_owned(),
+        description: "Action (=true): swap the crop between landscape and portrait around its centre (Capture One Shift+X); fixed ratios become the inverse custom ratio.".to_owned(),
+        min: None,
+        max: None,
+        default: Some(json!(false)),
+        unit: None,
+        enum_values: None,
     });
     out.push(ParamDescriptor {
         id: "geometry.grid".to_owned(),
@@ -1643,6 +1670,10 @@ pub fn get_scalar_by_path(recipe: &DevelopRecipe, path: &str) -> Result<f32, Cor
         ["geometry", "keystone_aspect"] => Ok(recipe.geometry.keystone_aspect),
         ["geometry", "keystone_amount"] => Ok(recipe.geometry.keystone_amount),
         ["geometry", "keystone_skew"] => Ok(recipe.geometry.keystone_skew),
+        ["geometry", "custom_ratio"] => {
+            let [w, h] = recipe.geometry.sanitized_custom_ratio();
+            Ok(w / h)
+        }
         ["film_negative", c] => match *c {
             "base_r" => Ok(recipe.film_negative.base_r),
             "base_g" => Ok(recipe.film_negative.base_g),
@@ -1660,6 +1691,16 @@ pub fn get_scalar_by_path(recipe: &DevelopRecipe, path: &str) -> Result<f32, Cor
 /// Sets a parameter by dot-path (validating bounds and finiteness). Supports floats,
 /// booleans (`bw.enabled`, `geometry.flip_h`, `geometry.flip_v`), integers (`geometry.rotate_90`),
 /// and enums (`geometry.aspect_preset`, `geometry.grid`).
+/// Applies a custom `W:H` crop ratio (snapping the crop when source dimensions are known).
+fn set_custom_crop_ratio(recipe: &mut DevelopRecipe, ratio: [f32; 2], src_dims: Option<[u32; 2]>) {
+    if let Some([w, h]) = src_dims {
+        recipe.geometry.set_custom_ratio(ratio, w, h);
+    } else {
+        recipe.geometry.custom_ratio = ratio;
+        recipe.geometry.aspect_preset = CropAspect::Custom;
+    }
+}
+
 pub fn set_param_by_str(
     recipe: &mut DevelopRecipe,
     path: &str,
@@ -2003,13 +2044,36 @@ pub fn set_param_by_str(
             recipe.geometry.flip_v = parse_bool_str(val_trim, &key)?;
         }
         ["geometry", "aspect_preset"] => {
-            let aspect = CropAspect::from_cli_str(val_trim).ok_or_else(|| {
-                CoreError::Validation(format!("Unknown aspect preset '{val_trim}'"))
-            })?;
-            if let Some([w, h]) = src_dims {
-                recipe.geometry.apply_aspect_preset(aspect, w, h);
+            if let Some(aspect) = CropAspect::from_cli_str(val_trim) {
+                if let Some([w, h]) = src_dims {
+                    recipe.geometry.apply_aspect_preset(aspect, w, h);
+                } else {
+                    recipe.geometry.aspect_preset = aspect;
+                }
+            } else if let Some(ratio) = crate::parse_crop_ratio_str(val_trim) {
+                set_custom_crop_ratio(recipe, ratio, src_dims);
             } else {
-                recipe.geometry.aspect_preset = aspect;
+                return Err(CoreError::Validation(format!(
+                    "Unknown aspect preset '{val_trim}' (use a preset or a custom W:H like 7:5)"
+                )));
+            }
+        }
+        ["geometry", "custom_ratio"] => {
+            let ratio = crate::parse_crop_ratio_str(val_trim).ok_or_else(|| {
+                CoreError::Validation(format!(
+                    "Invalid crop ratio '{val_trim}' (expected W:H, e.g. 7:5 or 1.85:1)"
+                ))
+            })?;
+            set_custom_crop_ratio(recipe, ratio, src_dims);
+        }
+        ["geometry", "switch_orientation"] => {
+            if parse_bool_str(val_trim, &key)? {
+                let [w, h] = src_dims.ok_or_else(|| {
+                    CoreError::Validation(
+                        "geometry.switch_orientation requires source image dimensions".to_owned(),
+                    )
+                })?;
+                recipe.geometry.switch_crop_orientation(w, h);
             }
         }
         ["advanced_color", idx_str, "enabled"] => {

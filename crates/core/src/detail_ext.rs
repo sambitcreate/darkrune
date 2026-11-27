@@ -421,6 +421,106 @@ mod tests {
     }
 
     #[test]
+    fn crop_custom_ratio_and_switch_orientation() {
+        use crate::{CropAspect, GeometryParams, format_crop_ratio, parse_crop_ratio_str};
+        assert_eq!(parse_crop_ratio_str("7:5"), Some([7.0, 5.0]));
+        assert_eq!(parse_crop_ratio_str(" 1.85 : 1 "), Some([1.85, 1.0]));
+        assert_eq!(parse_crop_ratio_str("16x10"), Some([16.0, 10.0]));
+        assert_eq!(parse_crop_ratio_str("0:5"), None);
+        assert_eq!(parse_crop_ratio_str("100:1"), None);
+        assert_eq!(parse_crop_ratio_str("nan:1"), None);
+        assert_eq!(format_crop_ratio([7.0, 5.0]), "7:5");
+        assert_eq!(format_crop_ratio([1.85, 1.0]), "1.85:1");
+
+        let (w, h) = (6000u32, 4000u32);
+        let px_ratio = |g: &GeometryParams| {
+            let [_, _, cw, ch] = g.sanitized_crop();
+            (cw * w as f32) / (ch * h as f32)
+        };
+        let mut g = GeometryParams::default();
+        g.set_custom_ratio([7.0, 5.0], w, h);
+        assert_eq!(g.aspect_preset, CropAspect::Custom);
+        assert!(
+            (px_ratio(&g) - 1.4).abs() < 1e-3,
+            "7:5 crop, got {}",
+            px_ratio(&g)
+        );
+
+        // Switch: 7:5 landscape -> 5:7 portrait, centred, inside the frame.
+        g.switch_crop_orientation(w, h);
+        assert_eq!(g.custom_ratio, [5.0, 7.0]);
+        assert!(
+            (px_ratio(&g) - 5.0 / 7.0).abs() < 1e-3,
+            "got {}",
+            px_ratio(&g)
+        );
+        let [x, y, cw, ch] = g.sanitized_crop();
+        assert!(x >= 0.0 && y >= 0.0 && x + cw <= 1.0 + 1e-6 && y + ch <= 1.0 + 1e-6);
+        assert!(((x + cw * 0.5) - 0.5).abs() < 1e-3 && ((y + ch * 0.5) - 0.5).abs() < 1e-3);
+        // Switching back restores landscape.
+        g.switch_crop_orientation(w, h);
+        assert!((px_ratio(&g) - 1.4).abs() < 1e-3);
+
+        // Fixed preset 3:2 becomes Custom 2:3.
+        let mut p = GeometryParams::default();
+        p.apply_aspect_preset(CropAspect::ThreeTwo, w, h);
+        p.switch_crop_orientation(w, h);
+        assert_eq!(
+            (p.aspect_preset, p.custom_ratio),
+            (CropAspect::Custom, [2.0, 3.0])
+        );
+        assert!((px_ratio(&p) - 2.0 / 3.0).abs() < 1e-3);
+
+        // Free crop swaps its pixel extents.
+        let mut f = GeometryParams {
+            crop: [0.1, 0.1, 0.4, 0.3],
+            ..GeometryParams::default()
+        };
+        let before = px_ratio(&f);
+        f.switch_crop_orientation(w, h);
+        assert_eq!(f.aspect_preset, CropAspect::Free);
+        assert!((px_ratio(&f) - 1.0 / before).abs() < 1e-3);
+
+        // CLI `--set` / `--crop-ratio` / `--aspect 7:5` and MCP patch surfaces.
+        use crate::registry::set_param_by_str;
+        let mut r = DevelopRecipe::default();
+        set_param_by_str(&mut r, "geometry.aspect_preset", "7:5", false, Some([w, h])).unwrap();
+        assert_eq!(r.geometry.aspect_preset, CropAspect::Custom);
+        set_param_by_str(&mut r, "crop_ratio", "4:5", false, Some([w, h])).unwrap();
+        assert_eq!(r.geometry.custom_ratio, [4.0, 5.0]);
+        set_param_by_str(
+            &mut r,
+            "geometry.switch_orientation",
+            "true",
+            false,
+            Some([w, h]),
+        )
+        .unwrap();
+        assert_eq!(r.geometry.custom_ratio, [5.0, 4.0]);
+        assert!(
+            set_param_by_str(&mut r, "geometry.switch_orientation", "true", false, None).is_err()
+        );
+        assert!(set_param_by_str(&mut r, "geometry.custom_ratio", "abc", false, None).is_err());
+
+        let patch: crate::RecipePatch = serde_json::from_value(serde_json::json!({
+            "geometry": { "custom_ratio": [7.0, 5.0], "switch_orientation": true }
+        }))
+        .unwrap();
+        let mut m = DevelopRecipe::default();
+        patch.apply_to(&mut m, Some([w, h])).unwrap();
+        assert_eq!(m.geometry.custom_ratio, [5.0, 7.0]);
+        assert!((px_ratio(&m.geometry) - 5.0 / 7.0).abs() < 1e-3);
+        let bad: crate::RecipePatch =
+            serde_json::from_value(serde_json::json!({"geometry": {"custom_ratio": [0.0, 5.0]}}))
+                .unwrap();
+        assert!(bad.apply_to(&mut m, Some([w, h])).is_err());
+        // Old sidecars without the new fields still load.
+        let legacy: GeometryParams = serde_json::from_str(r#"{"crop":[0,0,1,1]}"#).unwrap();
+        assert_eq!(legacy.custom_ratio, [3.0, 2.0]);
+        assert_eq!(legacy.keystone_skew, 0.0);
+    }
+
+    #[test]
     fn nr_details_neutral_at_zero() {
         assert_eq!(nr_details_luma_params(0.0), (1.0, 1.0));
         let (s, m) = nr_details_luma_params(1.0);

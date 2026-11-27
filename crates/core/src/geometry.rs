@@ -18,6 +18,42 @@ const fn default_keystone_amount() -> f32 {
     0.8
 }
 
+const fn default_custom_ratio() -> [f32; 2] {
+    [3.0, 2.0]
+}
+
+/// Parses a custom crop ratio `W:H` (also `WxH`, `W/H`, e.g. `7:5`, `1.85:1`) into `[w, h]`.
+/// Both terms must be finite and within `0.01..=10000`; the resulting `w / h` must lie in
+/// `0.05..=20`.
+pub fn parse_crop_ratio_str(s: &str) -> Option<[f32; 2]> {
+    let t = s.trim();
+    let (a, b) = t
+        .split_once(':')
+        .or_else(|| t.split_once(['x', 'X']))
+        .or_else(|| t.split_once('/'))?;
+    let w: f32 = a.trim().parse().ok()?;
+    let h: f32 = b.trim().parse().ok()?;
+    let ok = |v: f32| v.is_finite() && (0.01..=10_000.0).contains(&v);
+    if !ok(w) || !ok(h) {
+        return None;
+    }
+    let r = w / h;
+    (0.05..=20.0).contains(&r).then_some([w, h])
+}
+
+/// Formats a `[w, h]` ratio compactly (`7:5`, `1.85:1`).
+pub fn format_crop_ratio(r: [f32; 2]) -> String {
+    let f = |v: f32| {
+        if (v - v.round()).abs() < 1e-4 {
+            format!("{}", v.round() as i64)
+        } else {
+            let s = format!("{v:.3}");
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+    };
+    format!("{}:{}", f(r[0]), f(r[1]))
+}
+
 /// Capture One-style Optical Lens Correction parameters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LensParams {
@@ -174,6 +210,8 @@ pub enum CropAspect {
     SixteenNine,
     FiveFour,
     FourFive,
+    /// User-defined `W:H` ratio stored in [`GeometryParams::custom_ratio`].
+    Custom,
 }
 
 impl CropAspect {
@@ -188,10 +226,11 @@ impl CropAspect {
         Self::FourFive,
     ];
 
-    /// Numeric width/height ratio (`None` for unconstrained `Free`).
+    /// Numeric width/height ratio (`None` for unconstrained `Free` and for `Custom`, whose
+    /// ratio lives in [`GeometryParams::custom_ratio`] — use [`GeometryParams::aspect_ratio`]).
     pub fn ratio(self, original_aspect: f32) -> Option<f32> {
         match self {
-            Self::Free => None,
+            Self::Free | Self::Custom => None,
             Self::Original => Some(if original_aspect.is_finite() && original_aspect > 1e-3 {
                 original_aspect
             } else {
@@ -216,6 +255,7 @@ impl CropAspect {
             Self::SixteenNine => "16:9",
             Self::FiveFour => "5:4",
             Self::FourFive => "4:5",
+            Self::Custom => "Custom",
         }
     }
 
@@ -229,6 +269,7 @@ impl CropAspect {
             Self::SixteenNine => "16:9",
             Self::FiveFour => "5:4",
             Self::FourFive => "4:5",
+            Self::Custom => "custom",
         }
     }
 
@@ -242,6 +283,7 @@ impl CropAspect {
             "sixteen_nine" | "16:9" | "16x9" => Some(Self::SixteenNine),
             "five_four" | "5:4" | "5x4" => Some(Self::FiveFour),
             "four_five" | "4:5" | "4x5" => Some(Self::FourFive),
+            "custom" => Some(Self::Custom),
             _ => None,
         }
     }
@@ -345,6 +387,9 @@ pub struct GeometryParams {
     /// correcting a sheared/rotated subject plane (`-1.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub keystone_skew: f32,
+    /// Custom crop aspect ratio `[w, h]` used when `aspect_preset == Custom` (default `3:2`).
+    #[serde(default = "default_custom_ratio")]
+    pub custom_ratio: [f32; 2],
 }
 
 impl Default for GeometryParams {
@@ -362,6 +407,7 @@ impl Default for GeometryParams {
             keystone_aspect: 0.0,
             keystone_amount: default_keystone_amount(),
             keystone_skew: 0.0,
+            custom_ratio: default_custom_ratio(),
         }
     }
 }
@@ -757,7 +803,7 @@ impl GeometryParams {
         self.aspect_preset = preset;
         let [ori_w, ori_h] = self.oriented_size(src_w, src_h);
         let ori_aspect = ori_w as f32 / ori_h as f32;
-        let Some(target_ratio) = preset.ratio(ori_aspect) else {
+        let Some(target_ratio) = self.aspect_ratio(ori_aspect) else {
             return;
         };
 
@@ -785,6 +831,77 @@ impl GeometryParams {
         nh = nh.clamp(0.01, 1.0);
         let nx = (center_x - nw * 0.5).clamp(0.0, 1.0 - nw);
         let ny = (center_y - nh * 0.5).clamp(0.0, 1.0 - nh);
+        self.crop = [nx, ny, nw, nh];
+    }
+
+    /// Sanitized custom ratio `[w, h]` (falls back to `3:2` when invalid).
+    pub fn sanitized_custom_ratio(&self) -> [f32; 2] {
+        let [w, h] = self.custom_ratio;
+        let ok = |v: f32| v.is_finite() && (0.01..=10_000.0).contains(&v);
+        if ok(w) && ok(h) && (0.05..=20.0).contains(&(w / h)) {
+            [w, h]
+        } else {
+            default_custom_ratio()
+        }
+    }
+
+    /// Active crop width/height ratio honouring `Custom` (`None` for `Free`).
+    pub fn aspect_ratio(&self, original_aspect: f32) -> Option<f32> {
+        if self.aspect_preset == CropAspect::Custom {
+            let [w, h] = self.sanitized_custom_ratio();
+            Some(w / h)
+        } else {
+            self.aspect_preset.ratio(original_aspect)
+        }
+    }
+
+    /// Sets a custom `W:H` crop ratio and snaps the crop to it (centered on the current crop).
+    pub fn set_custom_ratio(&mut self, ratio: [f32; 2], src_w: u32, src_h: u32) {
+        self.custom_ratio = ratio;
+        self.custom_ratio = self.sanitized_custom_ratio();
+        self.apply_aspect_preset(CropAspect::Custom, src_w, src_h);
+    }
+
+    /// Capture One `Switch Orientation` (`Shift+X`): swaps the crop between landscape and
+    /// portrait around its centre. Fixed ratio presets become the inverse `Custom` ratio
+    /// (e.g. `3:2` -> `2:3`); `Free` swaps the current pixel dimensions; `1:1` is unchanged.
+    pub fn switch_crop_orientation(&mut self, src_w: u32, src_h: u32) {
+        let [ori_w, ori_h] = self.oriented_size(src_w, src_h);
+        let (ow, oh) = (ori_w as f32, ori_h as f32);
+        let pair = match self.aspect_preset {
+            CropAspect::Free => None,
+            CropAspect::Square => Some([1.0, 1.0]),
+            CropAspect::Original => Some([ow, oh]),
+            CropAspect::FourThree => Some([4.0, 3.0]),
+            CropAspect::ThreeTwo => Some([3.0, 2.0]),
+            CropAspect::SixteenNine => Some([16.0, 9.0]),
+            CropAspect::FiveFour => Some([5.0, 4.0]),
+            CropAspect::FourFive => Some([4.0, 5.0]),
+            CropAspect::Custom => Some(self.sanitized_custom_ratio()),
+        };
+        let [cx, cy, cw, ch] = self.sanitized_crop();
+        let center = [cx + cw * 0.5, cy + ch * 0.5];
+        // Swap pixel extents: new_w_px = old_h_px, new_h_px = old_w_px.
+        let mut nw = (ch * oh) / ow;
+        let mut nh = (cw * ow) / oh;
+        if let Some([pw, ph]) = pair
+            && (pw - ph).abs() > 1e-6
+        {
+            self.aspect_preset = CropAspect::Custom;
+            self.custom_ratio = [ph, pw];
+            // Re-derive exact extents from the swapped ratio so drift never accumulates.
+            let norm = (ph / pw) / (ow / oh);
+            nh = nw / norm;
+        }
+        let over = nw.max(nh);
+        if over > 1.0 {
+            nw /= over;
+            nh /= over;
+        }
+        nw = nw.clamp(0.01, 1.0);
+        nh = nh.clamp(0.01, 1.0);
+        let nx = (center[0] - nw * 0.5).clamp(0.0, 1.0 - nw);
+        let ny = (center[1] - nh * 0.5).clamp(0.0, 1.0 - nh);
         self.crop = [nx, ny, nw, nh];
     }
 

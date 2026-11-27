@@ -39,6 +39,7 @@ pub use crate::color_science::{
 pub use crate::curves::{CURVE_LUT_SIZE, ToneCurves, default_curve_points, sample_curve_lut};
 pub use crate::geometry::{
     CompositionGrid, CropAspect, GeometryParams, LensParams, apply_lens_distortion_uv,
+    format_crop_ratio, parse_crop_ratio_str,
 };
 pub use crate::layers::{
     AdjustmentLayer, BrushDab, HealMode, HealSpot, LAYER_MASK_ATLAS_HEIGHT, LAYER_MASK_ATLAS_WIDTH,

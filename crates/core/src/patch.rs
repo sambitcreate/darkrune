@@ -336,6 +336,10 @@ pub struct GeometryPatch {
     pub keystone_aspect: Option<ScalarOp>,
     pub keystone_amount: Option<ScalarOp>,
     pub keystone_skew: Option<ScalarOp>,
+    /// Custom crop ratio `[w, h]` (sets `aspect_preset = Custom` unless one is given).
+    pub custom_ratio: Option<[f32; 2]>,
+    /// Action: Capture One `Switch Orientation` (`Shift+X`) applied after the aspect preset.
+    pub switch_orientation: Option<bool>,
     pub reset: Option<bool>,
 }
 
@@ -926,12 +930,37 @@ impl RecipePatch {
                 recipe.geometry.crop = crop;
                 recipe.geometry.crop = recipe.geometry.sanitized_crop();
             }
+            if let Some([cw, chh]) = gp.custom_ratio {
+                let ratio = crate::parse_crop_ratio_str(&format!("{cw}:{chh}")).ok_or_else(|| {
+                    CoreError::Validation(format!(
+                        "geometry.custom_ratio must be positive W:H within 0.05..=20 (got {cw}:{chh})"
+                    ))
+                })?;
+                recipe.geometry.custom_ratio = ratio;
+                if gp.aspect_preset.is_none() {
+                    if let Some([w, h]) = src_dims {
+                        recipe
+                            .geometry
+                            .apply_aspect_preset(crate::CropAspect::Custom, w, h);
+                    } else {
+                        recipe.geometry.aspect_preset = crate::CropAspect::Custom;
+                    }
+                }
+            }
             if let Some(aspect) = gp.aspect_preset {
                 if let Some([w, h]) = src_dims {
                     recipe.geometry.apply_aspect_preset(aspect, w, h);
                 } else {
                     recipe.geometry.aspect_preset = aspect;
                 }
+            }
+            if gp.switch_orientation == Some(true) {
+                let [w, h] = src_dims.ok_or_else(|| {
+                    CoreError::Validation(
+                        "geometry.switch_orientation requires source image dimensions".to_owned(),
+                    )
+                })?;
+                recipe.geometry.switch_crop_orientation(w, h);
             }
             if let Some(grid) = gp.grid {
                 recipe.geometry.grid = grid;
@@ -1347,6 +1376,8 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
             keystone_aspect: scalar_opt(g.keystone_aspect, dg.keystone_aspect),
             keystone_amount: scalar_opt(g.keystone_amount, dg.keystone_amount),
             keystone_skew: scalar_opt(g.keystone_skew, dg.keystone_skew),
+            custom_ratio: (g.custom_ratio != dg.custom_ratio).then_some(g.custom_ratio),
+            switch_orientation: None,
             reset: None,
         });
     }
