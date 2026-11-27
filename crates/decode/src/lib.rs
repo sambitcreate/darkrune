@@ -5,9 +5,12 @@
 //! linear `Rgba16Float` buffers ready for direct upload into the GPU develop
 //! pipeline, plus downsampled proxies for sub-millisecond live histogram evaluation.
 
+pub mod container;
 pub mod exif;
 pub mod export;
+pub mod export_output;
 pub mod folder;
+pub mod icc_embed;
 pub mod model_manager;
 pub mod raw;
 pub mod sam_ort;
@@ -33,6 +36,7 @@ pub use folder::{
     HotFolderWatcher, MAX_SCAN_DEPTH, ScanOptions, ThumbnailRgba8, extract_detail_luma_proxy,
     generate_demo_thumbnail, load_thumbnail, scan_photo_folder, scan_photo_folder_with_options,
 };
+pub use icc_embed::{embed_icc_profile, linear_srgb_to_adobe_rgb, output_icc_profile};
 pub use model_manager::{
     ActiveEngineSummary, ModelDownloadProgress, ModelError, active_engine_summary, download_model,
     list_model_statuses, remove_model, setup_model_from_local_dir,

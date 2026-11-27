@@ -86,15 +86,18 @@ pub enum ExportColorSpace {
     #[default]
     Srgb,
     DisplayP3,
+    /// Adobe RGB (1998): wide-gamut D65 primaries with a pure `563/256` gamma TRC.
+    AdobeRgb,
 }
 
 impl ExportColorSpace {
-    pub const ALL: [Self; 2] = [Self::Srgb, Self::DisplayP3];
+    pub const ALL: [Self; 3] = [Self::Srgb, Self::DisplayP3, Self::AdobeRgb];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Srgb => "sRGB",
             Self::DisplayP3 => "Display P3",
+            Self::AdobeRgb => "Adobe RGB (1998)",
         }
     }
 
@@ -102,6 +105,7 @@ impl ExportColorSpace {
         match self {
             Self::Srgb => "srgb",
             Self::DisplayP3 => "display-p3",
+            Self::AdobeRgb => "adobe-rgb",
         }
     }
 
@@ -109,6 +113,9 @@ impl ExportColorSpace {
         match s.trim().to_ascii_lowercase().as_str() {
             "srgb" => Some(Self::Srgb),
             "display-p3" | "display_p3" | "p3" => Some(Self::DisplayP3),
+            "adobe-rgb" | "adobe_rgb" | "adobergb" | "adobe" | "adobe-rgb-1998" => {
+                Some(Self::AdobeRgb)
+            }
             _ => None,
         }
     }
@@ -253,9 +260,13 @@ pub struct ExportOptions {
     /// Optional anti-aliased text watermark composited onto the exported image.
     #[serde(default)]
     pub watermark: TextWatermark,
-    /// Output color space (`Srgb` default, or `DisplayP3`).
+    /// Output color space (`Srgb` default, `DisplayP3`, or `AdobeRgb`).
     #[serde(default)]
     pub color_space: ExportColorSpace,
+    /// Embeds the matching ICC v2 output profile (default `true`; kept even with
+    /// `strip_metadata` because it is color data, not camera metadata).
+    #[serde(default = "default_true")]
+    pub embed_icc: bool,
 }
 
 impl Default for ExportOptions {
@@ -268,6 +279,7 @@ impl Default for ExportOptions {
             strip_metadata: false,
             watermark: TextWatermark::default(),
             color_space: ExportColorSpace::Srgb,
+            embed_icc: true,
         }
     }
 }
@@ -461,6 +473,7 @@ pub fn builtin_export_recipes() -> Vec<ExportRecipeSpec> {
                 strip_metadata: false,
                 watermark: TextWatermark::default(),
                 color_space: ExportColorSpace::Srgb,
+                ..ExportOptions::default()
             },
         },
         ExportRecipeSpec {
@@ -476,6 +489,7 @@ pub fn builtin_export_recipes() -> Vec<ExportRecipeSpec> {
                 strip_metadata: false,
                 watermark: TextWatermark::default(),
                 color_space: ExportColorSpace::Srgb,
+                ..ExportOptions::default()
             },
         },
         ExportRecipeSpec {
@@ -491,6 +505,7 @@ pub fn builtin_export_recipes() -> Vec<ExportRecipeSpec> {
                 strip_metadata: false,
                 watermark: TextWatermark::default(),
                 color_space: ExportColorSpace::DisplayP3,
+                ..ExportOptions::default()
             },
         },
     ]
@@ -1007,6 +1022,7 @@ fn export_image_with_options_dims(
 
     let encode_result = (|| -> Result<(), DecodeError> {
         let mut writer = BufWriter::new(file);
+        let mut sink = std::io::Cursor::new(Vec::<u8>::new());
 
         match options.format {
             ExportFormat::Jpeg { quality } => {
@@ -1022,7 +1038,7 @@ fn export_image_with_options_dims(
                     &options.watermark,
                     to_u8,
                 );
-                let mut encoder = JpegEncoder::new_with_quality(&mut writer, quality.clamp(1, 100));
+                let mut encoder = JpegEncoder::new_with_quality(&mut sink, quality.clamp(1, 100));
                 encoder
                     .encode(&rgb8, out_w, out_h, ExtendedColorType::Rgb8)
                     .map_err(|source| DecodeError::Image {
@@ -1049,7 +1065,7 @@ fn export_image_with_options_dims(
                             "Failed to construct Rgb8 ImageBuffer".to_owned(),
                         )
                     })?;
-                buf.write_to(&mut writer, ImageFormat::Png)
+                buf.write_to(&mut sink, ImageFormat::Png)
                     .map_err(|source| DecodeError::Image {
                         path: dest.to_path_buf(),
                         source,
@@ -1074,7 +1090,7 @@ fn export_image_with_options_dims(
                             "Failed to construct Rgb16 ImageBuffer".to_owned(),
                         )
                     })?;
-                buf.write_to(&mut writer, ImageFormat::Png)
+                buf.write_to(&mut sink, ImageFormat::Png)
                     .map_err(|source| DecodeError::Image {
                         path: dest.to_path_buf(),
                         source,
@@ -1099,7 +1115,7 @@ fn export_image_with_options_dims(
                             "Failed to construct Rgb16 ImageBuffer".to_owned(),
                         )
                     })?;
-                buf.write_to(&mut writer, ImageFormat::Tiff)
+                buf.write_to(&mut sink, ImageFormat::Tiff)
                     .map_err(|source| DecodeError::Image {
                         path: dest.to_path_buf(),
                         source,
@@ -1118,7 +1134,7 @@ fn export_image_with_options_dims(
                     &options.watermark,
                     to_u8,
                 );
-                WebPEncoder::new_lossless(&mut writer)
+                WebPEncoder::new_lossless(&mut sink)
                     .encode(&rgb8, out_w, out_h, ExtendedColorType::Rgb8)
                     .map_err(|source| DecodeError::Image {
                         path: dest.to_path_buf(),
@@ -1127,6 +1143,13 @@ fn export_image_with_options_dims(
             }
         }
 
+        let encoded = crate::export_output::finish_encoded(sink.into_inner(), options, dest)?;
+        writer
+            .write_all(&encoded)
+            .map_err(|source| DecodeError::Io {
+                path: tmp_path.clone(),
+                source,
+            })?;
         writer.flush().map_err(|source| DecodeError::Io {
             path: tmp_path.clone(),
             source,
@@ -2587,6 +2610,10 @@ fn evaluate_export_pixel_srgb(
     let gamut = match color_space {
         ExportColorSpace::Srgb => mapped,
         ExportColorSpace::DisplayP3 => linear_srgb_to_display_p3(mapped),
+        ExportColorSpace::AdobeRgb => {
+            let a = crate::icc_embed::linear_srgb_to_adobe_rgb(mapped);
+            return a.map(crate::icc_embed::adobe_rgb_encode);
+        }
     };
     [
         linear_to_srgb(gamut[0]),

@@ -1191,7 +1191,9 @@ impl McpService {
                 "recipes",
             ];
             for key in obj.keys() {
-                if !ALLOWED.contains(&key.as_str()) {
+                if !ALLOWED.contains(&key.as_str())
+                    && !crate::tools_export_output::OUTPUT_ARG_KEYS.contains(&key.as_str())
+                {
                     return tool_err(
                         "UNKNOWN_ARGUMENT",
                         format!("Unknown argument '{key}' on rune_cull_or_export."),
@@ -1351,7 +1353,7 @@ impl McpService {
                         None => {
                             return tool_err(
                                 "VALIDATION_ERROR",
-                                "Invalid `color_space` (expected `srgb` or `display_p3` / `display-p3`).",
+                                "Invalid `color_space` (expected `srgb`, `display_p3` / `display-p3`, or `adobe_rgb` / `adobe-rgb`).",
                                 None,
                             );
                         }
@@ -1382,7 +1384,7 @@ impl McpService {
                     }
                 };
 
-                let base_opts = ExportOptions {
+                let mut base_opts = ExportOptions {
                     format,
                     max_edge,
                     respect_crop: true,
@@ -1390,7 +1392,13 @@ impl McpService {
                     strip_metadata,
                     watermark,
                     color_space,
+                    ..ExportOptions::default()
                 };
+                if let Err(e) =
+                    crate::tools_export_output::apply_mcp_output_args(args, &mut base_opts)
+                {
+                    return e;
+                }
 
                 let (src_img, meta, src_path, display_stem) = if let Some(p_str) = args
                     .get("path")
@@ -4770,7 +4778,8 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                         }
                     },
                     "strip_metadata": { "type": "boolean", "default": false },
-                    "color_space": { "type": "string", "enum": ["srgb", "display_p3", "display-p3"], "default": "srgb" },
+                    "color_space": { "type": "string", "enum": ["srgb", "display_p3", "display-p3", "adobe_rgb", "adobe-rgb"], "default": "srgb", "description": "Output color space; the matching ICC v2 profile is embedded (JPEG APP2 / PNG iCCP / TIFF 34675 / WebP ICCP) unless `embed_icc: false`." },
+                    "embed_icc": { "type": "boolean", "default": true, "description": "Embed the ICC output profile (kept even with `strip_metadata`, since it is color data)." },
                     "recipes": {
                         "type": "array",
                         "description": "Simultaneous Multi-Recipe Export list of recipe slugs (`full_res_jpeg`, `web_2048px`, `archival_16_bit_tiff`) or full `ExportRecipeSpec` objects."

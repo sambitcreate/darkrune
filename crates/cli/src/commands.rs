@@ -2511,7 +2511,7 @@ fn cmd_export(args: ExportArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     let (format, ext) = parse_export_format(&args.to, args.quality)?;
     let color_space = ExportColorSpace::from_cli_str(&args.color_space).ok_or_else(|| {
         CliError::validation(format!(
-            "Unsupported --color-space '{}' (expected srgb or display-p3)",
+            "Unsupported --color-space '{}' (expected srgb, display-p3, or adobe-rgb)",
             args.color_space
         ))
     })?;
@@ -2551,7 +2551,10 @@ fn cmd_export(args: ExportArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
         strip_metadata: args.strip_metadata,
         watermark,
         color_space,
+        ..ExportOptions::default()
     };
+    let mut export_opts = export_opts;
+    args.output.apply(&mut export_opts)?;
 
     if let Some(recipes_raw) = &args.recipes {
         return run_multi_recipe_export(&files, &args, recipes_raw, &export_opts, opts);
@@ -5846,6 +5849,7 @@ mod tests {
                     watermark_scale: 1.0,
                     strip_metadata: true,
                     color_space: "display-p3".to_owned(),
+                    output: Default::default(),
                     recipes: Some("full_res_jpeg,web_2048px".to_owned()),
                     recursive: false,
                     picks: false,
@@ -5883,6 +5887,7 @@ mod tests {
                     watermark_scale: 1.0,
                     strip_metadata: false,
                     color_space: "srgb".to_owned(),
+                    output: Default::default(),
                     recipes: Some("full_res_jpeg,web_2048px".to_owned()),
                     recursive: false,
                     picks: false,
@@ -6464,6 +6469,7 @@ DOMAIN_MAX 1.0 1.0 1.0
                     watermark_scale: 1.0,
                     strip_metadata: false,
                     color_space: "srgb".to_owned(),
+                    output: Default::default(),
                     recipes: None,
                     recursive: false,
                     picks: false,
@@ -6502,6 +6508,7 @@ DOMAIN_MAX 1.0 1.0 1.0
                     watermark_scale: 1.0,
                     strip_metadata: false,
                     color_space: "srgb".to_owned(),
+                    output: Default::default(),
                     recipes: None,
                     recursive: false,
                     picks: false,

@@ -483,19 +483,18 @@ fn watermark_card(s: &AppState, k: &Kit) -> El {
 }
 
 fn color_and_metadata_card(s: &AppState, k: &Kit) -> El {
-    let cs_idx = match s.export_color_space {
-        ExportColorSpace::Srgb => 0,
-        ExportColorSpace::DisplayP3 => 1,
-    };
-    let cs_seg = SegmentedControl::new(&["sRGB", "Display P3"], Some(cs_idx))
+    let cs_idx = ExportColorSpace::ALL
+        .iter()
+        .position(|cs| *cs == s.export_color_space)
+        .unwrap_or(0);
+    let cs_seg = SegmentedControl::new(&["sRGB", "Display P3", "Adobe RGB"], Some(cs_idx))
         .label("Export color space")
         .fit()
         .on_pick(|s: &mut AppState, i, _| {
-            s.export_color_space = if i == 1 {
-                ExportColorSpace::DisplayP3
-            } else {
-                ExportColorSpace::Srgb
-            };
+            s.export_color_space = ExportColorSpace::ALL
+                .get(i)
+                .copied()
+                .unwrap_or(ExportColorSpace::Srgb);
         })
         .build(k);
 
@@ -514,7 +513,7 @@ fn color_and_metadata_card(s: &AppState, k: &Kit) -> El {
                                 .color(k.c.text_base),
                         )
                         .child(
-                            text("Convert linear scene-referred color to sRGB or wide-gamut Display P3")
+                            text("Convert to sRGB, Display P3, or Adobe RGB (1998) with an embedded ICC profile")
                                 .font(ty::caption(k))
                                 .color(k.c.text_muted),
                         ),

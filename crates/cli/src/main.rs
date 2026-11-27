@@ -4,6 +4,7 @@
 //! self-describing `rd schema` / `rd cli search`, quantitative `analyze` & CIEDE2000 `diff`)
 //! and humans (crisp TTY summaries, atomic `.rune-edit.json` sidecars, batch export).
 
+mod cmd_export_output;
 mod commands;
 
 use std::io::IsTerminal;
@@ -1035,9 +1036,12 @@ pub struct ExportArgs {
     /// Strip camera EXIF/metadata from exported files.
     #[arg(long)]
     pub strip_metadata: bool,
-    /// Output color space (`srgb` or `display-p3`).
+    /// Output color space (`srgb`, `display-p3`, or `adobe-rgb`); embeds the matching ICC profile.
     #[arg(long, default_value = "srgb")]
     pub color_space: String,
+    /// Process Recipe output options (ICC embedding, scaling, output sharpening, logo watermark).
+    #[command(flatten)]
+    pub output: cmd_export_output::OutputArgs,
     /// Simultaneous Multi-Recipe export: comma-separated builtin slugs (`full_res_jpeg,web_2048px,archival_16_bit_tiff` or `all`), inline JSON array, or path to JSON recipe specs.
     #[arg(long)]
     pub recipes: Option<String>,

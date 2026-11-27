@@ -380,3 +380,18 @@ Rune Darkroom ships a localhost-only (`127.0.0.1`) **MCP `2025-11-25`** server w
 | `4` | RAW/image decode failure |
 | `5` | Export/sidecar I/O error or concurrent `SIDECAR_CONFLICT` (pass `--force` to override) |
 | `6` | GPU backend unavailable when `--backend gpu` was explicitly requested |
+
+## Export & Output (2026-11 parity wave)
+
+Capture One "Process Recipe" output options. They are **export-recipe options** (fields of `ExportOptions` / `ExportRecipeSpec.options`), not develop parameters, so they never appear in `rd schema` develop params; every option is reachable from the GUI Export view (`⌘⇧E`), `rd export`, `rd batch run` export targets, multi-recipe JSON (`--recipes` / MCP `recipes`), and MCP `rune_cull_or_export` (`action: "export"`).
+
+### Output color space + embedded ICC profiles
+
+- Color spaces: `srgb` (default), `display-p3`, **`adobe-rgb`** (Adobe RGB (1998): D65 primaries R .64/.33 · G .21/.71 · B .15/.06, pure `563/256` gamma, exact CIE matrix in linear light).
+- A minimal pure-Rust **ICC v2.1 matrix/TRC profile** for the chosen space is embedded into every export: JPEG `APP2 ICC_PROFILE` (chunked ≤ 65519 B), PNG `iCCP` (zlib), TIFF tag `34675`, WebP `VP8X` + `ICCP`.
+- The ICC profile is **kept even with `--strip-metadata` / `strip_metadata: true`** — it is color data (without it, P3 / Adobe RGB files are misread as sRGB), not camera/GPS metadata. Opt out with `rd export --no-icc` / MCP `embed_icc: false` / recipe JSON `"embed_icc": false`.
+
+```bash
+rd export shot.ARW -o out/shot.tif --to tiff16 --color-space adobe-rgb      # Adobe RGB + embedded ICC
+rd export shot.ARW -o out/shot.jpg --color-space display-p3 --strip-metadata  # P3 ICC still embedded
+```
