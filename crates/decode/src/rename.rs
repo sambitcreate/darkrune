@@ -324,11 +324,50 @@ fn move_no_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
                 from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
             if case_only && from != to {
                 std::fs::rename(from, to)
-            } else {
+            } else if e.kind() == std::io::ErrorKind::AlreadyExists {
                 Err(e)
+            } else {
+                // Filesystems without hard links (exFAT / FAT32 / some SMB shares — common on
+                // external photo drives) fail `hard_link` with ENOTSUP/EPERM/EXDEV. Fall back to
+                // an exclusive rename that still never clobbers an existing destination.
+                rename_exclusive(from, to)
             }
         }
     }
+}
+
+/// Atomic no-clobber rename: `renamex_np(RENAME_EXCL)` on macOS. Elsewhere, a
+/// check-then-rename fallback (small TOCTOU window, only reached when hard links fail).
+#[cfg(target_os = "macos")]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn renamex_np(
+            from: *const std::ffi::c_char,
+            to: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
+    }
+    const RENAME_EXCL: u32 = 0x0000_0004;
+    let invalid = |_| std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let f = CString::new(from.as_os_str().as_bytes()).map_err(invalid)?;
+    let t = CString::new(to.as_os_str().as_bytes()).map_err(invalid)?;
+    // SAFETY: both pointers are valid NUL-terminated C strings for the duration of the call.
+    let rc = unsafe { renamex_np(f.as_ptr(), t.as_ptr(), RENAME_EXCL) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+    }
+    std::fs::rename(from, to)
 }
 
 /// Executes a plan group by group. A failure rolls back the failing group and stops; groups
@@ -362,6 +401,24 @@ pub fn apply_batch_rename(groups: &[RenameGroup]) -> Result<usize, RenameError> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rename_exclusive_never_clobbers() {
+        let dir = std::env::temp_dir().join(format!("rune_rename_excl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.jpg");
+        let b = dir.join("b.jpg");
+        let c = dir.join("c.jpg");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        assert!(super::rename_exclusive(&a, &b).is_err());
+        assert_eq!(std::fs::read(&b).unwrap(), b"b");
+        super::rename_exclusive(&a, &c).unwrap();
+        assert!(!a.exists());
+        assert_eq!(std::fs::read(&c).unwrap(), b"a");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn dir(tag: &str) -> PathBuf {
