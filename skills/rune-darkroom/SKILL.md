@@ -1059,7 +1059,7 @@ Capture One-style **Session Templates** (Session Builder): save the structure an
 | `default_style` | User Style / preset auto-applied by `rd session watch` when `--style` is omitted |
 | `default_export_recipe`, `naming_template` | Default export recipe name and output naming template |
 | `smart_albums` | Smart Album definitions seeded into the new session's `.rune-session.json` |
-| `default_iptc` | IPTC fields (`creator`, `copyright`, `credit`, `usage_terms`, keywords, …) stamped on import, **only filling empty fields** |
+| `default_iptc` | IPTC fields (`creator`, `copyright`, `credit`, `usage_terms`, keywords, …) stamped by `rd session watch` hot-folder ingest (JSON `iptc_stamped`), **only filling empty fields** and merging keywords |
 
 **Storage:** `~/.config/rune-darkroom/session_templates/<slug>.json` (`$XDG_CONFIG_HOME` honored; `$RUNE_SESSION_TEMPLATES_DIR` overrides). Names are slug-validated (`[a-z0-9_-]`, traversal rejected), writes are atomic (temp dotfile + `sync_all` + `rename`), reads are capped at 256 KiB, and saving an existing name is refused unless `--overwrite` / `overwrite: true`. A read-only built-in **`Default`** template matches plain `rd session init` and cannot be saved over or deleted.
 

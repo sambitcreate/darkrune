@@ -1885,12 +1885,42 @@ fn ingest_hot_folder_photo(
         style_applied = Some(st.display_name().to_owned());
     }
 
+    // Session Templates: stamp the session's default IPTC (creator, copyright, keywords…)
+    // into empty fields of newly ingested photos.
+    let mut iptc_stamped = false;
+    if let Some(defaults) = path
+        .parent()
+        .and_then(rune_editor_core::session_template::SessionTemplateDefaults::find_for)
+    {
+        let mut iptc = meta.iptc.clone();
+        if defaults.stamp_iptc(&mut iptc) {
+            iptc_stamped = true;
+            if !opts.dry_run {
+                meta.iptc = iptc;
+                meta.push_history(
+                    EditActor::Agent {
+                        name: "hot-folder".to_owned(),
+                        job_id: None,
+                    },
+                    format!(
+                        "Hot Folder stamped session template '{}' IPTC defaults",
+                        defaults.template
+                    ),
+                    Vec::new(),
+                    None,
+                );
+                meta.save_sidecar_in_place(path)?;
+            }
+        }
+    }
+
     let sidecar_path = DevelopRecipe::sidecar_path_for(path);
     Ok(json!({
         "path": path,
         "sidecar": sidecar_path,
         "has_sidecar": sidecar_path.exists(),
         "style_applied": style_applied,
+        "iptc_stamped": iptc_stamped,
         "revision": meta.revision,
     }))
 }
@@ -5253,6 +5283,54 @@ fn run_multi_recipe_export(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn hot_folder_ingest_stamps_session_template_iptc_defaults() {
+        use rune_editor_core::session_template::{
+            SessionTemplate, create_session_from_template_at,
+        };
+        let root = std::env::temp_dir().join(format!(
+            "rd_tpl_iptc_{}_{}",
+            std::process::id(),
+            TEST_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut tpl = SessionTemplate {
+            name: "Studio".to_owned(),
+            ..SessionTemplate::default()
+        };
+        tpl.default_iptc.creator = "Ada Studio".to_owned();
+        tpl.default_iptc.add_keyword("Clients|Acme");
+        create_session_from_template_at(&root, &tpl, false).expect("session");
+        let photo = root.join(&tpl.folders.capture).join("shot.jpg");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/samples/editorial_portrait.jpg"
+            ),
+            &photo,
+        )
+        .expect("copy sample");
+        let original = std::fs::read(&photo).unwrap();
+
+        let opts = RuntimeOpts {
+            format: crate::ResolvedFormat::Json,
+            dry_run: false,
+            quiet: true,
+            verbose: false,
+            backend: crate::BackendMode::Cpu,
+        };
+        let item = ingest_hot_folder_photo(&photo, None, &opts).expect("ingest");
+        assert_eq!(item["iptc_stamped"], json!(true));
+        let meta = PhotoMeta::load_sidecar(&photo).unwrap().expect("sidecar");
+        assert_eq!(meta.iptc.creator, "Ada Studio");
+        assert!(meta.iptc.keywords.iter().any(|k| k == "Clients|Acme"));
+        // Re-ingest is idempotent and the original stays byte-identical.
+        let again = ingest_hot_folder_photo(&photo, None, &opts).expect("ingest 2");
+        assert_eq!(again["iptc_stamped"], json!(false));
+        assert_eq!(std::fs::read(&photo).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&root);
+    }
     use super::*;
 
     #[test]

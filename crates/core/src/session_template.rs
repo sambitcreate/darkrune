@@ -556,6 +556,16 @@ impl SessionTemplateDefaults {
         }))
     }
 
+    /// Stamps the template's default IPTC into `target` (fills only empty fields, merges
+    /// keywords). Returns `true` when anything changed. See [`SessionTemplate::stamp_iptc`].
+    pub fn stamp_iptc(&self, target: &mut IptcMeta) -> bool {
+        let tpl = SessionTemplate {
+            default_iptc: self.default_iptc.clone(),
+            ..SessionTemplate::default()
+        };
+        tpl.stamp_iptc(target)
+    }
+
     /// Finds the recorded template defaults for `dir` or its parent (so a hot folder pointed at
     /// `<session>/Capture` still resolves the session-level defaults).
     pub fn find_for(dir: &Path) -> Option<Self> {
