@@ -3996,6 +3996,7 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
         && r.contrast.abs() < 0.005
         && r.brightness.abs() < 0.005
         && r.highlights.abs() < 0.005
+        && r.highlight_recovery.abs() < 0.005
         && r.shadows.abs() < 0.005
         && r.whites.abs() < 0.005
         && r.blacks.abs() < 0.005;
@@ -4032,6 +4033,15 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
             r.highlights,
             format!("{:+.0}", r.highlights * 100.0),
             |rec, v| rec.highlights = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-highlight-recovery",
+            "highlight_recovery",
+            "HL Reconstruct",
+            r.highlight_recovery,
+            format!("{:.0}", r.highlight_recovery * 100.0),
+            |rec, v| rec.highlight_recovery = v,
         ))
         .child(develop_scalar_slider(
             k,
@@ -4102,6 +4112,7 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
                     rec.contrast = scalar_default("contrast");
                     rec.brightness = scalar_default("brightness");
                     rec.highlights = scalar_default("highlights");
+                    rec.highlight_recovery = scalar_default("highlight_recovery");
                     rec.shadows = scalar_default("shadows");
                     rec.whites = scalar_default("whites");
                     rec.blacks = scalar_default("blacks");
@@ -4372,7 +4383,12 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
     });
 
     // 3. NOISE REDUCTION (Luminance, Color)
-    let nr_neutral = r.noise_reduction.abs() < 0.005 && r.nr_color.abs() < 0.005;
+    let nr_neutral = r.noise_reduction.abs() < 0.005
+        && r.nr_color.abs() < 0.005
+        && r.nr_details.abs() < 0.005
+        && r.nr_single_pixel.abs() < 0.005
+        && r.moire_amount.abs() < 0.005
+        && (r.moire_pattern - scalar_default("moire_pattern")).abs() < 0.005;
     let nr_controls = col()
         .w_full()
         .gap(space::ROW_GAP)
@@ -4393,11 +4409,51 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
             r.nr_color,
             format!("{:.0}", r.nr_color * 100.0),
             |rec, v| rec.nr_color = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-nr-details",
+            "nr_details",
+            "Details",
+            r.nr_details,
+            format!("{:.0}", r.nr_details * 100.0),
+            |rec, v| rec.nr_details = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-nr-single-pixel",
+            "nr_single_pixel",
+            "Single Pixel",
+            r.nr_single_pixel,
+            format!("{:.0}", r.nr_single_pixel * 100.0),
+            |rec, v| rec.nr_single_pixel = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-moire-amount",
+            "moire_amount",
+            "Moiré",
+            r.moire_amount,
+            format!("{:.0}", r.moire_amount * 100.0),
+            |rec, v| rec.moire_amount = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-moire-pattern",
+            "moire_pattern",
+            "Pattern",
+            r.moire_pattern,
+            format!("{:.0}", r.moire_pattern * 100.0),
+            |rec, v| rec.moire_pattern = v,
         ));
     let nr_reset = mini_reset_btn(k, "Reset Noise Reduction", nr_neutral, |s, tx| {
         s.update_slider_tx(true, tx, |rec| {
             rec.noise_reduction = scalar_default("noise_reduction");
             rec.nr_color = scalar_default("nr_color");
+            rec.nr_details = scalar_default("nr_details");
+            rec.nr_single_pixel = scalar_default("nr_single_pixel");
+            rec.moire_amount = scalar_default("moire_amount");
+            rec.moire_pattern = scalar_default("moire_pattern");
         });
     });
 
@@ -4581,7 +4637,7 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
                 title: "Noise Reduction",
                 shortcut: None,
                 description: "Separates edge-preserving luminance grain smoothing from chroma color-blotch denoising.",
-                cli_key: "noise_reduction [0..1]  ·  nr_color [0..1]",
+                cli_key: "noise_reduction · nr_color · nr_details · nr_single_pixel · moire_amount · moire_pattern",
                 tier: "Tier 1 · Detail",
             },
             Some(nr_reset),
@@ -4735,11 +4791,49 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
         s.update_geometry_slider_tx(true, tx, |rec| rec.geometry.reset());
     });
 
+    let custom_active = geo.aspect_preset == CropAspect::Custom;
+    let custom_label = if custom_active {
+        format!(
+            "Custom {}",
+            rune_editor_core::format_crop_ratio(geo.sanitized_custom_ratio())
+        )
+    } else {
+        "Custom W:H".to_owned()
+    };
+    let custom_ratio_row = row()
+        .w_full()
+        .items_center()
+        .gap(space::XS)
+        .child(
+            el().grow(1.0).min_w(0.0).child(
+                TextInput::new(&s.crop_ratio_edit)
+                    .placeholder(custom_label)
+                    .width(None)
+                    .on_edit(|s: &mut AppState| &mut s.crop_ratio_edit)
+                    .on_submit(|s: &mut AppState, tx| s.apply_custom_crop_ratio_tx(tx))
+                    .build(k),
+            ),
+        )
+        .child(
+            Button::new("Set")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press_tx(|s: &mut AppState, tx| s.apply_custom_crop_ratio_tx(tx))
+                .build(k),
+        )
+        .child(
+            Button::new("⇄ Orient")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press_tx(|s: &mut AppState, tx| s.switch_crop_orientation_tx(tx))
+                .build(k),
+        );
     let mut crop_body = col()
         .w_full()
         .gap(space::ROW_GAP)
         .child(crop_toggle)
-        .child(build_aspect_row(primary_aspects));
+        .child(build_aspect_row(primary_aspects))
+        .child(custom_ratio_row);
     if !more_aspects.is_empty() {
         crop_body = crop_body.child(advanced_disclosure_row(
             k,
@@ -4862,6 +4956,18 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
             false,
             |r, v| r.geometry.keystone_horizontal = v,
         ))
+        .child(develop_slider_inner(
+            k,
+            "sl-ks-skew",
+            "Skew",
+            None,
+            geo.keystone_skew,
+            descriptor_range("geometry.keystone_skew"),
+            format!("{:+.0}", geo.keystone_skew * 100.0),
+            descriptor_default("geometry.keystone_skew"),
+            false,
+            |r, v| r.geometry.keystone_skew = v,
+        ))
         .child(advanced_disclosure_row(
             k,
             "adv-keystone-fine",
@@ -4904,13 +5010,16 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
             r.geometry.keystone_horizontal = descriptor_default("geometry.keystone_horizontal");
             r.geometry.keystone_aspect = descriptor_default("geometry.keystone_aspect");
             r.geometry.keystone_amount = descriptor_default("geometry.keystone_amount");
+            r.geometry.keystone_skew = descriptor_default("geometry.keystone_skew");
         });
     });
 
     let lens = s.recipe.lens.sanitized();
     let lens_neutral = lens.is_identity();
     let lens_adv_mod = usize::from(lens.purple_fringing.abs() > 0.005)
-        + usize::from(lens.light_falloff.abs() > 0.005);
+        + usize::from(lens.light_falloff.abs() > 0.005)
+        + usize::from(lens.sharpness_falloff.abs() > 0.005)
+        + usize::from(lens.diffraction.abs() > 0.005);
     let mut lens_body = col()
         .w_full()
         .gap(space::ROW_GAP)
@@ -4944,7 +5053,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
             "Edge Cleanup",
             s.lens_advanced_open,
             lens_adv_mod,
-            2,
+            4,
             |s| s.lens_advanced_open = !s.lens_advanced_open,
         ));
     if s.lens_advanced_open {
@@ -4972,8 +5081,55 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 descriptor_default("lens.light_falloff"),
                 true,
                 |r, v| r.lens.light_falloff = v,
+            ))
+            .child(develop_slider_inner(
+                k,
+                "sl-lens-sharp-falloff",
+                "Sharpness Falloff",
+                None,
+                lens.sharpness_falloff,
+                descriptor_range("lens.sharpness_falloff"),
+                format!("{:.0}", lens.sharpness_falloff * 100.0),
+                descriptor_default("lens.sharpness_falloff"),
+                true,
+                |r, v| r.lens.sharpness_falloff = v,
+            ))
+            .child(develop_slider_inner(
+                k,
+                "sl-lens-diffraction",
+                "Diffraction",
+                None,
+                lens.diffraction,
+                descriptor_range("lens.diffraction"),
+                format!("{:.0}", lens.diffraction * 100.0),
+                descriptor_default("lens.diffraction"),
+                true,
+                |r, v| r.lens.diffraction = v,
             ));
     }
+    let hide_distorted_on = lens.hide_distorted;
+    lens_body = lens_body.child(
+        row()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .child(
+                text("Hide Distorted Areas")
+                    .font(ty::control_label(k))
+                    .color(k.c.text_base),
+            )
+            .child(
+                Switch::new(hide_distorted_on)
+                    .label("Hide Distorted Areas")
+                    .hide_label()
+                    .on_toggle_tx(move |s: &mut AppState, tx| {
+                        s.update_slider_tx(true, tx, |r| {
+                            r.lens.hide_distorted = !hide_distorted_on;
+                        });
+                    })
+                    .build(k),
+            ),
+    );
     let lens_reset = mini_reset_btn(k, "Reset Lens Correction", lens_neutral, |s, tx| {
         s.update_slider_tx(true, tx, |r| {
             r.lens = LensParams::default();
@@ -5001,7 +5157,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 title: "Crop & Aspect Ratio",
                 shortcut: Some("C"),
                 description: "Non-destructive crop frame with aspect presets. Drag corners or edges directly on the photo, then press C to apply.",
-                cli_key: "geometry.{crop,aspect_preset}",
+                cli_key: "geometry.{crop,aspect_preset,custom_ratio,switch_orientation}  ·  ⇧X switch",
                 tier: "Tier 0 · Geometry",
             },
             Some(crop_reset),
@@ -5037,7 +5193,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 title: "Keystone Perspective Homography",
                 shortcut: None,
                 description: "Corrects converging vertical and horizontal architectural lines with aspect compensation and strength blending.",
-                cli_key: "geometry.keystone_{vertical,horizontal,aspect,amount}",
+                cli_key: "geometry.keystone_{vertical,horizontal,skew,aspect,amount}",
                 tier: "Tier 1 · Optics",
             },
             Some(ks_reset),
@@ -5055,7 +5211,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 title: "Optical Lens Correction",
                 shortcut: None,
                 description: "Brown-Conrady barrel/pincushion distortion, lateral chromatic aberration, purple fringing, and lens light falloff recovery.",
-                cli_key: "lens.{distortion,chromatic_aberration,purple_fringing,light_falloff}",
+                cli_key: "lens.{distortion,chromatic_aberration,purple_fringing,light_falloff,sharpness_falloff,diffraction,hide_distorted}",
                 tier: "Tier 1 · Optics",
             },
             Some(lens_reset),

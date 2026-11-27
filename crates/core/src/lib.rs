@@ -10,6 +10,7 @@ pub mod albums;
 pub mod analysis;
 pub mod color_science;
 pub mod curves;
+pub mod detail_ext;
 pub mod export_output;
 pub mod geometry;
 pub mod layers;
@@ -42,6 +43,7 @@ pub use crate::color_science::{
 pub use crate::curves::{CURVE_LUT_SIZE, ToneCurves, default_curve_points, sample_curve_lut};
 pub use crate::geometry::{
     CompositionGrid, CropAspect, GeometryParams, LensParams, apply_lens_distortion_uv,
+    format_crop_ratio, parse_crop_ratio_str,
 };
 pub use crate::layers::{
     AdjustmentLayer, BrushDab, HealMode, HealSpot, LAYER_MASK_ATLAS_HEIGHT, LAYER_MASK_ATLAS_WIDTH,
@@ -222,6 +224,10 @@ impl HslBand {
 
 const fn default_one() -> f32 {
     1.0
+}
+
+const fn default_moire_pattern() -> f32 {
+    0.5
 }
 
 const fn default_grain_size() -> f32 {
@@ -559,6 +565,27 @@ pub struct DevelopRecipe {
     /// Edge-aware color / chroma noise reduction (`0.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub nr_color: f32,
+    /// Capture One NR `Details`: preserves fine luminance detail during luminance NR by tightening
+    /// the bilateral range kernel and easing the luma blend (`0.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub nr_details: f32,
+    /// Capture One NR `Single Pixel`: hot/dead impulse pixel suppression via per-channel
+    /// median-of-8-neighbours replacement gated by a sensitivity threshold (`0.0..=1.0`).
+    #[serde(default)]
+    pub nr_single_pixel: f32,
+    /// Capture One Moiré `Amount`: chroma-only low-pass suppressing high-frequency colour aliasing
+    /// while leaving luminance untouched (`0.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub moire_amount: f32,
+    /// Capture One Moiré `Pattern` size: chroma low-pass radius `0 = fine (2px) .. 1 = coarse (8px)`
+    /// (`0.0..=1.0`, default `0.5`).
+    #[serde(default = "default_moire_pattern")]
+    pub moire_pattern: f32,
+    /// RAW highlight reconstruction: rebuilds clipped scene-linear channels from the pixel's
+    /// unclipped channels using neighbouring unclipped chroma (ratio-preserving, never darkens)
+    /// (`0.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub highlight_recovery: f32,
     /// Capture One midtone-weighted luminance lift preserving black/white endpoints (`-1.0..=+1.0`).
     #[serde(default)]
     pub brightness: f32,
@@ -634,6 +661,11 @@ impl Default for DevelopRecipe {
             sharpen_halo: 0.0,
             noise_reduction: 0.0,
             nr_color: 0.0,
+            nr_details: 0.0,
+            nr_single_pixel: 0.0,
+            moire_amount: 0.0,
+            moire_pattern: default_moire_pattern(),
+            highlight_recovery: 0.0,
             brightness: 0.0,
             structure: 0.0,
             dehaze: 0.0,
@@ -687,6 +719,11 @@ impl DevelopRecipe {
             && self.sharpen_halo == 0.0
             && self.noise_reduction == 0.0
             && self.nr_color == 0.0
+            && self.nr_details == 0.0
+            && self.nr_single_pixel == 0.0
+            && self.moire_amount == 0.0
+            && (self.moire_pattern - d.moire_pattern).abs() <= 1e-6
+            && self.highlight_recovery == 0.0
             && self.brightness == 0.0
             && self.structure == 0.0
             && self.dehaze == 0.0

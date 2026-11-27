@@ -156,6 +156,21 @@ pub const SCALAR_PARAMS: &[ScalarParamSpec] = &[
         set: |r, v| r.highlights = v,
     },
     ScalarParamSpec {
+        id: "highlight_recovery",
+        label: "Highlight Reconstruction",
+        group: ParamGroup::Tone,
+        description: "RAW highlight reconstruction: rebuilds clipped channels from unclipped ones using neighbouring chroma (ratio-preserving) (0..1).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.0,
+        recommended_max: 1.0,
+        default: 0.0,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.highlight_recovery,
+        set: |r, v| r.highlight_recovery = v,
+    },
+    ScalarParamSpec {
         id: "shadows",
         label: "Shadows",
         group: ParamGroup::Tone,
@@ -396,6 +411,66 @@ pub const SCALAR_PARAMS: &[ScalarParamSpec] = &[
         set: |r, v| r.nr_color = v,
     },
     ScalarParamSpec {
+        id: "nr_details",
+        label: "NR Details",
+        group: ParamGroup::Detail,
+        description: "Capture One NR Details: preserves fine luminance detail during luminance noise reduction (0..1).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.0,
+        recommended_max: 0.8,
+        default: 0.0,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.nr_details,
+        set: |r, v| r.nr_details = v,
+    },
+    ScalarParamSpec {
+        id: "nr_single_pixel",
+        label: "Single Pixel",
+        group: ParamGroup::Detail,
+        description: "Capture One NR Single Pixel: hot/dead impulse pixel suppression via median-of-neighbours replacement (0..1).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.0,
+        recommended_max: 0.7,
+        default: 0.0,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.nr_single_pixel,
+        set: |r, v| r.nr_single_pixel = v,
+    },
+    ScalarParamSpec {
+        id: "moire_amount",
+        label: "Moiré Amount",
+        group: ParamGroup::Detail,
+        description: "Capture One Moiré Amount: chroma-only low-pass suppressing high-frequency false colour; luma untouched (0..1).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.0,
+        recommended_max: 0.8,
+        default: 0.0,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.moire_amount,
+        set: |r, v| r.moire_amount = v,
+    },
+    ScalarParamSpec {
+        id: "moire_pattern",
+        label: "Moiré Pattern",
+        group: ParamGroup::Detail,
+        description: "Capture One Moiré Pattern size: chroma low-pass radius 0 = fine (2px) .. 1 = coarse (8px).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.1,
+        recommended_max: 0.9,
+        default: 0.5,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.moire_pattern,
+        set: |r, v| r.moire_pattern = v,
+    },
+    ScalarParamSpec {
         id: "vignette",
         label: "Vignette",
         group: ParamGroup::Effects,
@@ -510,6 +585,10 @@ pub fn canonical_param_key(raw: &str) -> String {
         "vib" => "vibrance".to_owned(),
         "denoise" | "nr" => "noise_reduction".to_owned(),
         "color_nr" | "chroma_nr" => "nr_color".to_owned(),
+        "nr_detail" | "denoise_details" => "nr_details".to_owned(),
+        "single_pixel" | "hot_pixel" | "hot_pixels" => "nr_single_pixel".to_owned(),
+        "moire" => "moire_amount".to_owned(),
+        "highlight_reconstruction" | "hl_recovery" => "highlight_recovery".to_owned(),
         "halo" | "halo_suppression" => "sharpen_halo".to_owned(),
         "granularity" | "grain_granularity" => "grain_size".to_owned(),
         "vignette_style" => "vignette_method".to_owned(),
@@ -517,13 +596,19 @@ pub fn canonical_param_key(raw: &str) -> String {
         "distortion" => "lens.distortion".to_owned(),
         "purple_fringing" => "lens.purple_fringing".to_owned(),
         "light_falloff" => "lens.light_falloff".to_owned(),
+        "sharpness_falloff" => "lens.sharpness_falloff".to_owned(),
+        "diffraction" | "diffraction_correction" => "lens.diffraction".to_owned(),
+        "hide_distorted" | "hide_distorted_areas" => "lens.hide_distorted".to_owned(),
         "keystone_vertical" => "geometry.keystone_vertical".to_owned(),
         "keystone_horizontal" => "geometry.keystone_horizontal".to_owned(),
         "keystone_aspect" => "geometry.keystone_aspect".to_owned(),
         "keystone_amount" => "geometry.keystone_amount".to_owned(),
+        "keystone_skew" | "skew" => "geometry.keystone_skew".to_owned(),
         "straighten" => "geometry.straighten_deg".to_owned(),
         "rotate" => "geometry.rotate_90".to_owned(),
         "aspect" => "geometry.aspect_preset".to_owned(),
+        "crop_ratio" | "custom_ratio" => "geometry.custom_ratio".to_owned(),
+        "switch_orientation" => "geometry.switch_orientation".to_owned(),
         _ => lower,
     }
 }
@@ -948,9 +1033,34 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
         enum_values: Some(
             CropAspect::ALL
                 .iter()
+                .chain(std::iter::once(&CropAspect::Custom))
                 .map(|a| a.cli_slug().to_owned())
                 .collect(),
         ),
+    });
+    out.push(ParamDescriptor {
+        id: "geometry.custom_ratio".to_owned(),
+        label: "Custom Crop Ratio".to_owned(),
+        group: ParamGroup::Geometry.as_str().to_owned(),
+        kind: "ratio".to_owned(),
+        description: "Custom crop aspect ratio W:H (e.g. 7:5, 1.85:1); sets aspect_preset=custom and snaps the crop. Also accepted directly by geometry.aspect_preset.".to_owned(),
+        min: Some(0.05),
+        max: Some(20.0),
+        default: Some(json!([3.0, 2.0])),
+        unit: None,
+        enum_values: None,
+    });
+    out.push(ParamDescriptor {
+        id: "geometry.switch_orientation".to_owned(),
+        label: "Switch Crop Orientation".to_owned(),
+        group: ParamGroup::Geometry.as_str().to_owned(),
+        kind: "action".to_owned(),
+        description: "Action (=true): swap the crop between landscape and portrait around its centre (Capture One Shift+X); fixed ratios become the inverse custom ratio.".to_owned(),
+        min: None,
+        max: None,
+        default: Some(json!(false)),
+        unit: None,
+        enum_values: None,
     });
     out.push(ParamDescriptor {
         id: "geometry.grid".to_owned(),
@@ -1001,6 +1111,14 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
             1.0,
             0.8,
             "Keystone perspective correction strength multiplier (0..1, default 0.8).",
+        ),
+        (
+            "geometry.keystone_skew",
+            "Keystone Skew",
+            -1.0,
+            1.0,
+            0.0,
+            "Keystone skew/shear correction of a rotated subject plane (-1..1).",
         ),
     ] {
         out.push(ParamDescriptor {
@@ -1280,6 +1398,22 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
             0.0,
             "Optical radial cos^4 corner light falloff compensation (0..1).",
         ),
+        (
+            "sharpness_falloff",
+            "Sharpness Falloff",
+            0.0,
+            1.0,
+            0.0,
+            "Radial corner sharpening boost compensating optical softness away from the lens centre (0..1).",
+        ),
+        (
+            "diffraction",
+            "Diffraction Correction",
+            0.0,
+            1.0,
+            0.0,
+            "Mild two-scale deconvolution-style sharpening restoring small-aperture diffraction softness (0..1).",
+        ),
     ] {
         out.push(ParamDescriptor {
             id: format!("lens.{field}"),
@@ -1294,6 +1428,19 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
             enum_values: None,
         });
     }
+    out.push(ParamDescriptor {
+        id: "lens.hide_distorted".to_owned(),
+        label: "Hide Distorted Areas".to_owned(),
+        group: ParamGroup::Lens.as_str().to_owned(),
+        kind: "bool".to_owned(),
+        description: "Auto-zoom so lens-distortion correction never reveals empty borders (minimal analytic scale)."
+            .to_owned(),
+        min: None,
+        max: None,
+        default: Some(json!(false)),
+        unit: None,
+        enum_values: None,
+    });
 
     out.push(ParamDescriptor {
         id: "layers".to_owned(),
@@ -1528,6 +1675,9 @@ pub fn get_scalar_by_path(recipe: &DevelopRecipe, path: &str) -> Result<f32, Cor
             "chromatic_aberration" => Ok(recipe.lens.chromatic_aberration),
             "purple_fringing" => Ok(recipe.lens.purple_fringing),
             "light_falloff" => Ok(recipe.lens.light_falloff),
+            "sharpness_falloff" => Ok(recipe.lens.sharpness_falloff),
+            "diffraction" => Ok(recipe.lens.diffraction),
+            "hide_distorted" => Ok(if recipe.lens.hide_distorted { 1.0 } else { 0.0 }),
             _ => Err(CoreError::UnknownParam(key)),
         },
         ["geometry", "straighten_deg"] => Ok(recipe.geometry.straighten_deg),
@@ -1535,6 +1685,11 @@ pub fn get_scalar_by_path(recipe: &DevelopRecipe, path: &str) -> Result<f32, Cor
         ["geometry", "keystone_horizontal"] => Ok(recipe.geometry.keystone_horizontal),
         ["geometry", "keystone_aspect"] => Ok(recipe.geometry.keystone_aspect),
         ["geometry", "keystone_amount"] => Ok(recipe.geometry.keystone_amount),
+        ["geometry", "keystone_skew"] => Ok(recipe.geometry.keystone_skew),
+        ["geometry", "custom_ratio"] => {
+            let [w, h] = recipe.geometry.sanitized_custom_ratio();
+            Ok(w / h)
+        }
         ["film_negative", c] => match *c {
             "base_r" => Ok(recipe.film_negative.base_r),
             "base_g" => Ok(recipe.film_negative.base_g),
@@ -1552,6 +1707,16 @@ pub fn get_scalar_by_path(recipe: &DevelopRecipe, path: &str) -> Result<f32, Cor
 /// Sets a parameter by dot-path (validating bounds and finiteness). Supports floats,
 /// booleans (`bw.enabled`, `geometry.flip_h`, `geometry.flip_v`), integers (`geometry.rotate_90`),
 /// and enums (`geometry.aspect_preset`, `geometry.grid`).
+/// Applies a custom `W:H` crop ratio (snapping the crop when source dimensions are known).
+fn set_custom_crop_ratio(recipe: &mut DevelopRecipe, ratio: [f32; 2], src_dims: Option<[u32; 2]>) {
+    if let Some([w, h]) = src_dims {
+        recipe.geometry.set_custom_ratio(ratio, w, h);
+    } else {
+        recipe.geometry.custom_ratio = ratio;
+        recipe.geometry.aspect_preset = CropAspect::Custom;
+    }
+}
+
 pub fn set_param_by_str(
     recipe: &mut DevelopRecipe,
     path: &str,
@@ -1895,13 +2060,36 @@ pub fn set_param_by_str(
             recipe.geometry.flip_v = parse_bool_str(val_trim, &key)?;
         }
         ["geometry", "aspect_preset"] => {
-            let aspect = CropAspect::from_cli_str(val_trim).ok_or_else(|| {
-                CoreError::Validation(format!("Unknown aspect preset '{val_trim}'"))
-            })?;
-            if let Some([w, h]) = src_dims {
-                recipe.geometry.apply_aspect_preset(aspect, w, h);
+            if let Some(aspect) = CropAspect::from_cli_str(val_trim) {
+                if let Some([w, h]) = src_dims {
+                    recipe.geometry.apply_aspect_preset(aspect, w, h);
+                } else {
+                    recipe.geometry.aspect_preset = aspect;
+                }
+            } else if let Some(ratio) = crate::parse_crop_ratio_str(val_trim) {
+                set_custom_crop_ratio(recipe, ratio, src_dims);
             } else {
-                recipe.geometry.aspect_preset = aspect;
+                return Err(CoreError::Validation(format!(
+                    "Unknown aspect preset '{val_trim}' (use a preset or a custom W:H like 7:5)"
+                )));
+            }
+        }
+        ["geometry", "custom_ratio"] => {
+            let ratio = crate::parse_crop_ratio_str(val_trim).ok_or_else(|| {
+                CoreError::Validation(format!(
+                    "Invalid crop ratio '{val_trim}' (expected W:H, e.g. 7:5 or 1.85:1)"
+                ))
+            })?;
+            set_custom_crop_ratio(recipe, ratio, src_dims);
+        }
+        ["geometry", "switch_orientation"] => {
+            if parse_bool_str(val_trim, &key)? {
+                let [w, h] = src_dims.ok_or_else(|| {
+                    CoreError::Validation(
+                        "geometry.switch_orientation requires source image dimensions".to_owned(),
+                    )
+                })?;
+                recipe.geometry.switch_crop_orientation(w, h);
             }
         }
         ["advanced_color", idx_str, "enabled"] => {
@@ -1972,6 +2160,9 @@ pub fn set_param_by_str(
             }
             *slot = target.clamp(min, max);
         }
+        ["lens", "hide_distorted"] => {
+            recipe.lens.hide_distorted = parse_bool_str(val_trim, &key)?;
+        }
         ["lens", c] => {
             let v = parse_finite_f32(val_trim, &key)?;
             let (slot, min, max) = match *c {
@@ -1981,6 +2172,8 @@ pub fn set_param_by_str(
                 }
                 "purple_fringing" => (&mut recipe.lens.purple_fringing, 0.0_f32, 1.0_f32),
                 "light_falloff" => (&mut recipe.lens.light_falloff, 0.0_f32, 1.0_f32),
+                "sharpness_falloff" => (&mut recipe.lens.sharpness_falloff, 0.0_f32, 1.0_f32),
+                "diffraction" => (&mut recipe.lens.diffraction, 0.0_f32, 1.0_f32),
                 _ => return Err(CoreError::UnknownParam(key)),
             };
             let target = if delta { *slot + v } else { v };
@@ -2031,6 +2224,16 @@ pub fn set_param_by_str(
                 &key,
             )?;
         }
+        ["geometry", "keystone_skew"] => {
+            set_clamped_f32(
+                &mut recipe.geometry.keystone_skew,
+                parse_finite_f32(val_trim, &key)?,
+                delta,
+                -1.0,
+                1.0,
+                &key,
+            )?;
+        }
         ["geometry", "grid"] => {
             recipe.geometry.grid = CompositionGrid::from_cli_str(val_trim)
                 .ok_or_else(|| CoreError::Validation(format!("Unknown grid mode '{val_trim}'")))?;
@@ -2055,6 +2258,7 @@ pub fn reset_recipe_group(recipe: &mut DevelopRecipe, group: &str) -> Result<(),
             recipe.contrast = d.contrast;
             recipe.brightness = d.brightness;
             recipe.highlights = d.highlights;
+            recipe.highlight_recovery = d.highlight_recovery;
             recipe.shadows = d.shadows;
             recipe.whites = d.whites;
             recipe.blacks = d.blacks;
@@ -2099,6 +2303,10 @@ pub fn reset_recipe_group(recipe: &mut DevelopRecipe, group: &str) -> Result<(),
             recipe.sharpen_halo = d.sharpen_halo;
             recipe.noise_reduction = d.noise_reduction;
             recipe.nr_color = d.nr_color;
+            recipe.nr_details = d.nr_details;
+            recipe.nr_single_pixel = d.nr_single_pixel;
+            recipe.moire_amount = d.moire_amount;
+            recipe.moire_pattern = d.moire_pattern;
         }
         "bw" => recipe.bw = d.bw,
         "effects" => {
@@ -2168,6 +2376,7 @@ pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
         || (recipe.contrast - d.contrast).abs() > 1e-6
         || (recipe.brightness - d.brightness).abs() > 1e-6
         || (recipe.highlights - d.highlights).abs() > 1e-6
+        || (recipe.highlight_recovery - d.highlight_recovery).abs() > 1e-6
         || (recipe.shadows - d.shadows).abs() > 1e-6
         || (recipe.whites - d.whites).abs() > 1e-6
         || (recipe.blacks - d.blacks).abs() > 1e-6
@@ -2210,6 +2419,10 @@ pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
         || (recipe.sharpen_halo - d.sharpen_halo).abs() > 1e-6
         || (recipe.noise_reduction - d.noise_reduction).abs() > 1e-6
         || (recipe.nr_color - d.nr_color).abs() > 1e-6
+        || (recipe.nr_details - d.nr_details).abs() > 1e-6
+        || (recipe.nr_single_pixel - d.nr_single_pixel).abs() > 1e-6
+        || (recipe.moire_amount - d.moire_amount).abs() > 1e-6
+        || (recipe.moire_pattern - d.moire_pattern).abs() > 1e-6
     {
         out.push("detail");
     }
@@ -2258,6 +2471,7 @@ pub fn copy_recipe_groups(
                 dst.contrast = src.contrast;
                 dst.brightness = src.brightness;
                 dst.highlights = src.highlights;
+                dst.highlight_recovery = src.highlight_recovery;
                 dst.shadows = src.shadows;
                 dst.whites = src.whites;
                 dst.blacks = src.blacks;
@@ -2302,6 +2516,10 @@ pub fn copy_recipe_groups(
                 dst.sharpen_halo = src.sharpen_halo;
                 dst.noise_reduction = src.noise_reduction;
                 dst.nr_color = src.nr_color;
+                dst.nr_details = src.nr_details;
+                dst.nr_single_pixel = src.nr_single_pixel;
+                dst.moire_amount = src.moire_amount;
+                dst.moire_pattern = src.moire_pattern;
             }
             "bw" => dst.bw = src.bw,
             "effects" => {

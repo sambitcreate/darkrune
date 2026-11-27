@@ -1398,6 +1398,8 @@ pub struct AppState {
     pub user_styles: Vec<UserStyle>,
     pub user_styles_open: bool,
     pub style_name_edit: TextEdit,
+    /// Crop tab custom `W:H` ratio input.
+    pub crop_ratio_edit: TextEdit,
     pub stack_styles: bool,
     pub style_strength: f32,
     pub show_export: bool,
@@ -1666,6 +1668,7 @@ impl Default for AppState {
             user_styles: list_user_styles().unwrap_or_default(),
             user_styles_open: false,
             style_name_edit: TextEdit::new(""),
+            crop_ratio_edit: TextEdit::new(""),
             stack_styles: false,
             style_strength: 1.0,
             show_export: false,
@@ -1731,6 +1734,7 @@ impl AppState {
     pub fn any_text_input_focused(&self) -> bool {
         self.browser_search_edit.focused
             || self.style_name_edit.focused
+            || self.crop_ratio_edit.focused
             || self.export_naming_edit.focused
             || self.export_watermark_edit.focused
             || self.export_output.any_focused()
@@ -3098,12 +3102,15 @@ impl AppState {
         let scale = self.viewport_scale.max(1.0);
         let slot_uv = [local_x / w, local_y / h];
         let slot_size = [w * scale, h * scale];
-        self.recipe.geometry.viewport_to_source_uv_with_lens(
+        self.recipe.geometry.viewport_to_source_uv_with_lens_params(
             slot_uv,
             slot_size,
             [self.image.width, self.image.height],
             &self.camera,
-            distortion,
+            &rune_editor_core::LensParams {
+                distortion,
+                ..self.recipe.lens.sanitized()
+            },
         )
     }
 
@@ -3230,8 +3237,7 @@ impl AppState {
         let norm_ratio = self
             .recipe
             .geometry
-            .aspect_preset
-            .ratio(ori_aspect)
+            .aspect_ratio(ori_aspect)
             .map(|r| r / ori_aspect);
 
         let mut x1 = sx;
@@ -3373,6 +3379,46 @@ impl AppState {
             self.history.push(prev);
         }
         self.sync_window_state(tx);
+    }
+
+    /// Applies the Crop tab's custom `W:H` ratio input (e.g. `7:5`).
+    pub fn apply_custom_crop_ratio_tx(&mut self, tx: &mut Tx) {
+        let raw = self.crop_ratio_edit.text.clone();
+        let Some(ratio) = rune_editor_core::parse_crop_ratio_str(&raw) else {
+            self.status_message = Some(format!("Invalid crop ratio '{raw}' — use W:H, e.g. 7:5"));
+            self.sync_window_state(tx);
+            return;
+        };
+        let mut next = self.recipe.clone();
+        next.geometry
+            .set_custom_ratio(ratio, self.image.width, self.image.height);
+        next.preset_name = None;
+        self.crop_ratio_edit.clear();
+        if next != self.recipe {
+            self.history.push(self.recipe.clone());
+            self.recipe = next;
+            self.catalog.update_active_recipe(self.recipe.clone());
+        }
+        self.status_message = Some(format!(
+            "Crop aspect: {}",
+            rune_editor_core::format_crop_ratio(ratio)
+        ));
+        self.sync_window_state(tx);
+    }
+
+    /// Capture One `Switch Orientation` (`Shift+X`): landscape <-> portrait crop swap.
+    pub fn switch_crop_orientation_tx(&mut self, tx: &mut Tx) {
+        let mut next = self.recipe.clone();
+        next.geometry
+            .switch_crop_orientation(self.image.width, self.image.height);
+        next.preset_name = None;
+        if next != self.recipe {
+            self.history.push(self.recipe.clone());
+            self.recipe = next;
+            self.catalog.update_active_recipe(self.recipe.clone());
+            self.status_message = Some("Crop orientation switched (⇧X)".to_owned());
+            self.sync_window_state(tx);
+        }
     }
 
     pub fn set_crop_aspect_tx(&mut self, preset: CropAspect, tx: &mut Tx) {
@@ -6431,6 +6477,7 @@ mod tests {
             "contrast",
             "brightness",
             "highlights",
+            "highlight_recovery",
             "shadows",
             "whites",
             "blacks",
@@ -6447,6 +6494,10 @@ mod tests {
             "sharpen_halo",
             "noise_reduction",
             "nr_color",
+            "nr_details",
+            "nr_single_pixel",
+            "moire_amount",
+            "moire_pattern",
             "vignette",
             "grain",
             "grain_size",

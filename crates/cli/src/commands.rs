@@ -793,10 +793,14 @@ fn cmd_edit(args: EditArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
         ("sharpen", &args.sharpen),
         ("noise_reduction", &args.denoise),
         ("geometry.aspect_preset", &args.aspect),
+        ("geometry.custom_ratio", &args.crop_ratio),
     ] {
         if let Some(val) = opt {
             all_sets.push(format!("{key}={val}"));
         }
+    }
+    if args.switch_orientation {
+        all_sets.push("geometry.switch_orientation=true".to_owned());
     }
 
     let mut edited = Vec::new();
@@ -2325,6 +2329,8 @@ fn cmd_preset(sub: PresetCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 sharpen: None,
                 denoise: None,
                 aspect: None,
+                crop_ratio: None,
+                switch_orientation: false,
                 agent: "preset".to_owned(),
                 force: false,
             };
@@ -5136,6 +5142,8 @@ mod tests {
             sharpen: None,
             denoise: None,
             aspect: None,
+            crop_ratio: None,
+            switch_orientation: false,
             agent: "test".to_owned(),
             force: false,
         }

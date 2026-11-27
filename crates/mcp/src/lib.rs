@@ -105,6 +105,9 @@ impl McpSettings {
 }
 
 #[cfg(test)]
+mod develop_tools_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Cursor, Read, Write};

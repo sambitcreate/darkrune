@@ -21,8 +21,8 @@ use rayon::prelude::*;
 use rune_editor_core::{
     AdjustmentLayer, ClarityMethod, CompiledRecipe, DevelopRecipe, GrainType, HealMode, HealSpot,
     LayerMaskAtlas, MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, VignetteMethod,
-    apply_lens_distortion_uv, apply_local_adjustments_linear, bake_layer_mask_atlas,
-    filmic_tonemap_with_curve, linear_to_srgb,
+    apply_local_adjustments_linear, bake_layer_mask_atlas, filmic_tonemap_with_curve,
+    linear_to_srgb,
 };
 use serde::{Deserialize, Serialize};
 
@@ -766,7 +766,7 @@ pub fn sample_raw_linear_rgb_at_uv(
         return [0.0, 0.0, 0.0];
     }
     let lens = recipe.lens.sanitized();
-    let [lu, lv] = apply_lens_distortion_uv([su, sv], lens.distortion, image.width, image.height);
+    let [lu, lv] = lens.distort_source_uv([su, sv], image.width, image.height);
     if !(0.0..=1.0).contains(&lu) || !(0.0..=1.0).contains(&lv) {
         return [0.0, 0.0, 0.0];
     }
@@ -1352,8 +1352,7 @@ fn apply_geometry_and_lens_linear(
                 } else {
                     [out_u, out_v]
                 };
-                let [lu, lv] =
-                    apply_lens_distortion_uv([su, sv], lens.distortion, image.width, image.height);
+                let [lu, lv] = lens.distort_source_uv([su, sv], image.width, image.height);
                 if (0.0..=1.0).contains(&lu) && (0.0..=1.0).contains(&lv) {
                     let mut px = sample_bilinear_rgba16f_lens(
                         &image.rgba16f,
@@ -1663,6 +1662,13 @@ struct SpatialDetailParams {
     sharpen_halo: f32,
     nr: f32,
     nr_color: f32,
+    nr_details: f32,
+    nr_single_pixel: f32,
+    moire_amount: f32,
+    moire_pattern: f32,
+    sharpness_falloff: f32,
+    diffraction: f32,
+    highlight_recovery: f32,
     structure: f32,
     purple_fringing: f32,
     active: bool,
@@ -1695,6 +1701,14 @@ impl SpatialDetailParams {
         let sharpen_halo = clamp_pos(recipe.sharpen_halo);
         let nr = clamp_pos(recipe.noise_reduction);
         let nr_color = clamp_pos(recipe.nr_color);
+        let nr_details = clamp_pos(recipe.nr_details);
+        let nr_single_pixel = clamp_pos(recipe.nr_single_pixel);
+        let moire_amount = clamp_pos(recipe.moire_amount);
+        let moire_pattern = if recipe.moire_pattern.is_finite() {
+            recipe.moire_pattern.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
         let structure = clamp_signed(recipe.structure);
         let purple_fringing = clamp_pos(recipe.lens.purple_fringing);
         let active = clarity.abs() > 0.001
@@ -1702,7 +1716,12 @@ impl SpatialDetailParams {
             || nr > 0.001
             || nr_color > 0.001
             || structure.abs() > 0.001
-            || purple_fringing > 0.001;
+            || purple_fringing > 0.001
+            || nr_single_pixel > 0.001
+            || moire_amount > 0.001
+            || recipe.lens.sanitized().sharpness_falloff > 0.001
+            || recipe.lens.sanitized().diffraction > 0.001
+            || clamp_pos(recipe.highlight_recovery) > 0.001;
         Self {
             clarity,
             clarity_method: recipe.clarity_method,
@@ -1712,6 +1731,13 @@ impl SpatialDetailParams {
             sharpen_halo,
             nr,
             nr_color,
+            nr_details,
+            nr_single_pixel,
+            moire_amount,
+            moire_pattern,
+            sharpness_falloff: recipe.lens.sanitized().sharpness_falloff,
+            diffraction: recipe.lens.sanitized().diffraction,
+            highlight_recovery: clamp_pos(recipe.highlight_recovery),
             structure,
             purple_fringing,
             active,
@@ -1734,6 +1760,7 @@ fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 /// `shaders/develop.wgsl` 1:1 at full resolution, and scaling broad/medium tap radii proportionally
 /// when rendering downscaled exports/previews.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn apply_spatial_detail_pixel(
     src: LinearSource<'_>,
     width: usize,
@@ -1742,6 +1769,7 @@ fn apply_spatial_detail_pixel(
     y: usize,
     detail: SpatialDetailParams,
     radius_scale: [f32; 2],
+    ori_uv: [f32; 2],
 ) -> [f32; 3] {
     let center = src.get_rgb(y * width + x);
     let mut rgb = [center[0].max(0.0), center[1].max(0.0), center[2].max(0.0)];
@@ -1765,12 +1793,55 @@ fn apply_spatial_detail_pixel(
         || detail.nr_color > 0.001
         || detail.structure.abs() > 0.001
         || detail.purple_fringing > 0.001
+        || detail.nr_single_pixel > 0.001
+        || detail.sharpness_falloff > 0.001
+        || detail.diffraction > 0.001
         || (detail.sharpen > 0.001 && (detail.sharpen_radius - 1.0).abs() <= 0.01);
     if need_tight_taps {
         n_up = src.sample_clamped_px(width, height, xi, yi - 1);
         n_dn = src.sample_clamped_px(width, height, xi, yi + 1);
         n_lt = src.sample_clamped_px(width, height, xi - 1, yi);
         n_rt = src.sample_clamped_px(width, height, xi + 1, yi);
+    }
+
+    // -1. RAW highlight reconstruction of clipped channels (ratio-preserving)
+    if detail.highlight_recovery > 0.001 {
+        let r = rune_editor_core::detail_ext::HIGHLIGHT_RECON_RADIUS_PX;
+        let hrx = (r * sx).max(1.0);
+        let hry = (r * sy).max(1.0);
+        // Exact-texel ring at full resolution: cardinal 3px, diagonal (2px, 2px).
+        let hdx = (2.0 * sx).max(1.0);
+        let hdy = (2.0 * sy).max(1.0);
+        let ring = [
+            src.sample_bilinear_px(width, height, xf + hrx, yf),
+            src.sample_bilinear_px(width, height, xf - hrx, yf),
+            src.sample_bilinear_px(width, height, xf, yf + hry),
+            src.sample_bilinear_px(width, height, xf, yf - hry),
+            src.sample_bilinear_px(width, height, xf + hdx, yf + hdy),
+            src.sample_bilinear_px(width, height, xf - hdx, yf + hdy),
+            src.sample_bilinear_px(width, height, xf + hdx, yf - hdy),
+            src.sample_bilinear_px(width, height, xf - hdx, yf - hdy),
+        ];
+        rgb = rune_editor_core::detail_ext::highlight_reconstruct(
+            rgb,
+            &ring,
+            detail.highlight_recovery,
+        );
+    }
+
+    // 0. NR Single Pixel: hot/dead impulse suppression (median of the 8 exact neighbours)
+    if detail.nr_single_pixel > 0.001 {
+        let nb = [
+            n_up,
+            n_dn,
+            n_lt,
+            n_rt,
+            src.sample_clamped_px(width, height, xi - 1, yi - 1),
+            src.sample_clamped_px(width, height, xi + 1, yi - 1),
+            src.sample_clamped_px(width, height, xi - 1, yi + 1),
+            src.sample_clamped_px(width, height, xi + 1, yi + 1),
+        ];
+        rgb = rune_editor_core::detail_ext::single_pixel_suppress(rgb, nb, detail.nr_single_pixel);
     }
 
     // 1. Edge-aware bilateral Chroma + Luma Noise Reduction
@@ -1787,8 +1858,16 @@ fn apply_spatial_detail_pixel(
         let sigma = 0.04 + nr_eff * 0.14;
         let inv_2s2 = 0.5 / (sigma * sigma);
 
+        // NR Details: tighter luminance range kernel + eased luma blend preserve fine texture.
+        let (sigma_scale, luma_mix_scale) =
+            rune_editor_core::detail_ext::nr_details_luma_params(detail.nr_details);
+        let sigma_l = sigma * sigma_scale;
+        let inv_2s2_l = 0.5 / (sigma_l * sigma_l);
+
         let mut sum_rgb = rgb;
         let mut sum_w = 1.0f32;
+        let mut sum_yl = luma709(rgb);
+        let mut sum_wl = 1.0f32;
         for s_rgb in [n_up, n_dn, n_lt, n_rt, d0, d1, d2, d3] {
             let diff = luma709(s_rgb).max(0.0).sqrt() - c_p;
             let w = (-(diff * diff) * inv_2s2).exp();
@@ -1796,21 +1875,49 @@ fn apply_spatial_detail_pixel(
             sum_rgb[1] += s_rgb[1] * w;
             sum_rgb[2] += s_rgb[2] * w;
             sum_w += w;
+            let wl = (-(diff * diff) * inv_2s2_l).exp();
+            sum_yl += luma709(s_rgb) * wl;
+            sum_wl += wl;
         }
         let inv_w = 1.0 / sum_w.max(1e-5);
         let denoised = [sum_rgb[0] * inv_w, sum_rgb[1] * inv_w, sum_rgb[2] * inv_w];
 
         let y_c = luma709(rgb);
         let y_d = luma709(denoised);
-        let luma_mix = detail.nr * 0.42;
+        let y_dl = if detail.nr_details > 0.001 {
+            sum_yl / sum_wl.max(1e-5)
+        } else {
+            y_d
+        };
+        let luma_mix = detail.nr * 0.42 * luma_mix_scale;
         let chroma_mix = 1.0 - (1.0 - detail.nr * 0.85) * (1.0 - detail.nr_color * 0.95);
-        let y_out = y_c + (y_d - y_c) * luma_mix;
+        let y_out = y_c + (y_dl - y_c) * luma_mix;
         for ch in 0..3 {
             let chroma_c = rgb[ch] - y_c;
             let chroma_d = denoised[ch] - y_d;
             let chroma_out = chroma_c + (chroma_d - chroma_c) * chroma_mix;
             rgb[ch] = (y_out + chroma_out).max(0.0);
         }
+    }
+
+    // 1b. Moiré: chroma-only bilateral low-pass on high-frequency colour aliasing (luma untouched)
+    if detail.moire_amount > 0.001 {
+        let r = rune_editor_core::detail_ext::moire_radius_px(detail.moire_pattern);
+        let mrx = (r * sx).max(1.0);
+        let mry = (r * sy).max(1.0);
+        let mdx = mrx * std::f32::consts::FRAC_1_SQRT_2;
+        let mdy = mry * std::f32::consts::FRAC_1_SQRT_2;
+        let ring = [
+            src.sample_bilinear_px(width, height, xf + mrx, yf),
+            src.sample_bilinear_px(width, height, xf - mrx, yf),
+            src.sample_bilinear_px(width, height, xf, yf + mry),
+            src.sample_bilinear_px(width, height, xf, yf - mry),
+            src.sample_bilinear_px(width, height, xf + mdx, yf + mdy),
+            src.sample_bilinear_px(width, height, xf - mdx, yf + mdy),
+            src.sample_bilinear_px(width, height, xf + mdx, yf - mdy),
+            src.sample_bilinear_px(width, height, xf - mdx, yf - mdy),
+        ];
+        rgb = rune_editor_core::detail_ext::moire_suppress(rgb, &ring, detail.moire_amount);
     }
 
     // 2. Spatial Clarity (broad-radius local contrast with Natural / Punch / Neutral / Classic)
@@ -1956,6 +2063,35 @@ fn apply_spatial_detail_pixel(
         rgb[0] *= sharp_gain;
         rgb[1] *= sharp_gain;
         rgb[2] *= sharp_gain;
+    }
+
+    // 4b. Lens sharpening: radial Sharpness Falloff + Diffraction Correction (two-scale deconvolution)
+    if detail.sharpness_falloff > 0.001 || detail.diffraction > 0.001 {
+        let (fine_amt, mid_amt) = rune_editor_core::detail_ext::lens_sharpen_amounts(
+            detail.sharpness_falloff,
+            detail.diffraction,
+            ori_uv,
+        );
+        if fine_amt > 1e-4 {
+            let t2x = (2.0 * sx).max(1.0);
+            let t2y = (2.0 * sy).max(1.0);
+            let cardinal = add3(add3(n_up, n_dn), add3(n_lt, n_rt));
+            let y_b1 = luma709([cardinal[0] * 0.25, cardinal[1] * 0.25, cardinal[2] * 0.25]);
+            let b2 = add3(
+                add3(
+                    src.sample_bilinear_px(width, height, xf - t2x, yf - t2y),
+                    src.sample_bilinear_px(width, height, xf + t2x, yf - t2y),
+                ),
+                add3(
+                    src.sample_bilinear_px(width, height, xf - t2x, yf + t2y),
+                    src.sample_bilinear_px(width, height, xf + t2x, yf + t2y),
+                ),
+            );
+            let y_b2 = luma709([b2[0] * 0.25, b2[1] * 0.25, b2[2] * 0.25]);
+            rgb = rune_editor_core::detail_ext::lens_sharpen_apply(
+                rgb, y_b1, y_b2, fine_amt, mid_amt,
+            );
+        }
     }
 
     // 5. Axial Purple/Magenta Edge Fringing Suppression
@@ -2131,7 +2267,11 @@ fn render_rows_par<T: Send>(
                 let u = (x as f32 + 0.5) / wf;
                 let raw_px = src.get_rgb(row_base + x);
                 let base_rgb = if spatial.active {
-                    apply_spatial_detail_pixel(src, w, h, x, y, spatial, detail_scale)
+                    let ori_uv = [
+                        frame_meta.crop[0] + u * frame_meta.crop[2],
+                        frame_meta.crop[1] + v * frame_meta.crop[3],
+                    ];
+                    apply_spatial_detail_pixel(src, w, h, x, y, spatial, detail_scale, ori_uv)
                 } else {
                     raw_px
                 };
@@ -2500,9 +2640,8 @@ fn evaluate_export_pixel_srgb(
             } else {
                 [ori_u, ori_v]
             };
-            apply_lens_distortion_uv(
+            recipe.lens.sanitized().distort_source_uv(
                 [su, sv],
-                recipe.lens.sanitized().distortion,
                 frame_meta.src_size[0],
                 frame_meta.src_size[1],
             )

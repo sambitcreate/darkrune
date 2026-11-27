@@ -367,6 +367,93 @@ Rune Darkroom ships a localhost-only (`127.0.0.1`) **MCP `2025-11-25`** server w
 { "action": "use", "engine": "sam3" }
 ```
 
+## Develop Tools (2026-11 parity wave)
+
+New Capture One 16.9 develop-pipeline parameters. Every one is registered in the param registry
+(`rd schema`, `rd cli search`), editable via `rd edit --set <id>=<v>` / `--patch`, `rd batch`, the
+GUI inspector, and MCP `rune_edit` (`patch` or `set`), and is rendered identically by the GPU
+viewport and CPU export (`< 2e-3` sRGB parity). All default to a zero-cost bypass.
+
+### Noise Reduction — `Details` & `Single Pixel` (Detail tab → Noise Reduction)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `nr_details` | `0..1` | `0` | Preserves fine luminance texture during Luminance NR (tightens the bilateral range kernel, eases the luma blend). Only acts when `noise_reduction > 0`; chroma NR is unaffected. |
+| `nr_single_pixel` | `0..1` | `0` | Hot/dead/impulse pixel suppression: an isolated pixel outside its 8 neighbours' per-channel envelope is replaced by their median; higher = more sensitive. Edges and textures are untouched. |
+
+```bash
+rd edit IMG_0042.CR3 --set noise_reduction=0.35 --set nr_details=0.6 --set nr_single_pixel=0.4
+# aliases: single_pixel / hot_pixel -> nr_single_pixel, nr_detail -> nr_details
+```
+
+MCP: `{"patch": {"noise_reduction": 0.35, "nr_details": 0.6, "nr_single_pixel": 0.4}}`.
+
+### Moiré — `Amount` & `Pattern` (Detail tab → Noise Reduction)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `moire_amount` | `0..1` | `0` | Chroma-only bilateral low-pass on high-frequency false colour (fabric/architecture aliasing). Luminance is preserved (luma-normalised chroma blend); only pixels whose chroma deviates from their ring neighbours are touched. |
+| `moire_pattern` | `0..1` | `0.5` | Pattern size: low-pass ring radius `2px` (fine, `0`) .. `8px` (coarse, `1`). |
+
+```bash
+rd edit IMG_0042.CR3 --set moire_amount=0.7 --set moire_pattern=0.3   # alias: moire -> moire_amount
+```
+
+### Lens — `Sharpness Falloff`, `Diffraction Correction`, `Hide Distorted Areas` (Lens tab → Lens Correction)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `lens.sharpness_falloff` | `0..1` | `0` | Radial corner sharpening that compensates optical softness: zero at the optical centre, ramping to full strength in the corners (oriented-frame radius, like `light_falloff`). |
+| `lens.diffraction` | `0..1` | `0` | Global two-scale (1px / 2px) deconvolution-style sharpening for small-aperture diffraction softness. |
+| `lens.hide_distorted` | `bool` | `false` | Auto-zooms about the optical centre so pincushion-side `lens.distortion > 0` never reveals empty borders. The minimal scale is solved from the distortion model (corner constraint); no effect for `distortion <= 0`. |
+
+```bash
+rd edit IMG_0042.CR3 --set lens.distortion=0.6 --set lens.hide_distorted=true \
+  --set lens.sharpness_falloff=0.5 --set lens.diffraction=0.3
+# aliases: sharpness_falloff, diffraction / diffraction_correction, hide_distorted / hide_distorted_areas
+```
+
+MCP: `{"patch": {"lens": {"distortion": 0.6, "hide_distorted": true, "sharpness_falloff": 0.5, "diffraction": 0.3}}}`.
+
+### Keystone — `Skew` (Lens tab → Keystone)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `geometry.keystone_skew` | `-1..1` | `0` | Affine shear term inside the 3×3 keystone homography (scaled by `keystone_amount`) correcting a sheared / rotated subject plane. Auto-scales so no empty corners appear. Geometry-only; GPU viewport, CPU export and GUI picking agree. |
+
+```bash
+rd edit IMG_0042.CR3 --set geometry.keystone_vertical=0.3 --set geometry.keystone_skew=-0.2   # alias: skew
+```
+
+MCP: `{"patch": {"geometry": {"keystone_vertical": 0.3, "keystone_skew": -0.2}}}`.
+
+### Crop — Custom Ratios & `Switch Orientation` (Lens tab → Crop & Aspect)
+
+| id | value | effect |
+| :--- | :--- | :--- |
+| `geometry.custom_ratio` | `W:H` string (CLI/`set`) or `[w, h]` (patch) | Sets `aspect_preset = custom` and snaps the crop (centred) to the ratio. `w/h` must be in `0.05..=20`. `geometry.aspect_preset` also accepts a bare `W:H`. |
+| `geometry.switch_orientation` | action `true` | Capture One `Shift+X`: swaps the crop landscape ↔ portrait around its centre; fixed ratios become the inverse custom ratio (`3:2` → `2:3`), `free` swaps pixel extents, `1:1` unchanged. Needs source dimensions (probed automatically by `rd`). |
+
+```bash
+rd edit IMG_0042.CR3 --crop-ratio 7:5                     # == --set geometry.custom_ratio=7:5 / --aspect 7:5
+rd edit IMG_0042.CR3 --crop-ratio 7:5 --switch-orientation  # -> 5:7 portrait
+```
+
+MCP: `{"patch": {"geometry": {"custom_ratio": [7, 5], "switch_orientation": true}}}`.
+GUI: type `7:5` in the *Custom W:H* field → **Set**; **⇄ Orient** button or `Shift+X` switches orientation.
+
+### RAW Highlight Reconstruction (Light tab → Exposure & Tone)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `highlight_recovery` | `0..1` | `0` | Rebuilds channels approaching sensor clip (`0.90..0.99` of white, scene-linear, pre-WB) as `Y × chroma`, where chroma comes from unclipped ring neighbours (3px) and `Y` is fitted to the pixel's still-reliable channels. Ratio-preserving and never darkens; fully blown pixels stay white. Pair with negative `highlights` to bring the recovered colour back into range. |
+
+```bash
+rd edit IMG_0042.CR3 --set highlight_recovery=1 --set highlights=-0.4   # alias: hl_recovery
+```
+
+<!-- develop-tools-wave:end -->
+
 ---
 
 ## 6. Exit Codes

@@ -518,6 +518,12 @@ pub fn stack_style_onto_recipe(
                 direct_patched.lens.purple_fringing,
             ),
             light_falloff: lerp(target.lens.light_falloff, direct_patched.lens.light_falloff),
+            sharpness_falloff: lerp(
+                target.lens.sharpness_falloff,
+                direct_patched.lens.sharpness_falloff,
+            ),
+            diffraction: lerp(target.lens.diffraction, direct_patched.lens.diffraction),
+            hide_distorted: direct_patched.lens.hide_distorted,
         }
         .sanitized();
     }

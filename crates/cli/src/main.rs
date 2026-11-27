@@ -545,6 +545,12 @@ pub struct EditArgs {
     /// Crop aspect ratio preset (`free`, `original`, `1:1`, `4:3`, `3:2`, `16:9`, `5:4`, `4:5`).
     #[arg(long)]
     pub aspect: Option<String>,
+    /// Custom crop aspect ratio `W:H` (e.g. `7:5`, `1.85:1`); sets `geometry.aspect_preset=custom`.
+    #[arg(long = "crop-ratio", value_name = "W:H")]
+    pub crop_ratio: Option<String>,
+    /// Swap the crop between landscape and portrait (Capture One `Switch Orientation`, `Shift+X`).
+    #[arg(long = "switch-orientation")]
+    pub switch_orientation: bool,
     /// Provenance actor label recorded in `.rune-edit.json` history (default `"cli"`).
     #[arg(long, default_value = "cli")]
     pub agent: String,

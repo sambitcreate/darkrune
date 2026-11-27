@@ -315,6 +315,9 @@ pub struct LensPatch {
     pub chromatic_aberration: Option<ScalarOp>,
     pub purple_fringing: Option<ScalarOp>,
     pub light_falloff: Option<ScalarOp>,
+    pub sharpness_falloff: Option<ScalarOp>,
+    pub diffraction: Option<ScalarOp>,
+    pub hide_distorted: Option<bool>,
     pub reset: Option<bool>,
 }
 
@@ -332,6 +335,11 @@ pub struct GeometryPatch {
     pub keystone_horizontal: Option<ScalarOp>,
     pub keystone_aspect: Option<ScalarOp>,
     pub keystone_amount: Option<ScalarOp>,
+    pub keystone_skew: Option<ScalarOp>,
+    /// Custom crop ratio `[w, h]` (sets `aspect_preset = Custom` unless one is given).
+    pub custom_ratio: Option<[f32; 2]>,
+    /// Action: Capture One `Switch Orientation` (`Shift+X`) applied after the aspect preset.
+    pub switch_orientation: Option<bool>,
     pub reset: Option<bool>,
 }
 
@@ -380,6 +388,11 @@ pub struct RecipePatch {
     pub sharpen_halo: Option<ScalarOp>,
     pub noise_reduction: Option<ScalarOp>,
     pub nr_color: Option<ScalarOp>,
+    pub nr_details: Option<ScalarOp>,
+    pub nr_single_pixel: Option<ScalarOp>,
+    pub moire_amount: Option<ScalarOp>,
+    pub moire_pattern: Option<ScalarOp>,
+    pub highlight_recovery: Option<ScalarOp>,
     pub vignette: Option<ScalarOp>,
     pub vignette_method: Option<VignetteMethod>,
     pub grain: Option<ScalarOp>,
@@ -532,6 +545,11 @@ impl RecipePatch {
         apply_scalar!(sharpen_halo, 0.0, 1.0);
         apply_scalar!(noise_reduction, 0.0, 1.0);
         apply_scalar!(nr_color, 0.0, 1.0);
+        apply_scalar!(nr_details, 0.0, 1.0);
+        apply_scalar!(nr_single_pixel, 0.0, 1.0);
+        apply_scalar!(moire_amount, 0.0, 1.0);
+        apply_scalar!(moire_pattern, 0.0, 1.0);
+        apply_scalar!(highlight_recovery, 0.0, 1.0);
         apply_scalar!(vignette, -1.0, 1.0);
         apply_scalar!(grain, 0.0, 1.0);
         apply_scalar!(grain_size, 0.0, 1.0);
@@ -866,6 +884,21 @@ impl RecipePatch {
                 recipe.lens.light_falloff =
                     op.apply(recipe.lens.light_falloff, 0.0, 1.0, "lens.light_falloff")?;
             }
+            if let Some(op) = lp.sharpness_falloff {
+                recipe.lens.sharpness_falloff = op.apply(
+                    recipe.lens.sharpness_falloff,
+                    0.0,
+                    1.0,
+                    "lens.sharpness_falloff",
+                )?;
+            }
+            if let Some(op) = lp.diffraction {
+                recipe.lens.diffraction =
+                    op.apply(recipe.lens.diffraction, 0.0, 1.0, "lens.diffraction")?;
+            }
+            if let Some(hd) = lp.hide_distorted {
+                recipe.lens.hide_distorted = hd;
+            }
             recipe.lens = recipe.lens.sanitized();
         }
 
@@ -899,12 +932,37 @@ impl RecipePatch {
                 recipe.geometry.crop = crop;
                 recipe.geometry.crop = recipe.geometry.sanitized_crop();
             }
+            if let Some([cw, chh]) = gp.custom_ratio {
+                let ratio = crate::parse_crop_ratio_str(&format!("{cw}:{chh}")).ok_or_else(|| {
+                    CoreError::Validation(format!(
+                        "geometry.custom_ratio must be positive W:H within 0.05..=20 (got {cw}:{chh})"
+                    ))
+                })?;
+                recipe.geometry.custom_ratio = ratio;
+                if gp.aspect_preset.is_none() {
+                    if let Some([w, h]) = src_dims {
+                        recipe
+                            .geometry
+                            .apply_aspect_preset(crate::CropAspect::Custom, w, h);
+                    } else {
+                        recipe.geometry.aspect_preset = crate::CropAspect::Custom;
+                    }
+                }
+            }
             if let Some(aspect) = gp.aspect_preset {
                 if let Some([w, h]) = src_dims {
                     recipe.geometry.apply_aspect_preset(aspect, w, h);
                 } else {
                     recipe.geometry.aspect_preset = aspect;
                 }
+            }
+            if gp.switch_orientation == Some(true) {
+                let [w, h] = src_dims.ok_or_else(|| {
+                    CoreError::Validation(
+                        "geometry.switch_orientation requires source image dimensions".to_owned(),
+                    )
+                })?;
+                recipe.geometry.switch_crop_orientation(w, h);
             }
             if let Some(grid) = gp.grid {
                 recipe.geometry.grid = grid;
@@ -939,6 +997,14 @@ impl RecipePatch {
                     0.0,
                     1.0,
                     "geometry.keystone_amount",
+                )?;
+            }
+            if let Some(op) = gp.keystone_skew {
+                recipe.geometry.keystone_skew = op.apply(
+                    recipe.geometry.keystone_skew,
+                    -1.0,
+                    1.0,
+                    "geometry.keystone_skew",
                 )?;
             }
         }
@@ -1110,6 +1176,11 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
     patch.sharpen_halo = scalar_opt(r.sharpen_halo, d.sharpen_halo);
     patch.noise_reduction = scalar_opt(r.noise_reduction, d.noise_reduction);
     patch.nr_color = scalar_opt(r.nr_color, d.nr_color);
+    patch.nr_details = scalar_opt(r.nr_details, d.nr_details);
+    patch.nr_single_pixel = scalar_opt(r.nr_single_pixel, d.nr_single_pixel);
+    patch.moire_amount = scalar_opt(r.moire_amount, d.moire_amount);
+    patch.moire_pattern = scalar_opt(r.moire_pattern, d.moire_pattern);
+    patch.highlight_recovery = scalar_opt(r.highlight_recovery, d.highlight_recovery);
     patch.vignette = scalar_opt(r.vignette, d.vignette);
     if r.vignette_method != d.vignette_method {
         patch.vignette_method = Some(r.vignette_method);
@@ -1284,6 +1355,10 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
             ),
             purple_fringing: scalar_opt(r.lens.purple_fringing, d.lens.purple_fringing),
             light_falloff: scalar_opt(r.lens.light_falloff, d.lens.light_falloff),
+            sharpness_falloff: scalar_opt(r.lens.sharpness_falloff, d.lens.sharpness_falloff),
+            diffraction: scalar_opt(r.lens.diffraction, d.lens.diffraction),
+            hide_distorted: (r.lens.hide_distorted != d.lens.hide_distorted)
+                .then_some(r.lens.hide_distorted),
             reset: None,
         });
     }
@@ -1303,6 +1378,9 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
             keystone_horizontal: scalar_opt(g.keystone_horizontal, dg.keystone_horizontal),
             keystone_aspect: scalar_opt(g.keystone_aspect, dg.keystone_aspect),
             keystone_amount: scalar_opt(g.keystone_amount, dg.keystone_amount),
+            keystone_skew: scalar_opt(g.keystone_skew, dg.keystone_skew),
+            custom_ratio: (g.custom_ratio != dg.custom_ratio).then_some(g.custom_ratio),
+            switch_orientation: None,
             reset: None,
         });
     }
@@ -1443,6 +1521,13 @@ pub fn blend_recipes(base: &DevelopRecipe, target: &DevelopRecipe, mix: f32) -> 
         ),
         purple_fringing: lerp(base.lens.purple_fringing, target.lens.purple_fringing),
         light_falloff: lerp(base.lens.light_falloff, target.lens.light_falloff),
+        sharpness_falloff: lerp(base.lens.sharpness_falloff, target.lens.sharpness_falloff),
+        diffraction: lerp(base.lens.diffraction, target.lens.diffraction),
+        hide_distorted: if t >= 0.5 {
+            target.lens.hide_distorted
+        } else {
+            base.lens.hide_distorted
+        },
     }
     .sanitized();
     out.film_negative = FilmNegativeParams {
