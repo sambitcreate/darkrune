@@ -338,6 +338,12 @@ pub enum ColorBalanceView {
     #[default]
     ThreeWay,
     Master,
+    /// Enlarged single Shadows wheel (Capture One `Shadow` tab).
+    Shadows,
+    /// Enlarged single Midtones wheel.
+    Midtones,
+    /// Enlarged single Highlights wheel.
+    Highlights,
 }
 
 /// Active mode inside the Capture One-style 3-tab Color Editor (`Basic | Advanced | Skin Tone`).
@@ -1405,6 +1411,8 @@ pub struct AppState {
     pub compare_reference: Option<CompareReference>,
     /// Smart Adjustments & Auto Analysis GUI state (`crate::smart_ui`).
     pub smart: crate::smart_ui::SmartUiState,
+    /// Color tab → Normalize eyedroppers + saved target colour.
+    pub normalize: crate::normalize_ui::NormalizeUiState,
     pub clipboard_groups: HashSet<String>,
     pub clipboard_open: bool,
     pub variants_open: bool,
@@ -1683,6 +1691,7 @@ impl Default for AppState {
             browser_list_view: false,
             compare_reference: None,
             smart: crate::smart_ui::SmartUiState::with_auto_settings(persisted.auto_adjust.clone()),
+            normalize: crate::normalize_ui::NormalizeUiState::default(),
             clipboard_groups: ALL_CLIPBOARD_GROUPS
                 .iter()
                 .filter(|(id, _)| *id != "geometry")
@@ -1817,6 +1826,9 @@ impl AppState {
             count += 1;
         }
         if self.camera.loupe_enabled {
+            count += 1;
+        }
+        if self.camera.soft_proof.is_active() {
             count += 1;
         }
         if self.camera.crop_mode

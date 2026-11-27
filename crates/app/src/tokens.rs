@@ -413,6 +413,11 @@ pub mod color {
         srgb(0.94, 0.30, 0.30)
     }
 
+    /// Soft-proof Gamut Warning accent (matches the magenta `develop.wgsl` overlay).
+    pub fn gamut_warning() -> Color {
+        srgb(0.90, 0.16, 0.80)
+    }
+
     /// Phase 4 Grayscale Mask Overlay HUD accent.
     #[inline]
     pub fn mask_overlay_gray() -> Color {

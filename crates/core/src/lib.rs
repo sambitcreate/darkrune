@@ -23,6 +23,7 @@ pub mod geometry;
 pub mod layers;
 pub mod metadata;
 pub mod models;
+pub mod normalize;
 pub mod patch;
 pub mod profile_io;
 pub mod profiles;
@@ -31,6 +32,7 @@ pub mod session;
 pub mod shortcut_sheet;
 pub mod similarity;
 pub mod smart;
+pub mod soft_proof;
 pub mod styles;
 pub mod tool_presets;
 pub mod xmp;
@@ -980,6 +982,9 @@ pub struct ViewportCamera {
     /// Active adjustment layer index for mask overlay visualization (`-1` = none, `0..8`).
     #[serde(default = "default_view_color_range")]
     pub active_layer_index: i32,
+    /// Viewer-only soft proofing (View → Proof Profile; never affects exports).
+    #[serde(default)]
+    pub soft_proof: crate::soft_proof::SoftProofSettings,
 }
 
 impl Default for ViewportCamera {
@@ -1001,6 +1006,7 @@ impl Default for ViewportCamera {
             loupe_radius_px: default_loupe_radius_px(),
             mask_overlay_mode: 0,
             active_layer_index: -1,
+            soft_proof: crate::soft_proof::SoftProofSettings::default(),
         }
     }
 }

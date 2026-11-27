@@ -652,6 +652,7 @@ impl McpService {
                 "auto",
                 "auto_tools",
                 "levels_pick",
+                "normalize",
                 "camera_profile",
                 "profile_strength",
                 "wb_pick",
@@ -896,6 +897,9 @@ impl McpService {
         if let Err(e) = self::smart_tools::apply_mcp_levels_pick(args, &img, &mut meta.recipe) {
             return e;
         }
+        if let Err(e) = crate::tools_proof::apply_mcp_normalize(args, &img, &mut meta.recipe) {
+            return e;
+        }
         let auto_outcome =
             match self::smart_tools::apply_mcp_auto(args, &img, &mut meta.recipe, src_dims) {
                 Ok(v) => v,
@@ -1075,9 +1079,30 @@ impl McpService {
             return e;
         }
 
-        let jpeg_bytes = match export_image_to_jpeg_vec(&img, &meta.recipe, max_edge, quality) {
-            Ok(bytes) => bytes,
-            Err(e) => return tool_err("RENDER_FAILED", e.to_string(), None),
+        let proof = match crate::tools_proof::parse_proof_args(args) {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let mut proof_block = Value::Null;
+        let jpeg_bytes = if let Some(proof) = &proof {
+            match crate::tools_proof::render_proofed_jpeg(
+                &img,
+                &meta.recipe,
+                max_edge,
+                quality,
+                proof,
+            ) {
+                Ok((bytes, stats)) => {
+                    proof_block = crate::tools_proof::proof_json(proof, &stats);
+                    bytes
+                }
+                Err(e) => return e,
+            }
+        } else {
+            match export_image_to_jpeg_vec(&img, &meta.recipe, max_edge, quality) {
+                Ok(bytes) => bytes,
+                Err(e) => return tool_err("RENDER_FAILED", e.to_string(), None),
+            }
         };
 
         let mut saved_path: Option<PathBuf> = None;
@@ -1107,6 +1132,7 @@ impl McpService {
                 "highlight_clip_pct": (hist.highlight_clip_pct * 100.0).round() / 100.0,
             },
             "recipe_overrides": recipe_non_default_map(&meta.recipe),
+            "proof": proof_block,
         });
         tool_ok(data, None, Some(&jpeg_bytes))
     }
@@ -4629,6 +4655,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                             "target_white": { "type": "number", "minimum": 0.5, "maximum": 1.0, "default": 1.0 }
                         }
                     },
+                    "normalize": crate::tools_proof::normalize_schema(),
                     "auto_tools": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze", "ca"] }, "description": "Tools that `auto: [\"all\"]` runs (overrides the persisted Auto Adjust checklist)." },
                     "camera_profile": {
                         "type": "string",
@@ -4718,7 +4745,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             name: "rune_preview_photo",
             title: "Render Inline Visual Preview",
             description: "Develops the photo with full spatial detail, vignette, grain, and geometry parity and returns an inline base64 JPEG plus clipping telemetry. Optional `out` writes only to image extensions (.jpg/.jpeg/.png/.tif/.tiff/.webp), refuses to overwrite the source photo, and requires `overwrite: true` to replace an existing file.",
-            input_schema: json!({
+            input_schema: crate::tools_proof::with_proof_properties(json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Optional photo path; omit to preview the live GUI canvas." },
@@ -4727,7 +4754,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                     "max_edge": { "type": "integer", "minimum": 128, "maximum": 1600, "default": 1024 },
                     "quality": { "type": "integer", "minimum": 30, "maximum": 96, "default": 82 }
                 }
-            }),
+            })),
             output_schema: json!({ "type": "object" }),
             annotations: ToolAnnotations {
                 read_only_hint: false,

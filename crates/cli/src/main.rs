@@ -8,6 +8,7 @@ mod cmd_albums;
 mod cmd_assist;
 mod cmd_export_output;
 mod cmd_meta;
+mod cmd_proof;
 mod cmd_smart;
 mod commands;
 mod interop;
@@ -371,6 +372,8 @@ pub enum Command {
     },
     /// Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo.
     Smart(cmd_smart::SmartArgs),
+    /// Normalize: neutralise (or match `--target`) the colour at `--at x,y` via WB temp/tint.
+    Normalize(cmd_proof::NormalizeArgs),
     /// Render a fast vision-agent-optimized preview JPEG/PNG/WebP (default 1280px q=85).
     Preview(PreviewArgs),
     /// Compute deterministic CIEDE2000, exposure, clipping, and recipe diffs (with `--assert`).
@@ -1043,6 +1046,15 @@ pub struct PreviewArgs {
     /// Allow overwriting an existing file at `--out` (never permits overwriting source/RAW files).
     #[arg(long)]
     pub overwrite: bool,
+    /// Soft proof (viewer-only simulation): `srgb`, `display-p3`, `adobe-rgb`, `cmyk` or `off`.
+    #[arg(long)]
+    pub proof: Option<String>,
+    /// With `--proof`: paint out-of-gamut pixels magenta and report `out_of_gamut_pct`.
+    #[arg(long)]
+    pub gamut_warning: bool,
+    /// With `--proof cmyk`: total ink limit in percent (`150..=400`, default `240`).
+    #[arg(long)]
+    pub ink_limit: Option<f32>,
 }
 
 #[derive(Args, Debug)]
@@ -1244,6 +1256,7 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Levels { .. } => "levels",
         Command::Smart(_) => "smart",
         Command::Preview(_) => "preview",
+        Command::Normalize(_) => "normalize",
         Command::Diff(_) => "diff",
         Command::Export(_) => "export",
         Command::Batch { .. } => "batch.run",

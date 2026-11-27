@@ -902,3 +902,48 @@ rd heal copy-dust --from IMG_0420.CR3 IMG_0421.CR3 IMG_0422.CR3   # same sensor 
 - MCP `rune_cull_assist`:
   - `{ "action": "detect_dust", "path"?: "...", "sensitivity"?: 0.5, "max_spots"?: 16, "dry_run"?: false }` — omit `path` for the active GUI photo (live canvas, ⌘Z); honours the live-edit setting.
   - `{ "action": "copy_dust", "from"?: "...", "targets": [..≤64], "dry_run"?: false }` — the source itself is skipped.
+## Proofing, Normalize & Color Tools (2026-11 parity wave 2)
+
+### Soft proofing (View → Proof Profile)
+
+Soft proofing simulates an output space **in the viewer only**. It never changes the recipe, sidecars or real exports. The GPU applies it as the last stage of `develop.wgsl` (`apply_soft_proof`), and `rune_editor_core::soft_proof` is the CPU reference. GPU and CPU agree within `< 2e-3`, pinned by `soft_proof_gpu_matches_cpu_reference`.
+
+| Proof | What it shows |
+|-------|---------------|
+| `srgb`, `display-p3`, `adobe-rgb` | Converts to the proof primaries (the same matrices as the ICC/export path), clips to `[0, 1]` and converts back. The film curve already keeps develop output inside the sRGB cube, so these proofs look identical for in-gamut colours. The gamut warning flags anything that would clip. |
+| `cmyk` | A **naive** print simulation, not an ICC press profile. Steps: full-GCR separation, an impure-ink separation solve, a total ink limit (`ink_limit_pct`, `150..=400`, default `240`), then a warm paper white and a 90% maximum black density. You see paper contrast and saturated-colour loss. The gamut warning flags colours the inks cannot reach (more than 0.04 paper-relative error) and pixels that hit the ink limit. Neutrals never warn. |
+
+Out-of-gamut pixels are painted magenta when **Gamut Warning** is on.
+
+- **GUI:**
+  - **View → Proof Profile** has: Soft Proof toggle, sRGB / Display P3 / Adobe RGB (1998) / CMYK (naive print), and Gamut Warning.
+  - The titlebar **Overlays ▾** popover has **Soft Proof** and **Gamut Warning** toggles and a **Proof Space** picker.
+  - Turning proofing on picks the current export recipe's colour space.
+  - A `PROOF …` HUD pill shows while proofing is active.
+  - To preview it: `--scene soft-proof`.
+- **CLI:** `rd preview photo.jpg -o /tmp/proof.jpg --proof cmyk --gamut-warning --ink-limit 260`. Accepted `--proof` values are `srgb`, `display-p3`, `adobe-rgb`, `cmyk` and `off`. The render goes through the shared export path. The JSON result gains `"proof": {profile, gamut_warning, ink_limit_pct, out_of_gamut_pct, viewer_only: true}`. Passing `--gamut-warning` / `--ink-limit` without `--proof` is a validation error.
+- **MCP:** `rune_preview_photo` with `"proof": "cmyk"`, plus optional `"gamut_warning": true` and `"ink_limit_pct": 260`. The inline JPEG is the proofed render, and `structuredContent.proof` reports `out_of_gamut_pct`.
+
+### Normalize (Color tab)
+
+Normalize makes a picked colour neutral grey, or matches it to a saved target colour. It does this by solving White Balance `temperature` / `tint` through the **real CPU develop pipeline** (`rune_editor_core::normalize`): it runs a Newton iteration with a finite-difference Jacobian, so contrast, curves, colour balance and profiles applied after WB are all taken into account.
+
+- Only colour is matched. Luminance is left to the exposure tools.
+- WB range is limited: temperature/tint `±1` ≈ `±0.9` stops of R/B. When a cast is stronger than that, the result reports `clamped: true` together with the remaining `residual`.
+- The edit is a normal undoable recipe change that sets `temperature`, `tint` and `wb_preset: custom`. No new recipe fields are added.
+
+- **GUI:** Color tab → **NORMALIZE** card.
+  - **Normalize** arms an eyedropper. Click the colour that should be neutral; the result is averaged over a 5×5 patch.
+  - **Pick Target** stores the developed display colour under the cursor as the target.
+  - **Grey** clears the target.
+  - Esc cancels an armed eyedropper.
+- **CLI:** `rd normalize photo.jpg --at 0.42,0.61 [--target 200,170,150] [--radius 2] [--force] [--agent NAME]`.
+  - `--at` is in normalised cropped-output coordinates.
+  - `--target` takes display sRGB as `0..1` or `0..255`.
+  - The command saves the sidecar with history and an optimistic revision check, and honours `--dry-run`.
+  - The JSON result contains `normalize: {temperature_before/after, tint_before/after, source_before_srgb, source_after_srgb, target_srgb, residual, iterations, clamped}` and `changed`.
+- **MCP:** call `rune_edit_photo` with `"normalize": {"at": [x, y], "target"?: [r, g, b], "radius"?: 0..=8}`. Omit `path` to work on the live GUI canvas, which supports ⌘Z undo. Unknown fields and out-of-range values are rejected.
+
+### Enlarged single colour wheels (GUI)
+
+The Color tab → **COLOR BALANCE** switcher has five tabs: `3-Way · Master · Shadow · Mid · High`. Shadow, Mid and High each show one large wheel with hue/sat readout and a full-width Lightness slider, the same layout as Master. This only changes the layout: there are no new parameters. Agents keep using `shadows_wheel` / `midtones_wheel` / `highlights_wheel` / `master_wheel` through `rd edit --set` or MCP `rune_edit_photo`. To preview it: `--scene color-midtone`.

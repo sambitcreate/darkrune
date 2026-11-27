@@ -5,6 +5,7 @@
 //! linear `Rgba16Float` buffers ready for direct upload into the GPU develop
 //! pipeline, plus downsampled proxies for sub-millisecond live histogram evaluation.
 
+pub mod color_pick;
 pub mod contact_sheet;
 pub mod container;
 pub mod cull_assist;
@@ -19,6 +20,7 @@ pub mod raw;
 pub mod rename;
 pub mod sam_ort;
 pub mod similarity_scan;
+pub mod soft_proof_export;
 pub mod vision;
 #[cfg(target_os = "macos")]
 pub mod vision_apple;

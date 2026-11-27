@@ -26,6 +26,8 @@ mod list_view;
 mod mcp_bridge;
 mod menu;
 mod metadata_view;
+mod normalize_ui;
+mod proof_ui;
 mod settings_view;
 mod shortcuts_export;
 mod similar;
@@ -92,6 +94,7 @@ fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Colo
 /// color-critical canvases.
 fn photo_viewport(s: &AppState, k: &Kit) -> El {
     let cursor = if s.wb_eyedropper_active
+        || s.normalize.picker.is_some()
         || s.smart.levels_picker.is_some()
         || s.film_base_picker_active
         || s.color_slice_picker_active
@@ -164,6 +167,12 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             true
         })
         .on_drag(|s: &mut AppState, d: &mut Drag, tx| {
+            if s.normalize.picker.is_some() {
+                if matches!(d.phase, Phase::Down) {
+                    s.pick_normalize_at_viewport_tx(d.x, d.y, tx);
+                }
+                return;
+            }
             if s.smart.levels_picker.is_some() {
                 if matches!(d.phase, Phase::Down) {
                     s.pick_levels_at_viewport_tx(d.x, d.y, tx);
@@ -365,6 +374,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
     }
 
     if s.camera.exposure_warning
+        || s.camera.soft_proof.is_active()
         || s.camera.focus_mask
         || s.camera.crop_mode
         || s.camera.view_color_range >= 0
@@ -470,6 +480,9 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
         if s.camera.crop_mode {
             diag_row = diag_row.child(diagnostic_hud_pill(k, "hud-crop", "CROP", k.c.text_accent));
         }
+        if let Some(label) = s.proof_hud_label() {
+            diag_row = diag_row.child(diagnostic_hud_pill(k, "hud-proof", label, k.c.text_accent));
+        }
         if s.camera.view_color_range >= 0 {
             diag_row = diag_row.child(diagnostic_hud_pill(
                 k,
@@ -572,13 +585,16 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .child(pill),
         );
     } else if s.wb_eyedropper_active
+        || s.normalize.picker.is_some()
         || s.smart.levels_picker.is_some()
         || s.film_base_picker_active
         || s.color_slice_picker_active
         || s.skin_picker_active
         || s.readout_picker_active
     {
-        let (badge, hint) = if let Some(white) = s.smart.levels_picker {
+        let (badge, hint) = if let Some(hud) = s.normalize_picker_hud() {
+            hud
+        } else if let Some(white) = s.smart.levels_picker {
             (
                 if white {
                     "LEVELS WHITE POINT"
@@ -1283,6 +1299,10 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if s.speed_edit.is_some() {
                 s.end_speed_edit_tx(tx);
+                return true;
+            }
+            if s.normalize.picker.take().is_some() {
+                s.status_message = Some("Cancelled Normalize eyedropper".to_owned());
                 return true;
             }
             if s.smart.levels_picker.take().is_some() {
@@ -2530,6 +2550,11 @@ fn main() {
             ("warnings", scene_warnings),
             ("settings", scene_settings),
             ("metadata", crate::metadata_view::scene_metadata),
+            ("soft-proof", crate::proof_ui::scene_soft_proof),
+            ("color-midtone", |s| {
+                scene_color(s);
+                s.color_balance_view = ColorBalanceView::Midtones;
+            }),
             ("warm-film", |s| s.apply_preset("warm_film")),
             ("editorial-bw", |s| s.apply_preset("editorial_bw")),
             ("slideshow", |s| {

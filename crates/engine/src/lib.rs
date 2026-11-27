@@ -113,6 +113,9 @@ pub struct DevelopUniforms {
     pub optics_ext: [f32; 4],
     /// Reconstruction `[highlight_recovery, 0.0, 0.0, 0.0]`.
     pub recon_ext: [f32; 4],
+    /// Viewer soft proof `[profile (0..4), gamut_warning (0/1), ink_limit (1.5..4), 0.0]`
+    /// (see `rune_editor_core::soft_proof`).
+    pub soft_proof: [f32; 4],
 }
 
 impl DevelopUniforms {
@@ -401,6 +404,7 @@ impl DevelopUniforms {
             detail_nr: rune_editor_core::detail_ext::detail_nr_uniform(recipe),
             optics_ext: rune_editor_core::detail_ext::optics_ext_uniform(recipe, image_size),
             recon_ext: rune_editor_core::detail_ext::recon_ext_uniform(recipe),
+            soft_proof: camera.soft_proof.to_uniform(),
         }
     }
 }
@@ -894,6 +898,9 @@ impl DevelopGpuResources {
 mod parity_ext_tests;
 
 #[cfg(test)]
+mod soft_proof_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rune_editor_core::{
@@ -905,7 +912,7 @@ mod tests {
     #[test]
     fn develop_uniforms_alignment_and_packing() {
         let size = std::mem::size_of::<DevelopUniforms>();
-        assert_eq!(size, 2256);
+        assert_eq!(size, 2272);
         assert_eq!(size % 16, 0);
 
         let mut recipe = DevelopRecipe {
