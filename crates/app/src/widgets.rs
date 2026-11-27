@@ -1217,6 +1217,8 @@ fn levels_section(s: &AppState, k: &Kit) -> El {
     let actions = row()
         .items_center()
         .gap(space::XS)
+        .child(crate::smart_ui::levels_picker_btn(s, k, false))
+        .child(crate::smart_ui::levels_picker_btn(s, k, true))
         .child(mini_auto_btn(
             k,
             "btn-auto-levels",

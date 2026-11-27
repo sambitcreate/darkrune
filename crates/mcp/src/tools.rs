@@ -623,6 +623,7 @@ impl McpService {
                 "mix",
                 "auto",
                 "auto_tools",
+                "levels_pick",
                 "camera_profile",
                 "profile_strength",
                 "wb_pick",
@@ -864,6 +865,9 @@ impl McpService {
             }
         }
 
+        if let Err(e) = self::smart_tools::apply_mcp_levels_pick(args, &img, &mut meta.recipe) {
+            return e;
+        }
         let auto_outcome =
             match self::smart_tools::apply_mcp_auto(args, &img, &mut meta.recipe, src_dims) {
                 Ok(v) => v,
@@ -4571,6 +4575,18 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                     "preset": { "type": "string", "enum": presets },
                     "mix": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
                     "auto": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "tone", "all"] }, "description": "Auto tools. `all` runs `auto_tools` (or the settings.json Auto Adjust checklist); `tone` = exposure+contrast+hdr; `rotate`/`keystone` solve geometry.straighten_deg / keystone_vertical+horizontal from line detection." },
+                    "levels_pick": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "Levels Shadow/Highlight eyedroppers + Target Levels: sample normalised cropped-output `x,y` positions; picked tones map to `target_black` / `target_white`.",
+                        "properties": {
+                            "black": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 }, "minItems": 2, "maxItems": 2 },
+                            "white": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 }, "minItems": 2, "maxItems": 2 },
+                            "channel": { "type": "string", "enum": ["master", "rgb"], "default": "master" },
+                            "target_black": { "type": "number", "minimum": 0.0, "maximum": 0.5, "default": 0.0 },
+                            "target_white": { "type": "number", "minimum": 0.5, "maximum": 1.0, "default": 1.0 }
+                        }
+                    },
                     "auto_tools": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone"] }, "description": "Tools that `auto: [\"all\"]` runs (overrides the persisted Auto Adjust checklist)." },
                     "camera_profile": {
                         "type": "string",

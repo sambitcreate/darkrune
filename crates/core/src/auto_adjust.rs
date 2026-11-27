@@ -889,6 +889,153 @@ pub fn run_auto_tools(
     out
 }
 
+/// Which Levels the Shadow/Highlight eyedroppers set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LevelsPickChannel {
+    /// Master RGB input black/white (keeps colour; brightest channel of the pick is used).
+    #[default]
+    Master,
+    /// Per-channel R/G/B input black/white (also neutralises casts in the picked tones).
+    Rgb,
+}
+
+impl LevelsPickChannel {
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "master" | "rgb_master" => Some(Self::Master),
+            "rgb" | "channels" | "per_channel" => Some(Self::Rgb),
+            _ => None,
+        }
+    }
+}
+
+/// Levels eyedropper request: raw (pre-grade) linear RGB samples under the black / white picks
+/// plus Target Levels (output values the picked tones map to).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LevelsPickRequest {
+    pub black: Option<[f32; 3]>,
+    pub white: Option<[f32; 3]>,
+    pub channel: LevelsPickChannel,
+    /// Output level for the black pick (`0.0..=0.5`, default `0.0`).
+    pub target_black: f32,
+    /// Output level for the white pick (`0.5..=1.0`, default `1.0`).
+    pub target_white: f32,
+}
+
+impl Default for LevelsPickRequest {
+    fn default() -> Self {
+        Self {
+            black: None,
+            white: None,
+            channel: LevelsPickChannel::Master,
+            target_black: 0.0,
+            target_white: 1.0,
+        }
+    }
+}
+
+/// Values entering the Levels stage (perceptual `c^(1/2.2)`), i.e. after film negative,
+/// camera profile, WB/exposure, tonal regions and contrast — every stage *before* Levels in
+/// `CompiledRecipe::evaluate_pre_advanced_color_linear` / `develop.wgsl`.
+pub fn levels_input_perceptual(raw_rgb: [f32; 3], recipe: &DevelopRecipe) -> [f32; 3] {
+    let pre = DevelopRecipe {
+        processing_mode: recipe.processing_mode,
+        film_negative: recipe.film_negative,
+        camera_profile: recipe.camera_profile.clone(),
+        profile_strength: recipe.profile_strength,
+        wb_preset: recipe.wb_preset,
+        temperature: recipe.temperature,
+        tint: recipe.tint,
+        exposure: recipe.exposure,
+        brightness: recipe.brightness,
+        contrast: recipe.contrast,
+        highlights: recipe.highlights,
+        shadows: recipe.shadows,
+        whites: recipe.whites,
+        blacks: recipe.blacks,
+        ..DevelopRecipe::default()
+    };
+    let lin = pre.compile().evaluate_pre_advanced_color_linear(raw_rgb);
+    lin.map(|c| {
+        if c.is_finite() {
+            c.max(0.0).powf(1.0 / 2.2)
+        } else {
+            0.0
+        }
+    })
+}
+
+/// Builds a Levels patch from Shadow/Highlight eyedropper picks and Target Levels.
+pub fn levels_from_picks(
+    recipe: &DevelopRecipe,
+    req: &LevelsPickRequest,
+) -> Result<LevelsPatch, String> {
+    if req.black.is_none() && req.white.is_none() {
+        return Err("Provide a black and/or white pick".to_owned());
+    }
+    let finite = |v: &[f32; 3]| v.iter().all(|c| c.is_finite());
+    if req.black.as_ref().is_some_and(|v| !finite(v))
+        || req.white.as_ref().is_some_and(|v| !finite(v))
+    {
+        return Err("Picked samples must be finite".to_owned());
+    }
+    if !(0.0..=0.5).contains(&req.target_black) || !(0.5..=1.0).contains(&req.target_white) {
+        return Err(
+            "Target Levels must satisfy 0 ≤ target_black ≤ 0.5 ≤ target_white ≤ 1".to_owned(),
+        );
+    }
+    let black = req.black.map(|c| levels_input_perceptual(c, recipe));
+    let white = req.white.map(|c| levels_input_perceptual(c, recipe));
+    let set = |v: f32| Some(ScalarOp::Set((v * 10_000.0).round() / 10_000.0));
+    const MIN_SPAN: f32 = 0.02;
+
+    match req.channel {
+        LevelsPickChannel::Master => {
+            let lv = recipe.levels;
+            let in_black = black.map_or(lv.in_black, |p| p[0].max(p[1]).max(p[2]).clamp(0.0, 0.95));
+            let in_white = white.map_or(lv.in_white, |p| p[0].max(p[1]).max(p[2]).clamp(0.05, 1.0));
+            if in_white - in_black < MIN_SPAN {
+                return Err(format!(
+                    "Picked white ({in_white:.3}) must be brighter than black ({in_black:.3})"
+                ));
+            }
+            Ok(LevelsPatch {
+                in_black: black.and(set(in_black)),
+                in_white: white.and(set(in_white)),
+                out_black: black.and(set(req.target_black)),
+                out_white: white.and(set(req.target_white)),
+                ..LevelsPatch::default()
+            })
+        }
+        LevelsPickChannel::Rgb => {
+            let chans = [recipe.levels.red, recipe.levels.green, recipe.levels.blue];
+            let mut patches: [crate::patch::ChannelLevelsPatch; 3] = Default::default();
+            for (i, (cur, cp)) in chans.iter().zip(patches.iter_mut()).enumerate() {
+                let in_black = black.map_or(cur.in_black, |p| p[i].clamp(0.0, 0.95));
+                let in_white = white.map_or(cur.in_white, |p| p[i].clamp(0.05, 1.0));
+                if in_white - in_black < MIN_SPAN {
+                    return Err(format!(
+                        "Channel {}: picked white ({in_white:.3}) must be brighter than black ({in_black:.3})",
+                        ["red", "green", "blue"][i]
+                    ));
+                }
+                cp.in_black = black.and(set(in_black));
+                cp.in_white = white.and(set(in_white));
+                cp.out_black = black.and(set(req.target_black));
+                cp.out_white = white.and(set(req.target_white));
+            }
+            let [r, g, b] = patches;
+            Ok(LevelsPatch {
+                red: Some(r),
+                green: Some(g),
+                blue: Some(b),
+                ..LevelsPatch::default()
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1183,5 +1330,90 @@ mod tests {
         out.patch.apply_to(&mut r, Some([w, h])).expect("apply geo");
         assert!((r.geometry.straighten_deg + 3.0).abs() < 0.3);
         assert!(r.geometry.keystone_vertical.abs() < 0.1);
+    }
+
+    #[test]
+    fn levels_eyedroppers_map_picks_to_targets() {
+        let mut recipe = DevelopRecipe {
+            exposure: 0.5,
+            ..DevelopRecipe::default()
+        };
+        let dark = [0.02_f32, 0.025, 0.03];
+        let bright = [0.5_f32, 0.45, 0.4];
+        let req = LevelsPickRequest {
+            black: Some(dark),
+            white: Some(bright),
+            ..LevelsPickRequest::default()
+        };
+        let lp = levels_from_picks(&recipe, &req).expect("master");
+        let mut r = recipe.clone();
+        RecipePatch {
+            levels: Some(lp),
+            ..RecipePatch::default()
+        }
+        .apply_to(&mut r, None)
+        .expect("apply");
+        // Picked pixels land on the targets through the full CPU pipeline's Levels stage.
+        let compiled = r.compile();
+        let lv_in_black = levels_input_perceptual(dark, &recipe);
+        assert!(
+            (r.levels.in_black - lv_in_black[2]).abs() < 1e-3,
+            "max channel used"
+        );
+        let out_dark = compiled.evaluate_pre_advanced_color_linear(dark);
+        assert!(
+            out_dark.iter().all(|c| *c < 1e-4),
+            "black pick → black: {out_dark:?}"
+        );
+        let out_bright = compiled.evaluate_pre_advanced_color_linear(bright);
+        let max_c = out_bright[0].max(out_bright[1]).max(out_bright[2]);
+        assert!(
+            (max_c.powf(1.0 / 2.2) - 1.0).abs() < 2e-3,
+            "white pick → white: {out_bright:?}"
+        );
+
+        // Per-channel picks neutralise the picked highlight; Target Levels shift outputs.
+        let req = LevelsPickRequest {
+            white: Some(bright),
+            channel: LevelsPickChannel::Rgb,
+            target_white: 0.9,
+            ..LevelsPickRequest::default()
+        };
+        let lp = levels_from_picks(&recipe, &req).expect("rgb");
+        RecipePatch {
+            levels: Some(lp),
+            ..RecipePatch::default()
+        }
+        .apply_to(&mut recipe, None)
+        .expect("apply rgb");
+        let out = recipe.compile().evaluate_pre_advanced_color_linear(bright);
+        for c in out {
+            assert!(
+                (c.powf(1.0 / 2.2) - 0.9).abs() < 2e-3,
+                "neutral 0.9 target: {out:?}"
+            );
+        }
+
+        // Validation: inverted picks, bad targets, NaN, empty.
+        let bad = LevelsPickRequest {
+            black: Some(bright),
+            white: Some(dark),
+            ..LevelsPickRequest::default()
+        };
+        assert!(levels_from_picks(&DevelopRecipe::default(), &bad).is_err());
+        let bad = LevelsPickRequest {
+            white: Some(bright),
+            target_white: 0.2,
+            ..LevelsPickRequest::default()
+        };
+        assert!(levels_from_picks(&DevelopRecipe::default(), &bad).is_err());
+        let bad = LevelsPickRequest {
+            white: Some([f32::NAN; 3]),
+            ..LevelsPickRequest::default()
+        };
+        assert!(levels_from_picks(&DevelopRecipe::default(), &bad).is_err());
+        assert!(
+            levels_from_picks(&DevelopRecipe::default(), &LevelsPickRequest::default()).is_err()
+        );
     }
 }

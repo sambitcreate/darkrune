@@ -88,6 +88,7 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
         },
         Command::Preset { sub } => cmd_preset(sub, opts),
         Command::Profile { sub } => cmd_profile(sub, opts),
+        Command::Levels { sub } => crate::cmd_smart::cmd_levels(sub, opts),
         Command::Smart(args) => {
             let targets = expand_input_paths(&args.targets, args.recursive, &[])?;
             crate::cmd_smart::cmd_smart(args, targets, opts)
@@ -120,6 +121,7 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd variant list|new|clone|select|delete <photo>", "summary": "Manage non-destructive Virtual Variants inside `.rune-edit.json`" },
         { "command": "rd style list|save|apply|delete", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`)" },
         { "command": "rd copy-look <src> <dst...>", "summary": "Selective Adjustments Clipboard (`--groups` or `--autoselect-adjusted`)" },
+        { "command": "rd levels pick|auto <photo>", "summary": "Levels Shadow/Highlight eyedroppers (`--black x,y`, `--white x,y`, `--channel master|rgb`), Target Levels (`--target-black`, `--target-white`), and Auto Levels (`--clip-pct`)" },
         { "command": "rd smart --reference <ref> <targets...>", "summary": "Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo (`--no-exposure`, `--max-delta`)" },
         { "command": "rd layer list|add|update|mask-add|mask-clear|remove <photo>", "summary": "Manage Adjustment Layers, Combine Masks (`add`/`subtract`/`intersect`), Linear/Radial/Luma, AI Subject/Background, and interactive AI Select (`--kind ai-select --point --box --engine --invert`) masks" },
         { "command": "rd model list|status|setup|use|remove", "summary": "Manage AI segmentation engines (Apple Vision ANE built-in, SAM 2.1, SAM 3 ONNX): list, status, download/setup (`--accept-license`, `--from-dir`), select active engine, or remove weights" },
@@ -293,6 +295,10 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         (
             "rd copy-look <src> <dst...>",
             "Selective Adjustments Clipboard (--groups, --autoselect-adjusted)",
+        ),
+        (
+            "rd levels pick|auto <photo>",
+            "Levels eyedroppers (--black/--white x,y, --channel), Target Levels, Auto Levels --clip-pct",
         ),
         (
             "rd smart --reference <ref> <targets...>",

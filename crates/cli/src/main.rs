@@ -359,6 +359,11 @@ pub enum Command {
         #[command(subcommand)]
         sub: ProfileCmd,
     },
+    /// Levels Shadow/Highlight eyedroppers, Target Levels, and configurable-clip Auto Levels.
+    Levels {
+        #[command(subcommand)]
+        sub: cmd_smart::LevelsCmd,
+    },
     /// Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo.
     Smart(cmd_smart::SmartArgs),
     /// Render a fast vision-agent-optimized preview JPEG/PNG/WebP (default 1280px q=85).
@@ -1173,6 +1178,7 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Session { .. } => "session.scan",
         Command::Preset { .. } => "preset",
         Command::Profile { .. } => "profile",
+        Command::Levels { .. } => "levels",
         Command::Smart(_) => "smart",
         Command::Preview(_) => "preview",
         Command::Diff(_) => "diff",

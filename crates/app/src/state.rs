@@ -18,8 +18,8 @@ use rune_editor_core::{
     ModelStatus, PhotoMeta, ProcessingMode, ProfileCategory, PromptBox, PromptPoint,
     SegmentationEngine, SessionCatalog, SessionEntry, SmartMaskPrompt, StylePreset, ToneCurves,
     UserStyle, ViewportCamera, VignetteMethod, WbPreset, all_param_descriptors,
-    apply_style_to_recipe, auto_exposure_and_tone, auto_levels, auto_white_balance,
-    builtin_presets, canonical_profile_id, compute_histogram_compiled, copy_recipe_groups,
+    apply_style_to_recipe, auto_exposure_and_tone, auto_white_balance, builtin_presets,
+    canonical_profile_id, compute_histogram_compiled, copy_recipe_groups,
     create_capture_one_session, default_curve_points, delete_user_style, filmic_tonemap,
     find_builtin_profile, find_scalar_param, import_user_profile, is_valid_camera_profile_id,
     linear_to_srgb, list_all_camera_profiles, list_user_styles, load_ai_model_config,
@@ -2934,7 +2934,10 @@ impl AppState {
     }
 
     pub fn auto_levels_tx(&mut self, tx: &mut Tx) {
-        let levels = auto_levels(&self.image.histogram_proxy);
+        let levels = rune_editor_core::color_science::auto_levels_with_clip(
+            &self.image.histogram_proxy,
+            self.smart.auto_settings.levels_clip_fraction(),
+        );
         let mut next = self.recipe.clone();
         next.levels = levels;
         next.preset_name = None;
@@ -3071,7 +3074,11 @@ impl AppState {
         self.cursor_readout = Some(CursorColorReadout { rgb8, hsl, lab });
     }
 
-    fn viewport_local_to_source_uv(&self, local_x: f32, local_y: f32) -> Option<[f32; 2]> {
+    pub(crate) fn viewport_local_to_source_uv(
+        &self,
+        local_x: f32,
+        local_y: f32,
+    ) -> Option<[f32; 2]> {
         self.viewport_local_to_source_uv_with_distortion(
             local_x,
             local_y,
@@ -3118,7 +3125,7 @@ impl AppState {
         ]
     }
 
-    fn sample_raw_patch_linear(&self, su: f32, sv: f32, radius: isize) -> [f32; 3] {
+    pub(crate) fn sample_raw_patch_linear(&self, su: f32, sv: f32, radius: isize) -> [f32; 3] {
         let w = self.image.width as isize;
         let h = self.image.height as isize;
         if w <= 0 || h <= 0 || self.image.rgba16f.len() < (w * h * 4) as usize {

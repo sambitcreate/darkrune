@@ -2,19 +2,19 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::Args;
+use clap::{Args, Subcommand};
 use rayon::prelude::*;
 use rune_editor_core::{
-    DevelopRecipe, EditActor, PhotoMeta,
+    DevelopRecipe, EditActor, PhotoMeta, RecipePatch,
     auto_adjust::{
-        AnalysisImage, AutoAdjustOutcome, AutoAdjustSettings, parse_auto_tools, resolve_auto_modes,
-        run_auto_tools,
+        AnalysisImage, AutoAdjustOutcome, AutoAdjustSettings, AutoTool, LevelsPickChannel,
+        LevelsPickRequest, levels_from_picks, parse_auto_tools, resolve_auto_modes, run_auto_tools,
     },
     recipe_field_diffs,
     smart::{SmartAdjustOptions, SmartReference, smart_match, smart_reference},
     temperature_to_kelvin,
 };
-use rune_editor_decode::load_file_proxy;
+use rune_editor_decode::{load_file_proxy, sample_raw_linear_rgb_at_uv};
 use serde_json::{Value, json};
 
 use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
@@ -250,6 +250,231 @@ fn smart_one(
     }))
 }
 
+/// `rd levels` — Levels Shadow/Highlight eyedroppers, Target Levels, and configurable Auto Levels.
+#[derive(Subcommand, Debug)]
+pub enum LevelsCmd {
+    /// Set Levels black/white points by sampling the photo at normalised `x,y` (0..1, cropped
+    /// output coordinates) — the picked tones map to `--target-black` / `--target-white`.
+    Pick {
+        photo: PathBuf,
+        /// Shadow eyedropper position `x,y`.
+        #[arg(long)]
+        black: Option<String>,
+        /// Highlight eyedropper position `x,y`.
+        #[arg(long)]
+        white: Option<String>,
+        /// `master` (RGB input points) or `rgb` (per-channel, neutralises casts).
+        #[arg(long, default_value = "master")]
+        channel: String,
+        /// Target Levels output for the black pick (`0.0..=0.5`).
+        #[arg(long, default_value_t = 0.0)]
+        target_black: f32,
+        /// Target Levels output for the white pick (`0.5..=1.0`).
+        #[arg(long, default_value_t = 1.0)]
+        target_white: f32,
+        /// Skip optimistic revision checks when saving the sidecar.
+        #[arg(long)]
+        force: bool,
+        /// Agent name recorded in sidecar history.
+        #[arg(long, default_value = "rd-levels")]
+        agent: String,
+    },
+    /// Auto Levels with a configurable clip threshold (default: `settings.json → auto_adjust`).
+    Auto {
+        #[arg(required = true)]
+        photos: Vec<PathBuf>,
+        /// Shadow/highlight clip percentage (`0.0..=5.0`, default from settings, `0.1`).
+        #[arg(long)]
+        clip_pct: Option<f32>,
+        /// Skip optimistic revision checks when saving sidecars.
+        #[arg(long)]
+        force: bool,
+        /// Agent name recorded in sidecar history.
+        #[arg(long, default_value = "rd-levels")]
+        agent: String,
+    },
+}
+
+fn parse_xy(raw: &str, flag: &str) -> Result<[f32; 2], CliError> {
+    let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+    let parsed: Vec<f32> = parts.iter().filter_map(|p| p.parse::<f32>().ok()).collect();
+    match parsed.as_slice() {
+        [x, y] if parts.len() == 2 && (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y) => {
+            Ok([*x, *y])
+        }
+        _ => Err(CliError::validation(format!(
+            "--{flag} expects normalised `x,y` within 0..=1 (got '{raw}')"
+        ))),
+    }
+}
+
+struct PersistCtx<'a> {
+    base_revision: u64,
+    force: bool,
+    agent: &'a str,
+    opts: &'a RuntimeOpts,
+}
+
+/// Saves a recipe change with history + optimistic revision check (no-op on dry run / no diff).
+fn persist_change(
+    path: &Path,
+    meta: &mut PhotoMeta,
+    before: DevelopRecipe,
+    summary: String,
+    ctx: &PersistCtx,
+) -> Result<Vec<rune_editor_core::FieldDiff>, CliError> {
+    meta.recipe = meta.recipe.clone().sanitized();
+    let diffs = recipe_field_diffs(&before, &meta.recipe);
+    if !diffs.is_empty() {
+        meta.recipe.preset_name = None;
+    }
+    if !ctx.opts.dry_run && !diffs.is_empty() {
+        meta.push_history(
+            EditActor::Agent {
+                name: ctx.agent.to_owned(),
+                job_id: None,
+            },
+            summary,
+            diffs.clone(),
+            Some(before),
+        );
+        let expected = (!ctx.force && ctx.base_revision != 0).then_some(ctx.base_revision);
+        meta.save_sidecar_checked_in_place(path, expected)?;
+    }
+    Ok(diffs)
+}
+
+pub fn cmd_levels(cmd: LevelsCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
+    match cmd {
+        LevelsCmd::Pick {
+            photo,
+            black,
+            white,
+            channel,
+            target_black,
+            target_white,
+            force,
+            agent,
+        } => {
+            if !photo.is_file() {
+                return Err(CliError::not_found(format!(
+                    "Photo does not exist: {}",
+                    photo.display()
+                )));
+            }
+            let channel = LevelsPickChannel::from_slug(&channel).ok_or_else(|| {
+                CliError::validation(format!("Unknown --channel '{channel}'. Valid: master, rgb"))
+            })?;
+            let black_xy = black.as_deref().map(|b| parse_xy(b, "black")).transpose()?;
+            let white_xy = white.as_deref().map(|w| parse_xy(w, "white")).transpose()?;
+            let mut meta = PhotoMeta::load_sidecar(&photo)?.unwrap_or_default();
+            let ctx = PersistCtx {
+                base_revision: meta.revision,
+                force,
+                agent: &agent,
+                opts,
+            };
+            let before = meta.recipe.clone();
+            let img = load_file_proxy(&photo, Some(1024))?;
+            let sample = |[x, y]: [f32; 2]| sample_raw_linear_rgb_at_uv(&img, x, y, &before);
+            let req = LevelsPickRequest {
+                black: black_xy.map(sample),
+                white: white_xy.map(sample),
+                channel,
+                target_black,
+                target_white,
+            };
+            let lp = levels_from_picks(&before, &req).map_err(CliError::validation)?;
+            RecipePatch {
+                levels: Some(lp),
+                ..RecipePatch::default()
+            }
+            .apply_to(&mut meta.recipe, Some([img.width, img.height]))?;
+            let diffs =
+                persist_change(&photo, &mut meta, before, "rd levels pick".to_owned(), &ctx)?;
+            emit_ok(
+                opts,
+                "levels.pick",
+                json!({
+                    "path": photo,
+                    "revision": meta.revision,
+                    "levels": meta.recipe.levels,
+                    "changed": diffs,
+                }),
+                &format!(
+                    "Levels picked on {} ({} field(s))",
+                    photo.display(),
+                    diffs.len()
+                ),
+            );
+            Ok(exit_code::OK)
+        }
+        LevelsCmd::Auto {
+            photos,
+            clip_pct,
+            force,
+            agent,
+        } => {
+            let mut settings = AutoAdjustSettings::load();
+            if let Some(pct) = clip_pct {
+                if !pct.is_finite() || !(0.0..=5.0).contains(&pct) {
+                    return Err(CliError::validation(format!(
+                        "--clip-pct must be within 0.0..=5.0 (got {pct})"
+                    )));
+                }
+                settings.levels_clip_bps = (pct * 100.0).round() as u16;
+            }
+            let mut items = Vec::with_capacity(photos.len());
+            for photo in &photos {
+                if !photo.is_file() {
+                    return Err(CliError::not_found(format!(
+                        "Photo does not exist: {}",
+                        photo.display()
+                    )));
+                }
+                let mut meta = PhotoMeta::load_sidecar(photo)?.unwrap_or_default();
+                let ctx = PersistCtx {
+                    base_revision: meta.revision,
+                    force,
+                    agent: &agent,
+                    opts,
+                };
+                let before = meta.recipe.clone();
+                let img = load_file_proxy(photo, Some(320))?;
+                let out = run_auto_tools(
+                    &[AutoTool::Levels],
+                    &img.histogram_proxy,
+                    None,
+                    &before,
+                    &settings,
+                );
+                out.patch.apply_to(&mut meta.recipe, None)?;
+                let summary = format!(
+                    "rd levels auto ({:.2}% clip)",
+                    f32::from(settings.levels_clip_bps) / 100.0
+                );
+                let diffs = persist_change(photo, &mut meta, before, summary, &ctx)?;
+                items.push(json!({
+                    "path": photo,
+                    "revision": meta.revision,
+                    "levels": meta.recipe.levels,
+                    "changed": diffs,
+                }));
+            }
+            emit_ok(
+                opts,
+                "levels.auto",
+                json!({
+                    "clip_pct": f32::from(settings.levels_clip_bps) / 100.0,
+                    "items": items,
+                }),
+                &format!("Auto Levels on {} photo(s)", photos.len()),
+            );
+            Ok(exit_code::OK)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,6 +671,72 @@ mod auto_tests {
 
         let err = apply_cli_auto(&mut r2, &["bogus".to_owned()], &[], &img, None);
         assert!(err.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rd_levels_pick_and_auto_write_levels() {
+        let dir = std::env::temp_dir().join(format!("rune_cli_levels_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let photo = dir.join("grid.png");
+        // Unrotated grid: a bright vertical line runs through x = 0.5; corners are background.
+        write_rotated_grid(&photo, 480, 320, 0.0);
+        let opts = RuntimeOpts {
+            format: crate::ResolvedFormat::Json,
+            dry_run: false,
+            quiet: true,
+            verbose: false,
+            backend: crate::BackendMode::Cpu,
+        };
+        let pick = |black: Option<&str>, white: Option<&str>, channel: &str| LevelsCmd::Pick {
+            photo: photo.clone(),
+            black: black.map(str::to_owned),
+            white: white.map(str::to_owned),
+            channel: channel.to_owned(),
+            target_black: 0.0,
+            target_white: 0.95,
+            force: false,
+            agent: "test".to_owned(),
+        };
+        assert_eq!(
+            cmd_levels(pick(Some("0.03,0.03"), Some("0.5,0.3"), "master"), &opts).expect("pick"),
+            exit_code::OK
+        );
+        let meta = PhotoMeta::load_sidecar(&photo)
+            .expect("load")
+            .expect("sidecar");
+        let lv = meta.recipe.levels;
+        assert!(
+            lv.in_black > 0.05 && lv.in_black < 0.5,
+            "in_black {}",
+            lv.in_black
+        );
+        assert!(lv.in_white > lv.in_black + 0.2, "in_white {}", lv.in_white);
+        assert!((lv.out_white - 0.95).abs() < 1e-4);
+        assert_eq!(meta.history.len(), 1);
+
+        assert!(cmd_levels(pick(Some("1.5,0.2"), None, "master"), &opts).is_err());
+        assert!(cmd_levels(pick(Some("0.1,0.1"), None, "bogus"), &opts).is_err());
+        assert!(cmd_levels(pick(None, None, "master"), &opts).is_err());
+
+        let auto = LevelsCmd::Auto {
+            photos: vec![photo.clone()],
+            clip_pct: Some(0.5),
+            force: false,
+            agent: "test".to_owned(),
+        };
+        assert_eq!(cmd_levels(auto, &opts).expect("auto"), exit_code::OK);
+        let meta = PhotoMeta::load_sidecar(&photo)
+            .expect("load")
+            .expect("sidecar");
+        assert_eq!(meta.history.len(), 2);
+        let bad = LevelsCmd::Auto {
+            photos: vec![photo.clone()],
+            clip_pct: Some(9.0),
+            force: false,
+            agent: "test".to_owned(),
+        };
+        assert!(cmd_levels(bad, &opts).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

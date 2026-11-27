@@ -9,13 +9,16 @@ use std::path::PathBuf;
 use rune::Tx;
 use rune_editor_core::{
     DevelopRecipe, EditActor, RecipePatch,
-    auto_adjust::{AnalysisImage, AutoAdjustSettings, AutoTool, run_auto_tools},
+    auto_adjust::{
+        AnalysisImage, AutoAdjustSettings, AutoTool, LevelsPickChannel, LevelsPickRequest,
+        levels_from_picks, run_auto_tools,
+    },
     recipe_field_diffs,
     smart::{SmartAdjustOptions, SmartReference, smart_match, smart_reference},
 };
 use rune_editor_decode::load_file_proxy;
 
-use crate::state::AppState;
+use crate::state::{AppState, LevelsChannel};
 
 /// Maximum number of session photos processed by one background Smart Adjustments batch.
 pub const MAX_GUI_SMART_BATCH: usize = 2000;
@@ -36,6 +39,8 @@ pub struct SmartUiState {
     pub batch_running: bool,
     /// Persisted Configurable Auto Adjust checklist (`⌘L`).
     pub auto_settings: AutoAdjustSettings,
+    /// Active Levels eyedropper: `Some(false)` = shadow (black), `Some(true)` = highlight (white).
+    pub levels_picker: Option<bool>,
 }
 
 impl SmartUiState {
@@ -293,6 +298,90 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
+    /// Arms the Levels Shadow (`white = false`) or Highlight (`white = true`) eyedropper.
+    pub fn toggle_levels_picker_tx(&mut self, white: bool, tx: &mut Tx) {
+        if self.smart.levels_picker == Some(white) {
+            self.smart.levels_picker = None;
+            self.status_message = Some("Cancelled Levels eyedropper".to_owned());
+        } else {
+            self.smart.levels_picker = Some(white);
+            self.wb_eyedropper_active = false;
+            self.film_base_picker_active = false;
+            self.color_slice_picker_active = false;
+            self.skin_picker_active = false;
+            self.readout_picker_active = false;
+            self.camera.crop_mode = false;
+            self.crop_drag = None;
+            self.status_message = Some(format!(
+                "Levels {} eyedropper — click the photo",
+                if white { "Highlight" } else { "Shadow" }
+            ));
+        }
+        self.sync_window_state(tx);
+    }
+
+    /// Applies the armed Levels eyedropper at a viewport click (master RGB when the Levels
+    /// card shows RGB, per-channel R/G/B otherwise).
+    pub fn pick_levels_at_viewport(&mut self, local_x: f32, local_y: f32) -> bool {
+        let Some(white) = self.smart.levels_picker.take() else {
+            return false;
+        };
+        let Some([su, sv]) = self.viewport_local_to_source_uv(local_x, local_y) else {
+            self.status_message = Some("Click inside the photo to pick Levels".to_owned());
+            return false;
+        };
+        let raw = self.sample_raw_patch_linear(su, sv, 1);
+        let channel = if self.levels_channel == LevelsChannel::Rgb {
+            LevelsPickChannel::Master
+        } else {
+            LevelsPickChannel::Rgb
+        };
+        let lv = self.recipe.levels;
+        let req = LevelsPickRequest {
+            black: (!white).then_some(raw),
+            white: white.then_some(raw),
+            channel,
+            // Target Levels: keep the card's current output points as targets.
+            target_black: lv.out_black.clamp(0.0, 0.5),
+            target_white: lv.out_white.clamp(0.5, 1.0),
+        };
+        match levels_from_picks(&self.recipe, &req) {
+            Ok(lp) => {
+                let mut next = self.recipe.clone();
+                let patch = RecipePatch {
+                    levels: Some(lp),
+                    ..RecipePatch::default()
+                };
+                if patch.apply_to(&mut next, None).is_err() {
+                    return false;
+                }
+                next.preset_name = None;
+                self.commit_recipe_change(
+                    next,
+                    format!(
+                        "Picked Levels {} point ({})",
+                        if white { "white" } else { "black" },
+                        if channel == LevelsPickChannel::Master {
+                            "RGB"
+                        } else {
+                            "per-channel"
+                        }
+                    ),
+                );
+                true
+            }
+            Err(e) => {
+                self.status_message = Some(format!("Levels eyedropper: {e}"));
+                false
+            }
+        }
+    }
+
+    pub fn pick_levels_at_viewport_tx(&mut self, local_x: f32, local_y: f32, tx: &mut Tx) {
+        self.pick_levels_at_viewport(local_x, local_y);
+        self.sync_window_state(tx);
+    }
+
     fn apply_smart_batch_results(
         &mut self,
         results: Vec<BatchResult>,
@@ -347,6 +436,63 @@ impl AppState {
         }
         (applied, skipped)
     }
+}
+
+/// Compact Levels eyedropper pill (`◐` shadow / `○` highlight) for the Levels card header,
+/// styled like the card's `A` (Auto) button and highlighted while armed.
+pub fn levels_picker_btn(s: &AppState, k: &rune_kit::Kit, white: bool) -> rune::El {
+    use crate::tokens::{border, size, ty};
+    use rune::{Cursor, row, text};
+    let armed = s.smart.levels_picker == Some(white);
+    let (key, glyph, help) = if white {
+        (
+            "btn-levels-pick-white",
+            "○",
+            "Levels Highlight eyedropper (set white point)",
+        )
+    } else {
+        (
+            "btn-levels-pick-black",
+            "◐",
+            "Levels Shadow eyedropper (set black point)",
+        )
+    };
+    let on_press: fn(&mut AppState, &mut Tx) = if white {
+        |s, tx| s.toggle_levels_picker_tx(true, tx)
+    } else {
+        |s, tx| s.toggle_levels_picker_tx(false, tx)
+    };
+    row()
+        .key(key)
+        .role("button")
+        .label(help)
+        .help(help)
+        .focusable(true)
+        .focus_ring(
+            border::FOCUS_RING,
+            border::FOCUS_OFFSET_TIGHT,
+            k.c.border_focus,
+        )
+        .cursor(Cursor::Pointer)
+        .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
+        .center()
+        .radius(k.radius.sm)
+        .fill(if armed { k.c.hover } else { k.c.bg_base })
+        .hover(k.c.hover)
+        .border(
+            border::HAIRLINE,
+            if armed {
+                k.c.border_focus
+            } else {
+                k.c.border_base
+            },
+        )
+        .child(text(glyph).font(ty::mono_compact(k)).color(if armed {
+            k.c.text_accent
+        } else {
+            k.c.text_muted
+        }))
+        .on_press_tx(on_press)
 }
 
 /// `Image → Configurable Auto Adjust` submenu: `⌘L`, Auto Rotate / Keystone, and the
@@ -514,6 +660,34 @@ mod tests {
                 .as_deref()
                 .unwrap_or("")
                 .contains("no dominant")
+        );
+    }
+
+    #[test]
+    fn levels_eyedropper_sets_points_and_disarms() {
+        let mut s = AppState {
+            viewport_rect_pts: [800.0, 600.0],
+            viewport_scale: 1.0,
+            ..AppState::default()
+        };
+        assert!(!s.pick_levels_at_viewport(400.0, 300.0), "not armed");
+        s.smart.levels_picker = Some(true);
+        assert!(
+            s.pick_levels_at_viewport(400.0, 300.0),
+            "{:?}",
+            s.status_message
+        );
+        assert!(s.smart.levels_picker.is_none(), "one-shot picker disarms");
+        assert!(s.recipe.levels.in_white < 1.0);
+        assert!(s.history.can_undo());
+        // Per-channel mode when the Levels card shows a single channel.
+        s.levels_channel = LevelsChannel::Red;
+        s.smart.levels_picker = Some(false);
+        let before = s.recipe.levels;
+        assert!(s.pick_levels_at_viewport(400.0, 300.0) || s.status_message.is_some());
+        assert_eq!(
+            s.recipe.levels.in_black, before.in_black,
+            "master untouched in rgb mode"
         );
     }
 }

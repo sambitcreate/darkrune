@@ -458,3 +458,28 @@ GUI: **Image → Configurable Auto Adjust** → *Auto Adjust* (`⌘L`), *Auto Ro
 *Auto Keystone*, and the persisted *Auto Adjust Checklist* (checkable tools). The `A` buttons
 on the **ROTATE & FLIP** and **KEYSTONE** cards (Lens tab) run Auto Rotate / Auto Keystone.
 All GUI auto actions are single undoable steps.
+
+### Levels Shadow/Highlight eyedroppers, Target Levels & configurable Auto Levels
+
+Picks sample the raw linear pixel at normalised **cropped-output** `x,y` (geometry/lens aware)
+and compute the value entering the Levels stage (after profile, WB/exposure, tones, contrast),
+so the picked tone lands exactly on the target. `master` sets RGB input black/white (from the
+brightest channel); `rgb` sets per-channel R/G/B points (neutralising casts). Target Levels
+(`target_black` `0..=0.5`, `target_white` `0.5..=1`) set the matching output points.
+
+```bash
+rd levels pick shot.ARW --black 0.12,0.88 --white 0.64,0.21               # master
+rd levels pick shot.ARW --white 0.64,0.21 --channel rgb --target-white 0.96 # neutral highlight
+rd levels auto ./shoot/*.ARW --clip-pct 0.5                                # Auto Levels, 0.5% clip
+```
+
+MCP `rune_edit_photo`:
+
+```jsonc
+{ "path": "/shoot/a.ARW", "levels_pick": { "black": [0.12, 0.88], "white": [0.64, 0.21], "channel": "master", "target_white": 0.97 } }
+```
+
+GUI: **LEVELS** card header `◐` (shadow) / `○` (highlight) eyedroppers — click the photo
+(Esc cancels). With the RGB tab active they set master points; with R/G/B active they set
+per-channel points. The card's current output points act as Target Levels. The `A` button and
+`⌘L` Levels use the configured clip (`settings.json → auto_adjust.levels_clip_bps`).

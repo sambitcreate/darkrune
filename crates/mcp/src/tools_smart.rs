@@ -111,6 +111,77 @@ pub(crate) fn apply_mcp_auto(
     Ok(Some(outcome))
 }
 
+/// Applies MCP `levels_pick` (Levels Shadow/Highlight eyedroppers + Target Levels) to `recipe`.
+pub(crate) fn apply_mcp_levels_pick(
+    args: &Value,
+    img: &LinearImage,
+    recipe: &mut DevelopRecipe,
+) -> Result<(), Value> {
+    use rune_editor_core::auto_adjust::{LevelsPickChannel, LevelsPickRequest, levels_from_picks};
+    let Some(lp) = args.get("levels_pick") else {
+        return Ok(());
+    };
+    let err = |m: &str| tool_err("VALIDATION_ERROR", format!("`levels_pick`: {m}"), None);
+    let Some(obj) = lp.as_object() else {
+        return Err(err("must be an object"));
+    };
+    if let Some(k) = obj.keys().find(|k| {
+        !["black", "white", "channel", "target_black", "target_white"].contains(&k.as_str())
+    }) {
+        return Err(err(&format!("unknown field `{k}`")));
+    }
+    let xy = |key: &str| -> Result<Option<[f32; 2]>, Value> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Array(a)) if a.len() == 2 => {
+                let x = a[0].as_f64().map(|v| v as f32);
+                let y = a[1].as_f64().map(|v| v as f32);
+                match (x, y) {
+                    (Some(x), Some(y)) if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => {
+                        Ok(Some([x, y]))
+                    }
+                    _ => Err(err(&format!("`{key}` must be [x, y] within 0..=1"))),
+                }
+            }
+            Some(_) => Err(err(&format!("`{key}` must be [x, y] within 0..=1"))),
+        }
+    };
+    let num = |key: &str, default: f32| -> Result<f32, Value> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(v) => v
+                .as_f64()
+                .map(|f| f as f32)
+                .filter(|f| f.is_finite())
+                .ok_or_else(|| err(&format!("`{key}` must be a number"))),
+        }
+    };
+    let channel = match obj.get("channel").and_then(Value::as_str) {
+        None => LevelsPickChannel::Master,
+        Some(c) => {
+            LevelsPickChannel::from_slug(c).ok_or_else(|| err("`channel` must be master or rgb"))?
+        }
+    };
+    let before = recipe.clone();
+    let sample = |[x, y]: [f32; 2]| sample_raw_linear_rgb_at_uv(img, x, y, &before);
+    let req = LevelsPickRequest {
+        black: xy("black")?.map(sample),
+        white: xy("white")?.map(sample),
+        channel,
+        target_black: num("target_black", 0.0)?,
+        target_white: num("target_white", 1.0)?,
+    };
+    let patch = levels_from_picks(&before, &req).map_err(|e| err(&e))?;
+    RecipePatch {
+        levels: Some(patch),
+        ..RecipePatch::default()
+    }
+    .apply_to(recipe, None)
+    .map_err(|e| err(&e.to_string()))?;
+    recipe.preset_name = None;
+    Ok(())
+}
+
 impl McpService {
     pub(crate) fn tool_smart_adjust(&self, args: &Value) -> Value {
         let bool_arg = |k: &str, d: bool| args.get(k).and_then(Value::as_bool).unwrap_or(d);
@@ -504,6 +575,37 @@ mod tests {
             edit(&svc, json!({ "path": p, "auto": many }))["isError"],
             true
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_photo_levels_pick_validates_and_applies() {
+        let dir = std::env::temp_dir().join(format!("rune_mcp_levels_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let photo = dir.join("grid.png");
+        write_rotated_grid(&photo, 480, 320, 0.0);
+        let svc = McpService::new(Arc::new(HeadlessHostBridge));
+        let p = photo.to_str().unwrap();
+        let res = edit(
+            &svc,
+            json!({ "path": p, "levels_pick": { "black": [0.03, 0.03], "white": [0.5, 0.3], "target_white": 0.97 } }),
+        );
+        assert_eq!(res["isError"], false, "{res}");
+        let meta = PhotoMeta::load_sidecar(&photo).unwrap().expect("sidecar");
+        assert!(meta.recipe.levels.in_white > meta.recipe.levels.in_black + 0.2);
+        assert!((meta.recipe.levels.out_white - 0.97).abs() < 1e-4);
+        for bad in [
+            json!({ "black": [2.0, 0.1] }),
+            json!({ "black": [0.1] }),
+            json!({ "white": [0.5, 0.3], "channel": "lab" }),
+            json!({ "white": [0.5, 0.3], "target_white": 0.1 }),
+            json!({ "white": [0.5, 0.3], "bogus": 1 }),
+            json!({}),
+            json!("black"),
+        ] {
+            let r = edit(&svc, json!({ "path": p, "levels_pick": bad }));
+            assert_eq!(r["isError"], true, "{bad} → {r}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
