@@ -375,6 +375,8 @@ pub enum Command {
         #[command(subcommand)]
         sub: cmd_meta::MetaCmd,
     },
+    /// Batch Rename photos with Dynamic Naming + IPTC tokens (dry-run unless `--apply`); moves sidecars and RAW+JPEG pairs together.
+    Rename(cmd_meta::RenameArgs),
     /// Launch Rune Darkroom GUI on a photo or folder for interactive review.
     Open {
         /// Optional photo or folder path to open.
@@ -1178,6 +1180,7 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Export(_) => "export",
         Command::Batch { .. } => "batch.run",
         Command::Meta { .. } => "meta",
+        Command::Rename(_) => "rename",
         Command::Open { .. } => "open",
         Command::Completions { .. } => "completions",
         Command::Mcp { .. } => "mcp",

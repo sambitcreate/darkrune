@@ -426,3 +426,14 @@ Inspector **Meta** tab: all IPTC fields, keyword list (add with `Places|Europe|P
 ### Metadata embedded in exports
 
 Every export path (GUI Export…, `rd export`, `rd batch run`, multi-recipe export, MCP `rune_cull_or_export`) embeds the source photo's metadata (from `.rune-edit.json`, else `<stem>.xmp`) as an XMP packet: JPEG APP1 (`http://ns.adobe.com/xap/1.0/`), PNG `iTXt` (`XML:com.adobe.xmp`), TIFF tag 700. WebP output is left unchanged. `strip_metadata` / `--strip-metadata` / the GUI "Strip EXIF metadata" switch disables embedding. Photos with no IPTC, rating or color tag export unchanged. Embedding is best-effort and never fails an export.
+
+### Batch Rename
+
+Rename photos in place (same folder) from a template combining the export Dynamic Naming tokens (`{ImageName}`, `{Counter}` 4-digit, `{Date}`, `{Camera}`, `{Lens}`, `{ISO}`, `{Variant}`) with IPTC tokens (`{Title}`, `{Headline}`, `{Creator}`, `{Copyright}`, `{Credit}`, `{City}`, `{State}`, `{Country}`, `{JobID}`, `{Keyword}` = first keyword's leaf, `{Rating}` = `3star`, `{ColorTag}`). Missing IPTC values render as `NoCreator`, `NoKeyword`, …; metadata braces are neutralized so values cannot inject tokens. RAW+JPEG same-stem siblings are renamed together (each keeps its extension), and `.rune-edit.json` + shared `<stem>.xmp` sidecars move with them. Any collision (existing file, or two photos → one name) aborts the whole plan; moves are no-clobber (hard-link + unlink) with per-group rollback.
+
+```bash
+rd rename shoot/ -t "{Date}_{Creator}_{Counter}"            # dry-run preview (default)
+rd rename shoot/ -t "{Date}_{Creator}_{Counter}" --start 101 --apply
+```
+
+MCP: `rune_batch_rename` `{template, paths|path, start?, apply?: false}` → `{plan, renamed, applied}`; collisions return `RENAME_COLLISION`. GUI: Meta tab → **Batch Rename** (template field with live preview of the first three filtered photos; **Rename N photo(s)** applies to the current filtered view and updates catalog paths in place).

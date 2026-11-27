@@ -10,6 +10,7 @@ pub mod export;
 pub mod folder;
 pub mod model_manager;
 pub mod raw;
+pub mod rename;
 pub mod sam_ort;
 pub mod vision;
 #[cfg(target_os = "macos")]

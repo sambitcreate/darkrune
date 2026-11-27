@@ -533,3 +533,78 @@ pub fn cmd_meta(sub: MetaCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
         },
     }
 }
+
+/// `rd rename` arguments (Capture One Batch Rename).
+#[derive(Args, Debug)]
+pub struct RenameArgs {
+    #[command(flatten)]
+    pub targets: MetaTargets,
+    /// Naming template: `{ImageName}`, `{Counter}`, `{Date}`, `{Camera}`, `{Lens}`, `{ISO}`,
+    /// `{Variant}`, `{Title}`, `{Headline}`, `{Creator}`, `{Copyright}`, `{Credit}`, `{City}`,
+    /// `{State}`, `{Country}`, `{JobID}`, `{Keyword}`, `{Rating}`, `{ColorTag}`.
+    #[arg(short, long)]
+    pub template: String,
+    /// First `{Counter}` value.
+    #[arg(long, default_value_t = 1)]
+    pub start: usize,
+    /// Execute the renames (default is a dry-run preview).
+    #[arg(long)]
+    pub apply: bool,
+}
+
+pub fn cmd_rename(args: RenameArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
+    use rune_editor_decode::rename::{RenameError, apply_batch_rename, plan_batch_rename};
+    let files = collect(&args.targets)?;
+    let map_err = |e: RenameError| match e {
+        RenameError::DestinationExists(_) | RenameError::DuplicateDestination(_) => CliError {
+            code: "RENAME_COLLISION",
+            exit: exit_code::VALIDATION,
+            message: e.to_string(),
+            hint: Some(
+                "Add `{Counter}` or another distinguishing token to the template.".to_owned(),
+            ),
+        },
+        RenameError::NotAPhoto(_) | RenameError::TooMany => CliError::validation(e.to_string()),
+        RenameError::Io { .. } => CliError::io(e.to_string()),
+    };
+    let plan = plan_batch_rename(&files, &args.template, args.start).map_err(map_err)?;
+    let execute = args.apply && !opts.dry_run;
+    let renamed = if execute {
+        apply_batch_rename(&plan).map_err(map_err)?
+    } else {
+        0
+    };
+    let human = plan
+        .iter()
+        .flat_map(|g| g.moves.iter())
+        .filter(|m| m.kind == "photo")
+        .map(|m| {
+            format!(
+                "{} → {}",
+                m.from.file_name().unwrap_or_default().to_string_lossy(),
+                m.to.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })
+        .chain(std::iter::once(if execute {
+            format!("Renamed {renamed} photo group(s).")
+        } else {
+            format!(
+                "[dry-run] {} photo group(s) would be renamed; pass --apply to execute.",
+                plan.iter().filter(|g| !g.is_noop()).count()
+            )
+        }))
+        .collect::<Vec<_>>()
+        .join("\n");
+    emit_ok(
+        opts,
+        "rename",
+        json!({
+            "applied": execute,
+            "groups": plan.len(),
+            "renamed": renamed,
+            "plan": plan,
+        }),
+        &human,
+    );
+    Ok(exit_code::OK)
+}

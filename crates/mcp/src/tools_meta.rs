@@ -604,3 +604,156 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+/// Executes `rune_batch_rename` (dry-run unless `apply: true`).
+pub fn tool_batch_rename(host: &dyn McpHostBridge, args: &Value) -> Value {
+    use rune_editor_decode::rename::{RenameError, apply_batch_rename, plan_batch_rename};
+    const ALLOWED: &[&str] = &["paths", "path", "template", "start", "apply"];
+    let Some(obj) = args.as_object() else {
+        return tool_err("VALIDATION_ERROR", "Arguments must be an object.", None);
+    };
+    for key in obj.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            return tool_err(
+                "UNKNOWN_ARGUMENT",
+                format!("Unknown argument '{key}' on rune_batch_rename."),
+                None,
+            );
+        }
+    }
+    let Some(template) = args
+        .get("template")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty() && t.len() <= 256)
+    else {
+        return tool_err(
+            "VALIDATION_ERROR",
+            "`template` is required (non-empty, <= 256 bytes).",
+            None,
+        );
+    };
+    let start = match args.get("start") {
+        None => 1,
+        Some(v) => match v.as_u64() {
+            Some(n) if n <= 1_000_000 => n as usize,
+            _ => {
+                return tool_err(
+                    "VALIDATION_ERROR",
+                    "`start` must be an integer in 0..=1000000.",
+                    None,
+                );
+            }
+        },
+    };
+    let apply = match opt_bool(args, "apply") {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let (targets, _) = match resolve_targets(host, args) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    let code = |e: &RenameError| match e {
+        RenameError::DestinationExists(_) | RenameError::DuplicateDestination(_) => {
+            "RENAME_COLLISION"
+        }
+        RenameError::Io { .. } => "IO_ERROR",
+        _ => "VALIDATION_ERROR",
+    };
+    let plan = match plan_batch_rename(&targets, template, start) {
+        Ok(p) => p,
+        Err(e) => {
+            return tool_err(
+                code(&e),
+                e.to_string(),
+                Some("Add `{Counter}` or another distinguishing token to the template."),
+            );
+        }
+    };
+    let mut renamed = 0;
+    if apply {
+        renamed = match apply_batch_rename(&plan) {
+            Ok(n) => n,
+            Err(e) => return tool_err(code(&e), e.to_string(), None),
+        };
+        let pairs: Vec<(PathBuf, PathBuf)> = plan
+            .iter()
+            .flat_map(|g| g.moves.iter())
+            .filter(|m| m.kind == "photo" && m.from != m.to)
+            .map(|m| (m.from.clone(), m.to.clone()))
+            .collect();
+        let _ = host.on_photos_renamed(&pairs);
+    }
+    host.on_activity("rune_batch_rename", true);
+    tool_ok(
+        json!({
+            "ok": true,
+            "applied": apply,
+            "groups": plan.len(),
+            "renamed": renamed,
+            "plan": plan,
+        }),
+        None,
+        None,
+    )
+}
+
+/// MCP tool descriptor for `rune_batch_rename`.
+pub fn batch_rename_tool_def() -> ToolDef {
+    ToolDef {
+        name: "rune_batch_rename",
+        title: "Batch Rename Photos",
+        description: "Capture One-style Batch Rename. Expands `template` per photo with Dynamic Naming tokens ({ImageName}, {Counter}, {Date}, {Camera}, {Lens}, {ISO}, {Variant}) and IPTC tokens ({Title}, {Headline}, {Creator}, {Copyright}, {Credit}, {City}, {State}, {Country}, {JobID}, {Keyword}, {Rating}, {ColorTag}). Dry-run preview by default; pass `apply: true` to execute. Files stay in their folder, RAW+JPEG same-stem pairs and `.rune-edit.json` / `.xmp` sidecars move together, and any collision aborts the plan (never overwrites).",
+        input_schema: json!({
+            "type": "object",
+            "required": ["template"],
+            "additionalProperties": false,
+            "properties": {
+                "template": { "type": "string", "maxLength": 256 },
+                "path": { "type": "string" },
+                "paths": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_META_PATHS },
+                "start": { "type": "integer", "minimum": 0, "maximum": 1000000, "default": 1 },
+                "apply": { "type": "boolean", "default": false }
+            }
+        }),
+        output_schema: json!({ "type": "object" }),
+        annotations: ToolAnnotations {
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: false,
+            open_world_hint: false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+    use crate::tools::HeadlessHostBridge;
+
+    #[test]
+    fn rename_dry_run_then_apply() {
+        let d = std::env::temp_dir().join(format!("rune_mcp_rename_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let a = d.join("a.jpg");
+        std::fs::write(&a, b"a").unwrap();
+        let host = HeadlessHostBridge;
+        let args =
+            json!({ "paths": [a.to_str().unwrap()], "template": "Trip_{Counter}", "start": 7 });
+        let r = tool_batch_rename(&host, &args);
+        assert_ne!(r["isError"], json!(true), "{r}");
+        assert!(a.is_file(), "dry-run must not rename");
+        let mut args = args;
+        args["apply"] = json!(true);
+        let r = tool_batch_rename(&host, &args);
+        assert_ne!(r["isError"], json!(true), "{r}");
+        assert!(d.join("Trip_0007.jpg").is_file());
+        // Collision on second run (a.jpg gone → not found).
+        let r = tool_batch_rename(&host, &args);
+        assert_eq!(r["isError"], json!(true));
+        let r = tool_batch_rename(&host, &json!({ "template": "", "paths": [] }));
+        assert_eq!(r["isError"], json!(true));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

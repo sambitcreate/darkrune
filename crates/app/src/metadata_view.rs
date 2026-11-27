@@ -5,6 +5,7 @@
 //! core `MetaPatch` / `apply_meta_patch` path used by `rd meta` and MCP `rune_metadata`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rune::{Cursor, El, TextEdit, Tx, col, el, row, text};
 use rune_editor_core::{
@@ -31,6 +32,10 @@ pub struct MetadataEditor {
     /// Also write `<stem>.xmp` sidecars when applying.
     pub write_xmp: bool,
     pub status: Option<String>,
+    /// Batch Rename template.
+    pub rename_edit: TextEdit,
+    /// Cached Batch Rename preview lines (refreshed on template edits / photo switches).
+    pub rename_preview: Vec<String>,
 }
 
 impl Default for MetadataEditor {
@@ -43,13 +48,17 @@ impl Default for MetadataEditor {
             clipboard: None,
             write_xmp: false,
             status: None,
+            rename_edit: TextEdit::new("{ImageName}_{Counter}"),
+            rename_preview: Vec::new(),
         }
     }
 }
 
 impl MetadataEditor {
     pub fn any_focused(&self) -> bool {
-        self.keyword_edit.focused || self.fields.iter().any(|f| f.focused)
+        self.keyword_edit.focused
+            || self.rename_edit.focused
+            || self.fields.iter().any(|f| f.focused)
     }
 
     pub fn load(&mut self, path: Option<PathBuf>, iptc: &IptcMeta) {
@@ -304,6 +313,137 @@ fn keyword_chip(k: &Kit, idx: usize, kw: &str) -> El {
         )
 }
 
+/// Re-points catalog entries, thumbnails, and the open image after on-disk renames.
+pub fn apply_renames(s: &mut AppState, renamed: &[(PathBuf, PathBuf)]) -> bool {
+    let mut changed = false;
+    for (from, to) in renamed {
+        for entry in s.catalog.entries.iter_mut().filter(|e| &e.path == from) {
+            entry.path = to.clone();
+            changed = true;
+        }
+        if let Some(px) = s.thumbnails.remove(from) {
+            s.thumbnails.insert(to.clone(), px);
+        }
+        if let Ok(mut cache) = s.prefetch_cache.lock() {
+            cache.remove(from);
+        }
+        if s.image.source_path.as_deref() == Some(from.as_path()) {
+            let mut img = (*s.image).clone();
+            img.source_path = Some(to.clone());
+            if let Some(name) = to.file_name() {
+                img.display_name = name.to_string_lossy().into_owned();
+            }
+            s.image = Arc::new(img);
+            changed = true;
+        }
+        if s.meta_editor.for_path.as_deref() == Some(from.as_path()) {
+            s.meta_editor.for_path = Some(to.clone());
+        }
+    }
+    changed
+}
+
+fn filtered_paths(s: &AppState) -> Vec<PathBuf> {
+    s.catalog
+        .filtered_indices()
+        .into_iter()
+        .filter_map(|i| s.catalog.entries.get(i).map(|e| e.path.clone()))
+        .collect()
+}
+
+/// Renames every photo in the filtered view using the Batch Rename template.
+pub fn batch_rename_filtered_tx(s: &mut AppState, tx: &mut Tx) {
+    use rune_editor_decode::rename::{apply_batch_rename, plan_batch_rename};
+    if s.demo_mode {
+        s.meta_editor.status = Some("Batch Rename is unavailable for the demo session".to_owned());
+        return;
+    }
+    let paths = filtered_paths(s);
+    let template = s.meta_editor.rename_edit.text.clone();
+    let result = plan_batch_rename(&paths, &template, 1).and_then(|plan| {
+        let n = apply_batch_rename(&plan)?;
+        Ok((plan, n))
+    });
+    match result {
+        Ok((plan, n)) => {
+            let pairs: Vec<(PathBuf, PathBuf)> = plan
+                .iter()
+                .flat_map(|g| g.moves.iter())
+                .filter(|m| m.kind == "photo" && m.from != m.to)
+                .map(|m| (m.from.clone(), m.to.clone()))
+                .collect();
+            apply_renames(s, &pairs);
+            refresh_rename_preview(s);
+            s.meta_editor.status = Some(format!("Renamed {n} photo group(s)"));
+        }
+        Err(e) => s.meta_editor.status = Some(format!("Rename aborted: {e}")),
+    }
+    s.sync_window_state(tx);
+}
+
+/// Recomputes the cached Batch Rename preview (first 3 filtered photos).
+pub fn refresh_rename_preview(s: &mut AppState) {
+    if s.demo_mode {
+        s.meta_editor.rename_preview.clear();
+        return;
+    }
+    let paths = filtered_paths(s);
+    s.meta_editor.rename_preview = match rune_editor_decode::rename::plan_batch_rename(
+        &paths[..paths.len().min(3)],
+        &s.meta_editor.rename_edit.text,
+        1,
+    ) {
+        Ok(plan) => plan
+            .iter()
+            .map(|g| format!("{} → {}", g.old_stem, g.new_stem))
+            .collect(),
+        Err(e) => vec![format!("⚠ {e}")],
+    };
+}
+
+fn rename_card(s: &AppState, k: &Kit) -> El {
+    let count = s.catalog.filtered_indices().len();
+    let mut card = col()
+        .key("meta-rename")
+        .w_full()
+        .gap(space::SM)
+        .child(
+            text("BATCH RENAME")
+                .font(ty::section_header(k))
+                .color(k.c.text_muted),
+        )
+        .child(
+            TextInput::new(&s.meta_editor.rename_edit)
+                .placeholder("{ImageName}_{Counter}")
+                .label("Batch rename template")
+                .width(None)
+                .on_edit(|s: &mut AppState| &mut s.meta_editor.rename_edit)
+                .on_change(|s: &mut AppState, _tx| refresh_rename_preview(s))
+                .build(k),
+        )
+        .child(
+            text("Tokens: {Counter} {Date} {Camera} {Title} {Creator} {City} {Keyword} {Rating}")
+                .font(ty::mono_micro(k))
+                .color(k.c.text_faint)
+                .wrap(),
+        );
+    for line in &s.meta_editor.rename_preview {
+        card = card.child(
+            text(line.as_str())
+                .font(ty::mono_micro(k))
+                .color(k.c.text_muted)
+                .truncate(),
+        );
+    }
+    card.child(
+        Button::new(format!("Rename {count} photo(s)"))
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press_tx(batch_rename_filtered_tx)
+            .build(k),
+    )
+}
+
 /// Inspector "Meta" tab body.
 pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
     let saved = active_iptc(s);
@@ -423,7 +563,8 @@ pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
         .child(add_row)
         .child(kw_list)
         .child(xmp_row)
-        .child(actions);
+        .child(actions)
+        .child(rename_card(s, k));
     if let Some(status) = &s.meta_editor.status {
         body = body.child(
             text(status.as_str())
@@ -456,4 +597,5 @@ pub fn scene_metadata(s: &mut AppState) {
     }
     on_photo_switch(s);
     s.meta_editor.clipboard = Some(active_iptc(s));
+    refresh_rename_preview(s);
 }

@@ -178,6 +178,21 @@ impl McpHostBridge for GuiMcpBridge {
         Ok(true)
     }
 
+    fn on_photos_renamed(
+        &self,
+        renamed: &[(std::path::PathBuf, std::path::PathBuf)],
+    ) -> Result<bool, String> {
+        let pairs = renamed.to_vec();
+        self.handle.update_if(move |s, tx| {
+            let changed = crate::metadata_view::apply_renames(s, &pairs);
+            if changed {
+                s.sync_window_state(tx);
+            }
+            changed
+        });
+        Ok(true)
+    }
+
     fn on_activity(&self, tool_name: &str, ok: bool) {
         let tool = tool_name.to_owned();
         self.handle.update_if(move |s, _| {

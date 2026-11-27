@@ -99,6 +99,12 @@ pub trait McpHostBridge: Send + Sync {
         Ok(false)
     }
 
+    /// Informs the host that photos were renamed on disk (`(old, new)` pairs) so live catalog
+    /// paths can follow. Returns `true` if any GUI entry was updated.
+    fn on_photos_renamed(&self, _renamed: &[(PathBuf, PathBuf)]) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// Notifies the host (e.g., Settings UI) whenever an agent invokes an MCP tool.
     fn on_activity(&self, _tool_name: &str, _ok: bool) {}
 }
@@ -332,6 +338,7 @@ impl McpService {
             "rune_edit_layers" => self.tool_edit_layers(&args),
             "rune_models" => self.tool_models(&args),
             "rune_metadata" => crate::tools_meta::tool_metadata(self.host.as_ref(), &args),
+            "rune_batch_rename" => crate::tools_meta::tool_batch_rename(self.host.as_ref(), &args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -4969,5 +4976,6 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         crate::tools_meta::metadata_tool_def(),
+        crate::tools_meta::batch_rename_tool_def(),
     ]
 }
