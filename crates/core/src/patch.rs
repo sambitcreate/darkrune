@@ -1666,6 +1666,24 @@ pub struct ExportTargetSpec {
     /// When `false` (default), refuses to overwrite an existing file at the destination path.
     #[serde(default)]
     pub overwrite: bool,
+    /// Process Recipe output options (scaling, output sharpening, color space, ICC, logo).
+    #[serde(default)]
+    pub scale: crate::export_output::OutputScale,
+    #[serde(default)]
+    pub allow_upscale: bool,
+    #[serde(default)]
+    pub sharpen_mode: crate::export_output::OutputSharpenMode,
+    #[serde(default)]
+    pub print_viewing_distance_cm: Option<f32>,
+    #[serde(default)]
+    pub print_ppi: Option<u32>,
+    /// Output color space slug (`srgb`, `display-p3`, `adobe-rgb`); `None` keeps sRGB.
+    #[serde(default)]
+    pub color_space: Option<String>,
+    #[serde(default)]
+    pub embed_icc: Option<bool>,
+    #[serde(default)]
+    pub logo_watermark: Option<crate::export_output::ImageWatermark>,
 }
 
 fn default_filename_template() -> String {

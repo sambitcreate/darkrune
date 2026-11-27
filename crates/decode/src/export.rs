@@ -26,7 +26,7 @@ use rune_editor_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::raw::{fit_dimensions, is_raw_extension};
+use crate::raw::is_raw_extension;
 use crate::{DecodeError, LinearImage};
 
 const fn default_true() -> bool {
@@ -135,58 +135,9 @@ pub fn linear_srgb_to_display_p3(rgb: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Anchor corner or center placement for an exported text watermark.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WatermarkPosition {
-    #[default]
-    BottomRight,
-    BottomLeft,
-    TopRight,
-    TopLeft,
-    Center,
-}
-
-impl WatermarkPosition {
-    pub const ALL: [Self; 5] = [
-        Self::BottomRight,
-        Self::BottomLeft,
-        Self::TopRight,
-        Self::TopLeft,
-        Self::Center,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::BottomRight => "Bottom Right",
-            Self::BottomLeft => "Bottom Left",
-            Self::TopRight => "Top Right",
-            Self::TopLeft => "Top Left",
-            Self::Center => "Center",
-        }
-    }
-
-    pub const fn cli_slug(self) -> &'static str {
-        match self {
-            Self::BottomRight => "bottom_right",
-            Self::BottomLeft => "bottom_left",
-            Self::TopRight => "top_right",
-            Self::TopLeft => "top_left",
-            Self::Center => "center",
-        }
-    }
-
-    pub fn from_cli_str(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-            "bottom_right" | "br" => Some(Self::BottomRight),
-            "bottom_left" | "bl" => Some(Self::BottomLeft),
-            "top_right" | "tr" => Some(Self::TopRight),
-            "top_left" | "tl" => Some(Self::TopLeft),
-            "center" | "middle" => Some(Self::Center),
-            _ => None,
-        }
-    }
-}
+pub use rune_editor_core::export_output::{
+    ImageWatermark, OutputScale, OutputSharpenMode, WatermarkPosition,
+};
 
 /// Anti-aliased text watermark rendered onto exported photographs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -267,6 +218,32 @@ pub struct ExportOptions {
     /// `strip_metadata` because it is color data, not camera metadata).
     #[serde(default = "default_true")]
     pub embed_icc: bool,
+    /// Capture One scaling mode; `Original` keeps the legacy `max_edge` long-edge cap.
+    #[serde(default)]
+    pub scale: OutputScale,
+    /// Permits [`OutputScale`] modes to enlarge the image (default `false`: never upscale).
+    #[serde(default)]
+    pub allow_upscale: bool,
+    /// Output sharpening mode applied after scaling (`output_sharpen` is the amount).
+    #[serde(default)]
+    pub sharpen_mode: OutputSharpenMode,
+    /// Print sharpening viewing distance in centimetres (`10..=1000`, default `50`).
+    #[serde(default = "default_print_distance_cm")]
+    pub print_viewing_distance_cm: f32,
+    /// Print sharpening output resolution in pixels per inch (`72..=1200`, default `300`).
+    #[serde(default = "default_print_ppi")]
+    pub print_ppi: u32,
+    /// Optional PNG/JPEG/WebP logo watermark composited after the text watermark.
+    #[serde(default)]
+    pub logo_watermark: ImageWatermark,
+}
+
+const fn default_print_distance_cm() -> f32 {
+    rune_editor_core::export_output::DEFAULT_PRINT_DISTANCE_CM
+}
+
+const fn default_print_ppi() -> u32 {
+    rune_editor_core::export_output::DEFAULT_PRINT_PPI
 }
 
 impl Default for ExportOptions {
@@ -280,6 +257,12 @@ impl Default for ExportOptions {
             watermark: TextWatermark::default(),
             color_space: ExportColorSpace::Srgb,
             embed_icc: true,
+            scale: OutputScale::Original,
+            allow_upscale: false,
+            sharpen_mode: OutputSharpenMode::Screen,
+            print_viewing_distance_cm: default_print_distance_cm(),
+            print_ppi: default_print_ppi(),
+            logo_watermark: ImageWatermark::default(),
         }
     }
 }
@@ -895,9 +878,7 @@ pub fn export_image_to_jpeg_vec(
         prep.detail_scale,
         prep.frame_meta,
         recipe,
-        0.0,
-        options.color_space,
-        &options.watermark,
+        &options,
         to_u8,
     );
     let mut out = Vec::new();
@@ -964,12 +945,6 @@ fn export_image_with_options_dims(
         None => LinearSource::Rgba16F(&image.rgba16f),
     };
 
-    let sharpen = if options.output_sharpen.is_finite() {
-        options.output_sharpen.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-
     if let Some(parent) = dest.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -1033,9 +1008,7 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
                     to_u8,
                 );
                 let mut encoder = JpegEncoder::new_with_quality(&mut sink, quality.clamp(1, 100));
@@ -1054,9 +1027,7 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
                     to_u8,
                 );
                 let buf: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_raw(out_w, out_h, rgb8)
@@ -1079,9 +1050,7 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
                     to_u16,
                 );
                 let buf: ImageBuffer<Rgb<u16>, Vec<u16>> =
@@ -1104,9 +1073,7 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
                     to_u16,
                 );
                 let buf: ImageBuffer<Rgb<u16>, Vec<u16>> =
@@ -1129,9 +1096,7 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
                     to_u8,
                 );
                 WebPEncoder::new_lossless(&mut sink)
@@ -1307,10 +1272,9 @@ fn prepare_linear_source(
     let pre_resize_w = cur_w;
     let pre_resize_h = cur_h;
 
-    if let Some(limit) = options.max_edge {
-        let limit = limit.max(1);
-        if cur_w.max(cur_h) > limit {
-            let (dst_w, dst_h) = fit_dimensions(cur_w, cur_h, limit);
+    {
+        let (dst_w, dst_h) = crate::export_output::resolve_output_size(cur_w, cur_h, options);
+        if (dst_w, dst_h) != (cur_w, cur_h) {
             let src = match owned.as_deref() {
                 Some(buf) => LinearSource::RgbF32(buf),
                 None => LinearSource::Rgba16F(&image.rgba16f),
@@ -2014,14 +1978,16 @@ fn render_export_quantized<T: Copy + Default + Send + Sync>(
     detail_scale: [f32; 2],
     frame_meta: ExportFrameMeta,
     recipe: &DevelopRecipe,
-    sharpen: f32,
-    color_space: ExportColorSpace,
-    watermark: &TextWatermark,
+    options: &ExportOptions,
     quantize: impl Fn(f32) -> T + Sync,
 ) -> Vec<T> {
     let w = width as usize;
     let h = height as usize;
-    let do_sharpen = sharpen > 0.001 && w >= 2 && h >= 2;
+    let color_space = options.color_space;
+    let watermark = &options.watermark;
+    let finish = crate::export_output::effective_sharpen(options);
+    let do_sharpen =
+        !matches!(finish, crate::export_output::OutputSharpen::None) && w >= 2 && h >= 2;
     let do_watermark = watermark.is_active();
 
     if do_sharpen || do_watermark {
@@ -2041,11 +2007,20 @@ fn render_export_quantized<T: Copy + Default + Send + Sync>(
                 row[x] = px;
             },
         );
-        if do_sharpen && !do_watermark {
+        if let crate::export_output::OutputSharpen::Screen(sharpen) = finish
+            && do_sharpen
+            && !do_watermark
+        {
             return sharpen_and_quantize(&srgb, w, h, sharpen, quantize);
         }
         if do_sharpen {
-            srgb = sharpen_srgb_buffer(&srgb, w, h, sharpen);
+            srgb = crate::export_output::apply_output_sharpen(
+                &srgb,
+                w,
+                h,
+                finish,
+                sharpen_srgb_buffer,
+            );
         }
         if do_watermark {
             composite_text_watermark_srgb(&mut srgb, w, h, watermark);

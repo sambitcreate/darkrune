@@ -14,6 +14,7 @@
 mod browser;
 mod color_wheel_tex;
 mod compositor;
+mod export_output_view;
 mod export_view;
 mod filmstrip;
 mod layers_panel;
@@ -2143,6 +2144,18 @@ fn scene_export_recipes(s: &mut AppState) {
         Some("Multi-Recipe Export • Dynamic Naming, Watermark & Display P3".to_owned());
 }
 
+fn scene_export_output(s: &mut AppState) {
+    scene_export_recipes(s);
+    s.export_color_space = ExportColorSpace::AdobeRgb;
+    s.export_output.scale_mode = 6;
+    s.export_output.scale_a = rune::TextEdit::new("1920");
+    s.export_output.scale_b = rune::TextEdit::new("1080");
+    s.export_output.sharpen_mode = 3;
+    s.export_output.sharpen_amount = 0.4;
+    s.status_message =
+        Some("Process Recipe Output • Fit Box, Print Sharpening & Adobe RGB".to_owned());
+}
+
 fn scene_loupe(s: &mut AppState) {
     scene_editorial(s);
     s.camera.loupe_enabled = true;
@@ -2411,6 +2424,7 @@ fn main() {
             ("compare-variant", scene_compare_variant),
             ("clipboard-styles", scene_clipboard_styles),
             ("export-recipes", scene_export_recipes),
+            ("export-output", scene_export_output),
             ("loupe", scene_loupe),
             ("layers", scene_layers_ai_select),
             ("layers-ai-select", scene_layers_ai_select),

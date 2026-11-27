@@ -4175,6 +4175,7 @@ fn parse_mcp_export_recipes(
         {
             r.options.color_space = base_opts.color_space;
         }
+        rune_editor_decode::export_output::inherit_output_options(base_opts, &mut r.options);
     }
     Ok(specs)
 }
@@ -4538,7 +4539,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
     let film_curves: Vec<&str> = FilmCurve::ALL.iter().map(|c| c.cli_slug()).collect();
     let processing_modes: Vec<&str> = ProcessingMode::ALL.iter().map(|m| m.cli_slug()).collect();
     let vignette_methods: Vec<&str> = VignetteMethod::ALL.iter().map(|m| m.cli_slug()).collect();
-    vec![
+    let mut defs = vec![
         ToolDef {
             name: "rune_get_schema",
             title: "Get Develop Schema & Active Session",
@@ -4779,7 +4780,6 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                     },
                     "strip_metadata": { "type": "boolean", "default": false },
                     "color_space": { "type": "string", "enum": ["srgb", "display_p3", "display-p3", "adobe_rgb", "adobe-rgb"], "default": "srgb", "description": "Output color space; the matching ICC v2 profile is embedded (JPEG APP2 / PNG iCCP / TIFF 34675 / WebP ICCP) unless `embed_icc: false`." },
-                    "embed_icc": { "type": "boolean", "default": true, "description": "Embed the ICC output profile (kept even with `strip_metadata`, since it is color data)." },
                     "recipes": {
                         "type": "array",
                         "description": "Simultaneous Multi-Recipe Export list of recipe slugs (`full_res_jpeg`, `web_2048px`, `archival_16_bit_tiff`) or full `ExportRecipeSpec` objects."
@@ -4970,5 +4970,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                 open_world_hint: true,
             },
         },
-    ]
+    ];
+    crate::tools_export_output::extend_export_schema(&mut defs);
+    defs
 }

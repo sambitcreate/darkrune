@@ -395,3 +395,31 @@ Capture One "Process Recipe" output options. They are **export-recipe options** 
 rd export shot.ARW -o out/shot.tif --to tiff16 --color-space adobe-rgb      # Adobe RGB + embedded ICC
 rd export shot.ARW -o out/shot.jpg --color-space display-p3 --strip-metadata  # P3 ICC still embedded
 ```
+
+### Output scaling (Capture One scaling modes)
+
+| Mode | `rd export --resize` | JSON (`scale` in recipe/batch, `resize` in MCP) |
+| :--- | :--- | :--- |
+| Original (default; legacy `max_edge` still applies) | `original` | `{"mode":"original"}` |
+| Fixed % (`1..=400`) | `50%` / `percent:50` | `{"mode":"percent","percent":50}` |
+| Width | `width:1200` | `{"mode":"width","width":1200}` |
+| Height | `height:800` | `{"mode":"height","height":800}` |
+| Long Edge | `long:2048` | `{"mode":"long_edge","pixels":2048}` |
+| Short Edge | `short:1080` | `{"mode":"short_edge","pixels":1080}` |
+| Dimensions (fit box) | `1920x1080` / `fit:1920x1080` | `{"mode":"dimensions","width":1920,"height":1080}` |
+
+- The governing edge lands exactly on the requested size, aspect ratio is preserved, and **images are never upscaled** unless `--allow-upscale` / `allow_upscale: true` (bounded to 400%, 32768 px, 200 MP). Resampling stays the linear-light Catmull-Rom filter.
+- `--max-edge N` / `max_edge` keep working unchanged; combining them with a non-`original` `--resize` is a validation error (`--resize long:N` replaces `--max-edge N`). MCP accepts `resize` as a spec string or tagged object.
+
+### Output sharpening (Off / Screen / Print)
+
+- `--sharpen-mode off|screen|print` (MCP `sharpen_mode`, recipe `sharpen_mode`); amount stays `--output-sharpen` / `output_sharpen` `0..=1`, applied after scaling. `screen` (default) is the legacy 3×3 unsharp mask, so existing recipes render identically.
+- `print` uses a Gaussian unsharp mask whose radius follows viewing distance and print resolution: `--print-distance-cm` (`10..=1000`, default `50`) and `--print-ppi` (`72..=1200`, default `300`); MCP/JSON `print_viewing_distance_cm`, `print_ppi`. Sigma ≈ 1 px at 50 cm / 300 ppi and grows with distance.
+
+```bash
+rd export shot.ARW -o prints/ --to tiff16 --resize 6000x4000 --sharpen-mode print --output-sharpen 0.5 \
+  --print-distance-cm 80 --print-ppi 300 --color-space adobe-rgb
+rd export shot.ARW -o web/shot.jpg --resize long:2048 --output-sharpen 0.25          # screen (default)
+```
+
+`rd batch run` export targets accept the same fields (`scale`, `allow_upscale`, `sharpen_mode`, `print_viewing_distance_cm`, `print_ppi`, `color_space`, `embed_icc`). Multi-recipe specs (`--recipes` JSON, MCP `recipes`) carry them inside `options`; top-level flags fill recipes that keep their defaults. GUI: Export view → **Output Scaling & Sharpening** card (`Recipe` keeps each recipe's own setting).

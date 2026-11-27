@@ -2987,13 +2987,17 @@ fn run_batch_item(
                     img,
                     &meta.recipe,
                     &dest,
-                    &ExportOptions {
-                        format: fmt,
-                        max_edge: target.max_edge,
-                        respect_crop: target.respect_crop,
-                        output_sharpen: target.output_sharpen,
-                        ..ExportOptions::default()
-                    },
+                    &crate::cmd_export_output::batch_target_options(
+                        target,
+                        ExportOptions {
+                            format: fmt,
+                            max_edge: target.max_edge,
+                            respect_crop: target.respect_crop,
+                            output_sharpen: target.output_sharpen,
+                            ..ExportOptions::default()
+                        },
+                        img.source_path.as_deref(),
+                    )?,
                 )?;
             }
             outputs.push(dest);
@@ -4940,6 +4944,7 @@ fn parse_export_recipes_arg(
         if !base_opts.respect_crop {
             r.options.respect_crop = false;
         }
+        rune_editor_decode::export_output::inherit_output_options(base_opts, &mut r.options);
     }
     Ok(specs)
 }

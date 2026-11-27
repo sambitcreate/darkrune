@@ -9,6 +9,7 @@
 pub mod analysis;
 pub mod color_science;
 pub mod curves;
+pub mod export_output;
 pub mod geometry;
 pub mod layers;
 pub mod models;

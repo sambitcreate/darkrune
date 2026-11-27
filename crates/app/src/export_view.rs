@@ -40,6 +40,7 @@ pub fn export_view(s: &AppState, k: &Kit) -> El {
         .gap(space::XL)
         .child(recipes_card(s, k))
         .child(naming_card(s, k))
+        .child(crate::export_output_view::output_card(s, k))
         .child(watermark_card(s, k))
         .child(color_and_metadata_card(s, k))
         .child(export_action_bar(s, k, enabled_count));
@@ -129,7 +130,8 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
                         s.export_color_space.label()
                     ))
                     .font(ty::mono_compact(k))
-                    .color(k.c.text_muted),
+                    .color(k.c.text_muted)
+                    .truncate(),
                 )
                 .child(
                     Badge::new(format!("{enabled_count} Active Recipe(s)"))
