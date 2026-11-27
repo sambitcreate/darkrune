@@ -14,8 +14,8 @@ use rune_editor_core::{
     canonical_profile_id, default_curve_points, linear_to_srgb, temperature_to_kelvin,
 };
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit,
-    SegmentedControl, Switch, TextInput,
+    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Switch,
+    TextInput,
 };
 use rune_theme_opencode::icons;
 
@@ -4816,22 +4816,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
         .child(straighten)
         .child(xform_row);
 
-    let grid_idx = CompositionGrid::ALL
-        .iter()
-        .position(|&g| g == geo.grid)
-        .unwrap_or(1);
-    let grid_labels = ["Off", "Thirds", "Golden", "Diag"];
-    let grid_seg = SegmentedControl::new(&grid_labels, Some(grid_idx))
-        .label("Composition grid overlay")
-        .width(None)
-        .on_pick(|s: &mut AppState, i, tx| {
-            let next_grid = CompositionGrid::ALL
-                .get(i)
-                .copied()
-                .unwrap_or(CompositionGrid::RuleOfThirds);
-            s.update_geometry_slider_tx(true, tx, |r| r.geometry.grid = next_grid);
-        })
-        .build(k);
+    let grid_seg = crate::composition_ui::composition_grid_body(s, k);
 
     let ks_neutral = geo.is_keystone_identity();
     let ks_adv_mod = usize::from(geo.keystone_aspect.abs() > 0.005)
@@ -5075,7 +5060,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
             InfoTip {
                 title: "Composition Grid Overlay",
                 shortcut: None,
-                description: "Displays Rule of Thirds, Golden Ratio, or Diagonal guides over the photo viewport (also toggled in the titlebar Overlays ▾ popover).",
+                description: "Displays Rule of Thirds, Golden Ratio, Diagonal, Golden Spiral, or Golden Triangles guides inside the crop frame; spiral / triangles can be flipped and rotated (also cycled in the titlebar Overlays ▾ popover).",
                 cli_key: "geometry.grid",
                 tier: "Tier 1 · Guides",
             },

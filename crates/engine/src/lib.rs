@@ -310,7 +310,10 @@ impl DevelopUniforms {
                 if camera.exposure_warning { 1.0 } else { 0.0 },
                 if camera.focus_mask { 1.0 } else { 0.0 },
                 if camera.crop_mode { 1.0 } else { 0.0 },
-                recipe.geometry.grid.to_uniform_f32(),
+                recipe
+                    .geometry
+                    .grid
+                    .to_uniform_with_orientation(recipe.geometry.grid_orientation),
             ],
             master_wheel: recipe.master_wheel.clamped().to_uniform(),
             bw_split: recipe.bw.to_split_uniform(),

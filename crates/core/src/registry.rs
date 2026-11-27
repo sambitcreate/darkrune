@@ -969,6 +969,18 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
                 .collect(),
         ),
     });
+    out.push(ParamDescriptor {
+        id: "geometry.grid_orientation".to_owned(),
+        label: "Composition Guide Orientation".to_owned(),
+        group: ParamGroup::Geometry.as_str().to_owned(),
+        kind: "u8".to_owned(),
+        description: "Golden spiral / triangles orientation bits: 1 = flip horizontal, 2 = flip vertical, 4 = transpose (0..7).".to_owned(),
+        min: Some(0.0),
+        max: Some(7.0),
+        default: Some(json!(0)),
+        unit: None,
+        enum_values: None,
+    });
     for (id, label, min, max, def, desc) in [
         (
             "geometry.keystone_vertical",
@@ -2030,6 +2042,21 @@ pub fn set_param_by_str(
                 1.0,
                 &key,
             )?;
+        }
+        ["geometry", "grid_orientation"] => {
+            let o: i16 = val_trim.parse().map_err(|_| {
+                CoreError::Validation(format!("Invalid integer for {key}: {val_trim}"))
+            })?;
+            let next = if delta {
+                (i16::from(recipe.geometry.grid_orientation) + o).rem_euclid(8)
+            } else if (0..=7).contains(&o) {
+                o
+            } else {
+                return Err(CoreError::Validation(format!(
+                    "{key} must be 0..=7 (flip_h=1, flip_v=2, transpose=4), got {o}"
+                )));
+            };
+            recipe.geometry.grid_orientation = next as u8;
         }
         ["geometry", "grid"] => {
             recipe.geometry.grid = CompositionGrid::from_cli_str(val_trim)

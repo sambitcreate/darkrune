@@ -189,14 +189,20 @@ pub enum CompositionGrid {
     RuleOfThirds,
     GoldenRatio,
     Diagonal,
+    /// Fibonacci / golden spiral (orientation via `GeometryParams::grid_orientation`).
+    GoldenSpiral,
+    /// Golden triangles: one diagonal plus perpendiculars from the other corners.
+    GoldenTriangles,
 }
 
 impl CompositionGrid {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::None,
         Self::RuleOfThirds,
         Self::GoldenRatio,
         Self::Diagonal,
+        Self::GoldenSpiral,
+        Self::GoldenTriangles,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -205,7 +211,14 @@ impl CompositionGrid {
             Self::RuleOfThirds => "Thirds",
             Self::GoldenRatio => "Golden",
             Self::Diagonal => "Diag",
+            Self::GoldenSpiral => "Spiral",
+            Self::GoldenTriangles => "Triangles",
         }
+    }
+
+    /// `true` for guides whose orientation (`grid_orientation`) matters.
+    pub const fn is_oriented(self) -> bool {
+        matches!(self, Self::GoldenSpiral | Self::GoldenTriangles)
     }
 
     pub const fn cli_slug(self) -> &'static str {
@@ -214,6 +227,8 @@ impl CompositionGrid {
             Self::RuleOfThirds => "thirds",
             Self::GoldenRatio => "golden",
             Self::Diagonal => "diagonal",
+            Self::GoldenSpiral => "spiral",
+            Self::GoldenTriangles => "triangles",
         }
     }
 
@@ -223,11 +238,14 @@ impl CompositionGrid {
             "thirds" | "rule_of_thirds" => Some(Self::RuleOfThirds),
             "golden" | "golden_ratio" => Some(Self::GoldenRatio),
             "diag" | "diagonal" => Some(Self::Diagonal),
+            "spiral" | "golden_spiral" | "fibonacci" => Some(Self::GoldenSpiral),
+            "triangles" | "golden_triangles" | "triangle" => Some(Self::GoldenTriangles),
             _ => None,
         }
     }
 
-    /// Encodes grid mode as a float for GPU uniforms (`0=None, 1=Thirds, 2=Golden, 3=Diagonal`).
+    /// Encodes grid mode as a float for GPU uniforms
+    /// (`0=None, 1=Thirds, 2=Golden, 3=Diagonal, 4=Spiral, 5=Triangles`).
     #[inline]
     pub const fn to_uniform_f32(self) -> f32 {
         match self {
@@ -235,8 +253,59 @@ impl CompositionGrid {
             Self::RuleOfThirds => 1.0,
             Self::GoldenRatio => 2.0,
             Self::Diagonal => 3.0,
+            Self::GoldenSpiral => 4.0,
+            Self::GoldenTriangles => 5.0,
         }
     }
+
+    /// Packs mode + orientation into one uniform float: `mode + 8 * (orientation & 7)`.
+    #[inline]
+    pub fn to_uniform_with_orientation(self, orientation: u8) -> f32 {
+        self.to_uniform_f32() + 8.0 * f32::from(orientation & GRID_ORIENTATION_MASK)
+    }
+}
+
+/// Valid bits of `GeometryParams::grid_orientation`.
+pub const GRID_ORIENTATION_MASK: u8 = 0b111;
+/// Orientation bit: mirror the guide horizontally.
+pub const GRID_ORIENT_FLIP_H: u8 = 0b001;
+/// Orientation bit: mirror the guide vertically.
+pub const GRID_ORIENT_FLIP_V: u8 = 0b010;
+/// Orientation bit: transpose the guide (spiral fitted along the short edge, rotated 90°).
+pub const GRID_ORIENT_TRANSPOSE: u8 = 0b100;
+
+/// Rotates a guide orientation a quarter turn clockwise (the GUI "Rotate" button).
+///
+/// Orientations form the dihedral group of the unit square, so the result is the unique
+/// orientation `o'` with `map(o', p) == map(o, R⁻¹ p)` where `R(u, v) = (1 − v, u)`.
+pub fn rotate_grid_orientation(o: u8) -> u8 {
+    let o = o & GRID_ORIENTATION_MASK;
+    let samples = [(0.1_f32, 0.3_f32), (0.7, 0.2)];
+    (0..=GRID_ORIENTATION_MASK)
+        .find(|&cand| {
+            samples.iter().all(|&(u, v)| {
+                let a = grid_orientation_map(cand, u, v);
+                let b = grid_orientation_map(o, v, 1.0 - u);
+                (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+            })
+        })
+        .unwrap_or(o)
+}
+
+/// Maps a crop-local `(u, v)` point into the guide's canonical frame for `orientation`
+/// (shared by tests and kept in lockstep with `apply_crop_overlay` in `develop.wgsl`).
+pub fn grid_orientation_map(orientation: u8, u: f32, v: f32) -> (f32, f32) {
+    let mut p = (u, v);
+    if orientation & GRID_ORIENT_FLIP_V != 0 {
+        p.1 = 1.0 - p.1;
+    }
+    if orientation & GRID_ORIENT_FLIP_H != 0 {
+        p.0 = 1.0 - p.0;
+    }
+    if orientation & GRID_ORIENT_TRANSPOSE != 0 {
+        p = (p.1, p.0);
+    }
+    p
 }
 
 /// Persistent non-destructive Crop, Straighten, Rotation, Flip, and Keystone Perspective geometry.
@@ -263,6 +332,9 @@ pub struct GeometryParams {
     /// Composition grid overlay shown in crop mode.
     #[serde(default)]
     pub grid: CompositionGrid,
+    /// Golden spiral / triangles orientation bits (`0..=7`: flip_h=1, flip_v=2, transpose=4).
+    #[serde(default)]
+    pub grid_orientation: u8,
     /// Vertical perspective keystone tilt (`-1.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub keystone_vertical: f32,
@@ -287,6 +359,7 @@ impl Default for GeometryParams {
             flip_v: false,
             aspect_preset: CropAspect::Free,
             grid: CompositionGrid::RuleOfThirds,
+            grid_orientation: 0,
             keystone_vertical: 0.0,
             keystone_horizontal: 0.0,
             keystone_aspect: 0.0,

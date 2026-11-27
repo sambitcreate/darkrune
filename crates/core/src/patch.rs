@@ -328,6 +328,8 @@ pub struct GeometryPatch {
     pub flip_h: Option<bool>,
     pub flip_v: Option<bool>,
     pub grid: Option<CompositionGrid>,
+    /// Golden spiral / triangles orientation bits (`0..=7`, masked).
+    pub grid_orientation: Option<u8>,
     pub keystone_vertical: Option<ScalarOp>,
     pub keystone_horizontal: Option<ScalarOp>,
     pub keystone_aspect: Option<ScalarOp>,
@@ -909,6 +911,9 @@ impl RecipePatch {
             if let Some(grid) = gp.grid {
                 recipe.geometry.grid = grid;
             }
+            if let Some(o) = gp.grid_orientation {
+                recipe.geometry.grid_orientation = o & crate::geometry::GRID_ORIENTATION_MASK;
+            }
             if let Some(op) = gp.keystone_vertical {
                 recipe.geometry.keystone_vertical = op.apply(
                     recipe.geometry.keystone_vertical,
@@ -1288,7 +1293,10 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
         });
     }
 
-    if !r.geometry.is_identity() || r.geometry.aspect_preset != d.geometry.aspect_preset {
+    if !r.geometry.is_identity()
+        || r.geometry.aspect_preset != d.geometry.aspect_preset
+        || r.geometry.grid_orientation != d.geometry.grid_orientation
+    {
         let g = r.geometry;
         let dg = d.geometry;
         patch.geometry = Some(GeometryPatch {
@@ -1299,6 +1307,8 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
             flip_h: (g.flip_h != dg.flip_h).then_some(g.flip_h),
             flip_v: (g.flip_v != dg.flip_v).then_some(g.flip_v),
             grid: (g.grid != dg.grid).then_some(g.grid),
+            grid_orientation: (g.grid_orientation != dg.grid_orientation)
+                .then_some(g.grid_orientation),
             keystone_vertical: scalar_opt(g.keystone_vertical, dg.keystone_vertical),
             keystone_horizontal: scalar_opt(g.keystone_horizontal, dg.keystone_horizontal),
             keystone_aspect: scalar_opt(g.keystone_aspect, dg.keystone_aspect),

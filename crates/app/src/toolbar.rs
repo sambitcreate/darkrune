@@ -376,12 +376,7 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
             .on_press_tx(on_press)
     };
 
-    let grid_label = match s.recipe.geometry.grid {
-        CompositionGrid::None => "Off",
-        CompositionGrid::RuleOfThirds => "Thirds",
-        CompositionGrid::GoldenRatio => "Golden",
-        CompositionGrid::Diagonal => "Diag",
-    };
+    let grid_label = s.recipe.geometry.grid.label();
     let grid_active = s.recipe.geometry.grid != CompositionGrid::None;
 
     let card = k.elevate(

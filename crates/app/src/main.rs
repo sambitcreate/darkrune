@@ -14,6 +14,7 @@
 mod browser;
 mod color_probe;
 mod color_wheel_tex;
+mod composition_ui;
 mod compositor;
 mod export_view;
 mod filmstrip;
@@ -1914,6 +1915,17 @@ fn scene_crop(s: &mut AppState) {
     s.status_message = Some("Interactive Crop & Straighten • Rule of Thirds".to_owned());
 }
 
+fn scene_crop_spiral(s: &mut AppState) {
+    scene_crop(s);
+    s.recipe.geometry.straighten_deg = 0.0;
+    s.recipe.geometry.grid = CompositionGrid::GoldenSpiral;
+    s.recipe.geometry.grid_orientation = rune_editor_core::geometry::GRID_ORIENT_FLIP_H;
+    s.grid_open = true;
+    s.crop_open = false;
+    s.rotate_open = false;
+    s.status_message = Some("Crop • Golden Spiral (flipped)".to_owned());
+}
+
 fn scene_levels(s: &mut AppState) {
     s.active_tab = InspectorTab::Light;
     s.base_open = false;
@@ -2443,6 +2455,7 @@ fn main() {
             ("settings-ai-models", scene_settings_ai_models),
             ("settings-shortcuts", scene_settings_shortcuts),
             ("crop", scene_crop),
+            ("crop-spiral", scene_crop_spiral),
             ("lens-keystone", scene_lens_keystone),
             ("levels", scene_levels),
             ("bw", scene_bw),

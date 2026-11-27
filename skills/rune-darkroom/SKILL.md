@@ -448,3 +448,11 @@ Naive, device-independent **full-GCR** CMYK from display sRGB (not an ICC press 
 - GUI: click the histogram probe's `RGB · HSL · Lab` caption (or **View → Probe Readout: CMYK**) to switch the probe to `CMYK C0 M18 Y32 K22`.
 - CLI: `rd inspect photo.jpg --sample 0.5,0.4` now includes `sample.cmyk` (`[c, m, y, k]` percentages).
 - MCP `rune_interop`: `{ "action": "color_readout", "x": 0.5, "y": 0.4, "path"?: "..." }` → `srgb`, `rgb8`, `hsl`, `lab`, `cmyk` of the developed pixel.
+
+### Composition guides: Golden Spiral & Golden Triangles
+
+`geometry.grid` adds `spiral` (aliases `golden_spiral`, `fibonacci`) and `triangles` (`golden_triangles`) alongside `none | thirds | golden | diagonal`. These are viewer-only crop-mode overlays: they never change pixels or exports. `geometry.grid_orientation` (`u8`, `0..=7`, default `0`) holds orientation bits: `1` = flip horizontal, `2` = flip vertical, `4` = transpose (the spiral is fitted along the other edge). Triangles use only the flip bits. The GUI **↻ Rotate** button applies a true quarter turn of the guide (`rotate_grid_orientation`). Old sidecars without the field load as `0`. Values outside `0..=7` are rejected by `rd edit` / `set_param_by_str`, and masked to 3 bits in `RecipePatch`.
+
+- GUI: Crop tab → **COMPOSITION GRID** card. The first row has `Off · Thirds · Golden · Diag`, the second has `Spiral · Triangles`, and when one of those two is active an orientation row appears with **Flip H** / **Flip V** / **↻ Rotate**. The spiral row is the only one with Flip V and Rotate. The titlebar **Overlays ▾ → Composition Grid** cycles through all six modes.
+- CLI: `rd edit photo.jpg --set geometry.grid=spiral --set geometry.grid_orientation=5`. `rd cli search spiral` finds the orientation parameter.
+- MCP: `rune_edit` / `rune_apply_patch` with `{"geometry": {"grid": "GoldenSpiral", "grid_orientation": 1}}`. You can also use the `set` form `geometry.grid=triangles`.
