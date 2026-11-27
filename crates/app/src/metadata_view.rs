@@ -377,6 +377,19 @@ pub fn apply_renames(s: &mut AppState, renamed: &[(PathBuf, PathBuf)]) -> bool {
         if s.meta_editor.for_path.as_deref() == Some(from.as_path()) {
             s.meta_editor.for_path = Some(to.clone());
         }
+        // Group Similar stacks and the Smart Adjustments reference key on catalog paths: a
+        // renamed stack representative would otherwise hide the rest of its stack.
+        for p in s.similar.stacks.iter_mut().flatten() {
+            if p == from {
+                *p = to.clone();
+                changed = true;
+            }
+        }
+        if let Some(r) = s.smart.reference.as_mut()
+            && r.path.as_deref() == Some(from.as_path())
+        {
+            r.path = Some(to.clone());
+        }
     }
     changed
 }
@@ -725,6 +738,29 @@ mod tests {
         assert!(apply_renames(&mut s, &[(path, new_path.clone())]));
         assert_eq!(s.catalog.active_path(), Some(new_path.as_path()));
         assert_eq!(s.meta_editor.for_path.as_deref(), Some(new_path.as_path()));
+    }
+
+    #[test]
+    fn renaming_a_stack_representative_keeps_its_stack_visible() {
+        let mut s = AppState::default();
+        s.catalog.entries = ["/tmp/rs-a.jpg", "/tmp/rs-b.jpg"]
+            .iter()
+            .map(|p| rune_editor_core::SessionEntry::new(PathBuf::from(p), Default::default()))
+            .collect();
+        s.catalog.active_index = Some(0);
+        s.similar.enabled = true;
+        s.similar.stacks = vec![vec!["/tmp/rs-a.jpg".into(), "/tmp/rs-b.jpg".into()]];
+        assert_eq!(crate::similar::collapse_visible(&s, vec![0, 1]), vec![0]);
+        assert!(apply_renames(
+            &mut s,
+            &[("/tmp/rs-a.jpg".into(), "/tmp/rs-z.jpg".into())]
+        ));
+        // The renamed representative still heads its (collapsed) stack.
+        assert_eq!(crate::similar::collapse_visible(&s, vec![0, 1]), vec![0]);
+        assert_eq!(
+            s.similar.stack_of(Path::new("/tmp/rs-z.jpg")),
+            Some((0, 0, 2))
+        );
     }
 
     #[cfg(unix)]
