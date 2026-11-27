@@ -5022,7 +5022,14 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 cli_key: "geometry.{straighten_deg,rotate_90,flip_h,flip_v}",
                 tier: "Tier 0 · Geometry",
             },
-            None,
+            Some(mini_auto_btn(
+                k,
+                "btn-auto-rotate",
+                "Auto Rotate (straighten horizon / verticals)",
+                |s, tx| {
+                    s.run_single_auto_tool_tx(rune_editor_core::auto_adjust::AutoTool::Rotate, tx)
+                },
+            )),
             rot_body,
         ))
         .child(collapsible_section_card(
@@ -5040,7 +5047,23 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 cli_key: "geometry.keystone_{vertical,horizontal,aspect,amount}",
                 tier: "Tier 1 · Optics",
             },
-            Some(ks_reset),
+            Some(
+                row()
+                    .items_center()
+                    .gap(space::XS)
+                    .child(mini_auto_btn(
+                        k,
+                        "btn-auto-keystone",
+                        "Auto Keystone (detect converging lines)",
+                        |s, tx| {
+                            s.run_single_auto_tool_tx(
+                                rune_editor_core::auto_adjust::AutoTool::Keystone,
+                                tx,
+                            )
+                        },
+                    ))
+                    .child(ks_reset),
+            ),
             ks_body,
         ))
         .child(collapsible_section_card(

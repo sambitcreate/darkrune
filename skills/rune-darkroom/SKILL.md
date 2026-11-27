@@ -421,3 +421,40 @@ GUI: **Image → Smart Adjustments** → *Set as Smart Reference*, *Match Exposu
 *Match Exposure & White Balance* (current photo, undoable), and *Apply Smart Adjustments
 [+ WB] to Selection (Filtered Photos)* (runs on a background thread over the browser's
 filtered photos and saves their sidecars; photos edited meanwhile are skipped).
+
+### Configurable Auto Adjust (`⌘L`) + Auto Rotate / Auto Keystone
+
+Tools: `wb` (temperature/tint), `exposure`, `hdr` (highlights/shadows), `contrast`, `levels`
+(master black/white, configurable clip), `rotate` (→ `geometry.straighten_deg`, `±45°`),
+`keystone` (→ `geometry.keystone_vertical` / `keystone_horizontal`). Groups: `tone` =
+exposure+contrast+hdr; `all` = the persisted checklist (default `wb, exposure, hdr, contrast,
+levels` — geometry off, like Capture One).
+
+The checklist lives in `~/.config/rune-darkroom/settings.json`:
+
+```json
+"auto_adjust": { "tools": ["wb", "exposure", "hdr", "contrast", "levels"], "levels_clip_bps": 10 }
+```
+
+(`levels_clip_bps` = Auto Levels clip threshold in basis points, `10` = `0.1%`, max `500`).
+
+```bash
+rd edit shot.ARW --auto all                          # run the persisted checklist
+rd edit shot.ARW --auto all --auto-tools wb,exposure # override the checklist for this call
+rd edit facade.jpg --auto rotate,keystone --dry-run  # horizon + converging-line correction
+```
+
+`rd edit` JSON items include an `auto` object: `applied`, `skipped` (tool + reason, e.g. no
+dominant lines on a portrait), and `straighten` / `keystone` estimates (`confidence`,
+`edge_samples`, measured convergence, `clamped`).
+
+MCP `rune_edit_photo`: `"auto": ["rotate", "keystone"]` and/or `"auto": ["all"], "auto_tools": ["wb", "levels"]`
+(arrays of ≤16 strings; unknown modes fail with `VALIDATION_ERROR`). The response carries the same `auto` object.
+
+Geometry detection renders the oriented frame through the real crop/rotate/flip mapping, so
+90° rotations and flips are respected; run `rotate` before `keystone` (both in one call do this).
+
+GUI: **Image → Configurable Auto Adjust** → *Auto Adjust* (`⌘L`), *Auto Rotate (Straighten)*,
+*Auto Keystone*, and the persisted *Auto Adjust Checklist* (checkable tools). The `A` buttons
+on the **ROTATE & FLIP** and **KEYSTONE** cards (Lens tab) run Auto Rotate / Auto Keystone.
+All GUI auto actions are single undoable steps.

@@ -43,6 +43,74 @@ pub(crate) fn smart_tool_definition() -> ToolDef {
     }
 }
 
+/// Parses MCP `auto` / `auto_tools` (untrusted, bounded) and applies the shared core Auto
+/// Adjust runner to `recipe`. Returns `Ok(None)` when `auto` is absent.
+pub(crate) fn apply_mcp_auto(
+    args: &Value,
+    img: &LinearImage,
+    recipe: &mut DevelopRecipe,
+    src_dims: Option<[u32; 2]>,
+) -> Result<Option<rune_editor_core::auto_adjust::AutoAdjustOutcome>, Value> {
+    use rune_editor_core::auto_adjust::{
+        AUTO_MODE_HELP, AnalysisImage, AutoAdjustSettings, parse_auto_tools, resolve_auto_modes,
+        run_auto_tools,
+    };
+    let string_list = |key: &str| -> Result<Option<Vec<String>>, Value> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Array(items)) if items.len() <= 16 => items
+                .iter()
+                .map(|v| {
+                    v.as_str().map(str::to_owned).ok_or_else(|| {
+                        tool_err(
+                            "VALIDATION_ERROR",
+                            format!("`{key}` entries must be strings."),
+                            None,
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some),
+            Some(_) => Err(tool_err(
+                "VALIDATION_ERROR",
+                format!("`{key}` must be an array of at most 16 strings."),
+                None,
+            )),
+        }
+    };
+    let Some(modes) = string_list("auto")? else {
+        return Ok(None);
+    };
+    let settings = AutoAdjustSettings::load();
+    let all_tools = match string_list("auto_tools")? {
+        Some(t) => parse_auto_tools(&t)
+            .map_err(|e| tool_err("VALIDATION_ERROR", e, Some(AUTO_MODE_HELP)))?,
+        None => settings.tools.clone(),
+    };
+    let tools = resolve_auto_modes(&modes, &all_tools)
+        .map_err(|e| tool_err("VALIDATION_ERROR", e, Some(AUTO_MODE_HELP)))?;
+    let analysis = AnalysisImage {
+        width: img.width,
+        height: img.height,
+        rgba16f: &img.rgba16f,
+    };
+    let outcome = run_auto_tools(
+        &tools,
+        &img.histogram_proxy,
+        Some(&analysis),
+        recipe,
+        &settings,
+    );
+    outcome
+        .patch
+        .apply_to(recipe, src_dims)
+        .map_err(|e| tool_err("VALIDATION_ERROR", e.to_string(), None))?;
+    if !outcome.applied.is_empty() {
+        recipe.preset_name = None;
+    }
+    Ok(Some(outcome))
+}
+
 impl McpService {
     pub(crate) fn tool_smart_adjust(&self, args: &Value) -> Value {
         let bool_arg = |k: &str, d: bool| args.get(k).and_then(Value::as_bool).unwrap_or(d);
@@ -334,6 +402,108 @@ mod tests {
         );
         // No active GUI canvas → missing reference is an error, not a silent no-op.
         assert_eq!(call(&svc, json!({ "targets": [b] }))["isError"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_rotated_grid(path: &std::path::Path, w: u32, h: u32, deg: f32) {
+        use half::f16;
+        let (s, c) = deg.to_radians().sin_cos();
+        let mut px = vec![f16::from_f32(0.0); (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (
+                    x as f32 + 0.5 - w as f32 / 2.0,
+                    y as f32 + 0.5 - h as f32 / 2.0,
+                );
+                let (gx, gy) = (dx * c - dy * s, dx * s + dy * c);
+                let on = |v: f32| ((v / 40.0).rem_euclid(1.0) * 40.0 - 20.0).abs() > 18.5;
+                let inside = gx.abs() < w as f32 * 0.42 && gy.abs() < h as f32 * 0.42;
+                let v = if inside && (on(gx) || on(gy)) {
+                    0.7
+                } else {
+                    0.06
+                };
+                let i = ((y * w + x) * 4) as usize;
+                for k in 0..3 {
+                    px[i + k] = f16::from_f32(v);
+                }
+                px[i + 3] = f16::from_f32(1.0);
+            }
+        }
+        let img = rune_editor_decode::LinearImage {
+            width: w,
+            height: h,
+            rgba16f: px,
+            histogram_proxy: Vec::new(),
+            display_name: "grid".to_owned(),
+            source_path: None,
+            format_label: "test".to_owned(),
+            exif: None,
+            camera_calibration: None,
+        };
+        let opts = ExportOptions {
+            format: ExportFormat::Png8,
+            max_edge: None,
+            respect_crop: false,
+            output_sharpen: 0.0,
+            ..ExportOptions::default()
+        };
+        export_image_with_options(&img, &DevelopRecipe::default(), path, &opts).expect("png");
+    }
+
+    fn edit(svc: &McpService, args: Value) -> Value {
+        svc.handle_request(&JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(2)),
+            method: "tools/call".to_owned(),
+            params: Some(json!({ "name": "rune_edit_photo", "arguments": args })),
+        })
+        .expect("response")["result"]
+            .clone()
+    }
+
+    #[test]
+    fn edit_photo_auto_rotate_and_configurable_all() {
+        let dir = std::env::temp_dir().join(format!("rune_mcp_auto_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let photo = dir.join("tilted.png");
+        write_rotated_grid(&photo, 480, 320, -3.0);
+        let svc = McpService::new(Arc::new(HeadlessHostBridge));
+        let p = photo.to_str().unwrap();
+
+        let res = edit(&svc, json!({ "path": p, "auto": ["rotate"] }));
+        assert_eq!(res["isError"], false, "{res}");
+        assert_eq!(res["structuredContent"]["auto"]["applied"][0], "rotate");
+        let meta = PhotoMeta::load_sidecar(&photo).unwrap().expect("sidecar");
+        assert!(
+            (meta.recipe.geometry.straighten_deg + 3.0).abs() < 0.4,
+            "straighten {}",
+            meta.recipe.geometry.straighten_deg
+        );
+
+        let res = edit(
+            &svc,
+            json!({ "path": p, "auto": ["all"], "auto_tools": ["levels"], "dry_run": true }),
+        );
+        assert_eq!(
+            res["structuredContent"]["auto"]["applied"],
+            json!(["levels"]),
+            "{res}"
+        );
+
+        assert_eq!(
+            edit(&svc, json!({ "path": p, "auto": ["bogus"] }))["isError"],
+            true
+        );
+        assert_eq!(
+            edit(&svc, json!({ "path": p, "auto": "all" }))["isError"],
+            true
+        );
+        let many = vec!["wb"; 17];
+        assert_eq!(
+            edit(&svc, json!({ "path": p, "auto": many }))["isError"],
+            true
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,6 +7,7 @@
 //! precompiled evaluation for live histograms and full-resolution export).
 
 pub mod analysis;
+pub mod auto_adjust;
 pub mod color_science;
 pub mod curves;
 pub mod geometry;

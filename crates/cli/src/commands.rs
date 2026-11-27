@@ -950,44 +950,16 @@ fn edit_single_photo(
         proxy.as_ref().map(|p| [p.width, p.height])
     };
 
+    let mut auto_outcome = None;
     if let Some(p) = &proxy {
-        for mode in &args.auto {
-            match mode.trim().to_ascii_lowercase().as_str() {
-                "wb" => {
-                    let (t, ti) = auto_white_balance(&p.histogram_proxy);
-                    meta.recipe.temperature = t;
-                    meta.recipe.tint = ti;
-                    meta.recipe.wb_preset = WbPreset::Custom;
-                }
-                "tone" | "exposure" => {
-                    let (e, c, hi, sh) = auto_exposure_and_tone(&p.histogram_proxy);
-                    meta.recipe.exposure = e;
-                    meta.recipe.contrast = c;
-                    meta.recipe.highlights = hi;
-                    meta.recipe.shadows = sh;
-                }
-                "levels" => {
-                    meta.recipe.levels = auto_levels(&p.histogram_proxy);
-                }
-                "all" => {
-                    let (t, ti) = auto_white_balance(&p.histogram_proxy);
-                    let (e, c, hi, sh) = auto_exposure_and_tone(&p.histogram_proxy);
-                    meta.recipe.temperature = t;
-                    meta.recipe.tint = ti;
-                    meta.recipe.wb_preset = WbPreset::Custom;
-                    meta.recipe.exposure = e;
-                    meta.recipe.contrast = c;
-                    meta.recipe.highlights = hi;
-                    meta.recipe.shadows = sh;
-                    meta.recipe.levels = auto_levels(&p.histogram_proxy);
-                }
-                other => {
-                    return Err(CliError::validation(format!(
-                        "Unknown --auto mode '{other}'. Valid: wb, tone, levels, all"
-                    )));
-                }
-            }
-            meta.recipe.preset_name = None;
+        if !args.auto.is_empty() {
+            auto_outcome = Some(crate::cmd_smart::apply_cli_auto(
+                &mut meta.recipe,
+                &args.auto,
+                &args.auto_tools,
+                p,
+                src_dims,
+            )?);
         }
 
         if let Some([nx, ny]) = wb_pick_xy {
@@ -1103,6 +1075,7 @@ fn edit_single_photo(
         "profile_strength": meta.recipe.profile_strength,
         "processing_mode": meta.recipe.processing_mode,
         "changed": diffs,
+        "auto": auto_outcome,
         "recipe_overrides": recipe_non_default_map(&meta.recipe),
     }))
 }
@@ -2298,6 +2271,7 @@ fn cmd_preset(sub: PresetCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 preset: Some(id),
                 mix,
                 auto: Vec::new(),
+                auto_tools: Vec::new(),
                 wb_pick: None,
                 wb_preset: None,
                 profile: None,
@@ -5121,6 +5095,7 @@ mod tests {
             aspect: None,
             agent: "test".to_owned(),
             force: false,
+            auto_tools: Vec::new(),
         }
     }
 

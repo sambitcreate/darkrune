@@ -8,7 +8,9 @@ use std::path::PathBuf;
 
 use rune::Tx;
 use rune_editor_core::{
-    DevelopRecipe, EditActor, RecipePatch, recipe_field_diffs,
+    DevelopRecipe, EditActor, RecipePatch,
+    auto_adjust::{AnalysisImage, AutoAdjustSettings, AutoTool, run_auto_tools},
+    recipe_field_diffs,
     smart::{SmartAdjustOptions, SmartReference, smart_match, smart_reference},
 };
 use rune_editor_decode::load_file_proxy;
@@ -32,6 +34,17 @@ pub struct SmartUiState {
     pub reference: Option<SmartReferenceState>,
     /// `true` while a background session batch is running.
     pub batch_running: bool,
+    /// Persisted Configurable Auto Adjust checklist (`⌘L`).
+    pub auto_settings: AutoAdjustSettings,
+}
+
+impl SmartUiState {
+    pub fn with_auto_settings(auto_settings: AutoAdjustSettings) -> Self {
+        Self {
+            auto_settings: auto_settings.sanitized(),
+            ..Self::default()
+        }
+    }
 }
 
 struct BatchJob {
@@ -204,6 +217,82 @@ impl AppState {
         });
     }
 
+    /// Runs `tools` on the current photo through the shared core Auto Adjust runner.
+    pub fn run_auto_tools_on_current(&mut self, tools: &[AutoTool], label: &str) -> bool {
+        if tools.is_empty() {
+            self.status_message =
+                Some("Auto Adjust checklist is empty — enable tools under Configure".to_owned());
+            return false;
+        }
+        let analysis = AnalysisImage {
+            width: self.image.width,
+            height: self.image.height,
+            rgba16f: &self.image.rgba16f,
+        };
+        let settings = self.smart.auto_settings.clone();
+        let out = run_auto_tools(
+            tools,
+            &self.image.histogram_proxy,
+            Some(&analysis),
+            &self.recipe,
+            &settings,
+        );
+        let mut next = self.recipe.clone();
+        let dims = Some([self.image.width, self.image.height]);
+        if out.applied.is_empty() || out.patch.apply_to(&mut next, dims).is_err() {
+            let reason = out
+                .skipped
+                .first()
+                .map_or("nothing to adjust".to_owned(), |(t, r)| {
+                    format!("{}: {r}", t.label())
+                });
+            self.status_message = Some(format!("{label}: {reason}"));
+            return false;
+        }
+        next.preset_name = None;
+        let mut msg = format!(
+            "{label} ({})",
+            out.applied
+                .iter()
+                .map(|t| t.label())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        if let Some(st) = out.straighten {
+            msg.push_str(&format!(" · Straighten {:+.2}°", st.straighten_deg));
+        }
+        if !out.skipped.is_empty() {
+            msg.push_str(&format!(" · {} skipped", out.skipped.len()));
+        }
+        self.commit_recipe_change(next, msg);
+        true
+    }
+
+    /// `⌘L` — Auto Adjust with the persisted checklist.
+    pub fn run_auto_adjust_tx(&mut self, tx: &mut Tx) {
+        let tools = self.smart.auto_settings.tools.clone();
+        self.run_auto_tools_on_current(&tools, "Auto Adjust");
+        self.sync_window_state(tx);
+    }
+
+    /// Runs a single auto tool (e.g. the crop panel's `Auto Rotate` / `Auto Keystone` buttons).
+    pub fn run_single_auto_tool_tx(&mut self, tool: AutoTool, tx: &mut Tx) {
+        self.run_auto_tools_on_current(&[tool], &format!("Auto {}", tool.label()));
+        self.sync_window_state(tx);
+    }
+
+    /// Toggles a tool in the Auto Adjust checklist and persists `settings.json`.
+    pub fn toggle_auto_tool_tx(&mut self, tool: AutoTool, tx: &mut Tx) {
+        let on = self.smart.auto_settings.toggle(tool);
+        self.save_app_settings();
+        self.status_message = Some(format!(
+            "Auto Adjust: {} {}",
+            tool.label(),
+            if on { "enabled" } else { "disabled" }
+        ));
+        self.sync_window_state(tx);
+    }
+
     fn apply_smart_batch_results(
         &mut self,
         results: Vec<BatchResult>,
@@ -258,6 +347,60 @@ impl AppState {
         }
         (applied, skipped)
     }
+}
+
+/// `Image → Configurable Auto Adjust` submenu: `⌘L`, Auto Rotate / Keystone, and the
+/// persisted checklist of tools `⌘L` runs.
+pub fn auto_adjust_menu(s: &AppState) -> rune::MenuItem<AppState> {
+    use rune::MenuItem;
+    let settings = &s.smart.auto_settings;
+    // `MenuItem::new` takes plain `fn` pointers, so each checklist entry needs its own
+    // non-capturing closure.
+    macro_rules! toggle {
+        ($tool:expr) => {
+            MenuItem::new($tool.label(), |s: &mut AppState, tx| {
+                s.toggle_auto_tool_tx($tool, tx)
+            })
+            .id(format!("image-auto-config-{}", $tool.slug()))
+            .checked(settings.contains($tool))
+        };
+    }
+    const _: () = assert!(
+        AutoTool::ALL.len() == 7,
+        "checklist must list every AutoTool"
+    );
+    let checklist = [
+        toggle!(AutoTool::Wb),
+        toggle!(AutoTool::Exposure),
+        toggle!(AutoTool::Hdr),
+        toggle!(AutoTool::Contrast),
+        toggle!(AutoTool::Levels),
+        toggle!(AutoTool::Rotate),
+        toggle!(AutoTool::Keystone),
+    ];
+    let shortcut: rune::Shortcut = "cmd+l".parse().expect("valid menu shortcut");
+    MenuItem::submenu(
+        "Configurable Auto Adjust",
+        [
+            MenuItem::new("Auto Adjust", |s: &mut AppState, tx| {
+                s.run_auto_adjust_tx(tx)
+            })
+            .id("image-auto-adjust")
+            .key_equivalent(shortcut),
+            MenuItem::new("Auto Rotate (Straighten)", |s: &mut AppState, tx| {
+                s.run_single_auto_tool_tx(AutoTool::Rotate, tx)
+            })
+            .id("image-auto-rotate"),
+            MenuItem::new("Auto Keystone", |s: &mut AppState, tx| {
+                s.run_single_auto_tool_tx(AutoTool::Keystone, tx)
+            })
+            .id("image-auto-keystone"),
+            MenuItem::separator(),
+            MenuItem::submenu("Auto Adjust Checklist", checklist).id("image-auto-config-submenu"),
+        ],
+    )
+    .id("image-auto-adjust-submenu")
+    .menu("Image")
 }
 
 /// `Image → Smart Adjustments` submenu (reference + apply to current photo / filtered session).
@@ -331,5 +474,46 @@ mod tests {
         assert!(s.apply_smart_adjustments(false));
         assert!((s.recipe.exposure - before.exposure).abs() < 0.02);
         assert!(s.recipe.preset_name.is_none());
+    }
+
+    #[test]
+    fn auto_adjust_settings_roundtrip_through_settings_json() {
+        use crate::state::PersistedAppSettings;
+        let mut persisted = PersistedAppSettings::default();
+        persisted.auto_adjust.toggle(AutoTool::Keystone);
+        persisted.auto_adjust.toggle(AutoTool::Wb);
+        persisted.auto_adjust.levels_clip_bps = 25;
+        let json = persisted.to_json_pretty();
+        // An invalid document would fall back to defaults and fail the equality below.
+        let back = PersistedAppSettings::from_json_str(&json, persisted.mcp.clone());
+        assert_eq!(back, persisted);
+        // Legacy settings without `auto_adjust` keep loading with C1 defaults.
+        let legacy =
+            PersistedAppSettings::from_json_str(r#"{"enabled": false}"#, Default::default());
+        assert_eq!(legacy.auto_adjust, AutoAdjustSettings::default());
+    }
+
+    #[test]
+    fn auto_adjust_runs_checklist_through_undoable_commit() {
+        let mut s = AppState::default();
+        s.smart.auto_settings.tools.clear();
+        assert!(!s.run_auto_tools_on_current(&[], "Auto Adjust"));
+        let before = s.recipe.clone();
+        assert!(s.run_auto_tools_on_current(&[AutoTool::Wb, AutoTool::Levels], "Auto Adjust"));
+        assert_ne!(s.recipe, before);
+        assert!(s.recipe.preset_name.is_none());
+        assert!(s.history.can_undo());
+        // Geometry tools report a reason instead of silently succeeding on line-free scenes.
+        let mut flat = (*s.image).clone();
+        let gray = flat.rgba16f[flat.rgba16f.len() / 2];
+        flat.rgba16f.iter_mut().for_each(|v| *v = gray);
+        s.image = std::sync::Arc::new(flat);
+        assert!(!s.run_auto_tools_on_current(&[AutoTool::Rotate], "Auto Rotate"));
+        assert!(
+            s.status_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("no dominant")
+        );
     }
 }

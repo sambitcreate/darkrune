@@ -1019,6 +1019,8 @@ pub struct PersistedAppSettings {
     pub proof_margin: ProofMargin,
     pub hot_folder_style: Option<String>,
     pub shortcuts: ShortcutBindings,
+    /// Configurable Auto Adjust (`⌘L`) checklist (`settings.json → auto_adjust`).
+    pub auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings,
 }
 
 impl Default for PersistedAppSettings {
@@ -1028,6 +1030,7 @@ impl Default for PersistedAppSettings {
             proof_margin: ProofMargin::Compact,
             hot_folder_style: None,
             shortcuts: ShortcutBindings::default(),
+            auto_adjust: Default::default(),
         }
     }
 }
@@ -1173,6 +1176,10 @@ impl PersistedAppSettings {
         } else {
             out.push_str("  \"hot_folder_style\": null,\n");
         }
+        out.push_str(&format!(
+            "  \"auto_adjust\": {},\n",
+            self.auto_adjust.to_json_compact()
+        ));
         out.push_str("  \"shortcuts\": {");
         if !self.shortcuts.overrides.is_empty() {
             out.push('\n');
@@ -1209,6 +1216,9 @@ impl PersistedAppSettings {
             proof_margin,
             hot_folder_style,
             shortcuts,
+            auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings::from_settings_json(
+                text,
+            ),
         }
     }
 
@@ -1647,7 +1657,7 @@ impl Default for AppState {
             show_grid_browser: false,
             browser_search_edit: TextEdit::new(""),
             compare_reference: None,
-            smart: crate::smart_ui::SmartUiState::default(),
+            smart: crate::smart_ui::SmartUiState::with_auto_settings(persisted.auto_adjust.clone()),
             clipboard_groups: ALL_CLIPBOARD_GROUPS
                 .iter()
                 .filter(|(id, _)| *id != "geometry")
@@ -2279,6 +2289,7 @@ impl AppState {
             proof_margin: self.proof_margin,
             hot_folder_style: self.hot_folder_style.clone(),
             shortcuts: self.shortcuts.clone(),
+            auto_adjust: self.smart.auto_settings.clone(),
         };
         let _ = persisted.save();
     }

@@ -5,7 +5,12 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use rayon::prelude::*;
 use rune_editor_core::{
-    DevelopRecipe, EditActor, PhotoMeta, recipe_field_diffs,
+    DevelopRecipe, EditActor, PhotoMeta,
+    auto_adjust::{
+        AnalysisImage, AutoAdjustOutcome, AutoAdjustSettings, parse_auto_tools, resolve_auto_modes,
+        run_auto_tools,
+    },
+    recipe_field_diffs,
     smart::{SmartAdjustOptions, SmartReference, smart_match, smart_reference},
     temperature_to_kelvin,
 };
@@ -13,6 +18,41 @@ use rune_editor_decode::load_file_proxy;
 use serde_json::{Value, json};
 
 use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
+
+/// Runs `rd edit --auto …` modes on `img` (configurable `all` via `--auto-tools` or
+/// `settings.json → auto_adjust`) and applies the resulting patch to `recipe`.
+pub fn apply_cli_auto(
+    recipe: &mut DevelopRecipe,
+    modes: &[String],
+    auto_tools: &[String],
+    img: &rune_editor_decode::LinearImage,
+    src_dims: Option<[u32; 2]>,
+) -> Result<AutoAdjustOutcome, CliError> {
+    let settings = AutoAdjustSettings::load();
+    let all_tools = if auto_tools.is_empty() {
+        settings.tools.clone()
+    } else {
+        parse_auto_tools(auto_tools).map_err(CliError::validation)?
+    };
+    let tools = resolve_auto_modes(modes, &all_tools).map_err(CliError::validation)?;
+    let analysis = AnalysisImage {
+        width: img.width,
+        height: img.height,
+        rgba16f: &img.rgba16f,
+    };
+    let outcome = run_auto_tools(
+        &tools,
+        &img.histogram_proxy,
+        Some(&analysis),
+        recipe,
+        &settings,
+    );
+    outcome.patch.apply_to(recipe, src_dims)?;
+    if !outcome.applied.is_empty() {
+        recipe.preset_name = None;
+    }
+    Ok(outcome)
+}
 
 /// Maximum number of target photos per `rd smart` invocation (bounds memory & runtime).
 pub const MAX_SMART_TARGETS: usize = 2000;
@@ -310,6 +350,102 @@ mod tests {
         bad.no_exposure = true;
         let t = bad.targets.clone();
         assert!(cmd_smart(bad, t, &opts(true)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod auto_tests {
+    use super::*;
+    use half::f16;
+    use rune_editor_decode::{ExportFormat, ExportOptions, LinearImage, export_image_with_options};
+
+    /// Writes a PNG of a building-like line grid rotated counter-clockwise by `deg`.
+    fn write_rotated_grid(path: &Path, w: u32, h: u32, deg: f32) {
+        let (s, c) = deg.to_radians().sin_cos();
+        let mut px = vec![f16::from_f32(0.0); (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                // Inverse-rotate the pixel into the unrotated grid frame (pixel units).
+                let (dx, dy) = (
+                    x as f32 + 0.5 - w as f32 / 2.0,
+                    y as f32 + 0.5 - h as f32 / 2.0,
+                );
+                let (gx, gy) = (dx * c - dy * s, dx * s + dy * c);
+                let on = |v: f32| ((v / 40.0).rem_euclid(1.0) * 40.0 - 20.0).abs() > 18.5;
+                let inside = gx.abs() < w as f32 * 0.42 && gy.abs() < h as f32 * 0.42;
+                let v = if inside && (on(gx) || on(gy)) {
+                    0.7
+                } else {
+                    0.06
+                };
+                let i = ((y * w + x) * 4) as usize;
+                for k in 0..3 {
+                    px[i + k] = f16::from_f32(v);
+                }
+                px[i + 3] = f16::from_f32(1.0);
+            }
+        }
+        let img = LinearImage {
+            width: w,
+            height: h,
+            rgba16f: px,
+            histogram_proxy: Vec::new(),
+            display_name: "grid".to_owned(),
+            source_path: None,
+            format_label: "test".to_owned(),
+            exif: None,
+            camera_calibration: None,
+        };
+        let opts = ExportOptions {
+            format: ExportFormat::Png8,
+            max_edge: None,
+            respect_crop: false,
+            output_sharpen: 0.0,
+            ..ExportOptions::default()
+        };
+        export_image_with_options(&img, &DevelopRecipe::default(), path, &opts).expect("png");
+    }
+
+    #[test]
+    fn rd_edit_auto_rotate_straightens_tilted_photo() {
+        let dir = std::env::temp_dir().join(format!("rune_cli_auto_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let photo = dir.join("tilted.png");
+        write_rotated_grid(&photo, 480, 320, 4.0);
+        let img = load_file_proxy(&photo, Some(320)).expect("proxy");
+        let mut recipe = DevelopRecipe::default();
+        let out = apply_cli_auto(
+            &mut recipe,
+            &["rotate".to_owned()],
+            &[],
+            &img,
+            Some([480, 320]),
+        )
+        .expect("auto rotate");
+        assert_eq!(out.applied.len(), 1, "{out:?}");
+        assert!(
+            (recipe.geometry.straighten_deg - 4.0).abs() < 0.4,
+            "straighten {}",
+            recipe.geometry.straighten_deg
+        );
+
+        // `--auto all --auto-tools wb,levels` runs only the configured tools.
+        let mut r2 = DevelopRecipe::default();
+        let out = apply_cli_auto(
+            &mut r2,
+            &["all".to_owned()],
+            &["wb".to_owned(), "levels".to_owned()],
+            &img,
+            None,
+        )
+        .expect("auto all");
+        assert_eq!(out.applied.len(), 2);
+        assert_eq!(r2.geometry.straighten_deg, 0.0);
+        assert_eq!(r2.exposure, 0.0);
+
+        let err = apply_cli_auto(&mut r2, &["bogus".to_owned()], &[], &img, None);
+        assert!(err.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
