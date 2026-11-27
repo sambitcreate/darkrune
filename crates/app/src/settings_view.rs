@@ -1785,12 +1785,20 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                         )),
                 )
                 .child(
-                    Button::new("Reset Defaults")
-                        .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
-                        .disabled(!s.shortcuts.is_any_customized())
-                        .on_press_tx(|s: &mut AppState, tx| s.reset_shortcut_defaults_tx(tx))
-                        .build(k),
+                    row()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(crate::shortcuts_export::export_shortcuts_button(k))
+                        .child(
+                            Button::new("Reset Defaults")
+                                .variant(ButtonVariant::Neutral)
+                                .control_size(ControlSize::Small)
+                                .disabled(!s.shortcuts.is_any_customized())
+                                .on_press_tx(|s: &mut AppState, tx| {
+                                    s.reset_shortcut_defaults_tx(tx)
+                                })
+                                .build(k),
+                        ),
                 ),
         )
         .child(

@@ -104,6 +104,7 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
         }
         Command::Mcp { http, port } => cmd_mcp(http, port),
         Command::ToolPreset { sub } => crate::interop::cmd_tool_preset(sub, opts),
+        Command::Shortcuts(args) => crate::interop::cmd_shortcuts(args, opts),
     }
 }
 
@@ -132,7 +133,8 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd export <paths...> -o <dest>", "summary": "Full-res, resized, watermarked, Display P3, or simultaneous Multi-Recipe export (`--recipes`, `--naming-template`, `--watermark`, `--color-space`)" },
         { "command": "rd batch run <job.json|->", "summary": "Execute declarative conditional batch rules + multi-target exports" },
         { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI (`--slideshow [--interval SECS]` starts a full-screen slideshow)" },
-        { "command": "rd tool-preset list|save-curve", "summary": "Per-tool Tone Curve & Levels presets (`rd edit --curve-preset/--levels-preset`), save current curve as `user:<slug>`" }
+        { "command": "rd tool-preset list|save-curve", "summary": "Per-tool Tone Curve & Levels presets (`rd edit --curve-preset/--levels-preset`), save current curve as `user:<slug>`" },
+        { "command": "rd shortcuts [--html out.html]", "summary": "Keyboard-shortcut cheat sheet (JSON rows incl. custom bindings, or a self-contained HTML page; `--overwrite`, `--settings`)" }
     ]);
 
     let patch_meta = json!({
@@ -348,6 +350,10 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         (
             "rd tool-preset list|save-curve",
             "Tone Curve & Levels presets (rd edit --curve-preset/--levels-preset), save current curve",
+        ),
+        (
+            "rd shortcuts [--html out.html]",
+            "Keyboard shortcut cheat sheet (JSON rows or print-friendly HTML export)",
         ),
     ];
     let commands: Vec<Value> = all_cmds

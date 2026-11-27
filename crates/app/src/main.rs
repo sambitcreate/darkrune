@@ -22,6 +22,7 @@ mod layers_panel;
 mod mcp_bridge;
 mod menu;
 mod settings_view;
+mod shortcuts_export;
 mod similar;
 mod slideshow;
 mod state;

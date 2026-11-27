@@ -24,6 +24,7 @@ const ACTIONS: &[&str] = &[
     "slideshow_start",
     "slideshow_stop",
     "color_readout",
+    "shortcuts",
 ];
 /// Maximum explicit `paths` accepted by `group_similar`.
 const MAX_GROUP_SIMILAR_PATHS: usize = 5000;
@@ -44,6 +45,7 @@ const ALLOWED_KEYS: &[&str] = &[
     "interval_secs",
     "x",
     "y",
+    "out",
 ];
 
 /// Validates an untrusted, agent-supplied input file path: non-empty, no `..` components,
@@ -122,6 +124,7 @@ impl McpService {
             "group_similar" => interop_group_similar(args),
             "slideshow_start" | "slideshow_stop" => self.interop_slideshow(action, args),
             "color_readout" => self.interop_color_readout(args),
+            "shortcuts" => interop_shortcuts(args),
             other => tool_err(
                 "VALIDATION_ERROR",
                 format!("Unknown rune_interop action '{other}'."),
@@ -564,13 +567,77 @@ fn display_name(p: &Path) -> String {
 }
 
 /// Tool definition registered in [`super::tool_definitions`].
+/// `shortcuts`: keyboard cheat-sheet rows (with the user's settings overrides) and an optional
+/// self-contained HTML file at `out` (`.html` / `.htm`, never overwritten unless `overwrite`).
+fn interop_shortcuts(args: &Value) -> Value {
+    use rune_editor_core::shortcut_sheet::{
+        default_settings_path, load_shortcut_overrides, shortcut_rows, write_shortcuts_html,
+    };
+    let overrides = default_settings_path()
+        .map(|p| load_shortcut_overrides(&p))
+        .unwrap_or_default();
+    let rows = shortcut_rows(&overrides);
+    let mut written = None;
+    if let Some(raw) = args.get("out") {
+        let Some(s) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return tool_err(
+                "VALIDATION_ERROR",
+                "`out` must be a non-empty string.",
+                None,
+            );
+        };
+        if s.contains('\0') {
+            return tool_err("VALIDATION_ERROR", "`out` contains a NUL byte.", None);
+        }
+        let out = PathBuf::from(s);
+        if !out
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .is_some_and(Path::is_dir)
+        {
+            return tool_err(
+                "VALIDATION_ERROR",
+                "`out` must be inside an existing directory.",
+                None,
+            );
+        }
+        let overwrite = args
+            .get("overwrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !overwrite && std::fs::symlink_metadata(&out).is_ok() {
+            return tool_err(
+                "OUTPUT_EXISTS",
+                format!("{} already exists.", out.display()),
+                Some("Pass `overwrite: true` to replace it."),
+            );
+        }
+        match write_shortcuts_html(&out, &rows, overwrite) {
+            Ok(p) => written = Some(p.display().to_string()),
+            Err(e) => return tool_err("VALIDATION_ERROR", e.to_string(), None),
+        }
+    }
+    let customized = rows.iter().filter(|r| r.customized).count();
+    tool_ok(
+        json!({
+            "ok": true,
+            "action": "shortcuts",
+            "rows": rows,
+            "customized": customized,
+            "html": written,
+        }),
+        None,
+        None,
+    )
+}
+
 pub(super) fn tool_definition() -> ToolDef {
     let curve_ids: Vec<&str> = BUILTIN_CURVE_PRESETS.iter().map(|p| p.id).collect();
     let levels_ids: Vec<&str> = BUILTIN_LEVELS_PRESETS.iter().map(|p| p.id).collect();
     ToolDef {
         name: "rune_interop",
         title: "Styles Interop, Tool Presets & Culling Helpers",
-        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`. `group_similar` (read-only; `folder` or `paths`, `threshold` bits 0..=64 default 10, `max_time_gap_secs` default 30, `ignore_time`): Capture One-style Group Similar near-duplicate stacks via perceptual dHash + capture-time proximity. `slideshow_start` (`interval_secs` 1..=60, default 4) / `slideshow_stop`: full-screen GUI slideshow of the filtered photos (GUI-hosted MCP only). `color_readout` (`x`, `y` normalized 0..=1, optional `path`): developed color probe with sRGB/RGB8/HSL/Lab and naive full-GCR CMYK percentages.",
+        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`. `group_similar` (read-only; `folder` or `paths`, `threshold` bits 0..=64 default 10, `max_time_gap_secs` default 30, `ignore_time`): Capture One-style Group Similar near-duplicate stacks via perceptual dHash + capture-time proximity. `slideshow_start` (`interval_secs` 1..=60, default 4) / `slideshow_stop`: full-screen GUI slideshow of the filtered photos (GUI-hosted MCP only). `color_readout` (`x`, `y` normalized 0..=1, optional `path`): developed color probe with sRGB/RGB8/HSL/Lab and naive full-GCR CMYK percentages. `shortcuts` (optional `out` `.html` path, `overwrite`): keyboard cheat-sheet rows including the user's custom bindings, optionally written as a self-contained HTML page.",
         input_schema: json!({
             "type": "object",
             "required": ["action"],
@@ -624,6 +691,10 @@ pub(super) fn tool_definition() -> ToolDef {
                     "default": 4,
                     "description": "`slideshow_start`: seconds per slide."
                 },
+                "out": {
+                    "type": "string",
+                    "description": "`shortcuts`: write the HTML cheat sheet here (`.html` / `.htm`, existing directory, no `..`)."
+                },
                 "x": { "type": "number", "minimum": 0, "maximum": 1, "description": "`color_readout`: normalized x." },
                 "y": { "type": "number", "minimum": 0, "maximum": 1, "description": "`color_readout`: normalized y." },
                 "ignore_time": {
@@ -634,7 +705,7 @@ pub(super) fn tool_definition() -> ToolDef {
                 "overwrite": {
                     "type": "boolean",
                     "default": false,
-                    "description": "`style_import` / `curve_preset_save`: replace an existing style / preset with the same slug."
+                    "description": "`style_import` / `curve_preset_save` / `shortcuts`: replace an existing style / preset / HTML file."
                 },
                 "dry_run": {
                     "type": "boolean",
@@ -873,6 +944,41 @@ mod tests {
         for bad in [
             json!({ "action": "color_readout", "path": photo, "x": 1.5, "y": 0.5 }),
             json!({ "action": "color_readout", "path": photo }),
+        ] {
+            assert!(is_err(&svc.tool_interop(&bad)), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shortcuts_rows_and_safe_html_output() {
+        let root = std::env::temp_dir().join(format!("rune-mcp-shortcuts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let svc = service(&root.join("styles"));
+        let rows = svc.tool_interop(&json!({ "action": "shortcuts" }));
+        assert!(!is_err(&rows), "{rows}");
+        let list = rows["structuredContent"]["rows"].as_array().unwrap();
+        assert!(list.iter().any(|r| r["action"] == "Undo"));
+
+        let out = root.join("keys.html");
+        let ok = svc.tool_interop(&json!({ "action": "shortcuts", "out": out }));
+        assert!(!is_err(&ok), "{ok}");
+        assert!(
+            std::fs::read_to_string(&out)
+                .unwrap()
+                .starts_with("<!doctype html>")
+        );
+        let again = svc.tool_interop(&json!({ "action": "shortcuts", "out": out }));
+        assert_eq!(again["structuredContent"]["code"], "OUTPUT_EXISTS");
+        let replaced =
+            svc.tool_interop(&json!({ "action": "shortcuts", "out": out, "overwrite": true }));
+        assert!(!is_err(&replaced), "{replaced}");
+        for bad in [
+            json!({ "action": "shortcuts", "out": root.join("keys.sh") }),
+            json!({ "action": "shortcuts", "out": root.join("missing/keys.html") }),
+            json!({ "action": "shortcuts", "out": format!("{}/../keys.html", root.display()) }),
+            json!({ "action": "shortcuts", "out": 7 }),
         ] {
             assert!(is_err(&svc.tool_interop(&bad)), "{bad}");
         }

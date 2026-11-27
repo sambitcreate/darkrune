@@ -200,6 +200,77 @@ pub fn merge_edit_tool_presets(
     Ok(Some(p))
 }
 
+/// `rd shortcuts` flags.
+#[derive(Args, Debug, Clone, Default)]
+pub struct ShortcutsArgs {
+    /// Write a self-contained HTML cheat sheet here (`.html` / `.htm`).
+    #[arg(long, value_name = "OUT")]
+    pub html: Option<PathBuf>,
+    /// Replace an existing `--html` file.
+    #[arg(long, requires = "html")]
+    pub overwrite: bool,
+    /// Settings file with user overrides (default `~/.config/rune-darkroom/settings.json`).
+    #[arg(long, value_name = "FILE")]
+    pub settings: Option<PathBuf>,
+}
+
+pub fn cmd_shortcuts(args: ShortcutsArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
+    use rune_editor_core::shortcut_sheet::{
+        default_settings_path, load_shortcut_overrides, shortcut_rows, write_shortcuts_html,
+    };
+    let overrides = args
+        .settings
+        .clone()
+        .or_else(default_settings_path)
+        .map(|p| load_shortcut_overrides(&p))
+        .unwrap_or_default();
+    let rows = shortcut_rows(&overrides);
+    let customized = rows.iter().filter(|r| r.customized).count();
+    if let Some(out) = &args.html
+        && !args.overwrite
+        && std::fs::symlink_metadata(out).is_ok()
+    {
+        return Err(CliError {
+            code: "OUTPUT_EXISTS",
+            exit: exit_code::IO_OR_CONFLICT,
+            message: format!("{} already exists", out.display()),
+            hint: Some("Re-run with `--overwrite` to replace it.".to_owned()),
+        });
+    }
+    let written = match &args.html {
+        Some(out) => Some(write_shortcuts_html(out, &rows, args.overwrite)?),
+        None => None,
+    };
+    let mut human = String::new();
+    let mut section = "";
+    for r in &rows {
+        if r.section != section {
+            section = &r.section;
+            human.push_str(&format!("\n{section}\n"));
+        }
+        human.push_str(&format!(
+            "  {:<24} {}{}\n",
+            r.keys,
+            r.action,
+            if r.customized { "  (custom)" } else { "" }
+        ));
+    }
+    if let Some(p) = &written {
+        human.push_str(&format!("\nWrote {}", p.display()));
+    }
+    emit_ok(
+        opts,
+        "shortcuts",
+        json!({
+            "rows": rows,
+            "customized": customized,
+            "html": written.map(|p| p.display().to_string()),
+        }),
+        human.trim_start(),
+    );
+    Ok(exit_code::OK)
+}
+
 pub fn cmd_tool_preset(sub: ToolPresetCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
     match sub {
         ToolPresetCmd::List { dir } => {
@@ -512,5 +583,34 @@ mod tests {
         assert!(slideshow_gui_args(&bad).is_err());
         use clap::Parser;
         assert!(crate::Cli::try_parse_from(["rd", "open", "--interval", "3"]).is_err());
+    }
+
+    #[test]
+    fn shortcuts_html_respects_overwrite_and_settings_overrides() {
+        let dir = std::env::temp_dir().join(format!("rune-cli-shortcuts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        std::fs::write(&settings, r#"{"shortcuts":{"crop":"k"}}"#).unwrap();
+        let out = dir.join("keys.html");
+        let args = ShortcutsArgs {
+            html: Some(out.clone()),
+            overwrite: false,
+            settings: Some(settings),
+        };
+        assert_eq!(
+            cmd_shortcuts(args.clone(), &opts(false)).unwrap(),
+            exit_code::OK
+        );
+        let html = std::fs::read_to_string(&out).unwrap();
+        assert!(html.contains("<kbd>K</kbd>") && html.contains("Crop &amp; Geometry"));
+        let err = cmd_shortcuts(args.clone(), &opts(false)).unwrap_err();
+        assert_eq!(err.code, "OUTPUT_EXISTS");
+        let again = ShortcutsArgs {
+            overwrite: true,
+            ..args
+        };
+        assert_eq!(cmd_shortcuts(again, &opts(false)).unwrap(), exit_code::OK);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

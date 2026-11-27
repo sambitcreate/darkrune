@@ -456,3 +456,11 @@ Naive, device-independent **full-GCR** CMYK from display sRGB (not an ICC press 
 - GUI: Crop tab → **COMPOSITION GRID** card. The first row has `Off · Thirds · Golden · Diag`, the second has `Spiral · Triangles`, and when one of those two is active an orientation row appears with **Flip H** / **Flip V** / **↻ Rotate**. The spiral row is the only one with Flip V and Rotate. The titlebar **Overlays ▾ → Composition Grid** cycles through all six modes.
 - CLI: `rd edit photo.jpg --set geometry.grid=spiral --set geometry.grid_orientation=5`. `rd cli search spiral` finds the orientation parameter.
 - MCP: `rune_edit_photo` with `"patch": {"geometry": {"grid": "GoldenSpiral", "grid_orientation": 1}}`, or `"set": {"geometry.grid": "triangles", "geometry.grid_orientation": 1}`.
+
+### Keyboard shortcut cheat sheet
+
+All three surfaces share one table, `rune_editor_core::shortcut_sheet`. It holds the 16 customizable single-key bindings (with user overrides from `~/.config/rune-darkroom/settings.json` → `"shortcuts"`) plus the fixed ⌘ / ⌥ / slideshow bindings. Each row has `section`, `keys`, `action`, an optional `id`, and `customized`. The HTML output is a single self-contained page: no scripts, no external resources, light/dark and print styles.
+
+- GUI: **Settings → Shortcuts & Workflow → Keyboard Shortcuts → Export Shortcuts…**. This opens the native save panel and uses the live bindings. If the file name has no extension, `.html` is added.
+- CLI: `rd shortcuts` prints JSON rows, or a readable table with `--format text`. `rd shortcuts --html keys.html [--overwrite] [--settings FILE]` writes the page. An existing file fails with `OUTPUT_EXISTS` (exit 5) unless you pass `--overwrite`.
+- MCP `rune_interop`: `{ "action": "shortcuts", "out"?: "/abs/keys.html", "overwrite"?: false }`. `out` must end in `.html` / `.htm`, sit in an existing directory, and contain no `..`. It is never written through a symlink.

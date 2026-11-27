@@ -388,6 +388,8 @@ pub enum Command {
         #[command(subcommand)]
         sub: interop::ToolPresetCmd,
     },
+    /// Keyboard-shortcut cheat sheet (JSON rows, or a print-friendly page with `--html out.html`).
+    Shortcuts(interop::ShortcutsArgs),
     /// Run the local MCP 2025-11-25 server (stdio by default, or `--http` on 127.0.0.1).
     Mcp {
         /// Serve Streamable HTTP (`http://127.0.0.1:<port>/mcp`) instead of stdio.
@@ -1202,6 +1204,7 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Completions { .. } => "completions",
         Command::Mcp { .. } => "mcp",
         Command::ToolPreset { .. } => "tool_preset",
+        Command::Shortcuts(..) => "shortcuts",
     }
 }
 
