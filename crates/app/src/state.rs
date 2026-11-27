@@ -18,8 +18,8 @@ use rune_editor_core::{
     ModelStatus, PhotoMeta, ProcessingMode, ProfileCategory, PromptBox, PromptPoint,
     SegmentationEngine, SessionCatalog, SessionEntry, SmartMaskPrompt, StylePreset, ToneCurves,
     UserStyle, ViewportCamera, VignetteMethod, WbPreset, all_param_descriptors,
-    apply_style_to_recipe, auto_exposure_and_tone, auto_levels, auto_white_balance,
-    builtin_presets, canonical_profile_id, compute_histogram_compiled, copy_recipe_groups,
+    apply_style_to_recipe, auto_exposure_and_tone, auto_white_balance, builtin_presets,
+    canonical_profile_id, compute_histogram_compiled, copy_recipe_groups,
     create_capture_one_session, default_curve_points, delete_user_style, filmic_tonemap,
     find_builtin_profile, find_scalar_param, import_user_profile, is_valid_camera_profile_id,
     linear_to_srgb, list_all_camera_profiles, list_user_styles, load_ai_model_config,
@@ -1024,6 +1024,8 @@ pub struct PersistedAppSettings {
     pub proof_margin: ProofMargin,
     pub hot_folder_style: Option<String>,
     pub shortcuts: ShortcutBindings,
+    /// Configurable Auto Adjust (`⌘L`) checklist (`settings.json → auto_adjust`).
+    pub auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings,
 }
 
 impl Default for PersistedAppSettings {
@@ -1033,6 +1035,7 @@ impl Default for PersistedAppSettings {
             proof_margin: ProofMargin::Compact,
             hot_folder_style: None,
             shortcuts: ShortcutBindings::default(),
+            auto_adjust: Default::default(),
         }
     }
 }
@@ -1178,6 +1181,10 @@ impl PersistedAppSettings {
         } else {
             out.push_str("  \"hot_folder_style\": null,\n");
         }
+        out.push_str(&format!(
+            "  \"auto_adjust\": {},\n",
+            self.auto_adjust.to_json_compact()
+        ));
         out.push_str("  \"shortcuts\": {");
         if !self.shortcuts.overrides.is_empty() {
             out.push('\n');
@@ -1214,6 +1221,9 @@ impl PersistedAppSettings {
             proof_margin,
             hot_folder_style,
             shortcuts,
+            auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings::from_settings_json(
+                text,
+            ),
         }
     }
 
@@ -1391,6 +1401,8 @@ pub struct AppState {
     pub show_grid_browser: bool,
     pub browser_search_edit: TextEdit,
     pub compare_reference: Option<CompareReference>,
+    /// Smart Adjustments & Auto Analysis GUI state (`crate::smart_ui`).
+    pub smart: crate::smart_ui::SmartUiState,
     pub clipboard_groups: HashSet<String>,
     pub clipboard_open: bool,
     pub variants_open: bool,
@@ -1657,6 +1669,7 @@ impl Default for AppState {
             show_grid_browser: false,
             browser_search_edit: TextEdit::new(""),
             compare_reference: None,
+            smart: crate::smart_ui::SmartUiState::with_auto_settings(persisted.auto_adjust.clone()),
             clipboard_groups: ALL_CLIPBOARD_GROUPS
                 .iter()
                 .filter(|(id, _)| *id != "geometry")
@@ -2296,6 +2309,7 @@ impl AppState {
             proof_margin: self.proof_margin,
             hot_folder_style: self.hot_folder_style.clone(),
             shortcuts: self.shortcuts.clone(),
+            auto_adjust: self.smart.auto_settings.clone(),
         };
         let _ = persisted.save();
     }
@@ -2943,7 +2957,10 @@ impl AppState {
     }
 
     pub fn auto_levels_tx(&mut self, tx: &mut Tx) {
-        let levels = auto_levels(&self.image.histogram_proxy);
+        let levels = rune_editor_core::color_science::auto_levels_with_clip(
+            &self.image.histogram_proxy,
+            self.smart.auto_settings.levels_clip_fraction(),
+        );
         let mut next = self.recipe.clone();
         next.levels = levels;
         next.preset_name = None;
@@ -3080,7 +3097,11 @@ impl AppState {
         self.cursor_readout = Some(CursorColorReadout { rgb8, hsl, lab });
     }
 
-    fn viewport_local_to_source_uv(&self, local_x: f32, local_y: f32) -> Option<[f32; 2]> {
+    pub(crate) fn viewport_local_to_source_uv(
+        &self,
+        local_x: f32,
+        local_y: f32,
+    ) -> Option<[f32; 2]> {
         self.viewport_local_to_source_uv_with_distortion(
             local_x,
             local_y,
@@ -3130,7 +3151,7 @@ impl AppState {
         ]
     }
 
-    fn sample_raw_patch_linear(&self, su: f32, sv: f32, radius: isize) -> [f32; 3] {
+    pub(crate) fn sample_raw_patch_linear(&self, su: f32, sv: f32, radius: isize) -> [f32; 3] {
         let w = self.image.width as isize;
         let h = self.image.height as isize;
         if w <= 0 || h <= 0 || self.image.rgba16f.len() < (w * h * 4) as usize {

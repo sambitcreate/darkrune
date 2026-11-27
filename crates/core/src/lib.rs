@@ -8,6 +8,9 @@
 
 pub mod albums;
 pub mod analysis;
+pub mod auto_adjust;
+pub mod auto_ca;
+pub mod auto_dehaze;
 pub mod color_science;
 pub mod curves;
 pub mod detail_ext;
@@ -21,6 +24,7 @@ pub mod profile_io;
 pub mod profiles;
 pub mod registry;
 pub mod session;
+pub mod smart;
 pub mod styles;
 pub mod xmp;
 

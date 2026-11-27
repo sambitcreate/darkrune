@@ -1217,6 +1217,8 @@ fn levels_section(s: &AppState, k: &Kit) -> El {
     let actions = row()
         .items_center()
         .gap(space::XS)
+        .child(crate::smart_ui::levels_picker_btn(s, k, false))
+        .child(crate::smart_ui::levels_picker_btn(s, k, true))
         .child(mini_auto_btn(
             k,
             "btn-auto-levels",
@@ -4604,7 +4606,23 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
                 cli_key: "clarity  ·  structure  ·  dehaze  ·  clarity_method",
                 tier: "Tier 0 · Detail",
             },
-            Some(clarity_reset),
+            Some(
+                row()
+                    .items_center()
+                    .gap(space::XS)
+                    .child(mini_auto_btn(
+                        k,
+                        "btn-auto-dehaze",
+                        "Auto Dehaze (dark-channel haze estimate)",
+                        |s, tx| {
+                            s.run_single_auto_tool_tx(
+                                rune_editor_core::auto_adjust::AutoTool::Dehaze,
+                                tx,
+                            )
+                        },
+                    ))
+                    .child(clarity_reset),
+            ),
             clarity_controls,
         ))
         .child(collapsible_section_card(
@@ -5178,7 +5196,14 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 cli_key: "geometry.{straighten_deg,rotate_90,flip_h,flip_v}",
                 tier: "Tier 0 · Geometry",
             },
-            None,
+            Some(mini_auto_btn(
+                k,
+                "btn-auto-rotate",
+                "Auto Rotate (straighten horizon / verticals)",
+                |s, tx| {
+                    s.run_single_auto_tool_tx(rune_editor_core::auto_adjust::AutoTool::Rotate, tx)
+                },
+            )),
             rot_body,
         ))
         .child(collapsible_section_card(
@@ -5196,7 +5221,23 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 cli_key: "geometry.keystone_{vertical,horizontal,skew,aspect,amount}",
                 tier: "Tier 1 · Optics",
             },
-            Some(ks_reset),
+            Some(
+                row()
+                    .items_center()
+                    .gap(space::XS)
+                    .child(mini_auto_btn(
+                        k,
+                        "btn-auto-keystone",
+                        "Auto Keystone (detect converging lines)",
+                        |s, tx| {
+                            s.run_single_auto_tool_tx(
+                                rune_editor_core::auto_adjust::AutoTool::Keystone,
+                                tx,
+                            )
+                        },
+                    ))
+                    .child(ks_reset),
+            ),
             ks_body,
         ))
         .child(collapsible_section_card(
@@ -5214,7 +5255,23 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 cli_key: "lens.{distortion,chromatic_aberration,purple_fringing,light_falloff,sharpness_falloff,diffraction,hide_distorted}",
                 tier: "Tier 1 · Optics",
             },
-            Some(lens_reset),
+            Some(
+                row()
+                    .items_center()
+                    .gap(space::XS)
+                    .child(mini_auto_btn(
+                        k,
+                        "btn-auto-ca",
+                        "Analyze Chromatic Aberration (align red/blue edges to green)",
+                        |s, tx| {
+                            s.run_single_auto_tool_tx(
+                                rune_editor_core::auto_adjust::AutoTool::Ca,
+                                tx,
+                            )
+                        },
+                    ))
+                    .child(lens_reset),
+            ),
             lens_body,
         ))
         .child(collapsible_section_card(

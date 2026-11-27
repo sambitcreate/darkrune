@@ -23,6 +23,7 @@ mod mcp_bridge;
 mod menu;
 mod metadata_view;
 mod settings_view;
+mod smart_ui;
 mod state;
 mod tokens;
 mod toolbar;
@@ -82,6 +83,7 @@ fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Colo
 /// color-critical canvases.
 fn photo_viewport(s: &AppState, k: &Kit) -> El {
     let cursor = if s.wb_eyedropper_active
+        || s.smart.levels_picker.is_some()
         || s.film_base_picker_active
         || s.color_slice_picker_active
         || s.skin_picker_active
@@ -153,6 +155,12 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             true
         })
         .on_drag(|s: &mut AppState, d: &mut Drag, tx| {
+            if s.smart.levels_picker.is_some() {
+                if matches!(d.phase, Phase::Down) {
+                    s.pick_levels_at_viewport_tx(d.x, d.y, tx);
+                }
+                return;
+            }
             if s.wb_eyedropper_active {
                 if matches!(d.phase, Phase::Down) {
                     s.pick_wb_at_viewport_tx(d.x, d.y, tx);
@@ -555,12 +563,22 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .child(pill),
         );
     } else if s.wb_eyedropper_active
+        || s.smart.levels_picker.is_some()
         || s.film_base_picker_active
         || s.color_slice_picker_active
         || s.skin_picker_active
         || s.readout_picker_active
     {
-        let (badge, hint) = if s.wb_eyedropper_active {
+        let (badge, hint) = if let Some(white) = s.smart.levels_picker {
+            (
+                if white {
+                    "LEVELS WHITE POINT"
+                } else {
+                    "LEVELS BLACK POINT"
+                },
+                "Click the photo to set the Levels point  •  Esc to cancel".to_owned(),
+            )
+        } else if s.wb_eyedropper_active {
             (
                 "WB EYEDROPPER",
                 "Click neutral gray on photo  •  Esc to cancel".to_owned(),
@@ -1253,6 +1271,10 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if s.speed_edit.is_some() {
                 s.end_speed_edit_tx(tx);
+                return true;
+            }
+            if s.smart.levels_picker.take().is_some() {
+                s.status_message = Some("Cancelled Levels eyedropper".to_owned());
                 return true;
             }
             if s.wb_eyedropper_active {

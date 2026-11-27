@@ -1102,6 +1102,17 @@ pub fn auto_exposure_and_tone(proxy: &[[f32; 3]]) -> (f32, f32, f32, f32) {
 
 /// Capture One-style Auto Levels using a `0.1%` shadow/highlight clipping threshold.
 pub fn auto_levels(proxy: &[[f32; 3]]) -> LevelsParams {
+    auto_levels_with_clip(proxy, 0.001)
+}
+
+/// Auto Levels with a configurable shadow/highlight clipping fraction
+/// (`0.001` = `0.1%`; clamped to `0.0..=0.05`).
+pub fn auto_levels_with_clip(proxy: &[[f32; 3]], clip_fraction: f32) -> LevelsParams {
+    let clip_fraction = if clip_fraction.is_finite() {
+        clip_fraction.clamp(0.0, 0.05)
+    } else {
+        0.001
+    };
     const BINS: usize = 1024;
     const INV_GAMMA: f32 = 1.0 / 2.2;
 
@@ -1125,7 +1136,7 @@ pub fn auto_levels(proxy: &[[f32; 3]]) -> LevelsParams {
         return LevelsParams::default();
     }
 
-    let clip_target = ((total as f64) * 0.001).max(1.0) as u64;
+    let clip_target = ((total as f64) * clip_fraction as f64).max(1.0) as u64;
 
     let mut acc = 0u64;
     let mut low_bin = 0usize;

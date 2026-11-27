@@ -304,6 +304,8 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         )
         .id("image-auto-submenu")
         .menu("Image"),
+        crate::smart_ui::auto_adjust_menu(s),
+        crate::smart_ui::smart_adjustments_menu(s),
         MenuItem::submenu("Color Tag", color_tag_items)
             .id("image-color-tag-submenu")
             .menu("Image"),

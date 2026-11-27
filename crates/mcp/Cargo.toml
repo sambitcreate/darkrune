@@ -12,3 +12,6 @@ rune-editor-core.workspace = true
 rune-editor-decode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+half.workspace = true

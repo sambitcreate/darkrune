@@ -13,15 +13,14 @@ use rune_editor_core::{
     MAX_MASKS_PER_LAYER, MAX_PROMPT_POINTS, MaskCombineOp, MaskShape, ModelId, ModelInstallState,
     PhotoMeta, ProcessingMode, ProfileCategory, PromptBox, PromptPoint, RecipePatch,
     SegmentationEngine, SmartMaskPrompt, UserStyle, VignetteMethod, WbPreset,
-    all_param_descriptors, analyze_linear_proxy, apply_style_to_recipe, auto_exposure_and_tone,
-    auto_levels, auto_white_balance, blend_recipes, builtin_presets, canonical_profile_id,
-    compute_histogram, copy_recipe_groups, create_capture_one_session, default_profiles_dir,
-    default_styles_dir, delete_user_style_in_dir, diff_recipes, inspect_model_status,
-    is_valid_camera_profile_id, list_all_camera_profiles, list_user_styles_in_dir,
-    load_ai_model_config, load_user_style_in_dir, modified_recipe_groups, pick_white_balance,
-    recipe_field_diffs, recipe_non_default_map, recipe_schema_json, reset_recipe_group,
-    resolve_builtin_preset, sanitize_style_slug, save_user_style_in_dir, set_param_by_str,
-    stack_style_onto_recipe, temperature_to_kelvin, update_ai_model_config,
+    all_param_descriptors, analyze_linear_proxy, apply_style_to_recipe, blend_recipes,
+    builtin_presets, canonical_profile_id, compute_histogram, copy_recipe_groups,
+    create_capture_one_session, default_profiles_dir, default_styles_dir, delete_user_style_in_dir,
+    diff_recipes, inspect_model_status, is_valid_camera_profile_id, list_all_camera_profiles,
+    list_user_styles_in_dir, load_ai_model_config, load_user_style_in_dir, modified_recipe_groups,
+    pick_white_balance, recipe_field_diffs, recipe_non_default_map, recipe_schema_json,
+    reset_recipe_group, resolve_builtin_preset, sanitize_style_slug, save_user_style_in_dir,
+    set_param_by_str, stack_style_onto_recipe, temperature_to_kelvin, update_ai_model_config,
 };
 use rune_editor_decode::{
     ExportColorSpace, ExportFormat, ExportOptions, ExportRecipeSpec, LinearImage, ModelError,
@@ -38,6 +37,9 @@ use crate::protocol::{
     JsonRpcRequest, ToolAnnotations, ToolDef, jsonrpc_error, jsonrpc_ok,
     negotiate_protocol_version, rpc_err, tool_err, tool_ok,
 };
+
+#[path = "tools_smart.rs"]
+mod smart_tools;
 
 /// Image extensions permitted for MCP file outputs (`out` on `rune_preview_photo` and `rune_cull_or_export`).
 const ALLOWED_MCP_OUTPUT_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff", "webp"];
@@ -340,6 +342,7 @@ impl McpService {
             "rune_metadata" => crate::tools_meta::tool_metadata(self.host.as_ref(), &args),
             "rune_batch_rename" => crate::tools_meta::tool_batch_rename(self.host.as_ref(), &args),
             "rune_albums" => crate::tools_meta::tool_albums(self.host.as_ref(), &args),
+            "rune_smart_adjust" => self.tool_smart_adjust(&args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -634,6 +637,8 @@ impl McpService {
                 "preset",
                 "mix",
                 "auto",
+                "auto_tools",
+                "levels_pick",
                 "camera_profile",
                 "profile_strength",
                 "wb_pick",
@@ -875,48 +880,14 @@ impl McpService {
             }
         }
 
-        if let Some(autos) = args.get("auto").and_then(Value::as_array) {
-            for mode in autos.iter().filter_map(Value::as_str) {
-                match mode.to_ascii_lowercase().as_str() {
-                    "wb" => {
-                        let (t, ti) = auto_white_balance(&img.histogram_proxy);
-                        meta.recipe.temperature = t;
-                        meta.recipe.tint = ti;
-                        meta.recipe.wb_preset = WbPreset::Custom;
-                    }
-                    "tone" | "exposure" => {
-                        let (e, c, hi, sh) = auto_exposure_and_tone(&img.histogram_proxy);
-                        meta.recipe.exposure = e;
-                        meta.recipe.contrast = c;
-                        meta.recipe.highlights = hi;
-                        meta.recipe.shadows = sh;
-                    }
-                    "levels" => {
-                        meta.recipe.levels = auto_levels(&img.histogram_proxy);
-                    }
-                    "all" => {
-                        let (t, ti) = auto_white_balance(&img.histogram_proxy);
-                        let (e, c, hi, sh) = auto_exposure_and_tone(&img.histogram_proxy);
-                        meta.recipe.temperature = t;
-                        meta.recipe.tint = ti;
-                        meta.recipe.wb_preset = WbPreset::Custom;
-                        meta.recipe.exposure = e;
-                        meta.recipe.contrast = c;
-                        meta.recipe.highlights = hi;
-                        meta.recipe.shadows = sh;
-                        meta.recipe.levels = auto_levels(&img.histogram_proxy);
-                    }
-                    other => {
-                        return tool_err(
-                            "VALIDATION_ERROR",
-                            format!("Unknown auto mode '{other}'"),
-                            Some("Valid: wb, tone, levels, all"),
-                        );
-                    }
-                }
-                meta.recipe.preset_name = None;
-            }
+        if let Err(e) = self::smart_tools::apply_mcp_levels_pick(args, &img, &mut meta.recipe) {
+            return e;
         }
+        let auto_outcome =
+            match self::smart_tools::apply_mcp_auto(args, &img, &mut meta.recipe, src_dims) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
 
         if let Some(pm) = processing_mode_arg {
             meta.recipe.processing_mode = pm;
@@ -1048,6 +1019,7 @@ impl McpService {
             "profile_strength": meta.recipe.profile_strength,
             "processing_mode": meta.recipe.processing_mode,
             "changed": diffs,
+            "auto": auto_outcome,
             "telemetry": {
                 "shadow_clip_pct": (hist.shadow_clip_pct * 100.0).round() / 100.0,
                 "highlight_clip_pct": (hist.highlight_clip_pct * 100.0).round() / 100.0,
@@ -4631,7 +4603,20 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                     "path": { "type": "string", "description": "Optional photo path; omit to edit the live GUI canvas." },
                     "preset": { "type": "string", "enum": presets },
                     "mix": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
-                    "auto": { "type": "array", "items": { "type": "string", "enum": ["wb", "tone", "levels", "all"] } },
+                    "auto": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze", "ca", "tone", "all"] }, "description": "Auto tools. `all` runs `auto_tools` (or the settings.json Auto Adjust checklist); `tone` = exposure+contrast+hdr; `rotate`/`keystone` solve geometry.straighten_deg / keystone_vertical+horizontal from line detection; `dehaze` sets dehaze from a dark-channel haze estimate; `ca` sets lens.chromatic_aberration by aligning red/blue edges to green." },
+                    "levels_pick": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "Levels Shadow/Highlight eyedroppers + Target Levels: sample normalised cropped-output `x,y` positions; picked tones map to `target_black` / `target_white`.",
+                        "properties": {
+                            "black": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 }, "minItems": 2, "maxItems": 2 },
+                            "white": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 }, "minItems": 2, "maxItems": 2 },
+                            "channel": { "type": "string", "enum": ["master", "rgb"], "default": "master" },
+                            "target_black": { "type": "number", "minimum": 0.0, "maximum": 0.5, "default": 0.0 },
+                            "target_white": { "type": "number", "minimum": 0.5, "maximum": 1.0, "default": 1.0 }
+                        }
+                    },
+                    "auto_tools": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze", "ca"] }, "description": "Tools that `auto: [\"all\"]` runs (overrides the persisted Auto Adjust checklist)." },
                     "camera_profile": {
                         "type": "string",
                         "description": "Camera calibration or film simulation profile ID (`auto`, `pro_standard`, `camera_generic`, `apple_raw`, `linear_scientific`, `portrait_natural`, `landscape_crisp`, `editorial_neutral`, `classic_chrome`, `vivid_velvia`, `soft_astia`, `acros_mono`, `warm_portra`, `tungsten_cine`, or `user:<slug>`). Applied before `patch` and `set`."
@@ -4993,6 +4978,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
         crate::tools_meta::metadata_tool_def(),
         crate::tools_meta::batch_rename_tool_def(),
         crate::tools_meta::albums_tool_def(),
+        smart_tools::smart_tool_definition(),
     ];
     crate::tools_export_output::extend_export_schema(&mut defs);
     defs

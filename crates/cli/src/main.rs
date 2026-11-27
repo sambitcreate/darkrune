@@ -7,6 +7,7 @@
 mod cmd_albums;
 mod cmd_export_output;
 mod cmd_meta;
+mod cmd_smart;
 mod commands;
 
 use std::io::IsTerminal;
@@ -361,6 +362,13 @@ pub enum Command {
         #[command(subcommand)]
         sub: ProfileCmd,
     },
+    /// Levels Shadow/Highlight eyedroppers, Target Levels, and configurable-clip Auto Levels.
+    Levels {
+        #[command(subcommand)]
+        sub: cmd_smart::LevelsCmd,
+    },
+    /// Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo.
+    Smart(cmd_smart::SmartArgs),
     /// Render a fast vision-agent-optimized preview JPEG/PNG/WebP (default 1280px q=85).
     Preview(PreviewArgs),
     /// Compute deterministic CIEDE2000, exposure, clipping, and recipe diffs (with `--assert`).
@@ -470,9 +478,12 @@ pub struct EditArgs {
     /// Blend strength `0.0..=1.0` when applying `--preset` (default 1.0).
     #[arg(long, default_value_t = 1.0)]
     pub mix: f32,
-    /// Auto-adjustments (`wb`, `tone`, `levels`, `all`).
+    /// Auto-adjustments (`wb`, `exposure`, `hdr`, `contrast`, `levels`, `rotate`, `keystone`, `dehaze`, `ca`, `tone`, `all`).
     #[arg(long, value_delimiter = ',')]
     pub auto: Vec<String>,
+    /// Tools that `--auto all` runs (overrides `settings.json → auto_adjust.tools`).
+    #[arg(long, value_delimiter = ',')]
+    pub auto_tools: Vec<String>,
     /// Pick neutral white balance at normalized coordinates `x,y` (0..1).
     #[arg(long)]
     pub wb_pick: Option<String>,
@@ -1193,6 +1204,8 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Session { .. } => "session.scan",
         Command::Preset { .. } => "preset",
         Command::Profile { .. } => "profile",
+        Command::Levels { .. } => "levels",
+        Command::Smart(_) => "smart",
         Command::Preview(_) => "preview",
         Command::Diff(_) => "diff",
         Command::Export(_) => "export",

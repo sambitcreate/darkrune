@@ -609,3 +609,144 @@ rd album schema
 MCP `rune_albums`: `{action: "schema"|"facets"|"list"|"show"|"save"|"delete", folder, recursive?, name?, album?}` where `album` is `{"name", "match_mode": "all"|"any", "rules": [{"field": "min_rating", "value": 4}, …]}` (unknown rule fields rejected; `folder` must be a real directory without `..`; ≤ 20k photos per scan).
 
 GUI: Meta tab → **Smart Albums & Facets**: album chips filter the filmstrip/browser (combined with the existing rating / color-tag / search filters; "All photos" clears), **Save** stores the current filmstrip filters (picks / min rating, color tag, search text) as a named album, and **Compute facets** shows clickable Rating / Camera / Orientation / Keyword facet chips that filter the view.
+---
+
+## Smart Adjustments & Auto Analysis (2026-11 parity wave)
+
+All analysis runs on the same decoded linear proxy and CPU color science as exports
+(`rune_editor_core::smart`, `rune_editor_core::auto_adjust`). Results are applied as sparse
+`RecipePatch`es through the normal mutation path (undo history, `preset_name` cleared,
+monotonic sidecar `revision` + `history`). No new develop parameters are introduced — every
+tool writes existing params (`exposure`, `temperature`, `tint`, …).
+
+### Smart Adjustments (match exposure / WB to a reference)
+
+Measures the **reference** photo as developed (trimmed-mean `log2` luminance over a midtone
+mask, plus a grey-world/white-patch neutral balance) and solves each target's `exposure`
+(and with `--wb` `temperature`/`tint`) with a fixed-point solver that re-evaluates the full
+target recipe, so contrast/curves/levels/profiles are honoured.
+
+```bash
+# Match brightness of a set to A.ARW (reference itself is skipped if listed)
+rd smart --reference A.ARW B.ARW C.ARW
+# Also match white balance; preview first, cap per-photo change at ±2 EV
+rd smart --reference A.ARW ./shoot --wb --max-delta 2 --dry-run
+# White balance only
+rd smart --reference A.ARW B.ARW --wb --no-exposure
+```
+
+JSON items report `exposure.before/after`, `temperature`, `tint`, `wb_kelvin`,
+`residual_ev`, `residual_balance`, `clamped`, the applied `patch`, and `changed` diffs.
+
+MCP `rune_smart_adjust` (max **64** targets per call):
+
+```jsonc
+{ "reference": "/shoot/A.ARW", "targets": ["/shoot/B.ARW", "/shoot/C.ARW"], "wb": true, "dry_run": true }
+// Omit `reference` to use the active GUI photo; omit `targets` to adjust the active GUI photo (live, Cmd+Z undoable).
+```
+
+GUI: **Image → Smart Adjustments** → *Set as Smart Reference*, *Match Exposure*,
+*Match Exposure & White Balance* (current photo, undoable), and *Apply Smart Adjustments
+[+ WB] to Selection (Filtered Photos)* (runs on a background thread over the browser's
+filtered photos and saves their sidecars; photos edited meanwhile are skipped).
+
+### Configurable Auto Adjust (`⌘L`) + Auto Rotate / Auto Keystone
+
+Tools: `wb` (temperature/tint), `exposure`, `hdr` (highlights/shadows), `contrast`, `levels`
+(master black/white, configurable clip), `rotate` (→ `geometry.straighten_deg`, `±45°`),
+`keystone` (→ `geometry.keystone_vertical` / `keystone_horizontal`), `dehaze` (→ `dehaze`) and `ca`
+(→ `lens.chromatic_aberration`), both described below. Groups: `tone` =
+exposure+contrast+hdr; `all` = the persisted checklist (default `wb, exposure, hdr, contrast,
+levels` — geometry off, like Capture One).
+
+The checklist lives in `~/.config/rune-darkroom/settings.json`:
+
+```json
+"auto_adjust": { "tools": ["wb", "exposure", "hdr", "contrast", "levels"], "levels_clip_bps": 10 }
+```
+
+(`levels_clip_bps` = Auto Levels clip threshold in basis points, `10` = `0.1%`, max `500`).
+
+```bash
+rd edit shot.ARW --auto all                          # run the persisted checklist
+rd edit shot.ARW --auto all --auto-tools wb,exposure # override the checklist for this call
+rd edit facade.jpg --auto rotate,keystone --dry-run  # horizon + converging-line correction
+```
+
+`rd edit` JSON items include an `auto` object: `applied`, `skipped` (tool + reason, e.g. no
+dominant lines on a portrait), and `straighten` / `keystone` estimates (`confidence`,
+`edge_samples`, measured convergence, `clamped`).
+
+MCP `rune_edit_photo`: `"auto": ["rotate", "keystone"]` and/or `"auto": ["all"], "auto_tools": ["wb", "levels"]`
+(arrays of ≤16 strings; unknown modes fail with `VALIDATION_ERROR`). The response carries the same `auto` object.
+
+Geometry detection renders the oriented frame through the real crop/rotate/flip mapping, so
+90° rotations and flips are respected; run `rotate` before `keystone` (both in one call do this).
+
+GUI: **Image → Configurable Auto Adjust** → *Auto Adjust* (`⌘L`), *Auto Rotate (Straighten)*,
+*Auto Keystone*, and the persisted *Auto Adjust Checklist* (checkable tools). The `A` buttons
+on the **ROTATE & FLIP** and **KEYSTONE** cards (Lens tab) run Auto Rotate / Auto Keystone.
+All GUI auto actions are single undoable steps.
+
+### Levels Shadow/Highlight eyedroppers, Target Levels & configurable Auto Levels
+
+Picks sample the raw linear pixel at normalised **cropped-output** `x,y` (geometry/lens aware)
+and compute the value entering the Levels stage (after profile, WB/exposure, tones, contrast),
+so the picked tone lands exactly on the target. `master` sets RGB input black/white (from the
+brightest channel); `rgb` sets per-channel R/G/B points (neutralising casts). Target Levels
+(`target_black` `0..=0.5`, `target_white` `0.5..=1`) set the matching output points.
+
+```bash
+rd levels pick shot.ARW --black 0.12,0.88 --white 0.64,0.21               # master
+rd levels pick shot.ARW --white 0.64,0.21 --channel rgb --target-white 0.96 # neutral highlight
+rd levels auto ./shoot/*.ARW --clip-pct 0.5                                # Auto Levels, 0.5% clip
+```
+
+MCP `rune_edit_photo`:
+
+```jsonc
+{ "path": "/shoot/a.ARW", "levels_pick": { "black": [0.12, 0.88], "white": [0.64, 0.21], "channel": "master", "target_white": 0.97 } }
+```
+
+GUI: **LEVELS** card header `◐` (shadow) / `○` (highlight) eyedroppers — click the photo
+(Esc cancels). With the RGB tab active they set master points; with R/G/B active they set
+per-channel points. The card's current output points act as Target Levels. The `A` button and
+`⌘L` Levels use the configured clip (`settings.json → auto_adjust.levels_clip_bps`).
+
+### Auto Dehaze (dark-channel prior)
+
+`dehaze` (alias `haze`) is an Auto tool that sets the existing `dehaze` slider (`0..=1`). It
+measures haze density as the perceptual median of the normalised dark channel (He et al.) of
+the photo **as it enters the Dehaze stage**, which is after WB, exposure, tones, contrast and
+Levels, including any of those changed in the same Auto run. Density at or below a typical
+haze-free photo (`0.32`) sets `0`. Density at dense fog (`0.75`) or above sets `1`
+(`clamped: true`). Flat or empty frames are skipped. The estimator is not in the default
+checklist; add it to `auto_adjust.tools` to include it in `⌘L`.
+
+```bash
+rd edit landscape.ARW --auto dehaze --dry-run       # → auto.dehaze { dehaze, haze_before, haze_after, airlight, clamped }
+rd edit landscape.ARW --auto all --auto-tools wb,exposure,dehaze
+```
+
+MCP `rune_edit_photo`: `"auto": ["dehaze"]` (also valid in `auto_tools`). The response carries
+`auto.dehaze`. GUI: the `A` button on the **CLARITY & DEHAZE** card (Detail tab),
+**Image → Configurable Auto Adjust → Auto Dehaze**, and the *Dehaze* checklist entry.
+
+### Auto CA Analyze (lateral chromatic aberration)
+
+`ca` (alias `chromatic_aberration`) sets the existing `lens.chromatic_aberration` slider
+(`-1..=1`). The lens stage samples red at radial scale `1 + k` and blue at `1 − k`, where
+`k = value × 0.008`. The analyzer looks at strong off-centre radial edges and searches for the
+red and blue scales that best match green, using zero-mean NCC with coarse-to-fine search and a
+parabolic refinement. It averages the channels it trusts (peak NCC `≥ 0.6`) into one value.
+Frames with no off-centre colour edges are skipped. The estimate is absolute: it is measured on
+the source buffer, so `lens.distortion` and geometry do not affect it.
+
+```bash
+rd edit wide.ARW --auto ca --dry-run   # → auto.ca { chromatic_aberration, red_scale, blue_scale, red_ncc, blue_ncc, edge_samples, clamped }
+```
+
+MCP `rune_edit_photo`: `"auto": ["ca"]` (also valid in `auto_tools`). The response carries
+`auto.ca`. GUI: the `A` (Analyze) button on the **LENS CORRECTION** card (Lens tab),
+**Image → Configurable Auto Adjust → Auto CA Analyze**, and the *Chromatic Aberration*
+checklist entry.

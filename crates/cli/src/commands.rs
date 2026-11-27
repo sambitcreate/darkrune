@@ -88,6 +88,11 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
         },
         Command::Preset { sub } => cmd_preset(sub, opts),
         Command::Profile { sub } => cmd_profile(sub, opts),
+        Command::Levels { sub } => crate::cmd_smart::cmd_levels(sub, opts),
+        Command::Smart(args) => {
+            let targets = expand_input_paths(&args.targets, args.recursive, &[])?;
+            crate::cmd_smart::cmd_smart(args, targets, opts)
+        }
         Command::Preview(args) => cmd_preview(args, opts),
         Command::Diff(args) => cmd_diff(args, opts),
         Command::Export(args) => cmd_export(args, opts),
@@ -120,6 +125,8 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd variant list|new|clone|select|delete <photo>", "summary": "Manage non-destructive Virtual Variants inside `.rune-edit.json`" },
         { "command": "rd style list|save|apply|delete", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`)" },
         { "command": "rd copy-look <src> <dst...>", "summary": "Selective Adjustments Clipboard (`--groups` or `--autoselect-adjusted`)" },
+        { "command": "rd levels pick|auto <photo>", "summary": "Levels Shadow/Highlight eyedroppers (`--black x,y`, `--white x,y`, `--channel master|rgb`), Target Levels (`--target-black`, `--target-white`), and Auto Levels (`--clip-pct`)" },
+        { "command": "rd smart --reference <ref> <targets...>", "summary": "Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo (`--no-exposure`, `--max-delta`)" },
         { "command": "rd layer list|add|update|mask-add|mask-clear|remove <photo>", "summary": "Manage Adjustment Layers, Combine Masks (`add`/`subtract`/`intersect`), Linear/Radial/Luma, AI Subject/Background, and interactive AI Select (`--kind ai-select --point --box --engine --invert`) masks" },
         { "command": "rd model list|status|setup|use|remove", "summary": "Manage AI segmentation engines (Apple Vision ANE built-in, SAM 2.1, SAM 3 ONNX): list, status, download/setup (`--accept-license`, `--from-dir`), select active engine, or remove weights" },
         { "command": "rd heal list|add|remove|clear <photo>", "summary": "Manage Spot Heal & Clone retouching stamps" },
@@ -296,6 +303,14 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         (
             "rd copy-look <src> <dst...>",
             "Selective Adjustments Clipboard (--groups, --autoselect-adjusted)",
+        ),
+        (
+            "rd levels pick|auto <photo>",
+            "Levels eyedroppers (--black/--white x,y, --channel), Target Levels, Auto Levels --clip-pct",
+        ),
+        (
+            "rd smart --reference <ref> <targets...>",
+            "Smart Adjustments: match exposure / white balance (--wb) to a reference photo",
         ),
         (
             "rd layer list|add|update|mask-add|mask-clear|remove <photo>",
@@ -953,44 +968,16 @@ fn edit_single_photo(
         proxy.as_ref().map(|p| [p.width, p.height])
     };
 
+    let mut auto_outcome = None;
     if let Some(p) = &proxy {
-        for mode in &args.auto {
-            match mode.trim().to_ascii_lowercase().as_str() {
-                "wb" => {
-                    let (t, ti) = auto_white_balance(&p.histogram_proxy);
-                    meta.recipe.temperature = t;
-                    meta.recipe.tint = ti;
-                    meta.recipe.wb_preset = WbPreset::Custom;
-                }
-                "tone" | "exposure" => {
-                    let (e, c, hi, sh) = auto_exposure_and_tone(&p.histogram_proxy);
-                    meta.recipe.exposure = e;
-                    meta.recipe.contrast = c;
-                    meta.recipe.highlights = hi;
-                    meta.recipe.shadows = sh;
-                }
-                "levels" => {
-                    meta.recipe.levels = auto_levels(&p.histogram_proxy);
-                }
-                "all" => {
-                    let (t, ti) = auto_white_balance(&p.histogram_proxy);
-                    let (e, c, hi, sh) = auto_exposure_and_tone(&p.histogram_proxy);
-                    meta.recipe.temperature = t;
-                    meta.recipe.tint = ti;
-                    meta.recipe.wb_preset = WbPreset::Custom;
-                    meta.recipe.exposure = e;
-                    meta.recipe.contrast = c;
-                    meta.recipe.highlights = hi;
-                    meta.recipe.shadows = sh;
-                    meta.recipe.levels = auto_levels(&p.histogram_proxy);
-                }
-                other => {
-                    return Err(CliError::validation(format!(
-                        "Unknown --auto mode '{other}'. Valid: wb, tone, levels, all"
-                    )));
-                }
-            }
-            meta.recipe.preset_name = None;
+        if !args.auto.is_empty() {
+            auto_outcome = Some(crate::cmd_smart::apply_cli_auto(
+                &mut meta.recipe,
+                &args.auto,
+                &args.auto_tools,
+                p,
+                src_dims,
+            )?);
         }
 
         if let Some([nx, ny]) = wb_pick_xy {
@@ -1106,6 +1093,7 @@ fn edit_single_photo(
         "profile_strength": meta.recipe.profile_strength,
         "processing_mode": meta.recipe.processing_mode,
         "changed": diffs,
+        "auto": auto_outcome,
         "recipe_overrides": recipe_non_default_map(&meta.recipe),
     }))
 }
@@ -2301,6 +2289,7 @@ fn cmd_preset(sub: PresetCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 preset: Some(id),
                 mix,
                 auto: Vec::new(),
+                auto_tools: Vec::new(),
                 wb_pick: None,
                 wb_preset: None,
                 profile: None,
@@ -5146,6 +5135,7 @@ mod tests {
             switch_orientation: false,
             agent: "test".to_owned(),
             force: false,
+            auto_tools: Vec::new(),
         }
     }
 

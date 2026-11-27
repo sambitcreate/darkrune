@@ -3617,6 +3617,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
+ "half",
  "rayon",
  "rune-editor-core",
  "rune-editor-decode",
@@ -3674,6 +3675,7 @@ dependencies = [
 name = "rune-editor-mcp"
 version = "0.1.0"
 dependencies = [
+ "half",
  "image",
  "rune-editor-core",
  "rune-editor-decode",
