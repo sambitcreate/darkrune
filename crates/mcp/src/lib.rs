@@ -250,7 +250,7 @@ mod tests {
         assert!(status.contains("200"));
         let list_json: Value = serde_json::from_str(&body).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 15);
         assert!(
             tools
                 .iter()
@@ -279,7 +279,7 @@ mod tests {
             "expected 200 on chunked POST, got {status}"
         );
         let chunk_json: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(chunk_json["result"]["tools"].as_array().unwrap().len(), 14);
+        assert_eq!(chunk_json["result"]["tools"].as_array().unwrap().len(), 15);
 
         // 8. DELETE /mcp terminates the session cleanly
         let del_req = format!(
@@ -2751,9 +2751,9 @@ LUT_3D_SIZE 2
             .unwrap()
         };
 
-        // 1. Verify `tool_definitions()` exposes 10 tools including `rune_models` & `ai_select`.
+        // 1. Verify `tool_definitions()` exposes 11 tools including `rune_models`, `rune_interop` & `ai_select`.
         let defs = tools::tool_definitions();
-        assert_eq!(defs.len(), 14);
+        assert_eq!(defs.len(), 15);
         let models_def = defs
             .iter()
             .find(|t| t.name == "rune_models")

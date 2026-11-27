@@ -1,0 +1,253 @@
+//! Browser "Group Similar" (Capture One culling): near-duplicate stacks computed by the shared
+//! `rune_editor_decode::similarity_scan` (dHash + capture-time proximity), shown as stack badges
+//! on grid / filmstrip cards. Collapsed stacks show only their first frame; clicking the badge
+//! expands or collapses the stack.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use rune::{Cursor, El, Tx, row, text};
+use rune_editor_core::similarity::SimilarityOptions;
+use rune_editor_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
+use rune_kit::{Kit, Switch};
+
+use crate::state::AppState;
+use crate::tokens::{border, color, space, ty};
+
+/// GUI state for Group Similar (one field on `AppState`).
+#[derive(Default)]
+pub struct SimilarUi {
+    pub enabled: bool,
+    pub computing: bool,
+    /// Stacks of catalog paths (≥ 2 members; first = representative).
+    pub stacks: Vec<Vec<PathBuf>>,
+    /// Indices into `stacks` that are expanded.
+    pub expanded: HashSet<usize>,
+    /// Bumped on every (re)compute so stale background results are dropped.
+    pub generation: u64,
+}
+
+impl SimilarUi {
+    /// `(stack index, position within stack, stack length)` for `path`.
+    pub fn stack_of(&self, path: &std::path::Path) -> Option<(usize, usize, usize)> {
+        self.stacks.iter().enumerate().find_map(|(si, st)| {
+            st.iter()
+                .position(|p| p == path)
+                .map(|pos| (si, pos, st.len()))
+        })
+    }
+}
+
+/// Hides non-representative members of collapsed stacks (no-op when Group Similar is off).
+pub fn collapse_visible(s: &AppState, visible: Vec<usize>) -> Vec<usize> {
+    if !s.similar.enabled || s.similar.stacks.is_empty() {
+        return visible;
+    }
+    visible
+        .into_iter()
+        .filter(|&idx| {
+            let Some(entry) = s.catalog.entries.get(idx) else {
+                return false;
+            };
+            match s.similar.stack_of(&entry.path) {
+                Some((si, pos, _)) => pos == 0 || s.similar.expanded.contains(&si),
+                None => true,
+            }
+        })
+        .collect()
+}
+
+/// Header toggle for the grid browser.
+pub fn group_similar_toggle(s: &AppState, k: &Kit) -> El {
+    let label = if s.similar.computing {
+        "Grouping…".to_owned()
+    } else if s.similar.enabled {
+        format!("Group Similar · {}", s.similar.stacks.len())
+    } else {
+        "Group Similar".to_owned()
+    };
+    row()
+        .key("grid-group-similar")
+        .items_center()
+        .gap(space::SM)
+        .child(text(label).font(ty::caption(k)).color(k.c.text_muted))
+        .child(
+            Switch::new(s.similar.enabled)
+                .label("Group similar frames into stacks")
+                .hide_label()
+                .on_toggle_tx(|s: &mut AppState, tx| s.toggle_group_similar_tx(tx))
+                .build(k),
+        )
+}
+
+/// Stack badge (`▣ n` / `n/len`) pinned bottom-right on a card; click toggles expansion.
+pub fn stack_badge(s: &AppState, k: &Kit, idx: usize) -> Option<El> {
+    if !s.similar.enabled {
+        return None;
+    }
+    let entry = s.catalog.entries.get(idx)?;
+    let (si, pos, len) = s.similar.stack_of(&entry.path)?;
+    let expanded = s.similar.expanded.contains(&si);
+    let label = if expanded {
+        format!("{}/{len}", pos + 1)
+    } else {
+        format!("▣ {len}")
+    };
+    Some(
+        row()
+            .key(format!("stack-badge-{idx}"))
+            .role("button")
+            .label(if expanded {
+                format!("Collapse stack of {len} similar frames")
+            } else {
+                format!("Expand stack of {len} similar frames")
+            })
+            .cursor(Cursor::Pointer)
+            .pin(None, None, Some(space::SM), Some(space::SM))
+            .px(space::TIGHT)
+            .py(space::MICRO)
+            .radius(k.radius.xs)
+            .fill(color::hud_surface_strong(k))
+            .border(
+                border::HAIRLINE,
+                if expanded {
+                    k.c.border_focus
+                } else {
+                    k.c.border_strong
+                },
+            )
+            .child(text(label).font(ty::mono_micro(k)).color(k.c.text_base))
+            .on_press_tx(move |s: &mut AppState, tx| {
+                if !s.similar.expanded.remove(&si) {
+                    s.similar.expanded.insert(si);
+                }
+                s.sync_window_state(tx);
+            }),
+    )
+}
+
+fn compute_stacks(paths: &[PathBuf]) -> Vec<Vec<PathBuf>> {
+    let fps = fingerprint_photos(paths);
+    group_fingerprints(&fps, &SimilarityOptions::default())
+        .into_iter()
+        .map(|st| st.members)
+        .collect()
+}
+
+impl AppState {
+    /// Applies computed stacks (dropping results from a superseded generation).
+    pub fn apply_similar_stacks(&mut self, generation: u64, stacks: Vec<Vec<PathBuf>>) {
+        if generation != self.similar.generation || !self.similar.enabled {
+            return;
+        }
+        self.similar.computing = false;
+        self.similar.expanded.clear();
+        let grouped: usize = stacks.iter().map(Vec::len).sum();
+        self.status_message = Some(format!(
+            "Group Similar: {} stack(s) covering {grouped} photo(s)",
+            stacks.len()
+        ));
+        self.similar.stacks = stacks;
+    }
+
+    /// Recomputes stacks for every on-disk photo in the session (background when possible).
+    pub fn recompute_similar_stacks(&mut self, tx: Option<&mut Tx>) {
+        self.similar.generation = self.similar.generation.wrapping_add(1);
+        let generation = self.similar.generation;
+        let paths: Vec<PathBuf> = self
+            .catalog
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .filter(|p| p.is_file())
+            .collect();
+        self.similar.computing = true;
+        match (self.app_handle.clone(), tx) {
+            (Some(handle), Some(tx)) => {
+                self.sync_window_state(tx);
+                std::thread::spawn(move || {
+                    let stacks = compute_stacks(&paths);
+                    handle.update_if(move |s, tx| {
+                        s.apply_similar_stacks(generation, stacks);
+                        s.sync_window_state(tx);
+                        true
+                    });
+                });
+            }
+            (_, tx) => {
+                let stacks = compute_stacks(&paths);
+                self.apply_similar_stacks(generation, stacks);
+                if let Some(tx) = tx {
+                    self.sync_window_state(tx);
+                }
+            }
+        }
+    }
+
+    pub fn toggle_group_similar_tx(&mut self, tx: &mut Tx) {
+        self.similar.enabled = !self.similar.enabled;
+        if self.similar.enabled {
+            self.recompute_similar_stacks(Some(tx));
+        } else {
+            self.similar.computing = false;
+            self.similar.stacks.clear();
+            self.similar.expanded.clear();
+            self.sync_window_state(tx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune_editor_core::SessionEntry;
+
+    #[test]
+    fn stacks_collapse_and_expand_in_visible_list() {
+        let root = std::env::temp_dir().join(format!("rune-gui-similar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut paths = Vec::new();
+        for (name, kind) in [("a.png", 0u8), ("b.png", 1), ("c.png", 0), ("d.png", 2)] {
+            let p = root.join(name);
+            image::RgbImage::from_fn(64, 48, |x, y| {
+                let v = match kind {
+                    0 => (x * 4) as u8,
+                    1 => 255 - (x * 4) as u8,
+                    _ => {
+                        if (x / 8 + y / 8).is_multiple_of(2) {
+                            10
+                        } else {
+                            240
+                        }
+                    }
+                };
+                image::Rgb([v, v, v])
+            })
+            .save(&p)
+            .unwrap();
+            paths.push(p);
+        }
+        let mut s = AppState::default();
+        s.catalog.entries = paths
+            .iter()
+            .map(|p| SessionEntry::new(p.clone(), Default::default()))
+            .collect();
+        s.similar.enabled = true;
+        s.recompute_similar_stacks(None);
+        assert!(!s.similar.computing);
+        assert_eq!(
+            s.similar.stacks,
+            vec![vec![paths[0].clone(), paths[2].clone()]]
+        );
+        assert_eq!(collapse_visible(&s, vec![0, 1, 2, 3]), vec![0, 1, 3]);
+        s.similar.expanded.insert(0);
+        assert_eq!(collapse_visible(&s, vec![0, 1, 2, 3]), vec![0, 1, 2, 3]);
+        // Stale generation results are ignored.
+        s.apply_similar_stacks(s.similar.generation.wrapping_sub(1), Vec::new());
+        assert_eq!(s.similar.stacks.len(), 1);
+        s.similar.enabled = false;
+        assert_eq!(collapse_visible(&s, vec![0, 1, 2, 3]), vec![0, 1, 2, 3]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -16,7 +16,7 @@ use crate::tokens::{border, color, radius, size, space, ty};
 
 pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
     let (total, picks, _rejects) = s.catalog.counts();
-    let visible = s.catalog.filtered_indices();
+    let visible = crate::similar::collapse_visible(s, s.catalog.filtered_indices());
 
     let title_str = s
         .catalog
@@ -234,6 +234,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                     row()
                         .items_center()
                         .gap(space::MD)
+                        .child(crate::similar::group_similar_toggle(s, k))
                         .child(auto_adv_row)
                         .child(hot_btn)
                         .child(
@@ -265,6 +266,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                     row()
                         .items_center()
                         .gap(space::LG)
+                        .child(crate::list_view::layout_toggle(s, k))
                         .child(filter_ctrl)
                         .child(tag_filter_row),
                 )
@@ -285,6 +287,8 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                     .color(k.c.text_muted),
             ),
         );
+    } else if s.browser_list_view {
+        grid_rows = crate::list_view::list_body(s, k, &visible);
     } else {
         for chunk in visible.chunks(4) {
             let mut r = row().w_full().gap(space::XXL);
@@ -383,6 +387,10 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                         .color(k.c.text_base),
                 ),
         );
+    }
+
+    if let Some(badge) = crate::similar::stack_badge(s, k, idx) {
+        preview = preview.child(badge);
     }
 
     if picked {

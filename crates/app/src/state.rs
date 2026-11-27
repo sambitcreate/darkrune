@@ -1400,6 +1400,8 @@ pub struct AppState {
     pub auto_advance: bool,
     pub show_grid_browser: bool,
     pub browser_search_edit: TextEdit,
+    /// Session browser shows the compact List View instead of the card grid.
+    pub browser_list_view: bool,
     pub compare_reference: Option<CompareReference>,
     /// Smart Adjustments & Auto Analysis GUI state (`crate::smart_ui`).
     pub smart: crate::smart_ui::SmartUiState,
@@ -1412,6 +1414,14 @@ pub struct AppState {
     pub style_name_edit: TextEdit,
     /// Crop tab custom `W:H` ratio input.
     pub crop_ratio_edit: TextEdit,
+    /// Per-tool (Curve / Levels) preset disclosures — see `tool_presets_ui.rs`.
+    pub tool_presets: crate::tool_presets_ui::ToolPresetsUi,
+    /// Browser Group Similar stacks — see `similar.rs`.
+    pub similar: crate::similar::SimilarUi,
+    /// Full-screen slideshow — see `slideshow.rs`.
+    pub slideshow: crate::slideshow::SlideshowState,
+    /// Color probe secondary readout: `false` = HSL · Lab, `true` = CMYK (see `color_probe.rs`).
+    pub probe_cmyk: bool,
     pub stack_styles: bool,
     pub style_strength: f32,
     pub show_export: bool,
@@ -1668,6 +1678,7 @@ impl Default for AppState {
             auto_advance: false,
             show_grid_browser: false,
             browser_search_edit: TextEdit::new(""),
+            browser_list_view: false,
             compare_reference: None,
             smart: crate::smart_ui::SmartUiState::with_auto_settings(persisted.auto_adjust.clone()),
             clipboard_groups: ALL_CLIPBOARD_GROUPS
@@ -1682,6 +1693,10 @@ impl Default for AppState {
             user_styles_open: false,
             style_name_edit: TextEdit::new(""),
             crop_ratio_edit: TextEdit::new(""),
+            tool_presets: Default::default(),
+            similar: Default::default(),
+            slideshow: Default::default(),
+            probe_cmyk: false,
             stack_styles: false,
             style_strength: 1.0,
             show_export: false,

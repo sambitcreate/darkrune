@@ -38,7 +38,7 @@ struct DevelopUniforms {
     geo_crop: vec4<f32>,
     // Persistent geometry transform: [straighten_rad, rotate_90 (0..3), flip_h (0/1), flip_v (0/1)]
     geo_xform: vec4<f32>,
-    // Viewer overlays: [exposure_warning (0/1), focus_mask (0/1), crop_mode (0/1), grid_mode (0..3)]
+    // Viewer overlays: [exposure_warning (0/1), focus_mask (0/1), crop_mode (0/1), grid_mode (mode 0..5 + 8 * orientation)]
     overlay_flags: vec4<f32>,
     // Capture One Master Color Balance wheel: [hue_x, hue_y, luma, 0.0]
     master_wheel: vec4<f32>,
@@ -1710,6 +1710,104 @@ fn apply_develop(
     return filmic_tonemap_curve(rgb, curve_mode);
 }
 
+// Approximate pixel distance from `q` (pixel offset from the circle centre) to an ellipse with
+// semi-axes `ab` (a circle of the guide's canonical frame stretched to the crop): |f| / |∇f|.
+fn ellipse_dist_px(q: vec2<f32>, ab: vec2<f32>) -> f32 {
+    let n = q / max(ab, vec2<f32>(1e-4));
+    let l = max(length(n), 1e-6);
+    let g = max(length(n / max(ab, vec2<f32>(1e-4))) / l, 1e-6);
+    return abs(l - 1.0) / g;
+}
+
+fn segment_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let ab = b - a;
+    let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+    return length(p - (a + ab * t));
+}
+
+// Orientation bits (flip_h=1, flip_v=2, transpose=4); mirrors
+// `rune_editor_core::geometry::grid_orientation_map`.
+fn grid_orient_map(o: u32, uv: vec2<f32>) -> vec2<f32> {
+    var p = uv;
+    if (o & 2u) != 0u {
+        p.y = 1.0 - p.y;
+    }
+    if (o & 1u) != 0u {
+        p.x = 1.0 - p.x;
+    }
+    if (o & 4u) != 0u {
+        p = p.yx;
+    }
+    return p;
+}
+
+// Pixel distance to a Fibonacci spiral (quarter arcs in successive golden-section squares cut
+// left, top, right, bottom) fitted to the crop in the canonical (oriented) frame.
+fn golden_spiral_dist_px(c_uv: vec2<f32>, canon_px: vec2<f32>) -> f32 {
+    let phi = 1.6180339887;
+    // Canonical frame spans [0, phi] x [0, 1] golden units.
+    let g = vec2<f32>(c_uv.x * phi, c_uv.y);
+    let px_per_unit = vec2<f32>(canon_px.x / phi, canon_px.y);
+    var x0 = 0.0;
+    var y0 = 0.0;
+    var w = phi;
+    var h = 1.0;
+    var best = 1e9;
+    for (var k = 0u; k < 12u; k = k + 1u) {
+        var sq_min = vec2<f32>(0.0);
+        var side = 0.0;
+        var centre = vec2<f32>(0.0);
+        let step = k % 4u;
+        if step == 0u {
+            side = h;
+            sq_min = vec2<f32>(x0, y0);
+            centre = vec2<f32>(x0 + side, y0 + side);
+            x0 = x0 + side;
+            w = w - side;
+        } else if step == 1u {
+            side = w;
+            sq_min = vec2<f32>(x0, y0);
+            centre = vec2<f32>(x0, y0 + side);
+            y0 = y0 + side;
+            h = h - side;
+        } else if step == 2u {
+            side = h;
+            sq_min = vec2<f32>(x0 + w - side, y0);
+            centre = vec2<f32>(x0 + w - side, y0);
+            w = w - side;
+        } else {
+            side = w;
+            sq_min = vec2<f32>(x0, y0 + h - side);
+            centre = vec2<f32>(x0 + side, y0 + h - side);
+            h = h - side;
+        }
+        // Only the quarter of the circle inside this square belongs to the spiral.
+        let margin = 2.0 / max(min(px_per_unit.x, px_per_unit.y), 1e-4);
+        let lo = sq_min - vec2<f32>(margin);
+        let hi = sq_min + vec2<f32>(side + margin);
+        if all(g >= lo) && all(g <= hi) {
+            let q = (g - centre) * px_per_unit;
+            best = min(best, ellipse_dist_px(q, vec2<f32>(side) * px_per_unit));
+        }
+    }
+    return best;
+}
+
+// Pixel distance to golden triangles: the TL→BR diagonal plus perpendiculars dropped from the
+// other two corners (computed in crop pixel space so the right angles hold at any aspect).
+fn golden_triangles_dist_px(c_uv: vec2<f32>, crop_px: vec2<f32>) -> f32 {
+    let p = c_uv * crop_px;
+    let a = vec2<f32>(0.0, 0.0);
+    let b = crop_px;
+    let ab = b - a;
+    let inv = 1.0 / max(dot(ab, ab), 1e-6);
+    let c = vec2<f32>(crop_px.x, 0.0);
+    let d = vec2<f32>(0.0, crop_px.y);
+    let fc = a + ab * (dot(c - a, ab) * inv);
+    let fd = a + ab * (dot(d - a, ab) * inv);
+    return min(segment_dist(p, a, b), min(segment_dist(p, c, fc), segment_dist(p, d, fd)));
+}
+
 fn apply_crop_overlay(
     base_rgb: vec3<f32>,
     ori_uv: vec2<f32>,
@@ -1730,16 +1828,32 @@ fn apply_crop_overlay(
     let dx_edge = min(local_u, 1.0 - local_u) * crop_px.x;
     let dy_edge = min(local_v, 1.0 - local_v) * crop_px.y;
 
-    // Composition guide grid lines inside crop frame
-    if grid_mode == 1u || grid_mode == 2u {
-        let g1 = select(0.381966, 1.0 / 3.0, grid_mode == 1u);
+    // Composition guide grid lines inside crop frame (`grid_mode = mode + 8 * orientation`)
+    let grid_orient = (grid_mode >> 3u) & 7u;
+    let guide_mode = grid_mode & 7u;
+    if guide_mode == 4u || guide_mode == 5u {
+        var d_px = 1e9;
+        if guide_mode == 4u {
+            let c_uv = grid_orient_map(grid_orient, vec2<f32>(local_u, local_v));
+            let canon_px = select(crop_px, crop_px.yx, (grid_orient & 4u) != 0u);
+            d_px = golden_spiral_dist_px(c_uv, canon_px);
+        } else {
+            // Triangles ignore transpose: the mapped point stays in crop pixel space.
+            let tri_uv = grid_orient_map(grid_orient & 3u, vec2<f32>(local_u, local_v));
+            d_px = golden_triangles_dist_px(tri_uv, crop_px);
+        }
+        if d_px < 0.85 {
+            rgb = mix(rgb, vec3<f32>(0.85, 0.87, 0.90), 0.42);
+        }
+    } else if guide_mode == 1u || guide_mode == 2u {
+        let g1 = select(0.381966, 1.0 / 3.0, guide_mode == 1u);
         let g2 = 1.0 - g1;
         let dv = min(abs(local_u - g1), abs(local_u - g2)) * crop_px.x;
         let dh = min(abs(local_v - g1), abs(local_v - g2)) * crop_px.y;
         if min(dv, dh) < 0.85 {
             rgb = mix(rgb, vec3<f32>(0.85, 0.87, 0.90), 0.42);
         }
-    } else if grid_mode == 3u {
+    } else if guide_mode == 3u {
         let diag_len = max(length(crop_px), 1.0);
         let scale = (crop_px.x * crop_px.y) / diag_len;
         let d1 = abs(local_u - local_v) * scale;

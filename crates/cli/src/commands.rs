@@ -103,13 +103,17 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
         Command::Rename(args) => crate::cmd_meta::cmd_rename(args, opts),
         Command::Facets(args) => crate::cmd_albums::cmd_facets(args, opts),
         Command::Album { sub } => crate::cmd_albums::cmd_album(sub, opts),
-        Command::Open { path } => cmd_open(path, opts),
+        Command::Open { path, slideshow } => {
+            cmd_open(path, &crate::interop::slideshow_gui_args(&slideshow)?, opts)
+        }
         Command::Completions { shell } => {
             let mut cmd = Cli::command();
             clap_complete::generate(shell, &mut cmd, "rd", &mut io::stdout());
             Ok(exit_code::OK)
         }
         Command::Mcp { http, port } => cmd_mcp(http, port),
+        Command::ToolPreset { sub } => crate::interop::cmd_tool_preset(sub, opts),
+        Command::Shortcuts(args) => crate::interop::cmd_shortcuts(args, opts),
     }
 }
 
@@ -121,9 +125,9 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd inspect <photo>", "summary": "Fast metadata, EXIF, and sidecar inspection" },
         { "command": "rd analyze <paths...>", "summary": "Quantitative tonal, color cast, skin, palette, sharpness, and auto suggestions" },
         { "command": "rd edit <paths...>", "summary": "Non-destructively update `.rune-edit.json` sidecars (`--set`, `--preset`, `--profile`, `--profile-strength`, `--wb-preset`, `--film-curve`, `--processing-mode`, `--pick-film-base`, `--vignette-method`, `--pick-skin`, `--pick-color-slice`, `--auto`, `--patch`, `--reset`)" },
-        { "command": "rd cull <paths...>", "summary": "Batch-set star ratings, Pick/Reject flags, and 7 Color Tags (`--color-tag`)" },
+        { "command": "rd cull <paths...>", "summary": "Batch-set star ratings, Pick/Reject flags, and 7 Color Tags (`--color-tag`); `--group-similar [--threshold N] [--max-gap SECS|--ignore-time]` reports near-duplicate stacks" },
         { "command": "rd variant list|new|clone|select|delete <photo>", "summary": "Manage non-destructive Virtual Variants inside `.rune-edit.json`" },
-        { "command": "rd style list|save|apply|delete", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`)" },
+        { "command": "rd style list|save|apply|delete|import", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`); import Capture One `.costyle`/`.costylepack` (`--overwrite`)" },
         { "command": "rd copy-look <src> <dst...>", "summary": "Selective Adjustments Clipboard (`--groups` or `--autoselect-adjusted`)" },
         { "command": "rd levels pick|auto <photo>", "summary": "Levels Shadow/Highlight eyedroppers (`--black x,y`, `--white x,y`, `--channel master|rgb`), Target Levels (`--target-black`, `--target-white`), and Auto Levels (`--clip-pct`)" },
         { "command": "rd smart --reference <ref> <targets...>", "summary": "Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo (`--no-exposure`, `--max-delta`)" },
@@ -143,7 +147,9 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd rename <paths...> -t <template> [--start N] [--apply]", "summary": "Batch Rename with naming + IPTC tokens (`{Creator}`, `{Title}`, `{Keyword}`…); dry-run by default, collision-checked, moves sidecars & RAW+JPEG pairs" },
         { "command": "rd facets <dir> [--album NAME]", "summary": "Faceted counts: camera, lens, ISO bucket, month, orientation, rating, flag, color tag, keyword" },
         { "command": "rd album list|show|save|delete|schema <dir>", "summary": "Persisted Smart Albums in `.rune-session.json` (`--rule min_rating=4 --rule keyword=Places|Paris [--any]`)" },
-        { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI" }
+        { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI (`--slideshow [--interval SECS]` starts a full-screen slideshow)" },
+        { "command": "rd tool-preset list|save-curve", "summary": "Per-tool Tone Curve & Levels presets (`rd edit --curve-preset/--levels-preset`), save current curve as `user:<slug>`" },
+        { "command": "rd shortcuts [--html out.html]", "summary": "Keyboard-shortcut cheat sheet (JSON rows incl. custom bindings, or a self-contained HTML page; `--overwrite`, `--settings`)" }
     ]);
 
     let patch_meta = json!({
@@ -297,8 +303,8 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
             "Manage Virtual Variants on a photo sidecar",
         ),
         (
-            "rd style list|save|apply|delete",
-            "Save, apply, or additively stack reusable User Styles",
+            "rd style list|save|apply|delete|import",
+            "Save, apply, or additively stack reusable User Styles; import Capture One .costyle/.costylepack",
         ),
         (
             "rd copy-look <src> <dst...>",
@@ -363,6 +369,14 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         (
             "rd open [path]",
             "Launch Rune Darkroom GUI on a photo or folder",
+        ),
+        (
+            "rd tool-preset list|save-curve",
+            "Tone Curve & Levels presets (rd edit --curve-preset/--levels-preset), save current curve",
+        ),
+        (
+            "rd shortcuts [--html out.html]",
+            "Keyboard shortcut cheat sheet (JSON rows or print-friendly HTML export)",
         ),
     ];
     let commands: Vec<Value> = all_cmds
@@ -718,6 +732,7 @@ fn analyze_single_photo(
             "graded_srgb": graded_srgb,
             "hsl": hsl,
             "lab": lab,
+            "cmyk": rune_editor_core::cmyk::srgb_to_cmyk_percent(graded_srgb),
             "wb_neutralizer": {
                 "temperature": wb_temp,
                 "tint": wb_tint,
@@ -758,6 +773,11 @@ fn cmd_edit(args: EditArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
         }
         None => None,
     };
+    let parsed_patch = crate::interop::merge_edit_tool_presets(
+        parsed_patch,
+        args.curve_preset.as_deref(),
+        args.levels_preset.as_deref(),
+    )?;
 
     let preset_recipe: Option<DevelopRecipe> = match &args.preset {
         Some(p) => Some(load_preset_or_file(p)?),
@@ -1099,6 +1119,11 @@ fn edit_single_photo(
 }
 
 fn cmd_cull(args: CullArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
+    if args.similar.group_similar {
+        return crate::interop::cmd_group_similar(&args, opts, |inputs| {
+            expand_input_paths(inputs, false, &[])
+        });
+    }
     if args.rate.is_none() && !args.pick && !args.reject && !args.unflag && args.color_tag.is_none()
     {
         return Err(CliError::validation(
@@ -1303,6 +1328,11 @@ fn cmd_variant(sub: VariantCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
 
 fn cmd_style(sub: StyleCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
     match sub {
+        StyleCmd::Import {
+            file,
+            overwrite,
+            styles_dir,
+        } => crate::interop::cmd_style_import(&file, overwrite, styles_dir, opts),
         StyleCmd::List { styles_dir } => {
             let dir = styles_dir.unwrap_or_else(default_styles_dir);
             let styles = list_user_styles_in_dir(&dir)?;
@@ -2303,6 +2333,8 @@ fn cmd_preset(sub: PresetCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 copy_from: None,
                 only,
                 patch: None,
+                curve_preset: None,
+                levels_preset: None,
                 reset: None,
                 exposure: None,
                 contrast: None,
@@ -3216,7 +3248,11 @@ fn cmd_mcp(http: bool, port: u16) -> Result<u8, CliError> {
     }
 }
 
-fn cmd_open(path: Option<PathBuf>, opts: &RuntimeOpts) -> Result<u8, CliError> {
+fn cmd_open(
+    path: Option<PathBuf>,
+    extra_gui_args: &[String],
+    opts: &RuntimeOpts,
+) -> Result<u8, CliError> {
     let canonical_path = match &path {
         Some(p) => {
             ensure_exists(p)?;
@@ -3237,6 +3273,7 @@ fn cmd_open(path: Option<PathBuf>, opts: &RuntimeOpts) -> Result<u8, CliError> {
     if let Some(p) = &canonical_path {
         cmd.arg(p);
     }
+    cmd.args(extra_gui_args);
     if !opts.dry_run {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -3249,7 +3286,7 @@ fn cmd_open(path: Option<PathBuf>, opts: &RuntimeOpts) -> Result<u8, CliError> {
     emit_ok(
         opts,
         "open",
-        json!({ "binary": launched, "path": canonical_path }),
+        json!({ "binary": launched, "path": canonical_path, "gui_args": extra_gui_args }),
         &human,
     );
     Ok(exit_code::OK)
@@ -5116,6 +5153,8 @@ mod tests {
             copy_from: None,
             only: Vec::new(),
             patch: None,
+            curve_preset: None,
+            levels_preset: None,
             reset: None,
             exposure: None,
             contrast: None,
@@ -5641,6 +5680,7 @@ mod tests {
                     reject: false,
                     unflag: false,
                     color_tag: Some("purple".to_owned()),
+                    similar: Default::default(),
                 },
                 &opts,
             )

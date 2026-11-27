@@ -3601,6 +3601,7 @@ name = "rune-editor"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "image",
  "rune",
  "rune-editor-core",
  "rune-editor-decode",
@@ -3618,6 +3619,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "half",
+ "image",
  "rayon",
  "rune-editor-core",
  "rune-editor-decode",
@@ -3631,6 +3633,7 @@ name = "rune-editor-core"
 version = "0.1.0"
 dependencies = [
  "half",
+ "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

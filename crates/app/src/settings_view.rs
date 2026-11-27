@@ -383,8 +383,9 @@ fn agent_mcp_section(s: &AppState, k: &Kit) -> El {
     let activity_label = match &s.mcp_last_activity {
         Some(last) => format!("{} tool call(s) · Last: {last}", s.mcp_request_count),
         None => format!(
-            "{} tool call(s) · {MCP_PROTOCOL_LATEST} · 10 tools · {param_count} synced params",
-            s.mcp_request_count
+            "{} tool call(s) · {MCP_PROTOCOL_LATEST} · {} tools · {param_count} synced params",
+            s.mcp_request_count,
+            rune_editor_mcp::tool_definitions().len()
         ),
     };
 
@@ -1784,12 +1785,20 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                         )),
                 )
                 .child(
-                    Button::new("Reset Defaults")
-                        .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
-                        .disabled(!s.shortcuts.is_any_customized())
-                        .on_press_tx(|s: &mut AppState, tx| s.reset_shortcut_defaults_tx(tx))
-                        .build(k),
+                    row()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(crate::shortcuts_export::export_shortcuts_button(k))
+                        .child(
+                            Button::new("Reset Defaults")
+                                .variant(ButtonVariant::Neutral)
+                                .control_size(ControlSize::Small)
+                                .disabled(!s.shortcuts.is_any_customized())
+                                .on_press_tx(|s: &mut AppState, tx| {
+                                    s.reset_shortcut_defaults_tx(tx)
+                                })
+                                .build(k),
+                        ),
                 ),
         )
         .child(

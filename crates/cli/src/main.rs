@@ -9,6 +9,7 @@ mod cmd_export_output;
 mod cmd_meta;
 mod cmd_smart;
 mod commands;
+mod interop;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -325,7 +326,7 @@ pub enum Command {
         #[command(subcommand)]
         sub: VariantCmd,
     },
-    /// Manage reusable User Styles and additive Style Stacking (`list`, `save`, `apply`, `delete`).
+    /// Manage reusable User Styles and additive Style Stacking (`list`, `save`, `apply`, `delete`, `import`).
     Style {
         #[command(subcommand)]
         sub: StyleCmd,
@@ -398,12 +399,22 @@ pub enum Command {
     Open {
         /// Optional photo or folder path to open.
         path: Option<PathBuf>,
+        /// Start a full-screen slideshow of the opened photo/folder (`--interval` seconds).
+        #[command(flatten)]
+        slideshow: interop::SlideshowArgs,
     },
     /// Generate shell completion scripts (`zsh`, `bash`, `fish`).
     Completions {
         /// Shell name (`zsh`, `bash`, `fish`).
         shell: clap_complete::Shell,
     },
+    /// Capture One-style per-tool presets: list Tone Curve / Levels presets or save the current curve (`list`, `save-curve`).
+    ToolPreset {
+        #[command(subcommand)]
+        sub: interop::ToolPresetCmd,
+    },
+    /// Keyboard-shortcut cheat sheet (JSON rows, or a print-friendly page with `--html out.html`).
+    Shortcuts(interop::ShortcutsArgs),
     /// Run the local MCP 2025-11-25 server (stdio by default, or `--http` on 127.0.0.1).
     Mcp {
         /// Serve Streamable HTTP (`http://127.0.0.1:<port>/mcp`) instead of stdio.
@@ -523,6 +534,12 @@ pub struct EditArgs {
     /// Apply a sparse `RecipePatch` JSON string or `-` to read from stdin.
     #[arg(long)]
     pub patch: Option<String>,
+    /// Apply a Tone Curve preset to all curve channels (built-in id from `rd tool-preset list`, or `user:<slug>`).
+    #[arg(long)]
+    pub curve_preset: Option<String>,
+    /// Apply a master Levels preset (built-in id from `rd tool-preset list`).
+    #[arg(long)]
+    pub levels_preset: Option<String>,
     /// Reset a tool group (`all`, `tone`, `film_negative`, `wb`, `color`, `wheels`, `hsl`, `advanced_color`, `skin_tone`, `levels`, `curves`, `detail`, `bw`, `effects`, `lens`, `geometry`, `layers`).
     #[arg(long)]
     pub reset: Option<String>,
@@ -592,6 +609,9 @@ pub struct CullArgs {
     /// Set Capture One Color Tag (`none`, `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`).
     #[arg(long)]
     pub color_tag: Option<String>,
+    /// Group Similar (read-only): report near-duplicate stacks instead of culling.
+    #[command(flatten)]
+    pub similar: interop::GroupSimilarArgs,
 }
 
 #[derive(Subcommand, Debug)]
@@ -665,6 +685,15 @@ pub enum StyleCmd {
     /// Delete a saved User Style by name or slug.
     Delete {
         name: String,
+        #[arg(long)]
+        styles_dir: Option<PathBuf>,
+    },
+    /// Import a Capture One `.costyle` or `.costylepack` as regular User Style(s) with a per-key report.
+    Import {
+        file: PathBuf,
+        /// Replace existing User Styles with the same slug (default: skip and report).
+        #[arg(long)]
+        overwrite: bool,
         #[arg(long)]
         styles_dir: Option<PathBuf>,
     },
@@ -1217,6 +1246,8 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Open { .. } => "open",
         Command::Completions { .. } => "completions",
         Command::Mcp { .. } => "mcp",
+        Command::ToolPreset { .. } => "tool_preset",
+        Command::Shortcuts(..) => "shortcuts",
     }
 }
 

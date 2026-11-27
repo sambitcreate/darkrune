@@ -750,3 +750,102 @@ MCP `rune_edit_photo`: `"auto": ["ca"]` (also valid in `auto_tools`). The respon
 `auto.ca`. GUI: the `A` (Analyze) button on the **LENS CORRECTION** card (Lens tab),
 **Image → Configurable Auto Adjust → Auto CA Analyze**, and the *Chromatic Aberration*
 checklist entry.
+---
+
+## Styles Interop, Viewer & Culling (2026-11 parity wave)
+
+### Capture One `.costyle` / `.costylepack` import
+
+Imported styles become **regular User Styles** (`~/.config/rune-darkroom/styles/<slug>.json`) and are then used with `rd style apply` / `rune_manage_workflow` `style_apply` like any other.
+
+```bash
+rd style import "Warm Matte.costyle"            # single style
+rd style import Looks.costylepack --dry-run     # report only, nothing written
+rd style import Looks.costylepack --overwrite   # replace styles with the same slug
+```
+
+- GUI: Style tab → **User Styles** → **Import Capture One Style…** (status bar shows mapped / unsupported / unknown counts).
+- MCP: `rune_interop` `{ "action": "style_import", "path": "/abs/Looks.costylepack", "overwrite": false, "dry_run": false }`. `path` must be a regular file (no symlinks, no `..`) ending in `.costyle`/`.costylepack`.
+- Every `<E K=… V=…/>` key is reported in exactly one bucket per style: `mapped` (with Rune `target` + `converted` value), `ignored` (metadata such as `Name`/`UUID`; geometry such as `Rotation`/`Flip`/`Crop` is never imported), `unsupported` (known C1 tools without a faithful mapping — absolute Kelvin WB, Color Editor `ColorCorrections`, ICC/film curve, lens/keystone, method selectors, B&W — and invalid values), or `unknown`. Nested `E` entries (style layers) are counted in `warnings`.
+- Existing styles are **skipped** unless `--overwrite` / `overwrite: true`; `rd style import` exits `1` when any style was skipped.
+- Value scales (C1 → Rune): `Exposure` EV 1:1; `Contrast`, `Brightness`, `Saturation`, `Clarity(Amount)`, `ClarityStructure`, `Dehaze` → `v/100`; `HighlightRecovery` → `highlights = −v/100`; `ShadowRecovery` → `shadows = v/100`; `WhiteRecovery` → `whites = −v/100`; `BlackRecovery` → `blacks = v/100`; `Vignetting` EV → `vignette = v/4`; `FilmGrainAmount`/`FilmGrainGranularity` → `grain`/`grain_size = v/100`; `UsmAmount` → `sharpen = v/1000`; `UsmRadius` px 1:1 (clamped `0.5..=4`); `UsmThreshold` → `v/10`; `UsmHaloSuppression` → `v/100`; `NoiseReductionLuminance`/`Color` → `v/100`; `ColorBalance{,Shadow,Midtone,Highlight}` `r;g;b` gains → master/shadows/midtones/highlights wheel via the exact inverse of Rune's wheel gain model; `GradationCurve{,Red,Green,Blue,Y}` `x,y;x,y…` (0..1 or 0..255) → `curves.{rgb,red,green,blue,luma}`; `LevelsShadow`/`LevelsHighlight` (0..255) → `levels.in_black`/`in_white`, `LevelsMidtone` gamma → `levels.in_mid = log2(g)`, `LevelsTargetShadow`/`Highlight` → `out_black`/`out_white` (an `r;g;b` triplet is applied per channel).
+- Safety: 1 MiB per style, 32 MiB per pack, ≤512 ZIP entries, ≤64 MiB total inflated (checked before inflating, inflate output hard-limited, CRC-32 verified), stored/deflate only, encrypted/Zip64/multi-disk rejected, nothing extracted to disk. XML `<!DOCTYPE`/`<!ENTITY`/CDATA are rejected and only the 5 predefined entities + numeric references are decoded.
+
+### Per-tool presets (Tone Curve & Levels)
+
+One shared table (`crates/core/src/tool_presets.rs`) drives GUI, CLI and MCP.
+
+- Curve presets: `linear`, `medium_contrast`, `strong_contrast`, `film_fade`, `matte`, `cross_process` (per-channel R/G/B), `brighten`, `darken`, plus user presets `user:<slug>` (`~/.config/rune-darkroom/curve_presets/<slug>.json`). Applying sets **all five** curve channels (unspecified channels reset to identity).
+- Levels presets (master; per-channel levels reset): `neutral`, `expand_range`, `crush_blacks`, `faded_print`, `brighten_mids`, `darken_mids`.
+
+```bash
+rd tool-preset list                                   # built-ins + user curve presets (JSON when piped)
+rd edit photo.ARW --curve-preset film_fade --levels-preset expand_range
+rd edit photo.ARW --curve-preset user:my_fade
+rd tool-preset save-curve photo.ARW --name "My Fade"  # refuses to replace unless --overwrite
+```
+
+- GUI: Light tab → Tone Curve → **Curve Presets** disclosure (pills + "Save curve as…"); Levels → **Levels Presets**. Each application is a single undoable step.
+- MCP `rune_interop`: `{ "action": "tool_preset_list" }`, `{ "action": "tool_preset_apply", "path"?: "...", "curve_preset"?: "matte", "levels_preset"?: "faded_print" }` (omit `path` for the open GUI photo; honours the live-edit setting, records history), `{ "action": "curve_preset_save", "name": "My Fade", "path"?: "...", "overwrite"?: false }`.
+
+### Group Similar (near-duplicate culling stacks)
+
+Read-only grouping of near-duplicate frames: 64-bit perceptual **dHash** on a 64 px thumbnail (9×8 luma grid) plus **capture-time proximity** (EXIF `DateTimeOriginal`, falling back to file modification time). Two frames link when the hash Hamming distance is `<= threshold` (default `10` of 64 bits) **and** their capture times are within `max_time_gap_secs` (default `30`; skipped when unknown or `ignore_time`). Stacks are the transitive groups (≥ 2 frames, first frame = representative).
+
+```bash
+rd cull ./shoot --group-similar                      # JSON: { groups: [{count, representative, members}], unhashed, ... }
+rd cull ./shoot --group-similar --threshold 6 --max-gap 5
+rd cull ./shoot --group-similar --ignore-time         # hash only
+```
+
+- `--group-similar` never mutates sidecars and conflicts with `--rate/--pick/--reject/--unflag/--color-tag`.
+- MCP `rune_interop`: `{ "action": "group_similar", "folder": "/abs/shoot" }` or `{ "action": "group_similar", "paths": [...], "threshold": 8, "max_time_gap_secs": 10, "ignore_time": false }` (≤ 5000 photos; folder non-recursive, no symlinks / `..`).
+- GUI: Grid Browser header → **Group Similar** switch. Collapsed stacks show only their representative with a `▣ n` badge (grid + filmstrip); click the badge to expand (`k/n` badges) or collapse.
+
+### Full-screen Slideshow
+
+Cycles the currently **filtered** photos (respects All / Picks / ★ / color-tag / search filters) full-screen with a crossfade.
+
+- GUI: **View → Slideshow**. `Space` pause/resume, `←`/`→` (or `↑`/`↓`) step with wrap-around, `Esc` exits and restores the inspector / filmstrip / grid layout. Default 4 s per slide (`1..=60`).
+- CLI: `rd open ./shoot --slideshow [--interval 6]` (launches the GUI with `--slideshow --slideshow-interval=6`).
+- MCP `rune_interop` (GUI-hosted server only; headless `rd mcp` returns `NO_GUI`): `{ "action": "slideshow_start", "interval_secs": 5 }`, `{ "action": "slideshow_stop" }`.
+
+### CMYK color readout
+
+Naive, device-independent **full-GCR** CMYK from display sRGB (not an ICC press profile): `K = 1 − max(R′,G′,B′)`, `C = (1 − R′ − K)/(1 − K)` (likewise M/Y), reported in percent.
+
+- GUI: click the histogram probe's `RGB · HSL · Lab` caption (or **View → Probe Readout: CMYK**) to switch the probe to `CMYK C0 M18 Y32 K22`.
+- CLI: `rd inspect photo.jpg --sample 0.5,0.4` now includes `sample.cmyk` (`[c, m, y, k]` percentages).
+- MCP `rune_interop`: `{ "action": "color_readout", "x": 0.5, "y": 0.4, "path"?: "..." }` → `srgb`, `rgb8`, `hsl`, `lab`, `cmyk` of the developed pixel.
+
+### Composition guides: Golden Spiral & Golden Triangles
+
+`geometry.grid` adds `spiral` (aliases `golden_spiral`, `fibonacci`) and `triangles` (`golden_triangles`) alongside `none | thirds | golden | diagonal`. These are viewer-only crop-mode overlays: they never change pixels or exports. `geometry.grid_orientation` (`u8`, `0..=7`, default `0`) holds orientation bits: `1` = flip horizontal, `2` = flip vertical, `4` = transpose (the spiral is fitted along the other edge). Triangles use only the flip bits. The GUI **↻ Rotate** button applies a true quarter turn of the guide (`rotate_grid_orientation`). Old sidecars without the field load as `0`. Values outside `0..=7` are rejected by `rd edit` / `set_param_by_str`, and masked to 3 bits in `RecipePatch`.
+
+- GUI: Crop tab → **COMPOSITION GRID** card. The first row has `Off · Thirds · Golden · Diag`, the second has `Spiral · Triangles`, and when one of those two is active an orientation row appears with **Flip H** / **Flip V** / **↻ Rotate**. The spiral row is the only one with Flip V and Rotate. The titlebar **Overlays ▾ → Composition Grid** cycles through all six modes.
+- CLI: `rd edit photo.jpg --set geometry.grid=spiral --set geometry.grid_orientation=5`. `rd cli search spiral` finds the orientation parameter.
+- MCP: `rune_edit_photo` with `"patch": {"geometry": {"grid": "GoldenSpiral", "grid_orientation": 1}}`, or `"set": {"geometry.grid": "triangles", "geometry.grid_orientation": 1}`.
+
+### Keyboard shortcut cheat sheet
+
+All three surfaces share one table, `rune_editor_core::shortcut_sheet`. It holds the 16 customizable single-key bindings (with user overrides from `~/.config/rune-darkroom/settings.json` → `"shortcuts"`) plus the fixed ⌘ / ⌥ / slideshow bindings. Each row has `section`, `keys`, `action`, an optional `id`, and `customized`. The HTML output is a single self-contained page: no scripts, no external resources, light/dark and print styles.
+
+- GUI: **Settings → Shortcuts & Workflow → Keyboard Shortcuts → Export Shortcuts…**. This opens the native save panel and uses the live bindings. If the file name has no extension, `.html` is added.
+- CLI: `rd shortcuts` prints JSON rows, or a readable table with `--format text`. `rd shortcuts --html keys.html [--overwrite] [--settings FILE]` writes the page. An existing file fails with `OUTPUT_EXISTS` (exit 5) unless you pass `--overwrite`.
+- MCP `rune_interop`: `{ "action": "shortcuts", "out"?: "/abs/keys.html", "overwrite"?: false }`. `out` must end in `.html` / `.htm`, sit in an existing directory, and contain no `..`. It is never written through a symlink.
+
+### Browser List View
+
+The GUI session browser (`G`) has a **Grid | List** switch on its second header row. List View shows one compact row per photo with these columns:
+
+- thumbnail
+- file name
+- camera · lens
+- rating: clickable stars, and clicking the current rating clears it
+- Pick / Reject flag
+- color tag
+- **EDITS**: the number of modified tool groups (`modified_recipe_groups`), plus `V<n>` when the photo has variants
+
+List View uses the same All / Picks / ★3+ filters, color-tag filters, search and Group Similar stacks as the grid. Clicking a row opens that photo, and rejected rows are dimmed.
+
+List View is a GUI layout only. Agents get the same per-photo data from `rd session scan <folder>` (folder-wide) or MCP `rune_inspect_photo` (per photo). Ratings, flags and tags are changed with `rd cull`, or with `rune_cull_or_export` over MCP.

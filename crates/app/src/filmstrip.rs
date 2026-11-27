@@ -18,7 +18,7 @@ use crate::tokens::{border, color, radius, size, space, ty};
 
 pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
     let (total, picks, _rejects) = s.catalog.counts();
-    let visible = s.catalog.filtered_indices();
+    let visible = crate::similar::collapse_visible(s, s.catalog.filtered_indices());
 
     let title_str = if let Some(folder) = &s.catalog.folder {
         folder
@@ -265,6 +265,9 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize) -> El {
 
     if let Some(px) = s.thumbnails.get(&entry.path) {
         preview = preview.pixels_fit(px, SurfaceFit::Fill);
+    }
+    if let Some(badge) = crate::similar::stack_badge(s, k, idx) {
+        preview = preview.child(badge);
     }
 
     if color_tag != ColorTag::None {

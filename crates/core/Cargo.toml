@@ -7,6 +7,8 @@ repository.workspace = true
 
 [dependencies]
 half.workspace = true
+# Bounded in-memory inflate for `.costylepack` (already in the lockfile via png/flate2).
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

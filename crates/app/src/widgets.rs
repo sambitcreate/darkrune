@@ -14,8 +14,8 @@ use rune_editor_core::{
     canonical_profile_id, default_curve_points, linear_to_srgb, temperature_to_kelvin,
 };
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit,
-    SegmentedControl, Switch, TextInput,
+    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Switch,
+    TextInput,
 };
 use rune_theme_opencode::icons;
 
@@ -182,15 +182,19 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
                 ),
             )
             .child(
-                text(format!(
-                    "HSL {:.0}° {:.0} {:.0} · Lab {:.0} {:+.0} {:+.0}",
-                    c.hsl[0],
-                    c.hsl[1],
-                    c.hsl[2],
-                    c.lab[0],
-                    if c.lab[1].abs() < 0.5 { 0.0 } else { c.lab[1] },
-                    if c.lab[2].abs() < 0.5 { 0.0 } else { c.lab[2] }
-                ))
+                text(if s.probe_cmyk {
+                    crate::color_probe::cmyk_label(c.rgb8)
+                } else {
+                    format!(
+                        "HSL {:.0}° {:.0} {:.0} · Lab {:.0} {:+.0} {:+.0}",
+                        c.hsl[0],
+                        c.hsl[1],
+                        c.hsl[2],
+                        c.lab[0],
+                        if c.lab[1].abs() < 0.5 { 0.0 } else { c.lab[1] },
+                        if c.lab[2].abs() < 0.5 { 0.0 } else { c.lab[2] }
+                    )
+                })
                 .font(ty::mono_probe(k))
                 .color(k.c.text_muted),
             )
@@ -201,11 +205,7 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             .h(size::PROBE_FOOTER_H)
             .items_center()
             .justify_between()
-            .child(
-                text("RGB · HSL · Lab")
-                    .font(ty::mono_micro(k))
-                    .color(k.c.text_faint),
-            )
+            .child(crate::color_probe::readout_mode_toggle(s, k))
             .child(
                 text("Hover photo to sample")
                     .font(ty::caption(k))
@@ -1214,6 +1214,8 @@ fn levels_section(s: &AppState, k: &Kit) -> El {
             ));
     }
 
+    let controls = controls.child(crate::tool_presets_ui::levels_presets_block(s, k));
+
     let actions = row()
         .items_center()
         .gap(space::XS)
@@ -1594,7 +1596,8 @@ fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
         .w_full()
         .gap(space::ROW_GAP)
         .child(controls_row)
-        .child(canvas_box);
+        .child(canvas_box)
+        .child(crate::tool_presets_ui::curve_presets_block(s, k));
 
     let reset = mini_reset_btn(k, "Reset active curve channel", channel_is_flat, |s, tx| {
         s.reset_active_curve_channel_tx(tx);
@@ -4925,22 +4928,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
         .child(straighten)
         .child(xform_row);
 
-    let grid_idx = CompositionGrid::ALL
-        .iter()
-        .position(|&g| g == geo.grid)
-        .unwrap_or(1);
-    let grid_labels = ["Off", "Thirds", "Golden", "Diag"];
-    let grid_seg = SegmentedControl::new(&grid_labels, Some(grid_idx))
-        .label("Composition grid overlay")
-        .width(None)
-        .on_pick(|s: &mut AppState, i, tx| {
-            let next_grid = CompositionGrid::ALL
-                .get(i)
-                .copied()
-                .unwrap_or(CompositionGrid::RuleOfThirds);
-            s.update_geometry_slider_tx(true, tx, |r| r.geometry.grid = next_grid);
-        })
-        .build(k);
+    let grid_seg = crate::composition_ui::composition_grid_body(s, k);
 
     let ks_neutral = geo.is_keystone_identity();
     let ks_adv_mod = usize::from(geo.keystone_aspect.abs() > 0.005)
@@ -5285,7 +5273,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
             InfoTip {
                 title: "Composition Grid Overlay",
                 shortcut: None,
-                description: "Displays Rule of Thirds, Golden Ratio, or Diagonal guides over the photo viewport (also toggled in the titlebar Overlays ▾ popover).",
+                description: "Displays Rule of Thirds, Golden Ratio, Diagonal, Golden Spiral, or Golden Triangles guides inside the crop frame; spiral / triangles can be flipped and rotated (also cycled in the titlebar Overlays ▾ popover).",
                 cli_key: "geometry.grid",
                 tier: "Tier 1 · Guides",
             },
@@ -5544,7 +5532,15 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
 
     let stack_mod =
         usize::from(s.stack_styles) + usize::from((s.style_strength - 1.0).abs() > 0.01);
-    let mut user_styles_body = col().w_full().gap(space::ROW_GAP).child(save_row);
+    let mut user_styles_body = col().w_full().gap(space::ROW_GAP).child(save_row).child(
+        Button::new("Import Capture One Style…")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press_tx(|_s: &mut AppState, tx| {
+                crate::styles_interop::trigger_import_costyle_dialog(tx)
+            })
+            .build(k),
+    );
     if s.user_styles.is_empty() {
         user_styles_body = user_styles_body.child(
             text("No saved user styles yet.")

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written Capture One style fixture (scalar tools). -->
+<SL Engine="1300">
+	<E K="Name" V="Warm Matte" />
+	<E K="UUID" V="7A1F3C2E-0000-4000-8000-000000000001" />
+	<E K="StyleSource" V="Styles" />
+	<E K="Exposure" V="0.5" />
+	<E K="Contrast" V="12" />
+	<E K="Brightness" V="-5" />
+	<E K="Saturation" V="-20" />
+	<E K="HighlightRecovery" V="30" />
+	<E K="ShadowRecovery" V="25" />
+	<E K="ClarityAmount" V="15" />
+	<E K="ClarityStructure" V="10" />
+	<E K="Vignetting" V="-1" />
+	<E K="FilmGrainAmount" V="30" />
+	<E K="UsmAmount" V="180" />
+	<E K="UsmRadius" V="0.8" />
+	<E K="Rotation" V="90" />
+</SL>

@@ -33,6 +33,8 @@ use rune_editor_decode::{
 };
 use serde_json::{Value, json};
 
+mod interop;
+
 use crate::protocol::{
     JsonRpcRequest, ToolAnnotations, ToolDef, jsonrpc_error, jsonrpc_ok,
     negotiate_protocol_version, rpc_err, tool_err, tool_ok,
@@ -104,6 +106,12 @@ pub trait McpHostBridge: Send + Sync {
     /// Informs the host that photos were renamed on disk (`(old, new)` pairs) so live catalog
     /// paths can follow. Returns `true` if any GUI entry was updated.
     fn on_photos_renamed(&self, _renamed: &[(PathBuf, PathBuf)]) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// Starts (`Some(interval_secs)`) or stops (`None`) the GUI full-screen slideshow.
+    /// Returns `true` when a live GUI handled the request (headless hosts return `false`).
+    fn control_slideshow(&self, _interval_secs: Option<f32>) -> Result<bool, String> {
         Ok(false)
     }
 
@@ -343,6 +351,7 @@ impl McpService {
             "rune_batch_rename" => crate::tools_meta::tool_batch_rename(self.host.as_ref(), &args),
             "rune_albums" => crate::tools_meta::tool_albums(self.host.as_ref(), &args),
             "rune_smart_adjust" => self.tool_smart_adjust(&args),
+            "rune_interop" => self.tool_interop(&args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -4979,6 +4988,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
         crate::tools_meta::batch_rename_tool_def(),
         crate::tools_meta::albums_tool_def(),
         smart_tools::smart_tool_definition(),
+        interop::tool_definition(),
     ];
     crate::tools_export_output::extend_export_schema(&mut defs);
     defs

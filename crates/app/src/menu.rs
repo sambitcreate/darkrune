@@ -436,6 +436,24 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .key_equivalent(sc("g"))
         .keys_first()
         .checked(grid_on),
+        MenuItem::new("Slideshow", |s: &mut AppState, tx| {
+            if s.slideshow.active {
+                s.stop_slideshow_tx(tx);
+            } else {
+                let interval = s.slideshow.interval_secs;
+                s.start_slideshow_tx(interval, tx);
+            }
+        })
+        .id("view-slideshow")
+        .menu("View")
+        .checked(s.slideshow.active),
+        MenuItem::new("Probe Readout: CMYK", |s: &mut AppState, tx| {
+            s.probe_cmyk = !s.probe_cmyk;
+            s.sync_window_state(tx);
+        })
+        .id("view-probe-cmyk")
+        .menu("View")
+        .checked(s.probe_cmyk),
         MenuItem::separator().menu("View"),
         MenuItem::new("Show Filmstrip", |s: &mut AppState, tx| {
             s.show_filmstrip = !s.show_filmstrip;

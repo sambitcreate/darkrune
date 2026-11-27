@@ -193,6 +193,17 @@ impl McpHostBridge for GuiMcpBridge {
         Ok(true)
     }
 
+    fn control_slideshow(&self, interval_secs: Option<f32>) -> Result<bool, String> {
+        self.handle.update_if(move |s, tx| {
+            match interval_secs {
+                Some(iv) => s.start_slideshow_tx(iv, tx),
+                None => s.stop_slideshow_tx(tx),
+            }
+            true
+        });
+        Ok(true)
+    }
+
     fn on_activity(&self, tool_name: &str, ok: bool) {
         let tool = tool_name.to_owned();
         self.handle.update_if(move |s, _| {

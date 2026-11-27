@@ -13,19 +13,27 @@
 
 mod albums_view;
 mod browser;
+mod color_probe;
 mod color_wheel_tex;
+mod composition_ui;
 mod compositor;
 mod export_output_view;
 mod export_view;
 mod filmstrip;
 mod layers_panel;
+mod list_view;
 mod mcp_bridge;
 mod menu;
 mod metadata_view;
 mod settings_view;
+mod shortcuts_export;
+mod similar;
+mod slideshow;
 mod smart_ui;
 mod state;
+mod styles_interop;
 mod tokens;
+mod tool_presets_ui;
 mod toolbar;
 mod widgets;
 
@@ -1226,6 +1234,9 @@ fn close_confirm_overlay(k: &Kit) -> El {
 }
 
 fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if slideshow::handle_key(s, ev, tx) {
+        return true;
+    }
     let cmd = ev.mods.cmd || ev.mods.ctrl;
     if (cmd || ev.mods.alt) && s.speed_edit.is_some() {
         s.end_speed_edit_tx(tx);
@@ -1731,6 +1742,18 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let k = tokens::kit();
     let insets = cx.chrome_insets();
 
+    if s.slideshow.active {
+        let stage = col()
+            .key("root")
+            .w_full()
+            .h_full()
+            .fill(k.c.black)
+            .on_key(handle_key)
+            .on_key_up(handle_key_up)
+            .child(slideshow::slideshow_view(s, k, photo_viewport(s, k)));
+        return rune_kit::root(stage, Vec::new());
+    }
+
     let body = if s.show_settings {
         settings_view(s, k)
     } else if s.show_export {
@@ -1921,6 +1944,17 @@ fn scene_crop(s: &mut AppState) {
     s.recipe.geometry.straighten_deg = 2.4;
     s.recipe.geometry.grid = CompositionGrid::RuleOfThirds;
     s.status_message = Some("Interactive Crop & Straighten • Rule of Thirds".to_owned());
+}
+
+fn scene_crop_spiral(s: &mut AppState) {
+    scene_crop(s);
+    s.recipe.geometry.straighten_deg = 0.0;
+    s.recipe.geometry.grid = CompositionGrid::GoldenSpiral;
+    s.recipe.geometry.grid_orientation = rune_editor_core::geometry::GRID_ORIENT_FLIP_H;
+    s.grid_open = true;
+    s.crop_open = false;
+    s.rotate_open = false;
+    s.status_message = Some("Crop • Golden Spiral (flipped)".to_owned());
 }
 
 fn scene_levels(s: &mut AppState) {
@@ -2123,6 +2157,12 @@ fn scene_grid_browser(s: &mut AppState) {
     s.auto_advance = true;
     s.active_tab = InspectorTab::Light;
     s.status_message = Some("Grid Browser • 7 Color Tags • Variants & Auto-Advance".to_owned());
+}
+
+fn scene_list_view(s: &mut AppState) {
+    scene_grid_browser(s);
+    s.browser_list_view = true;
+    s.status_message = Some("Session Browser • List View".to_owned());
 }
 
 fn scene_compare_variant(s: &mut AppState) {
@@ -2453,6 +2493,7 @@ fn main() {
             ("split", scene_split),
             ("filmstrip", scene_filmstrip),
             ("grid-browser", scene_grid_browser),
+            ("list-view", scene_list_view),
             ("compare-variant", scene_compare_variant),
             ("clipboard-styles", scene_clipboard_styles),
             ("export-recipes", scene_export_recipes),
@@ -2469,6 +2510,7 @@ fn main() {
             ("settings-ai-models", scene_settings_ai_models),
             ("settings-shortcuts", scene_settings_shortcuts),
             ("crop", scene_crop),
+            ("crop-spiral", scene_crop_spiral),
             ("lens-keystone", scene_lens_keystone),
             ("levels", scene_levels),
             ("bw", scene_bw),
@@ -2479,6 +2521,9 @@ fn main() {
             ("metadata", crate::metadata_view::scene_metadata),
             ("warm-film", |s| s.apply_preset("warm_film")),
             ("editorial-bw", |s| s.apply_preset("editorial_bw")),
+            ("slideshow", |s| {
+                s.start_slideshow(4.0);
+            }),
         ],
         ..AppSpec::new(
             "Rune Darkroom",
@@ -2538,6 +2583,7 @@ fn main() {
         if !headless_snap {
             initial_state.init_mcp_if_enabled();
         }
+        let slideshow_interval = slideshow::parse_launch_args(rune::tooling::extra_args());
         if !headless_snap
             && !has_scene
             && let Some(target_path) = rune::tooling::extra_args()
@@ -2551,6 +2597,9 @@ fn main() {
                     s.open_folder_tx(target_path, tx);
                 } else {
                     s.open_image_path_tx(target_path, tx);
+                }
+                if let Some(interval) = slideshow_interval {
+                    s.start_slideshow_tx(interval, tx);
                 }
                 true
             });
