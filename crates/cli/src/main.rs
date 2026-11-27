@@ -1099,7 +1099,7 @@ pub struct ExportArgs {
     /// Output file (for a single photo) or output directory (for batches).
     #[arg(short, long)]
     pub out: PathBuf,
-    /// Output format: `jpeg`, `png8`, `png16`, `tiff16`, `webp`.
+    /// Output format: `jpeg`, `png8`, `png16`, `tiff16`, `webp`, `psd8`, `psd16` (`psd` = 16-bit).
     #[arg(long = "to", default_value = "jpeg")]
     pub to: String,
     /// JPEG quality `1..=100` (default `92`).

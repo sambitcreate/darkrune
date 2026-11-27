@@ -107,7 +107,8 @@ pub fn trigger_export_dialog(s: &AppState, tx: &mut Tx) {
     .filter("JPEG Image", &["jpg", "jpeg"])
     .filter("WebP Image", &["webp"])
     .filter("16-bit PNG", &["png"])
-    .filter("16-bit TIFF", &["tiff", "tif"]);
+    .filter("16-bit TIFF", &["tiff", "tif"])
+    .filter("16-bit Photoshop PSD", &["psd"]);
 
     tx.save_file(options, |s: &mut AppState, result, tx| match result {
         Ok(Some(dest)) => s.export_to_path_tx(dest, tx),

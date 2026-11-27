@@ -240,14 +240,14 @@ fn cmd_capabilities(opts: &RuntimeOpts) -> Result<u8, CliError> {
         "export_backends": ["cpu"],
         "raw_extensions": RAW_EXTENSIONS,
         "raster_extensions": RASTER_EXTENSIONS,
-        "export_formats": ["jpeg", "png8", "png16", "tiff16", "webp"],
+        "export_formats": ["jpeg", "png8", "png16", "tiff16", "webp", "psd8", "psd16"],
         "builtin_presets": presets,
         "builtin_camera_profiles": profiles,
         "profile_import_extensions": ALLOWED_PROFILE_EXTENSIONS,
         "registered_params_count": rune_editor_core::all_param_descriptors().len(),
     });
     let human = format!(
-        "Rune Darkroom CLI v{} ({}/{})\nDecode: {}\nFormats: jpeg, png8, png16, tiff16, webp\nPresets: {}\nCamera Profiles: {} ({} bundled; import .dcp/.icc/.icm/.cube)\nRegistered params: {}",
+        "Rune Darkroom CLI v{} ({}/{})\nDecode: {}\nFormats: jpeg, png8, png16, tiff16, webp, psd8, psd16\nPresets: {}\nCamera Profiles: {} ({} bundled; import .dcp/.icc/.icm/.cube)\nRegistered params: {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -2606,6 +2606,12 @@ fn cmd_export(args: ExportArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     }
 
     let (format, ext) = parse_export_format(&args.to, args.quality)?;
+    // A `.psd` output must contain a Photoshop document: infer PSD 16-bit when `--to` was
+    // left at its `jpeg` default, and reject an explicit non-PSD format.
+    let (format, ext) = match psd_out_format(&args.out, &args.to, format, ext)? {
+        Some(psd) => (psd, "psd"),
+        None => (format, ext),
+    };
     let color_space = ExportColorSpace::from_cli_str(&args.color_space).ok_or_else(|| {
         CliError::validation(format!(
             "Unsupported --color-space '{}' (expected srgb, display-p3, or adobe-rgb)",
@@ -3521,10 +3527,36 @@ fn parse_export_format(raw: &str, quality: u8) -> Result<(ExportFormat, &'static
         "png16" => Ok((ExportFormat::Png16, "png")),
         "tif" | "tiff" | "tiff16" => Ok((ExportFormat::Tiff16, "tif")),
         "webp" => Ok((ExportFormat::WebP, "webp")),
+        "psd8" => Ok((ExportFormat::Psd8, "psd")),
+        "psd" | "psd16" => Ok((ExportFormat::Psd16, "psd")),
         other => Err(CliError::validation(format!(
-            "Unsupported export format '{other}'. Valid: jpeg, png8, png16, tiff16, webp"
+            "Unsupported export format '{other}'. Valid: jpeg, png8, png16, tiff16, webp, psd8, psd16"
         ))),
     }
+}
+
+/// Resolves the export format for a `.psd` output file (see `cmd_export`).
+fn psd_out_format(
+    out: &Path,
+    to: &str,
+    format: ExportFormat,
+    ext: &str,
+) -> Result<Option<ExportFormat>, CliError> {
+    let is_psd_out = out
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("psd"));
+    if !is_psd_out || ext == "psd" {
+        return Ok(None);
+    }
+    if to.trim().eq_ignore_ascii_case("jpeg") {
+        return Ok(Some(ExportFormat::Psd16));
+    }
+    Err(CliError::validation(format!(
+        "Output '{}' is a .psd file but --to {} writes {:?}; use --to psd8 or --to psd16",
+        out.display(),
+        to,
+        format
+    )))
 }
 
 fn infer_format_from_ext(path: &Path, quality: u8) -> ExportFormat {
@@ -3537,6 +3569,7 @@ fn infer_format_from_ext(path: &Path, quality: u8) -> ExportFormat {
         Some("png") => ExportFormat::Png8,
         Some("webp") => ExportFormat::WebP,
         Some("tif" | "tiff") => ExportFormat::Tiff16,
+        Some("psd") => ExportFormat::Psd16,
         _ => ExportFormat::Jpeg { quality },
     }
 }
@@ -5172,6 +5205,41 @@ fn run_multi_recipe_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn psd_export_formats_parse_and_psd_out_is_never_mislabelled() {
+        assert_eq!(
+            parse_export_format("psd8", 92).unwrap(),
+            (ExportFormat::Psd8, "psd")
+        );
+        assert_eq!(
+            parse_export_format("PSD16", 92).unwrap(),
+            (ExportFormat::Psd16, "psd")
+        );
+        assert_eq!(
+            parse_export_format("psd", 92).unwrap(),
+            (ExportFormat::Psd16, "psd")
+        );
+        assert_eq!(
+            infer_format_from_ext(Path::new("a.PSD"), 92),
+            ExportFormat::Psd16
+        );
+        let jpeg = ExportFormat::Jpeg { quality: 92 };
+        let out = Path::new("out/x.psd");
+        assert_eq!(
+            psd_out_format(out, "jpeg", jpeg, "jpg").unwrap(),
+            Some(ExportFormat::Psd16)
+        );
+        assert!(psd_out_format(out, "tiff16", ExportFormat::Tiff16, "tif").is_err());
+        assert_eq!(
+            psd_out_format(out, "psd8", ExportFormat::Psd8, "psd").unwrap(),
+            None
+        );
+        assert_eq!(
+            psd_out_format(Path::new("x.jpg"), "jpeg", jpeg, "jpg").unwrap(),
+            None
+        );
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(1);

@@ -243,6 +243,7 @@ fn format_matches_extension(format: ExportFormat, dest: &Path) -> bool {
         ExportFormat::Png8 | ExportFormat::Png16 => ext == "png",
         ExportFormat::Tiff16 => ext == "tif" || ext == "tiff",
         ExportFormat::WebP => ext == "webp",
+        ExportFormat::Psd8 | ExportFormat::Psd16 => ext == "psd",
     }
 }
 
@@ -422,6 +423,17 @@ pub(crate) fn write_encoded_rgb_atomic(
                 .ok_or_else(|| DecodeError::InvalidBuffer("contact sheet buffer".to_owned()))?
                 .write_to(&mut sink, fmt)
                 .map_err(img_err)?;
+        }
+        ExportFormat::Psd8 | ExportFormat::Psd16 => {
+            let psd = if options.format == ExportFormat::Psd8 {
+                let rgb8: Vec<u8> = px.iter().flat_map(|p| p.map(to_u8)).collect();
+                crate::psd::encode_psd8(w, h, &rgb8)
+            } else {
+                let rgb16: Vec<u16> = px.iter().flat_map(|p| p.map(to_u16)).collect();
+                crate::psd::encode_psd16(w, h, &rgb16)
+            }
+            .map_err(|e| DecodeError::InvalidBuffer(format!("{e} ({})", dest.display())))?;
+            sink.get_mut().extend_from_slice(&psd);
         }
     }
     let bytes = crate::export_output::finish_encoded(sink.into_inner(), options, dest)?;

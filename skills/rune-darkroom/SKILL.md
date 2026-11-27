@@ -1003,7 +1003,7 @@ rd preview photo.jpg --out /tmp/sky.jpg
 Limits: 16 adjustment layers (was 8), 4 masks per layer, all MCP numbers range-checked and
 indices bounds-checked; unknown arguments are rejected.
 
-## Curve & Haze Pickers (2026-11 parity wave 3)
+## Curve Point Picker (2026-11 parity wave 3)
 
 ### Pick Curve Point (Tone Curve eyedropper)
 
@@ -1024,3 +1024,24 @@ channel, RGB sees the R/G/B-curved channels (RGB/Luma collapse channels with Rec
   (`x,y` are normalised cropped-output coordinates; default channel `luma`).
 - **MCP:** `rune_edit_photo` `curve_pick: { "at": [x, y], "channel": "luma", "output": 0.6 }`
   (`at` required, strictly finite `0..=1`; unknown fields rejected; applied after `levels_pick`).
+## PSD Export (2026-11 parity wave 3)
+
+Capture One "Additional Export Formats" parity: flattened **Adobe Photoshop (`.psd`, v1)** output in 8-bit and 16-bit RGB, written by a dependency-free Rust encoder (`crates/decode/src/psd.rs`) behind the shared export path.
+
+- **Formats:** `psd8` (8-bit, PackBits RLE `compression = 1` with per-row byte counts) and `psd16` (16-bit, raw big-endian `compression = 0`). Bare `psd` means `psd16`. JSON recipe specs serialize as `"format": "psd8"` / `"psd16"`.
+- **Pixels:** identical to PNG8 / TIFF16 / PNG16 exports. They come from the same `render_export_quantized` path (crop, geometry, scaling, output sharpening, watermarks, output color space).
+- **Structure:** a 3-channel RGB header, empty color-mode data, an image-resources section, an empty layer & mask section, then planar composite image data. The document has no layers.
+- **Metadata:** the ICC output profile is image resource **1039**. It's added when `embed_icc` is `true` (the default) and kept even when `strip_metadata` is set. The source photo's XMP packet (IPTC, rating, label from its sidecar) is image resource **1060**. `strip_metadata: true` omits it.
+- **Limits:** the canvas must be 1–30000 px on each edge. Larger outputs are rejected before rendering or touching disk, with a hint to export TIFF 16-bit instead.
+- **Safety:** same atomic temp-dotfile + `sync_all` + `rename`, `guard_not_source`, RAW blocklist and `overwrite: false` defaults as every other format.
+
+| Surface | How |
+|---|---|
+| GUI | Export view (`⌘⇧E`): each recipe row has a format chip that cycles JPEG → PNG 8 → PNG 16 → TIFF 16 → WebP → PSD 8 → PSD 16. Quick single-file export (`File ▸ Export…`) offers "16-bit Photoshop PSD". Contact sheets accept `.psd`. |
+| CLI | `rd export shot.ARW -o out/shot.psd --to psd16` (or `--to psd8`). A `.psd` `-o` with `--to` left at its default infers `psd16`. An explicit non-PSD `--to` for a `.psd` file is a validation error. Multi-recipe (`--recipes` JSON) and `rd batch run` export targets accept `"format": "psd8"/"psd16"`. |
+| MCP | `rune_cull_or_export` `{ "action": "export", "out": "…/x.psd", "format": "psd16" }`. A `.psd` `out` without `format` infers `psd16`. A mismatched `format` is rejected. `.psd` is in the allowed `out` extensions. `rune_preview_photo` refuses `.psd` (previews are JPEG). |
+
+```bash
+rd export shot.ARW -o retouch/shot.psd --to psd16 --color-space adobe-rgb   # 16-bit PSD + Adobe RGB ICC
+rd export shot.ARW -o handoff/ --to psd8                                     # 8-bit RLE PSD into a folder
+```

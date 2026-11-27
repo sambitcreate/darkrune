@@ -819,6 +819,34 @@ mod tests {
             "export overwrite:true should succeed: {r_exp_ow}"
         );
 
+        // 5. PSD export (wave 3): `.psd` is an allowed export `out`, writes a real `8BPS`
+        //    document (format inferred as psd16 when omitted), keeps `overwrite: false`
+        //    semantics, and rejects mismatched formats and JPEG previews labelled `.psd`.
+        for (name, fmt, depth) in [("e8.psd", Some("psd8"), 8u16), ("e16.psd", None, 16u16)] {
+            let out = dir.join(name);
+            let mut args = json!({ "action": "export", "out": out });
+            if let Some(f) = fmt {
+                args["format"] = json!(f);
+            }
+            let r = call("rune_cull_or_export", args.clone());
+            assert_eq!(r["result"]["isError"], false, "psd export failed: {r}");
+            let bytes = std::fs::read(&out).unwrap();
+            let d = rune_editor_decode::psd::decode_psd(&bytes).unwrap();
+            assert_eq!(d.depth, depth);
+            let r_dup = call("rune_cull_or_export", args);
+            assert_eq!(r_dup["result"]["structuredContent"]["code"], "FILE_EXISTS");
+        }
+        let mismatch = dir.join("bad.psd");
+        let r_bad = call(
+            "rune_cull_or_export",
+            json!({ "action": "export", "out": mismatch, "format": "jpeg" }),
+        );
+        assert_eq!(r_bad["result"]["isError"], true);
+        assert!(!mismatch.exists());
+        let r_prev_psd = call("rune_preview_photo", json!({ "out": dir.join("p.psd") }));
+        assert_eq!(r_prev_psd["result"]["isError"], true);
+        assert!(!dir.join("p.psd").exists());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -573,6 +573,8 @@ mod tests {
             (ExportFormat::Png16, "png"),
             (ExportFormat::Tiff16, "tif"),
             (ExportFormat::WebP, "webp"),
+            (ExportFormat::Psd8, "psd"),
+            (ExportFormat::Psd16, "psd"),
         ];
         for cs in ExportColorSpace::ALL {
             for (i, (format, ext)) in formats.iter().enumerate() {
@@ -593,12 +595,21 @@ mod tests {
                         container::tiff_read_ifd0_tag(&bytes, TIFF_TAG_ICC).unwrap()
                     }
                     ExportFormat::WebP => container::webp_find_chunk(&bytes, *b"ICCP").unwrap(),
+                    ExportFormat::Psd8 | ExportFormat::Psd16 => {
+                        crate::psd::psd_find_image_resource(&bytes, crate::psd::PSD_RESOURCE_ICC)
+                    }
                 };
                 assert_eq!(
                     icc.as_deref(),
                     Some(output_icc_profile(cs)),
                     "{cs:?} {format:?} embedded profile"
                 );
+                if matches!(format, ExportFormat::Psd8 | ExportFormat::Psd16) {
+                    let d = crate::psd::decode_psd(&bytes)
+                        .unwrap_or_else(|e| panic!("{cs:?} {format:?} re-decode: {e}"));
+                    assert_eq!((d.width, d.height), (40, 24));
+                    continue;
+                }
                 let decoded = image::load_from_memory(&bytes)
                     .unwrap_or_else(|e| panic!("{cs:?} {format:?} re-decode: {e}"));
                 assert_eq!((decoded.width(), decoded.height()), (40, 24));

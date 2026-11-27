@@ -261,6 +261,14 @@ pub fn embed_xmp_bytes(
     if src.starts_with(b"II*\0") || src.starts_with(b"MM\0*") {
         return embed_xmp_tiff(src, &packet_for(2048));
     }
+    if src.starts_with(b"8BPS") {
+        return crate::psd::psd_set_image_resource(
+            src,
+            crate::psd::PSD_RESOURCE_XMP,
+            packet_for(2048).as_bytes(),
+        )
+        .map_err(|_| XmpEmbedError::UnsupportedContainer);
+    }
     Err(XmpEmbedError::UnsupportedContainer)
 }
 
@@ -374,6 +382,13 @@ pub fn extract_xmp_bytes(src: &[u8]) -> Option<String> {
                 return String::from_utf8(src.get(off..off.checked_add(n)?)?.to_vec()).ok();
             }
         }
+    }
+    if src.starts_with(b"8BPS") {
+        let pkt = crate::psd::psd_find_image_resource(src, crate::psd::PSD_RESOURCE_XMP)?;
+        if pkt.len() > max {
+            return None;
+        }
+        return String::from_utf8(pkt).ok();
     }
     None
 }

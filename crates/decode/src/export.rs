@@ -59,6 +59,10 @@ pub enum ExportFormat {
     Tiff16,
     /// 8-bit lossless WebP.
     WebP,
+    /// Flattened 8-bit RGB Adobe Photoshop document (PackBits RLE, `.psd`).
+    Psd8,
+    /// Flattened 16-bit RGB Adobe Photoshop document (raw big-endian, `.psd`).
+    Psd16,
 }
 
 impl Default for ExportFormat {
@@ -75,6 +79,7 @@ impl ExportFormat {
             Self::Png16 | Self::Png8 => "png",
             Self::Tiff16 => "tif",
             Self::WebP => "webp",
+            Self::Psd8 | Self::Psd16 => "psd",
         }
     }
 }
@@ -950,6 +955,11 @@ fn export_image_with_options_dims(
         Some(buf) => LinearSource::RgbF32(buf),
         None => LinearSource::Rgba16F(&image.rgba16f),
     };
+    // PSD v1 caps canvases at 30000×30000: reject before rendering or touching disk.
+    if matches!(options.format, ExportFormat::Psd8 | ExportFormat::Psd16) {
+        crate::psd::check_psd_dimensions(out_w, out_h)
+            .map_err(|e| DecodeError::InvalidBuffer(format!("{e} ({})", dest.display())))?;
+    }
 
     if let Some(parent) = dest.parent()
         && !parent.as_os_str().is_empty()
@@ -1116,6 +1126,38 @@ fn export_image_with_options_dims(
                         path: dest.to_path_buf(),
                         source,
                     })?;
+            }
+            ExportFormat::Psd8 => {
+                let rgb8 = render_export_quantized(
+                    src,
+                    out_w,
+                    out_h,
+                    detail_scale,
+                    frame_meta,
+                    recipe,
+                    options,
+                    logo.as_ref(),
+                    to_u8,
+                );
+                let psd = crate::psd::encode_psd8(out_w, out_h, &rgb8)
+                    .map_err(|e| DecodeError::InvalidBuffer(format!("{e} ({})", dest.display())))?;
+                sink.get_mut().extend_from_slice(&psd);
+            }
+            ExportFormat::Psd16 => {
+                let rgb16 = render_export_quantized(
+                    src,
+                    out_w,
+                    out_h,
+                    detail_scale,
+                    frame_meta,
+                    recipe,
+                    options,
+                    logo.as_ref(),
+                    to_u16,
+                );
+                let psd = crate::psd::encode_psd16(out_w, out_h, &rgb16)
+                    .map_err(|e| DecodeError::InvalidBuffer(format!("{e} ({})", dest.display())))?;
+                sink.get_mut().extend_from_slice(&psd);
             }
         }
 

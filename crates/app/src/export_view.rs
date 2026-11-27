@@ -182,6 +182,8 @@ fn format_summary(fmt: ExportFormat, max_edge: Option<u32>, sharpen: f32) -> Str
         ExportFormat::Png16 => "PNG 16-bit".to_owned(),
         ExportFormat::Tiff16 => "TIFF 16-bit".to_owned(),
         ExportFormat::WebP => "WebP".to_owned(),
+        ExportFormat::Psd8 => "PSD 8-bit".to_owned(),
+        ExportFormat::Psd16 => "PSD 16-bit".to_owned(),
     };
     let size_str = match max_edge {
         Some(edge) => format!("{edge}px long edge"),
@@ -191,6 +193,32 @@ fn format_summary(fmt: ExportFormat, max_edge: Option<u32>, sharpen: f32) -> Str
         format!("{fmt_str} · {size_str} · Screen Sharpen")
     } else {
         format!("{fmt_str} · {size_str}")
+    }
+}
+
+/// Short label for the per-recipe output format picker chip.
+fn format_chip_label(fmt: ExportFormat) -> &'static str {
+    match fmt {
+        ExportFormat::Jpeg { .. } => "JPEG",
+        ExportFormat::Png8 => "PNG 8",
+        ExportFormat::Png16 => "PNG 16",
+        ExportFormat::Tiff16 => "TIFF 16",
+        ExportFormat::WebP => "WebP",
+        ExportFormat::Psd8 => "PSD 8",
+        ExportFormat::Psd16 => "PSD 16",
+    }
+}
+
+/// Cycles a recipe's output format (JPEG → PNG 8 → PNG 16 → TIFF 16 → WebP → PSD 8 → PSD 16).
+fn next_export_format(fmt: ExportFormat) -> ExportFormat {
+    match fmt {
+        ExportFormat::Jpeg { .. } => ExportFormat::Png8,
+        ExportFormat::Png8 => ExportFormat::Png16,
+        ExportFormat::Png16 => ExportFormat::Tiff16,
+        ExportFormat::Tiff16 => ExportFormat::WebP,
+        ExportFormat::WebP => ExportFormat::Psd8,
+        ExportFormat::Psd8 => ExportFormat::Psd16,
+        ExportFormat::Psd16 => ExportFormat::Jpeg { quality: 92 },
     }
 }
 
@@ -253,11 +281,29 @@ fn recipes_card(s: &AppState, k: &Kit) -> El {
                             .child(text(summary).font(ty::caption(k)).color(k.c.text_faint)),
                     ),
             )
-            .child(text(preview).font(ty::mono_compact(k)).color(if enabled {
-                k.c.text_accent
-            } else {
-                k.c.text_faint
-            }));
+            .child(
+                row()
+                    .items_center()
+                    .gap(space::MD)
+                    .child(text(preview).font(ty::mono_compact(k)).color(if enabled {
+                        k.c.text_accent
+                    } else {
+                        k.c.text_faint
+                    }))
+                    .child(
+                        Button::new(format_chip_label(spec.options.format))
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .on_press_tx(move |s: &mut AppState, tx| {
+                                if let Some(r) = s.export_recipes.get_mut(idx) {
+                                    r.options.format = next_export_format(r.options.format);
+                                    s.sync_window_state(tx);
+                                }
+                            })
+                            .build(k)
+                            .key(format!("export-recipe-format-{idx}")),
+                    ),
+            );
         rows = rows.child(item);
     }
 

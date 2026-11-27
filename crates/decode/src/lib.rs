@@ -17,6 +17,7 @@ pub mod folder;
 pub mod icc_embed;
 pub mod mask_guide;
 pub mod model_manager;
+pub mod psd;
 pub mod raw;
 pub mod rename;
 pub mod sam_ort;
