@@ -6418,6 +6418,8 @@ mod tests {
             "nr_color",
             "nr_details",
             "nr_single_pixel",
+            "moire_amount",
+            "moire_pattern",
             "vignette",
             "grain",
             "grain_size",

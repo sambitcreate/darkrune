@@ -107,6 +107,23 @@ fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
             },
         ),
         (
+            "moire_fine",
+            DevelopRecipe {
+                moire_amount: 0.80,
+                moire_pattern: 0.0,
+                ..DevelopRecipe::default()
+            },
+        ),
+        (
+            "moire_coarse",
+            DevelopRecipe {
+                moire_amount: 1.0,
+                moire_pattern: 0.85,
+                noise_reduction: 0.2,
+                ..DevelopRecipe::default()
+            },
+        ),
+        (
             "nr_full_stack",
             DevelopRecipe {
                 noise_reduction: 0.40,
@@ -188,4 +205,43 @@ fn cpu_single_pixel_removes_seeded_hot_pixel() {
     for c in 0..3 {
         assert!((base.2[calm][c] - fixed.2[calm][c]).abs() < 1e-6);
     }
+}
+
+#[test]
+fn cpu_moire_suppresses_chroma_checker_and_keeps_luma() {
+    let img = develop_tools_test_image();
+    let opts = rune_editor_decode::ExportOptions::default();
+    let render = |recipe: &DevelopRecipe| {
+        rune_editor_decode::export::render_developed_srgb_f32(&img, recipe, &opts)
+            .expect("render")
+            .2
+    };
+    let base = render(&DevelopRecipe::default());
+    let fixed = render(&DevelopRecipe {
+        moire_amount: 1.0,
+        moire_pattern: 0.0,
+        ..DevelopRecipe::default()
+    });
+    // Mean horizontal alternation of (R - G) chroma inside the seeded checker band.
+    let alternation = |px: &[[f32; 3]]| {
+        let mut acc = 0.0f32;
+        let mut n = 0.0f32;
+        for y in 26..32usize {
+            for x in 4..16usize {
+                let a = px[y * 40 + x];
+                let b = px[y * 40 + x + 1];
+                acc += ((a[0] - a[1]) - (b[0] - b[1])).abs();
+                n += 1.0;
+            }
+        }
+        acc / n
+    };
+    let (alt_base, alt_fixed) = (alternation(&base), alternation(&fixed));
+    assert!(
+        alt_fixed < alt_base * 0.6,
+        "moiré should suppress chroma aliasing: {alt_base} -> {alt_fixed}"
+    );
+    let luma = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    let idx = 28 * 40 + 8;
+    assert!((luma(base[idx]) - luma(fixed[idx])).abs() < 0.02);
 }

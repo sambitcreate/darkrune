@@ -1665,6 +1665,8 @@ struct SpatialDetailParams {
     nr_color: f32,
     nr_details: f32,
     nr_single_pixel: f32,
+    moire_amount: f32,
+    moire_pattern: f32,
     structure: f32,
     purple_fringing: f32,
     active: bool,
@@ -1699,6 +1701,12 @@ impl SpatialDetailParams {
         let nr_color = clamp_pos(recipe.nr_color);
         let nr_details = clamp_pos(recipe.nr_details);
         let nr_single_pixel = clamp_pos(recipe.nr_single_pixel);
+        let moire_amount = clamp_pos(recipe.moire_amount);
+        let moire_pattern = if recipe.moire_pattern.is_finite() {
+            recipe.moire_pattern.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
         let structure = clamp_signed(recipe.structure);
         let purple_fringing = clamp_pos(recipe.lens.purple_fringing);
         let active = clarity.abs() > 0.001
@@ -1707,7 +1715,8 @@ impl SpatialDetailParams {
             || nr_color > 0.001
             || structure.abs() > 0.001
             || purple_fringing > 0.001
-            || nr_single_pixel > 0.001;
+            || nr_single_pixel > 0.001
+            || moire_amount > 0.001;
         Self {
             clarity,
             clarity_method: recipe.clarity_method,
@@ -1719,6 +1728,8 @@ impl SpatialDetailParams {
             nr_color,
             nr_details,
             nr_single_pixel,
+            moire_amount,
+            moire_pattern,
             structure,
             purple_fringing,
             active,
@@ -1850,6 +1861,26 @@ fn apply_spatial_detail_pixel(
             let chroma_out = chroma_c + (chroma_d - chroma_c) * chroma_mix;
             rgb[ch] = (y_out + chroma_out).max(0.0);
         }
+    }
+
+    // 1b. Moiré: chroma-only bilateral low-pass on high-frequency colour aliasing (luma untouched)
+    if detail.moire_amount > 0.001 {
+        let r = rune_editor_core::detail_ext::moire_radius_px(detail.moire_pattern);
+        let mrx = (r * sx).max(1.0);
+        let mry = (r * sy).max(1.0);
+        let mdx = mrx * std::f32::consts::FRAC_1_SQRT_2;
+        let mdy = mry * std::f32::consts::FRAC_1_SQRT_2;
+        let ring = [
+            src.sample_bilinear_px(width, height, xf + mrx, yf),
+            src.sample_bilinear_px(width, height, xf - mrx, yf),
+            src.sample_bilinear_px(width, height, xf, yf + mry),
+            src.sample_bilinear_px(width, height, xf, yf - mry),
+            src.sample_bilinear_px(width, height, xf + mdx, yf + mdy),
+            src.sample_bilinear_px(width, height, xf - mdx, yf + mdy),
+            src.sample_bilinear_px(width, height, xf + mdx, yf - mdy),
+            src.sample_bilinear_px(width, height, xf - mdx, yf - mdy),
+        ];
+        rgb = rune_editor_core::detail_ext::moire_suppress(rgb, &ring, detail.moire_amount);
     }
 
     // 2. Spatial Clarity (broad-radius local contrast with Natural / Punch / Neutral / Classic)

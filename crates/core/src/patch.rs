@@ -382,6 +382,8 @@ pub struct RecipePatch {
     pub nr_color: Option<ScalarOp>,
     pub nr_details: Option<ScalarOp>,
     pub nr_single_pixel: Option<ScalarOp>,
+    pub moire_amount: Option<ScalarOp>,
+    pub moire_pattern: Option<ScalarOp>,
     pub vignette: Option<ScalarOp>,
     pub vignette_method: Option<VignetteMethod>,
     pub grain: Option<ScalarOp>,
@@ -536,6 +538,8 @@ impl RecipePatch {
         apply_scalar!(nr_color, 0.0, 1.0);
         apply_scalar!(nr_details, 0.0, 1.0);
         apply_scalar!(nr_single_pixel, 0.0, 1.0);
+        apply_scalar!(moire_amount, 0.0, 1.0);
+        apply_scalar!(moire_pattern, 0.0, 1.0);
         apply_scalar!(vignette, -1.0, 1.0);
         apply_scalar!(grain, 0.0, 1.0);
         apply_scalar!(grain_size, 0.0, 1.0);
@@ -1116,6 +1120,8 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
     patch.nr_color = scalar_opt(r.nr_color, d.nr_color);
     patch.nr_details = scalar_opt(r.nr_details, d.nr_details);
     patch.nr_single_pixel = scalar_opt(r.nr_single_pixel, d.nr_single_pixel);
+    patch.moire_amount = scalar_opt(r.moire_amount, d.moire_amount);
+    patch.moire_pattern = scalar_opt(r.moire_pattern, d.moire_pattern);
     patch.vignette = scalar_opt(r.vignette, d.vignette);
     if r.vignette_method != d.vignette_method {
         patch.vignette_method = Some(r.vignette_method);

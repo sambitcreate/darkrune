@@ -4375,7 +4375,9 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
     let nr_neutral = r.noise_reduction.abs() < 0.005
         && r.nr_color.abs() < 0.005
         && r.nr_details.abs() < 0.005
-        && r.nr_single_pixel.abs() < 0.005;
+        && r.nr_single_pixel.abs() < 0.005
+        && r.moire_amount.abs() < 0.005
+        && (r.moire_pattern - scalar_default("moire_pattern")).abs() < 0.005;
     let nr_controls = col()
         .w_full()
         .gap(space::ROW_GAP)
@@ -4414,6 +4416,24 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
             r.nr_single_pixel,
             format!("{:.0}", r.nr_single_pixel * 100.0),
             |rec, v| rec.nr_single_pixel = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-moire-amount",
+            "moire_amount",
+            "Moiré",
+            r.moire_amount,
+            format!("{:.0}", r.moire_amount * 100.0),
+            |rec, v| rec.moire_amount = v,
+        ))
+        .child(develop_scalar_slider(
+            k,
+            "sl-moire-pattern",
+            "moire_pattern",
+            "Pattern",
+            r.moire_pattern,
+            format!("{:.0}", r.moire_pattern * 100.0),
+            |rec, v| rec.moire_pattern = v,
         ));
     let nr_reset = mini_reset_btn(k, "Reset Noise Reduction", nr_neutral, |s, tx| {
         s.update_slider_tx(true, tx, |rec| {
@@ -4421,6 +4441,8 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
             rec.nr_color = scalar_default("nr_color");
             rec.nr_details = scalar_default("nr_details");
             rec.nr_single_pixel = scalar_default("nr_single_pixel");
+            rec.moire_amount = scalar_default("moire_amount");
+            rec.moire_pattern = scalar_default("moire_pattern");
         });
     });
 
@@ -4604,7 +4626,7 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
                 title: "Noise Reduction",
                 shortcut: None,
                 description: "Separates edge-preserving luminance grain smoothing from chroma color-blotch denoising.",
-                cli_key: "noise_reduction  ·  nr_color  ·  nr_details  ·  nr_single_pixel [0..1]",
+                cli_key: "noise_reduction · nr_color · nr_details · nr_single_pixel · moire_amount · moire_pattern",
                 tier: "Tier 1 · Detail",
             },
             Some(nr_reset),

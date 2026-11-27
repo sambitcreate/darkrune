@@ -30,13 +30,61 @@ fn luma709(rgb: [f32; 3]) -> f32 {
 }
 
 /// Packs the extended noise-reduction / moiré controls into the `detail_nr` WGSL uniform:
-/// `[nr_details, nr_single_pixel, 0.0, 0.0]`.
+/// `[nr_details, nr_single_pixel, moire_amount, moire_pattern]`.
 pub fn detail_nr_uniform(recipe: &DevelopRecipe) -> [f32; 4] {
     [
         clamp01(recipe.nr_details),
         clamp01(recipe.nr_single_pixel),
-        0.0,
-        0.0,
+        clamp01(recipe.moire_amount),
+        if recipe.moire_pattern.is_finite() {
+            recipe.moire_pattern.clamp(0.0, 1.0)
+        } else {
+            0.5
+        },
+    ]
+}
+
+/// Moiré chroma low-pass tap radius in full-resolution pixels for `pattern` (`0..=1` -> `2..=8`).
+#[inline]
+pub fn moire_radius_px(pattern: f32) -> f32 {
+    2.0 + 6.0 * pattern
+}
+
+/// Bilateral luminance-similarity exponent `0.5 / 0.12^2` for the Moiré chroma low-pass.
+pub const MOIRE_LUMA_INV_2S2: f32 = 34.722_22;
+
+/// Moiré `Amount`: blends the pixel's luminance-normalised chroma towards the bilateral ring
+/// average of its neighbours' normalised chroma, gated so only high-frequency colour deviation
+/// (aliasing) is smoothed. Luminance is preserved because normalised chroma has unit luma.
+pub fn moire_suppress(center: [f32; 3], ring: &[[f32; 3]; 8], amount: f32) -> [f32; 3] {
+    let amount = clamp01(amount);
+    if amount <= 0.001 {
+        return center;
+    }
+    let y_c = luma709(center).max(1e-3);
+    let sc = y_c.sqrt();
+    let cn_c = [center[0] / y_c, center[1] / y_c, center[2] / y_c];
+    let mut sum = cn_c;
+    let mut sum_w = 1.0f32;
+    for s in ring {
+        let ys = luma709(*s).max(1e-3);
+        let dl = ys.sqrt() - sc;
+        let w = (-(dl * dl) * MOIRE_LUMA_INV_2S2).exp();
+        for ch in 0..3 {
+            sum[ch] += (s[ch] / ys) * w;
+        }
+        sum_w += w;
+    }
+    let avg = [sum[0] / sum_w, sum[1] / sum_w, sum[2] / sum_w];
+    let dx = cn_c[0] - avg[0];
+    let dy = cn_c[1] - avg[1];
+    let dz = cn_c[2] - avg[2];
+    let hf = (dx * dx + dy * dy + dz * dz).sqrt();
+    let k = amount * smoothstep_f32(0.03, 0.12, hf);
+    [
+        (center[0] + (avg[0] - cn_c[0]) * k * y_c).max(0.0),
+        (center[1] + (avg[1] - cn_c[1]) * k * y_c).max(0.0),
+        (center[2] + (avg[2] - cn_c[2]) * k * y_c).max(0.0),
     ]
 }
 
@@ -172,6 +220,32 @@ mod tests {
             single_pixel_suppress([3.0, 0.2, 0.2], n, 0.0),
             [3.0, 0.2, 0.2]
         );
+    }
+
+    #[test]
+    fn moire_smooths_chroma_and_preserves_luma() {
+        // Alternating magenta/green chroma around a neutral grey centre of equal luma.
+        let c = [0.35, 0.17, 0.35];
+        let mut ring = [[0.15, 0.23, 0.15]; 8];
+        for (i, px) in ring.iter_mut().enumerate() {
+            if i % 2 == 0 {
+                *px = [0.25, 0.20, 0.25];
+            }
+        }
+        let out = moire_suppress(c, &ring, 1.0);
+        let y_in = luma709(c);
+        let y_out = luma709(out);
+        assert!(
+            (y_in - y_out).abs() < 1e-4,
+            "luma must be untouched: {y_in} vs {y_out}"
+        );
+        let chroma_in = (c[0] - c[1]).abs();
+        let chroma_out = (out[0] - out[1]).abs();
+        assert!(
+            chroma_out < chroma_in * 0.7,
+            "chroma aliasing should drop: {chroma_in} -> {chroma_out}"
+        );
+        assert_eq!(moire_suppress(c, &ring, 0.0), c);
     }
 
     #[test]

@@ -426,6 +426,36 @@ pub const SCALAR_PARAMS: &[ScalarParamSpec] = &[
         set: |r, v| r.nr_single_pixel = v,
     },
     ScalarParamSpec {
+        id: "moire_amount",
+        label: "Moiré Amount",
+        group: ParamGroup::Detail,
+        description: "Capture One Moiré Amount: chroma-only low-pass suppressing high-frequency false colour; luma untouched (0..1).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.0,
+        recommended_max: 0.8,
+        default: 0.0,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.moire_amount,
+        set: |r, v| r.moire_amount = v,
+    },
+    ScalarParamSpec {
+        id: "moire_pattern",
+        label: "Moiré Pattern",
+        group: ParamGroup::Detail,
+        description: "Capture One Moiré Pattern size: chroma low-pass radius 0 = fine (2px) .. 1 = coarse (8px).",
+        min: 0.0,
+        max: 1.0,
+        recommended_min: 0.1,
+        recommended_max: 0.9,
+        default: 0.5,
+        step: 0.02,
+        unit: "norm",
+        get: |r| r.moire_pattern,
+        set: |r, v| r.moire_pattern = v,
+    },
+    ScalarParamSpec {
         id: "vignette",
         label: "Vignette",
         group: ParamGroup::Effects,
@@ -542,6 +572,7 @@ pub fn canonical_param_key(raw: &str) -> String {
         "color_nr" | "chroma_nr" => "nr_color".to_owned(),
         "nr_detail" | "denoise_details" => "nr_details".to_owned(),
         "single_pixel" | "hot_pixel" | "hot_pixels" => "nr_single_pixel".to_owned(),
+        "moire" => "moire_amount".to_owned(),
         "halo" | "halo_suppression" => "sharpen_halo".to_owned(),
         "granularity" | "grain_granularity" => "grain_size".to_owned(),
         "vignette_style" => "vignette_method".to_owned(),
@@ -2133,6 +2164,8 @@ pub fn reset_recipe_group(recipe: &mut DevelopRecipe, group: &str) -> Result<(),
             recipe.nr_color = d.nr_color;
             recipe.nr_details = d.nr_details;
             recipe.nr_single_pixel = d.nr_single_pixel;
+            recipe.moire_amount = d.moire_amount;
+            recipe.moire_pattern = d.moire_pattern;
         }
         "bw" => recipe.bw = d.bw,
         "effects" => {
@@ -2246,6 +2279,8 @@ pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
         || (recipe.nr_color - d.nr_color).abs() > 1e-6
         || (recipe.nr_details - d.nr_details).abs() > 1e-6
         || (recipe.nr_single_pixel - d.nr_single_pixel).abs() > 1e-6
+        || (recipe.moire_amount - d.moire_amount).abs() > 1e-6
+        || (recipe.moire_pattern - d.moire_pattern).abs() > 1e-6
     {
         out.push("detail");
     }
@@ -2340,6 +2375,8 @@ pub fn copy_recipe_groups(
                 dst.nr_color = src.nr_color;
                 dst.nr_details = src.nr_details;
                 dst.nr_single_pixel = src.nr_single_pixel;
+                dst.moire_amount = src.moire_amount;
+                dst.moire_pattern = src.moire_pattern;
             }
             "bw" => dst.bw = src.bw,
             "effects" => {

@@ -86,7 +86,7 @@ struct DevelopUniforms {
     film_neg_b: vec4<f32>,
     // Camera Profile / Film Simulation 3D LUT: [profile_active (0/1), profile_strength (0..1), 0.0, 0.0]
     profile_params: vec4<f32>,
-    // Extended NR: [nr_details (0..1), nr_single_pixel (0..1), 0.0, 0.0]
+    // Extended NR + Moire: [nr_details (0..1), nr_single_pixel (0..1), moire_amount (0..1), moire_pattern (0..1)]
     detail_nr: vec4<f32>,
 }
 
@@ -707,6 +707,8 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
     let clarity_method = u32(round(u.style_modes.x));
     let nr_details = clamp(u.detail_nr.x, 0.0, 1.0);
     let nr_single_pixel = clamp(u.detail_nr.y, 0.0, 1.0);
+    let moire_amount = clamp(u.detail_nr.z, 0.0, 1.0);
+    let moire_pattern = clamp(u.detail_nr.w, 0.0, 1.0);
 
     if abs(clarity) <= 0.001
         && sharpen <= 0.001
@@ -715,6 +717,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
         && abs(structure) <= 0.001
         && purple_fringing <= 0.001
         && nr_single_pixel <= 0.001
+        && moire_amount <= 0.001
     {
         return center_rgb;
     }
@@ -802,6 +805,39 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>) -> vec3<f32> {
         let y_out = mix(y_c, y_dl, luma_mix);
         let chroma_out = mix(chroma_c, chroma_d, chroma_mix);
         rgb = max(vec3<f32>(y_out) + chroma_out, vec3<f32>(0.0));
+    }
+
+    // 1b. Moire: chroma-only bilateral low-pass on high-frequency colour aliasing (luma untouched)
+    if moire_amount > 0.001 {
+        let mr = texel * (2.0 + 6.0 * moire_pattern);
+        let md = mr * 0.70710678;
+        var moff = array<vec2<f32>, 8>(
+            vec2<f32>(mr.x, 0.0),
+            vec2<f32>(-mr.x, 0.0),
+            vec2<f32>(0.0, mr.y),
+            vec2<f32>(0.0, -mr.y),
+            vec2<f32>(md.x, md.y),
+            vec2<f32>(-md.x, md.y),
+            vec2<f32>(md.x, -md.y),
+            vec2<f32>(-md.x, -md.y),
+        );
+        let y_m = max(luma709(rgb), 1e-3);
+        let sc = sqrt(y_m);
+        let cn_c = rgb / y_m;
+        var sum_cn = cn_c;
+        var sum_mw = 1.0;
+        for (var i: u32 = 0u; i < 8u; i = i + 1u) {
+            let s_rgb = max(sample_clean_source(img_uv + moff[i]), vec3<f32>(0.0));
+            let ys = max(luma709(s_rgb), 1e-3);
+            let dl = sqrt(ys) - sc;
+            let w = exp(-(dl * dl) * 34.72222);
+            sum_cn += (s_rgb / ys) * w;
+            sum_mw += w;
+        }
+        let cn_avg = sum_cn / sum_mw;
+        let hf = length(cn_c - cn_avg);
+        let mk = moire_amount * smoothstep(0.03, 0.12, hf);
+        rgb = max(rgb + (cn_avg - cn_c) * (mk * y_m), vec3<f32>(0.0));
     }
 
     // 2. Spatial Clarity (broad-radius local contrast with Natural / Punch / Neutral / Classic methods)

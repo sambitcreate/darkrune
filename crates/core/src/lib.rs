@@ -216,6 +216,10 @@ const fn default_one() -> f32 {
     1.0
 }
 
+const fn default_moire_pattern() -> f32 {
+    0.5
+}
+
 const fn default_grain_size() -> f32 {
     0.35
 }
@@ -559,6 +563,14 @@ pub struct DevelopRecipe {
     /// median-of-8-neighbours replacement gated by a sensitivity threshold (`0.0..=1.0`).
     #[serde(default)]
     pub nr_single_pixel: f32,
+    /// Capture One Moiré `Amount`: chroma-only low-pass suppressing high-frequency colour aliasing
+    /// while leaving luminance untouched (`0.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub moire_amount: f32,
+    /// Capture One Moiré `Pattern` size: chroma low-pass radius `0 = fine (2px) .. 1 = coarse (8px)`
+    /// (`0.0..=1.0`, default `0.5`).
+    #[serde(default = "default_moire_pattern")]
+    pub moire_pattern: f32,
     /// Capture One midtone-weighted luminance lift preserving black/white endpoints (`-1.0..=+1.0`).
     #[serde(default)]
     pub brightness: f32,
@@ -636,6 +648,8 @@ impl Default for DevelopRecipe {
             nr_color: 0.0,
             nr_details: 0.0,
             nr_single_pixel: 0.0,
+            moire_amount: 0.0,
+            moire_pattern: default_moire_pattern(),
             brightness: 0.0,
             structure: 0.0,
             dehaze: 0.0,
@@ -691,6 +705,8 @@ impl DevelopRecipe {
             && self.nr_color == 0.0
             && self.nr_details == 0.0
             && self.nr_single_pixel == 0.0
+            && self.moire_amount == 0.0
+            && (self.moire_pattern - d.moire_pattern).abs() <= 1e-6
             && self.brightness == 0.0
             && self.structure == 0.0
             && self.dehaze == 0.0

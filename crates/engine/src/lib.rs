@@ -106,7 +106,8 @@ pub struct DevelopUniforms {
     pub film_neg_b: [f32; 4],
     /// Camera Profile / Film Simulation 3D LUT `[profile_active (0/1), profile_strength (0..1), 0.0, 0.0]`.
     pub profile_params: [f32; 4],
-    /// Extended NR `[nr_details, nr_single_pixel, 0.0, 0.0]` (see `rune_editor_core::detail_ext`).
+    /// Extended NR + Moiré `[nr_details, nr_single_pixel, moire_amount, moire_pattern]`
+    /// (see `rune_editor_core::detail_ext`).
     pub detail_nr: [f32; 4],
 }
 

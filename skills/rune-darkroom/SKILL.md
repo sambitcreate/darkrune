@@ -388,6 +388,17 @@ rd edit IMG_0042.CR3 --set noise_reduction=0.35 --set nr_details=0.6 --set nr_si
 
 MCP: `{"patch": {"noise_reduction": 0.35, "nr_details": 0.6, "nr_single_pixel": 0.4}}`.
 
+### Moiré — `Amount` & `Pattern` (Detail tab → Noise Reduction)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `moire_amount` | `0..1` | `0` | Chroma-only bilateral low-pass on high-frequency false colour (fabric/architecture aliasing). Luminance is preserved (luma-normalised chroma blend); only pixels whose chroma deviates from their ring neighbours are touched. |
+| `moire_pattern` | `0..1` | `0.5` | Pattern size: low-pass ring radius `2px` (fine, `0`) .. `8px` (coarse, `1`). |
+
+```bash
+rd edit IMG_0042.CR3 --set moire_amount=0.7 --set moire_pattern=0.3   # alias: moire -> moire_amount
+```
+
 <!-- develop-tools-wave:end -->
 
 ---
