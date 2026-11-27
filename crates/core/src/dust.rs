@@ -67,7 +67,7 @@ impl DustOptions {
         lerp(0.03, 0.006, self.sensitivity)
     }
     fn max_ring_texture(self) -> f32 {
-        lerp(0.012, 0.045, self.sensitivity)
+        lerp(0.006, 0.022, self.sensitivity)
     }
     fn min_circularity(self) -> f32 {
         lerp(0.55, 0.3, self.sensitivity)

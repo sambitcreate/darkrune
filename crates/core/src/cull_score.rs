@@ -20,9 +20,10 @@ use serde::{Deserialize, Serialize};
 pub const SCORE_EDGE: u32 = 768;
 /// Tile edge (px, at [`SCORE_EDGE`]) for the peak-focus metric.
 pub const FOCUS_TILE: usize = 32;
-/// Laplacian variance (luma in `0..=1`) that maps to a sharpness score of ~63.
-/// Equivalent to the classic OpenCV "variance of Laplacian = 100" blur cut-off on 8-bit luma.
-pub const LAPLACIAN_REF: f32 = 100.0 / (255.0 * 255.0);
+/// Laplacian variance (luma in `0..=1`) that maps to a sharpness score of ~63: twice the classic
+/// OpenCV "variance of Laplacian = 100" 8-bit cut-off, because the fixed 768 px analysis preview
+/// is already downscaled (which raises per-pixel detail of real photos).
+pub const LAPLACIAN_REF: f32 = 200.0 / (255.0 * 255.0);
 /// Default "Auto-reject blurry below" threshold on the 0–100 sharpness score.
 pub const DEFAULT_REJECT_THRESHOLD: f32 = 25.0;
 /// Scores at or above this are "sharp".
@@ -30,7 +31,7 @@ pub const SHARP_MIN: f32 = 45.0;
 /// Scores below this are "blurry" (between → "soft").
 pub const BLURRY_MAX: f32 = 20.0;
 /// Eye aspect ratio below which an eye counts as closed.
-pub const EYES_CLOSED_EAR: f32 = 0.18;
+pub const EYES_CLOSED_EAR: f32 = 0.2;
 /// Structure-tensor coherence above which a soft frame is flagged as motion blur.
 pub const MOTION_COHERENCE: f32 = 0.45;
 /// Clipped-highlight share (%) that raises the `highlights_clipped` flag.
