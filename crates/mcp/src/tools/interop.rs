@@ -23,6 +23,7 @@ const ACTIONS: &[&str] = &[
     "group_similar",
     "slideshow_start",
     "slideshow_stop",
+    "color_readout",
 ];
 /// Maximum explicit `paths` accepted by `group_similar`.
 const MAX_GROUP_SIMILAR_PATHS: usize = 5000;
@@ -41,6 +42,8 @@ const ALLOWED_KEYS: &[&str] = &[
     "max_time_gap_secs",
     "ignore_time",
     "interval_secs",
+    "x",
+    "y",
 ];
 
 /// Validates an untrusted, agent-supplied input file path: non-empty, no `..` components,
@@ -118,6 +121,7 @@ impl McpService {
             "curve_preset_save" => self.interop_curve_preset_save(args),
             "group_similar" => interop_group_similar(args),
             "slideshow_start" | "slideshow_stop" => self.interop_slideshow(action, args),
+            "color_readout" => self.interop_color_readout(args),
             other => tool_err(
                 "VALIDATION_ERROR",
                 format!("Unknown rune_interop action '{other}'."),
@@ -309,6 +313,55 @@ impl McpService {
             ),
             Err(e) => tool_err("HOST_ERROR", e, None),
         }
+    }
+
+    /// Developed color probe at normalized `(x, y)`: sRGB, RGB8, HSL, Lab and naive-GCR CMYK.
+    fn interop_color_readout(&self, args: &Value) -> Value {
+        let coord = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                .map(|v| v as f32)
+        };
+        let (Some(x), Some(y)) = (coord("x"), coord("y")) else {
+            return tool_err(
+                "VALIDATION_ERROR",
+                "`color_readout` needs normalized `x` and `y` within 0..=1.",
+                None,
+            );
+        };
+        let (path_opt, img, meta, _) = match self.resolve_target(args, 1024) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let raw = rune_editor_decode::sample_raw_linear_rgb_at_uv(&img, x, y, &meta.recipe);
+        let lin = meta.recipe.compile().evaluate_pixel_linear(raw);
+        let srgb = lin.map(rune_editor_core::linear_to_srgb);
+        let rgb8 = srgb.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+        let (hsl, lab) = rune_editor_core::rgb_to_hsl_and_lab(srgb);
+        let cmyk = rune_editor_core::cmyk::srgb_to_cmyk_percent(srgb);
+        tool_ok(
+            json!({
+                "ok": true,
+                "action": "color_readout",
+                "path": path_opt,
+                "coord": [x, y],
+                "srgb": srgb,
+                "rgb8": rgb8,
+                "hsl": hsl,
+                "lab": lab,
+                "cmyk": cmyk,
+                "cmyk_model": "naive full-GCR from display sRGB (not ICC press)",
+            }),
+            Some(format!(
+                "RGB {} {} {} · {}",
+                rgb8[0],
+                rgb8[1],
+                rgb8[2],
+                rune_editor_core::cmyk::format_cmyk(cmyk)
+            )),
+            None,
+        )
     }
 
     fn interop_curve_preset_save(&self, args: &Value) -> Value {
@@ -517,7 +570,7 @@ pub(super) fn tool_definition() -> ToolDef {
     ToolDef {
         name: "rune_interop",
         title: "Styles Interop, Tool Presets & Culling Helpers",
-        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`. `group_similar` (read-only; `folder` or `paths`, `threshold` bits 0..=64 default 10, `max_time_gap_secs` default 30, `ignore_time`): Capture One-style Group Similar near-duplicate stacks via perceptual dHash + capture-time proximity. `slideshow_start` (`interval_secs` 1..=60, default 4) / `slideshow_stop`: full-screen GUI slideshow of the filtered photos (GUI-hosted MCP only).",
+        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`. `group_similar` (read-only; `folder` or `paths`, `threshold` bits 0..=64 default 10, `max_time_gap_secs` default 30, `ignore_time`): Capture One-style Group Similar near-duplicate stacks via perceptual dHash + capture-time proximity. `slideshow_start` (`interval_secs` 1..=60, default 4) / `slideshow_stop`: full-screen GUI slideshow of the filtered photos (GUI-hosted MCP only). `color_readout` (`x`, `y` normalized 0..=1, optional `path`): developed color probe with sRGB/RGB8/HSL/Lab and naive full-GCR CMYK percentages.",
         input_schema: json!({
             "type": "object",
             "required": ["action"],
@@ -571,6 +624,8 @@ pub(super) fn tool_definition() -> ToolDef {
                     "default": 4,
                     "description": "`slideshow_start`: seconds per slide."
                 },
+                "x": { "type": "number", "minimum": 0, "maximum": 1, "description": "`color_readout`: normalized x." },
+                "y": { "type": "number", "minimum": 0, "maximum": 1, "description": "`color_readout`: normalized y." },
                 "ignore_time": {
                     "type": "boolean",
                     "default": false,
@@ -797,5 +852,30 @@ mod tests {
         assert!(is_err(
             &svc.tool_interop(&json!({ "action": "slideshow_stop" }))
         ));
+    }
+
+    #[test]
+    fn color_readout_reports_cmyk() {
+        let root = std::env::temp_dir().join(format!("rune-mcp-cmyk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let svc = service(&root.join("styles"));
+        let photo = root.join("red.png");
+        image::RgbImage::from_pixel(16, 16, image::Rgb([220, 30, 30]))
+            .save(&photo)
+            .unwrap();
+        let r = svc
+            .tool_interop(&json!({ "action": "color_readout", "path": photo, "x": 0.5, "y": 0.5 }));
+        assert!(!is_err(&r), "{r}");
+        let cmyk = r["structuredContent"]["cmyk"].as_array().unwrap();
+        let c: Vec<f64> = cmyk.iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!(c[1] > 50.0 && c[2] > 50.0 && c[0] < 10.0, "{c:?}");
+        for bad in [
+            json!({ "action": "color_readout", "path": photo, "x": 1.5, "y": 0.5 }),
+            json!({ "action": "color_readout", "path": photo }),
+        ] {
+            assert!(is_err(&svc.tool_interop(&bad)), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

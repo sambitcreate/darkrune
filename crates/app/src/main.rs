@@ -12,6 +12,7 @@
 //!   ./target/release/rune-editor --chrome --snap warnings.png --scene warnings
 
 mod browser;
+mod color_probe;
 mod color_wheel_tex;
 mod compositor;
 mod export_view;

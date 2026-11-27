@@ -440,3 +440,11 @@ Cycles the currently **filtered** photos (respects All / Picks / ★ / color-tag
 - GUI: **View → Slideshow**. `Space` pause/resume, `←`/`→` (or `↑`/`↓`) step with wrap-around, `Esc` exits and restores the inspector / filmstrip / grid layout. Default 4 s per slide (`1..=60`).
 - CLI: `rd open ./shoot --slideshow [--interval 6]` (launches the GUI with `--slideshow --slideshow-interval=6`).
 - MCP `rune_interop` (GUI-hosted server only; headless `rd mcp` returns `NO_GUI`): `{ "action": "slideshow_start", "interval_secs": 5 }`, `{ "action": "slideshow_stop" }`.
+
+### CMYK color readout
+
+Naive, device-independent **full-GCR** CMYK from display sRGB (not an ICC press profile): `K = 1 − max(R′,G′,B′)`, `C = (1 − R′ − K)/(1 − K)` (likewise M/Y), reported in percent.
+
+- GUI: click the histogram probe's `RGB · HSL · Lab` caption (or **View → Probe Readout: CMYK**) to switch the probe to `CMYK C0 M18 Y32 K22`.
+- CLI: `rd inspect photo.jpg --sample 0.5,0.4` now includes `sample.cmyk` (`[c, m, y, k]` percentages).
+- MCP `rune_interop`: `{ "action": "color_readout", "x": 0.5, "y": 0.4, "path"?: "..." }` → `srgb`, `rgb8`, `hsl`, `lab`, `cmyk` of the developed pixel.

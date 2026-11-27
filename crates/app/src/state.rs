@@ -1399,6 +1399,8 @@ pub struct AppState {
     pub similar: crate::similar::SimilarUi,
     /// Full-screen slideshow — see `slideshow.rs`.
     pub slideshow: crate::slideshow::SlideshowState,
+    /// Color probe secondary readout: `false` = HSL · Lab, `true` = CMYK (see `color_probe.rs`).
+    pub probe_cmyk: bool,
     pub stack_styles: bool,
     pub style_strength: f32,
     pub show_export: bool,
@@ -1665,6 +1667,7 @@ impl Default for AppState {
             tool_presets: Default::default(),
             similar: Default::default(),
             slideshow: Default::default(),
+            probe_cmyk: false,
             stack_styles: false,
             style_strength: 1.0,
             show_export: false,

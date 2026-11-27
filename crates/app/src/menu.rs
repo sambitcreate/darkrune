@@ -445,6 +445,13 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .id("view-slideshow")
         .menu("View")
         .checked(s.slideshow.active),
+        MenuItem::new("Probe Readout: CMYK", |s: &mut AppState, tx| {
+            s.probe_cmyk = !s.probe_cmyk;
+            s.sync_window_state(tx);
+        })
+        .id("view-probe-cmyk")
+        .menu("View")
+        .checked(s.probe_cmyk),
         MenuItem::separator().menu("View"),
         MenuItem::new("Show Filmstrip", |s: &mut AppState, tx| {
             s.show_filmstrip = !s.show_filmstrip;

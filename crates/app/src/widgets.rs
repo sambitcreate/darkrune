@@ -182,15 +182,19 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
                 ),
             )
             .child(
-                text(format!(
-                    "HSL {:.0}° {:.0} {:.0} · Lab {:.0} {:+.0} {:+.0}",
-                    c.hsl[0],
-                    c.hsl[1],
-                    c.hsl[2],
-                    c.lab[0],
-                    if c.lab[1].abs() < 0.5 { 0.0 } else { c.lab[1] },
-                    if c.lab[2].abs() < 0.5 { 0.0 } else { c.lab[2] }
-                ))
+                text(if s.probe_cmyk {
+                    crate::color_probe::cmyk_label(c.rgb8)
+                } else {
+                    format!(
+                        "HSL {:.0}° {:.0} {:.0} · Lab {:.0} {:+.0} {:+.0}",
+                        c.hsl[0],
+                        c.hsl[1],
+                        c.hsl[2],
+                        c.lab[0],
+                        if c.lab[1].abs() < 0.5 { 0.0 } else { c.lab[1] },
+                        if c.lab[2].abs() < 0.5 { 0.0 } else { c.lab[2] }
+                    )
+                })
                 .font(ty::mono_probe(k))
                 .color(k.c.text_muted),
             )
@@ -201,11 +205,7 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             .h(size::PROBE_FOOTER_H)
             .items_center()
             .justify_between()
-            .child(
-                text("RGB · HSL · Lab")
-                    .font(ty::mono_micro(k))
-                    .color(k.c.text_faint),
-            )
+            .child(crate::color_probe::readout_mode_toggle(s, k))
             .child(
                 text("Hover photo to sample")
                     .font(ty::caption(k))

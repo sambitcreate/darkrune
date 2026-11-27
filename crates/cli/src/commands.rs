@@ -703,6 +703,7 @@ fn analyze_single_photo(
             "graded_srgb": graded_srgb,
             "hsl": hsl,
             "lab": lab,
+            "cmyk": rune_editor_core::cmyk::srgb_to_cmyk_percent(graded_srgb),
             "wb_neutralizer": {
                 "temperature": wb_temp,
                 "tint": wb_tint,

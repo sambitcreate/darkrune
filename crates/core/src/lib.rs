@@ -7,6 +7,7 @@
 //! precompiled evaluation for live histograms and full-resolution export).
 
 pub mod analysis;
+pub mod cmyk;
 pub mod color_science;
 pub mod costyle;
 pub mod curves;
