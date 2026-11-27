@@ -4919,7 +4919,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "rune_edit_layers",
             title: "Edit Adjustment Layers, Combine Masks, AI Select & Heal/Clone",
-            description: "Non-destructively manages up to 8 Capture One-style Adjustment Layers, Composable Masks (`add`/`subtract`/`intersect` for Filled, Linear, Radial, Luma Range, Brush, AI Subject, AI Background, and interactive AI Select), Local Adjustments, and up to 16 Spot Heal & Clone stamps (live-updates the open GUI canvas with Cmd+Z undo and returns segmentation telemetry).",
+            description: "Non-destructively manages up to 16 Capture One-style Adjustment Layers, Composable Masks (`add`/`subtract`/`intersect` for Filled, Linear, Radial, Luma Range, Brush, AI Subject, AI Background, and interactive AI Select), Local Adjustments, and up to 16 Spot Heal & Clone stamps (live-updates the open GUI canvas with Cmd+Z undo and returns segmentation telemetry).",
             input_schema: mask_tools::with_mask_op_props(json!({
                 "type": "object",
                 "required": ["action"],

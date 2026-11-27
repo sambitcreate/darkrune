@@ -263,7 +263,11 @@ pub fn mask_item_tools(
     c
 }
 
-const COPY_LABELS: [&str; MAX_ADJUSTMENT_LAYERS] = ["1", "2", "3", "4", "5", "6", "7", "8"];
+const COPY_LABELS: [&str; MAX_ADJUSTMENT_LAYERS] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
+/// Copy-source pills per row (16 layers → at most 2 rows of 8).
+const COPY_PILLS_PER_ROW: usize = 8;
 
 /// "Copy Mask From" row: one pill per other layer + an Invert toggle.
 pub fn copy_mask_row(s: &AppState, k: &Kit, layer_idx: usize) -> Option<El> {
@@ -271,29 +275,34 @@ pub fn copy_mask_row(s: &AppState, k: &Kit, layer_idx: usize) -> Option<El> {
     if n < 2 {
         return None;
     }
-    let mut pills = row().items_center().gap(space::XXS);
-    for src in (0..n).filter(|&i| i != layer_idx) {
-        pills = pills.child(crop_pill_btn(
-            k,
-            format!("mask-copy-from-{layer_idx}-{src}"),
-            "button",
-            format!("Copy mask from layer {}", src + 1),
-            COPY_LABELS[src],
-            size::PILL_COMPACT_H,
-            false,
-            k.c.text_muted,
-            move |s, tx| {
-                let invert = s.masks_ui.copy_invert;
-                s.apply_mask_op_tx(
-                    MaskOp::CopyFrom {
-                        src,
-                        dst: layer_idx,
-                        invert,
-                    },
-                    tx,
-                );
-            },
-        ));
+    let sources: Vec<usize> = (0..n).filter(|&i| i != layer_idx).collect();
+    let mut pills = col().w_full().gap(space::XXS);
+    for chunk in sources.chunks(COPY_PILLS_PER_ROW) {
+        let mut pill_row = row().w_full().items_center().gap(space::XXS);
+        for &src in chunk {
+            pill_row = pill_row.child(crop_pill_btn(
+                k,
+                format!("mask-copy-from-{layer_idx}-{src}"),
+                "button",
+                format!("Copy mask from layer {}", src + 1),
+                COPY_LABELS[src],
+                size::PILL_COMPACT_H,
+                false,
+                k.c.text_muted,
+                move |s, tx| {
+                    let invert = s.masks_ui.copy_invert;
+                    s.apply_mask_op_tx(
+                        MaskOp::CopyFrom {
+                            src,
+                            dst: layer_idx,
+                            invert,
+                        },
+                        tx,
+                    );
+                },
+            ));
+        }
+        pills = pills.child(pill_row);
     }
     Some(
         col()
@@ -367,6 +376,17 @@ pub fn scene_layers_magic(s: &mut AppState) {
 pub fn scene_layers_magic_masks(s: &mut AppState) {
     scene_layers_magic(s);
     s.layers_open = false;
+    // Fill to 12 layers so the Copy Mask From pills wrap onto a second row.
+    while s.recipe.layers.len() < 12 {
+        let n = s.recipe.layers.len() + 1;
+        s.recipe
+            .layers
+            .push(rune_editor_core::AdjustmentLayer::new_filled(
+                format!("layer-{n}"),
+                format!("Layer {n}"),
+            ));
+    }
+    s.active_layer_index = Some(0);
 }
 
 #[cfg(test)]

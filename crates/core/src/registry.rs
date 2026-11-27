@@ -1460,7 +1460,7 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
         group: ParamGroup::Layers.as_str().to_owned(),
         kind: "layers".to_owned(),
         description:
-            "Capture One-style local Adjustment Layers with composable masks (up to 8 layers)."
+            "Capture One-style local Adjustment Layers with composable masks (up to 16 layers)."
                 .to_owned(),
         min: None,
         max: None,

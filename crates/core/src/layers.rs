@@ -1,5 +1,5 @@
 //! Capture One-style Adjustment Layers, Composable Masks (`Add`/`Subtract`/`Intersect`),
-//! Linear/Radial/Luma/Brush/Raster masks, Spot Heal & Clone, and unified `2048×1024` `R8Unorm`
+//! Linear/Radial/Luma/Brush/Raster masks, Spot Heal & Clone, and unified `2048×2048` `R8Unorm`
 //! mask atlas baking with exact GPU↔CPU parity.
 
 use serde::{Deserialize, Serialize};
@@ -7,19 +7,19 @@ use serde::{Deserialize, Serialize};
 use crate::CoreError;
 
 /// Maximum number of simultaneous adjustment layers evaluated in the single-pass GPU shader.
-pub const MAX_ADJUSTMENT_LAYERS: usize = 8;
+pub const MAX_ADJUSTMENT_LAYERS: usize = 16;
 
 /// Maximum number of composable mask items stored per adjustment layer.
 pub const MAX_MASKS_PER_LAYER: usize = 4;
 
-/// Resolution (`512×512`) of each layer's baked spatial mask tile inside the `4×2` atlas.
+/// Resolution (`512×512`) of each layer's baked spatial mask tile inside the `4×4` atlas.
 pub const LAYER_MASK_TILE_SIZE: usize = 512;
 
-/// Width in pixels of the `4×2` `R8Unorm` layer mask atlas (`2048`).
+/// Width in pixels of the `4×4` `R8Unorm` layer mask atlas (`2048`).
 pub const LAYER_MASK_ATLAS_WIDTH: u32 = (LAYER_MASK_TILE_SIZE * 4) as u32;
 
-/// Height in pixels of the `4×2` `R8Unorm` layer mask atlas (`1024`).
-pub const LAYER_MASK_ATLAS_HEIGHT: u32 = (LAYER_MASK_TILE_SIZE * 2) as u32;
+/// Height in pixels of the `4×4` `R8Unorm` layer mask atlas (`2048`).
+pub const LAYER_MASK_ATLAS_HEIGHT: u32 = (LAYER_MASK_TILE_SIZE * 4) as u32;
 
 /// Maximum number of Spot Heal / Clone stamps evaluated in Stage 0.
 pub const MAX_HEAL_SPOTS: usize = 16;
@@ -757,7 +757,7 @@ impl LayerLumaRangeSpec {
     }
 }
 
-/// Baked `2048×1024` `R8Unorm` mask atlas (4×2 grid of `512×512` tiles for up to 8 layers)
+/// Baked `2048×2048` `R8Unorm` mask atlas (4×4 grid of `512×512` tiles for up to 16 layers)
 /// plus per-layer spatial-mask presence flags and live Luma Range specifications.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerMaskAtlas {
@@ -769,7 +769,7 @@ pub struct LayerMaskAtlas {
 }
 
 impl LayerMaskAtlas {
-    /// Creates an empty zeroed `2048×1024` atlas.
+    /// Creates an empty zeroed `2048×2048` atlas.
     pub fn empty() -> Self {
         Self {
             width: LAYER_MASK_ATLAS_WIDTH,
@@ -1006,7 +1006,7 @@ fn sample_raster_u8(bytes: &[u8], width: u32, height: u32, u: f32, v: f32) -> f3
 }
 
 /// Bakes all spatial masks (`Filled`, `LinearGradient`, `RadialGradient`, `BrushStrokes`,
-/// `RasterMask`) across up to 8 [`AdjustmentLayer`]s into the unified `2048×1024` `R8Unorm`
+/// `RasterMask`) across up to 16 [`AdjustmentLayer`]s into the unified `2048×2048` `R8Unorm`
 /// [`LayerMaskAtlas`], while extracting per-layer live [`LayerLumaRangeSpec`] uniforms.
 pub fn bake_layer_mask_atlas(layers: &[AdjustmentLayer]) -> LayerMaskAtlas {
     type DecodedRaster = (u32, u32, Vec<u8>);
@@ -1409,7 +1409,7 @@ mod tests {
     fn atlas_512_tile_bake_and_legacy_256_raster_resample() {
         assert_eq!(LAYER_MASK_TILE_SIZE, 512);
         assert_eq!(LAYER_MASK_ATLAS_WIDTH, 2048);
-        assert_eq!(LAYER_MASK_ATLAS_HEIGHT, 1024);
+        assert_eq!(LAYER_MASK_ATLAS_HEIGHT, 2048);
 
         // 1) Native 512x512 RasterMask bakes 1:1 into tile 0.
         let mut ramp_512 = vec![0u8; 512 * 512];
@@ -1442,8 +1442,8 @@ mod tests {
 
         let atlas = bake_layer_mask_atlas(&[layer_512, layer_256]);
         assert_eq!(atlas.width, 2048);
-        assert_eq!(atlas.height, 1024);
-        assert_eq!(atlas.data.len(), 2048 * 1024);
+        assert_eq!(atlas.height, 2048);
+        assert_eq!(atlas.data.len(), 2048 * 2048);
         assert!(atlas.layer_has_spatial[0]);
         assert!(atlas.layer_has_spatial[1]);
 

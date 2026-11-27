@@ -68,16 +68,16 @@ struct DevelopUniforms {
     viewport_extra: vec4<f32>,
     // 120Hz GPU Loupe overlay: [loupe_u (0..1), loupe_v (0..1), loupe_zoom (1.25..16), loupe_radius_px]
     loupe_params: vec4<f32>,
-    // Phase 4 mask overlay & counts: [mask_overlay_mode (0/1/2), active_layer_index (-1..7), layer_count (0..8), heal_count (0..16)]
+    // Phase 4 mask overlay & counts: [mask_overlay_mode (0/1/2), active_layer_index (-1..15), layer_count (0..16), heal_count (0..16)]
     mask_overlay: vec4<f32>,
-    // Per-layer meta (8 layers): [enabled (0/1), opacity (0..1), inverted (0/1), has_spatial (0/1)]
-    layer_meta: array<vec4<f32>, 8>,
-    // Per-layer local adjustments (8 layers x 3 vec4<f32>)
-    layer_adj: array<vec4<f32>, 24>,
-    // Per-layer live Luma Range params (8 layers): [low, high, low_falloff, high_falloff]
-    layer_luma_a: array<vec4<f32>, 8>,
-    // Per-layer live Luma Range flags (8 layers): [enabled (0/1), op (0/1/2), inverted (0/1), 0.0]
-    layer_luma_b: array<vec4<f32>, 8>,
+    // Per-layer meta (16 layers): [enabled (0/1), opacity (0..1), inverted (0/1), has_spatial (0/1)]
+    layer_meta: array<vec4<f32>, 16>,
+    // Per-layer local adjustments (16 layers x 3 vec4<f32>)
+    layer_adj: array<vec4<f32>, 48>,
+    // Per-layer live Luma Range params (16 layers): [low, high, low_falloff, high_falloff]
+    layer_luma_a: array<vec4<f32>, 16>,
+    // Per-layer live Luma Range flags (16 layers): [enabled (0/1), op (0/1/2), inverted (0/1), 0.0]
+    layer_luma_b: array<vec4<f32>, 16>,
     // Spot Heal & Clone (16 spots x 2 vec4<f32>: [tx, ty, sx, sy], [radius, feather, opacity, mode])
     heal_spots: array<vec4<f32>, 32>,
     // Film Negative Conversion: [base_r, base_g, base_b, processing_mode (0=Photography, 1=FilmNegative)]
@@ -1298,7 +1298,7 @@ fn sample_layer_mask_tile(layer_idx: u32, uv: vec2<f32>) -> f32 {
     let row = f32(layer_idx / 4u);
     let local_u = (0.5 + clamp(uv.x, 0.0, 1.0) * 511.0) / 512.0;
     let local_v = (0.5 + clamp(uv.y, 0.0, 1.0) * 511.0) / 512.0;
-    let atlas_uv = vec2<f32>((col + local_u) * 0.25, (row + local_v) * 0.5);
+    let atlas_uv = vec2<f32>((col + local_u) * 0.25, (row + local_v) * 0.25);
     return textureSampleLevel(layer_mask_atlas, photo_sampler, atlas_uv, 0.0).r;
 }
 
@@ -1616,11 +1616,11 @@ fn apply_develop(
     // 10. 6-Channel Black & White Mixer
     rgb = apply_bw_mixer(rgb);
 
-    // 10b. Adjustment Layers (up to 8 layers with baked spatial mask atlas + live Luma Range)
-    let layer_count = u32(clamp(round(u.mask_overlay.z), 0.0, 8.0));
+    // 10b. Adjustment Layers (up to 16 layers with baked spatial mask atlas + live Luma Range)
+    let layer_count = u32(clamp(round(u.mask_overlay.z), 0.0, 16.0));
     if layer_count > 0u {
         var need_local_detail = false;
-        for (var li = 0u; li < 8u; li = li + 1u) {
+        for (var li = 0u; li < 16u; li = li + 1u) {
             if li >= layer_count {
                 break;
             }
@@ -1652,7 +1652,7 @@ fn apply_develop(
             local_hp_rel = (y_src - y_tight) / max(y_src, 0.02);
         }
 
-        for (var li = 0u; li < 8u; li = li + 1u) {
+        for (var li = 0u; li < 16u; li = li + 1u) {
             if li >= layer_count {
                 break;
             }
