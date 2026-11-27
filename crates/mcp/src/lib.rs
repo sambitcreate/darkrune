@@ -845,6 +845,11 @@ mod tests {
         assert!(!mismatch.exists());
         let r_prev_psd = call("rune_preview_photo", json!({ "out": dir.join("p.psd") }));
         assert_eq!(r_prev_psd["result"]["isError"], true);
+        // The hint must name a tool that actually exists.
+        let hint = r_prev_psd["result"]["structuredContent"]["hint"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(hint.contains("rune_cull_or_export"), "{hint}");
         assert!(!dir.join("p.psd").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
