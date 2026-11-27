@@ -757,3 +757,290 @@ mod rename_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+/// Maximum photos scanned per `rune_albums` call.
+const MAX_ALBUM_SCAN: usize = 20_000;
+
+fn validate_folder(args: &Value) -> Result<PathBuf, Value> {
+    let Some(raw) = args.get("folder").and_then(Value::as_str) else {
+        return Err(tool_err("VALIDATION_ERROR", "`folder` is required.", None));
+    };
+    if raw.is_empty() || raw.len() > 4096 || raw.contains('\0') {
+        return Err(tool_err("VALIDATION_ERROR", "Invalid `folder`.", None));
+    }
+    let p = PathBuf::from(raw);
+    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(tool_err(
+            "VALIDATION_ERROR",
+            "Path traversal (`..`) is not allowed in `folder`.",
+            None,
+        ));
+    }
+    match std::fs::symlink_metadata(&p) {
+        Ok(md) if md.file_type().is_dir() => Ok(p),
+        _ => Err(tool_err(
+            "INPUT_NOT_FOUND",
+            format!("Folder not found (or is a symlink): {raw}"),
+            None,
+        )),
+    }
+}
+
+/// Executes `rune_albums` (faceted counts + Smart Albums).
+pub fn tool_albums(host: &dyn McpHostBridge, args: &Value) -> Value {
+    use rune_editor_core::albums::{
+        SessionSettings, SmartAlbum, album_rule_schema_json, compute_facets,
+    };
+    use rune_editor_decode::facets::{album_members, photo_facts_many};
+    const ALLOWED: &[&str] = &["action", "folder", "recursive", "name", "album"];
+    let Some(obj) = args.as_object() else {
+        return tool_err("VALIDATION_ERROR", "Arguments must be an object.", None);
+    };
+    for key in obj.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            return tool_err(
+                "UNKNOWN_ARGUMENT",
+                format!("Unknown argument '{key}' on rune_albums."),
+                None,
+            );
+        }
+    }
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+    if action == "schema" {
+        return tool_ok(
+            json!({ "ok": true, "schema": album_rule_schema_json() }),
+            None,
+            None,
+        );
+    }
+    let folder = match validate_folder(args) {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    let recursive = match opt_bool(args, "recursive") {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| n.len() <= 256)
+        .map(str::to_owned);
+    let mut settings = match SessionSettings::load(&folder) {
+        Ok(s) => s,
+        Err(e) => return tool_err("SESSION_FILE_INVALID", e.to_string(), None),
+    };
+    let scan = || -> Result<Vec<rune_editor_core::albums::PhotoFacts>, Value> {
+        let paths = rune_editor_decode::scan_photo_folder_with_options(
+            &folder,
+            &rune_editor_decode::ScanOptions {
+                recursive,
+                extensions: Vec::new(),
+            },
+        )
+        .map_err(|e| tool_err("IO_ERROR", e.to_string(), None))?;
+        if paths.len() > MAX_ALBUM_SCAN {
+            return Err(tool_err(
+                "VALIDATION_ERROR",
+                format!("Folder has more than {MAX_ALBUM_SCAN} photos."),
+                None,
+            ));
+        }
+        Ok(photo_facts_many(&paths))
+    };
+    let result = match action {
+        "facets" => {
+            let mut facts = match scan() {
+                Ok(f) => f,
+                Err(e) => return e,
+            };
+            if let Some(n) = &name {
+                let Some(album) = settings.find(n) else {
+                    return tool_err("NOT_FOUND", format!("No Smart Album named '{n}'."), None);
+                };
+                facts.retain(|f| album.matches(f));
+            }
+            json!({ "ok": true, "facets": compute_facets(&facts) })
+        }
+        "list" => {
+            let facts = if settings.smart_albums.is_empty() {
+                Vec::new()
+            } else {
+                match scan() {
+                    Ok(f) => f,
+                    Err(e) => return e,
+                }
+            };
+            let albums: Vec<Value> = settings
+                .smart_albums
+                .iter()
+                .map(|a| {
+                    json!({
+                        "name": a.name,
+                        "match_mode": a.match_mode,
+                        "rules": a.rules,
+                        "count": facts.iter().filter(|f| a.matches(f)).count(),
+                    })
+                })
+                .collect();
+            json!({ "ok": true, "albums": albums })
+        }
+        "show" => {
+            let Some(n) = &name else {
+                return tool_err("VALIDATION_ERROR", "`show` requires `name`.", None);
+            };
+            let Some(album) = settings.find(n).cloned() else {
+                return tool_err("NOT_FOUND", format!("No Smart Album named '{n}'."), None);
+            };
+            let facts = match scan() {
+                Ok(f) => f,
+                Err(e) => return e,
+            };
+            let members = album_members(&album, &facts);
+            json!({ "ok": true, "album": album, "count": members.len(), "paths": members })
+        }
+        "save" => {
+            let Some(raw) = args.get("album") else {
+                return tool_err("VALIDATION_ERROR", "`save` requires `album`.", None);
+            };
+            let album: SmartAlbum = match serde_json::from_value(raw.clone()) {
+                Ok(a) => a,
+                Err(e) => {
+                    return tool_err(
+                        "VALIDATION_ERROR",
+                        format!("Invalid album: {e}"),
+                        Some("Call `rune_albums` with `action: \"schema\"` for the rule format."),
+                    );
+                }
+            };
+            if let Err(e) = settings.upsert(&album) {
+                return tool_err("VALIDATION_ERROR", e.to_string(), None);
+            }
+            if let Err(e) = settings.save(&folder) {
+                return tool_err("IO_ERROR", e.to_string(), None);
+            }
+            json!({ "ok": true, "saved": album.validated().map(|a| a.name).unwrap_or_default() })
+        }
+        "delete" => {
+            let Some(n) = &name else {
+                return tool_err("VALIDATION_ERROR", "`delete` requires `name`.", None);
+            };
+            if !settings.remove(n) {
+                return tool_err("NOT_FOUND", format!("No Smart Album named '{n}'."), None);
+            }
+            if let Err(e) = settings.save(&folder) {
+                return tool_err("IO_ERROR", e.to_string(), None);
+            }
+            json!({ "ok": true, "deleted": n })
+        }
+        other => {
+            return tool_err(
+                "VALIDATION_ERROR",
+                format!("Unknown `action` '{other}'."),
+                Some("Valid: schema, facets, list, show, save, delete"),
+            );
+        }
+    };
+    host.on_activity("rune_albums", true);
+    tool_ok(result, None, None)
+}
+
+/// MCP tool descriptor for `rune_albums`.
+pub fn albums_tool_def() -> ToolDef {
+    ToolDef {
+        name: "rune_albums",
+        title: "Faceted Filters & Smart Albums",
+        description: "Faceted counts for a session folder (camera, lens, ISO bucket, capture month, orientation, rating, flag, color tag, ancestor-expanded keyword) and persisted Smart Albums (named all/any boolean rules over min_rating, rating, flag, color_tag, keyword, camera, lens, iso_at_least, iso_at_most, date, orientation, text) stored in `<folder>/.rune-session.json`. Actions: `schema`, `facets` (optionally within album `name`), `list`, `show` (member paths), `save` (`album` object), `delete`.",
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "action": { "type": "string", "enum": ["schema", "facets", "list", "show", "save", "delete"], "default": "list" },
+                "folder": { "type": "string", "description": "Session folder (no `..`, not a symlink)." },
+                "recursive": { "type": "boolean", "default": false },
+                "name": { "type": "string" },
+                "album": {
+                    "type": "object",
+                    "description": "{\"name\": \"Best\", \"match_mode\": \"all\"|\"any\", \"rules\": [{\"field\": \"min_rating\", \"value\": 4}, {\"field\": \"keyword\", \"value\": \"Places|Paris\"}]}"
+                }
+            }
+        }),
+        output_schema: json!({ "type": "object" }),
+        annotations: ToolAnnotations {
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod album_tests {
+    use super::*;
+    use crate::tools::HeadlessHostBridge;
+
+    #[test]
+    fn albums_save_list_show_facets_delete() {
+        let d = std::env::temp_dir().join(format!("rune_mcp_albums_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let a = d.join("a.png");
+        let b = d.join("b.png");
+        image::RgbImage::new(8, 4).save(&a).unwrap();
+        image::RgbImage::new(8, 4).save(&b).unwrap();
+        let mut meta = PhotoMeta {
+            rating: 5,
+            ..PhotoMeta::default()
+        };
+        meta.iptc.add_keyword("Places|Paris");
+        meta.save_sidecar_in_place(&a).unwrap();
+        let host = HeadlessHostBridge;
+        let f = d.to_str().unwrap();
+        let ok = |v: &Value| v["isError"] != json!(true);
+
+        let r = tool_albums(
+            &host,
+            &json!({ "action": "save", "folder": f, "album": {
+                "name": "Best", "rules": [{ "field": "min_rating", "value": 4 }, { "field": "keyword", "value": "Paris" }]
+            }}),
+        );
+        assert!(ok(&r), "{r}");
+        let r = tool_albums(&host, &json!({ "action": "list", "folder": f }));
+        assert_eq!(
+            r["structuredContent"]["albums"][0]["count"],
+            json!(1),
+            "{r}"
+        );
+        let r = tool_albums(
+            &host,
+            &json!({ "action": "show", "folder": f, "name": "best" }),
+        );
+        assert_eq!(r["structuredContent"]["count"], json!(1));
+        let r = tool_albums(&host, &json!({ "action": "facets", "folder": f }));
+        assert_eq!(r["structuredContent"]["facets"]["total"], json!(2));
+        assert_eq!(
+            r["structuredContent"]["facets"]["orientation"]["landscape"],
+            json!(2)
+        );
+        // Invalid inputs.
+        assert!(!ok(&tool_albums(
+            &host,
+            &json!({ "action": "save", "folder": f, "album": { "name": "x", "rules": [{ "field": "evil", "value": 1 }] } })
+        )));
+        assert!(!ok(&tool_albums(
+            &host,
+            &json!({ "action": "list", "folder": format!("{f}/../x") })
+        )));
+        assert!(!ok(&tool_albums(
+            &host,
+            &json!({ "action": "list", "folder": f, "extra": 1 })
+        )));
+        let r = tool_albums(
+            &host,
+            &json!({ "action": "delete", "folder": f, "name": "Best" }),
+        );
+        assert!(ok(&r));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

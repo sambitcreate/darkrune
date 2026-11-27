@@ -684,6 +684,8 @@ pub struct SessionCatalog {
     pub color_tag_filter: Option<ColorTag>,
     pub search_query: String,
     pub clipboard: Option<DevelopRecipe>,
+    /// Active Smart Album / facet filter: `(label, member paths)`.
+    pub album_filter: Option<(String, std::collections::HashSet<PathBuf>)>,
 }
 
 impl SessionCatalog {
@@ -725,6 +727,7 @@ impl SessionCatalog {
         self.filter = CullFilter::All;
         self.color_tag_filter = None;
         self.search_query.clear();
+        self.album_filter = None;
         self.active_index = if self.entries.is_empty() {
             None
         } else {
@@ -742,6 +745,11 @@ impl SessionCatalog {
 
     fn matches_filters(&self, entry: &SessionEntry, query_lower: &str) -> bool {
         if !self.filter.matches(&entry.meta) {
+            return false;
+        }
+        if let Some((_, members)) = &self.album_filter
+            && !members.contains(&entry.path)
+        {
             return false;
         }
         if let Some(tag) = self.color_tag_filter
@@ -841,6 +849,15 @@ impl SessionCatalog {
     /// Updates the active color tag filter and snaps `active_index` into the filtered view if needed.
     pub fn set_color_tag_filter(&mut self, tag: Option<ColorTag>) {
         self.color_tag_filter = tag;
+        self.snap_active_to_filtered();
+    }
+
+    /// Sets (or clears) the Smart Album / facet membership filter and snaps `active_index`.
+    pub fn set_album_filter(
+        &mut self,
+        filter: Option<(String, std::collections::HashSet<PathBuf>)>,
+    ) {
+        self.album_filter = filter;
         self.snap_active_to_filtered();
     }
 

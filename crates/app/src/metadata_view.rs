@@ -98,6 +98,10 @@ pub fn on_photo_switch(s: &mut AppState) {
     let path = s.catalog.active_path().map(Path::to_path_buf);
     let iptc = active_iptc(s);
     s.meta_editor.load(path, &iptc);
+    if s.albums.loaded_for != s.catalog.folder {
+        s.albums.facets = None;
+        crate::albums_view::reload_albums(s);
+    }
 }
 
 /// Syncs metadata written to disk by MCP / CLI into matching catalog entries (and the editor
@@ -564,7 +568,8 @@ pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
         .child(kw_list)
         .child(xmp_row)
         .child(actions)
-        .child(rename_card(s, k));
+        .child(rename_card(s, k))
+        .child(crate::albums_view::albums_card(s, k));
     if let Some(status) = &s.meta_editor.status {
         body = body.child(
             text(status.as_str())
@@ -598,4 +603,57 @@ pub fn scene_metadata(s: &mut AppState) {
     on_photo_switch(s);
     s.meta_editor.clipboard = Some(active_iptc(s));
     refresh_rename_preview(s);
+    s.albums.albums = vec![rune_editor_core::albums::SmartAlbum {
+        name: "Five Stars".to_owned(),
+        match_mode: rune_editor_core::albums::MatchMode::All,
+        rules: vec![rune_editor_core::albums::AlbumRule::MinRating(5)],
+    }];
+    crate::albums_view::compute_facets_now(s);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_load_buffer_dirty_and_keywords() {
+        let mut s = AppState::default();
+        if let Some(m) = s.catalog.active_meta_mut() {
+            m.iptc.title = "Saved".to_owned();
+        }
+        on_photo_switch(&mut s);
+        assert_eq!(s.meta_editor.fields[0].text, "Saved");
+        assert!(!s.meta_editor.is_dirty(&active_iptc(&s)));
+        s.meta_editor.keyword_edit = TextEdit::new("Places|Europe|Paris, Golden Hour");
+        add_keyword_from_edit(&mut s);
+        assert_eq!(
+            s.meta_editor.keywords,
+            vec!["Places|Europe|Paris", "Golden Hour"]
+        );
+        assert!(s.meta_editor.is_dirty(&active_iptc(&s)));
+        // Copy → clipboard holds the saved (not buffered) metadata.
+        copy_metadata(&mut s);
+        assert_eq!(s.meta_editor.clipboard.as_ref().unwrap().title, "Saved");
+    }
+
+    #[test]
+    fn external_metadata_and_renames_sync_into_catalog() {
+        let mut s = AppState::default();
+        on_photo_switch(&mut s);
+        let path = s.catalog.active_path().unwrap().to_path_buf();
+        let mut disk = PhotoMeta {
+            revision: 9,
+            ..PhotoMeta::default()
+        };
+        disk.iptc.creator = "Agent".to_owned();
+        assert!(reload_entry_metadata(&mut s, &path, &disk));
+        assert_eq!(s.catalog.active_meta().unwrap().iptc.creator, "Agent");
+        assert_eq!(s.catalog.active_meta().unwrap().revision, 9);
+        assert_eq!(s.meta_editor.fields[3].text, "Agent");
+
+        let new_path = path.with_file_name("Renamed_0001.jpg");
+        assert!(apply_renames(&mut s, &[(path, new_path.clone())]));
+        assert_eq!(s.catalog.active_path(), Some(new_path.as_path()));
+        assert_eq!(s.meta_editor.for_path.as_deref(), Some(new_path.as_path()));
+    }
 }

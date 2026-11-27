@@ -437,3 +437,20 @@ rd rename shoot/ -t "{Date}_{Creator}_{Counter}" --start 101 --apply
 ```
 
 MCP: `rune_batch_rename` `{template, paths|path, start?, apply?: false}` → `{plan, renamed, applied}`; collisions return `RENAME_COLLISION`. GUI: Meta tab → **Batch Rename** (template field with live preview of the first three filtered photos; **Rename N photo(s)** applies to the current filtered view and updates catalog paths in place).
+
+### Faceted filters & Smart Albums
+
+Facets count photos per camera, lens, ISO bucket (`≤200`, `201–800`, `801–3200`, `3201–12800`, `>12800`), capture month (`YYYY-MM`), orientation (`landscape`/`portrait`/`square`), rating, flag, color tag, and ancestor-expanded keyword. Smart Albums are named `all`/`any` rule sets saved in `<session folder>/.rune-session.json` (atomic writes; ≤ 128 albums, ≤ 32 rules, names ≤ 64 chars). Rule fields: `min_rating`, `rating`, `flag`, `color_tag`, `keyword` (path, prefix or leaf), `camera`, `lens` (substring), `iso_at_least`, `iso_at_most`, `date` (prefix), `orientation`, `text` (filename + IPTC text).
+
+```bash
+rd facets shoot/ [-r] [--album "Paris Best"]
+rd album save shoot/ --name "Paris Best" --rule min_rating=4 --rule keyword=Paris [--any]
+rd album list shoot/            # with live member counts
+rd album show shoot/ --name "paris best"
+rd album delete shoot/ --name "Paris Best"
+rd album schema
+```
+
+MCP `rune_albums`: `{action: "schema"|"facets"|"list"|"show"|"save"|"delete", folder, recursive?, name?, album?}` where `album` is `{"name", "match_mode": "all"|"any", "rules": [{"field": "min_rating", "value": 4}, …]}` (unknown rule fields rejected; `folder` must be a real directory without `..`; ≤ 20k photos per scan).
+
+GUI: Meta tab → **Smart Albums & Facets**: album chips filter the filmstrip/browser (combined with the existing rating / color-tag / search filters; "All photos" clears), **Save** stores the current filmstrip filters (picks / min rating, color tag, search text) as a named album, and **Compute facets** shows clickable Rating / Camera / Orientation / Keyword facet chips that filter the view.

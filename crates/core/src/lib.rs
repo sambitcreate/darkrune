@@ -6,6 +6,7 @@
 //! built-in styles, and scene-referred linear color math (including fast
 //! precompiled evaluation for live histograms and full-resolution export).
 
+pub mod albums;
 pub mod analysis;
 pub mod color_science;
 pub mod curves;

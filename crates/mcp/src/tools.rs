@@ -339,6 +339,7 @@ impl McpService {
             "rune_models" => self.tool_models(&args),
             "rune_metadata" => crate::tools_meta::tool_metadata(self.host.as_ref(), &args),
             "rune_batch_rename" => crate::tools_meta::tool_batch_rename(self.host.as_ref(), &args),
+            "rune_albums" => crate::tools_meta::tool_albums(self.host.as_ref(), &args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -4977,5 +4978,6 @@ pub fn tool_definitions() -> Vec<ToolDef> {
         },
         crate::tools_meta::metadata_tool_def(),
         crate::tools_meta::batch_rename_tool_def(),
+        crate::tools_meta::albums_tool_def(),
     ]
 }

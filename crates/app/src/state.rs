@@ -1407,6 +1407,8 @@ pub struct AppState {
     pub export_watermark_edit: TextEdit,
     /// Metadata inspector buffers (IPTC fields, keywords, metadata clipboard).
     pub meta_editor: crate::metadata_view::MetadataEditor,
+    /// Smart Albums & facet filter state (Meta tab).
+    pub albums: crate::albums_view::AlbumsState,
     pub export_watermark_opacity: f32,
     pub export_watermark_position: WatermarkPosition,
     pub export_strip_metadata: bool,
@@ -1671,6 +1673,7 @@ impl Default for AppState {
             export_watermark_enabled: false,
             export_watermark_edit: TextEdit::new("© Rune Darkroom"),
             meta_editor: crate::metadata_view::MetadataEditor::default(),
+            albums: crate::albums_view::AlbumsState::default(),
             export_watermark_opacity: 0.45,
             export_watermark_position: WatermarkPosition::BottomRight,
             export_strip_metadata: false,
@@ -1729,6 +1732,7 @@ impl AppState {
             || self.export_naming_edit.focused
             || self.export_watermark_edit.focused
             || self.meta_editor.any_focused()
+            || self.albums.name_edit.focused
     }
 
     pub fn set_show_export_tx(&mut self, show: bool, tx: &mut Tx) {
@@ -5742,7 +5746,7 @@ impl AppState {
 
     /// Auto-saves dirty `.rune-edit.json` sidecar edits for `index` before switching away
     /// in a real folder session so unsaved adjustments are never silently discarded.
-    fn autosave_dirty_entry_sidecar(&mut self, index: usize) {
+    pub(crate) fn autosave_dirty_entry_sidecar(&mut self, index: usize) {
         if self.demo_mode || !self.is_dirty() || self.image.source_path.is_none() {
             return;
         }
@@ -5800,7 +5804,7 @@ impl AppState {
         }
     }
 
-    fn load_active_catalog_photo_tx(&mut self, tx: &mut Tx) {
+    pub(crate) fn load_active_catalog_photo_tx(&mut self, tx: &mut Tx) {
         let Some(entry) = self.catalog.active_entry().cloned() else {
             return;
         };
@@ -6276,6 +6280,7 @@ fn build_demo_session(
         color_tag_filter: None,
         search_query: String::new(),
         clipboard: None,
+        album_filter: None,
     };
 
     (catalog, thumbs)

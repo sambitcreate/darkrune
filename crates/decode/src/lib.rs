@@ -7,6 +7,7 @@
 
 pub mod exif;
 pub mod export;
+pub mod facets;
 pub mod folder;
 pub mod model_manager;
 pub mod raw;
