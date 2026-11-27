@@ -5,6 +5,7 @@
 //! and humans (crisp TTY summaries, atomic `.rune-edit.json` sidecars, batch export).
 
 mod cmd_albums;
+mod cmd_assist;
 mod cmd_export_output;
 mod cmd_meta;
 mod cmd_smart;
@@ -612,6 +613,9 @@ pub struct CullArgs {
     /// Group Similar (read-only): report near-duplicate stacks instead of culling.
     #[command(flatten)]
     pub similar: interop::GroupSimilarArgs,
+    /// AI Assisted Review (`--score`, `--sort sharpness`, `--auto-reject-below`).
+    #[command(flatten)]
+    pub assist: cmd_assist::CullScoreArgs,
 }
 
 #[derive(Subcommand, Debug)]
@@ -905,6 +909,10 @@ pub enum HealCmd {
     },
     /// Remove all Spot Heal & Clone stamps from a photo.
     Clear { photo: PathBuf },
+    /// Auto Dust Removal: detect sensor dust and add `dust-*` Spot Heal stamps.
+    AutoDust(cmd_assist::AutoDustArgs),
+    /// Copy `dust-*` heal stamps from one photo to others (same sensor dust).
+    CopyDust(cmd_assist::CopyDustArgs),
 }
 
 #[derive(Subcommand, Debug)]

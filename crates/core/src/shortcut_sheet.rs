@@ -114,6 +114,7 @@ pub const FIXED_SHORTCUTS: &[FixedShortcut] = &[
     fx(EDIT, "⇧⌘C", "Copy Adjustments"),
     fx(EDIT, "⇧⌘V", "Paste Adjustments"),
     fx(EDIT, "Esc", "Cancel Picker / Exit Tool"),
+    fx(EDIT, "⌥O", "Remove Dust (auto Spot Heal)"),
     fx(FILE, "⌘O", "Open Photos"),
     fx(FILE, "⇧⌘O", "Open Folder"),
     fx(FILE, "⌘S", "Save Sidecar"),

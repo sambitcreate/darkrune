@@ -485,7 +485,7 @@ fn run_person_segmentation(
 
 /// Converts a scene-referred linear `LinearImage` to an 8-bit sRGB `CGImage`, downscaling
 /// cleanly to `max_long_edge` while preserving exact aspect ratio.
-fn linear_image_to_srgb_cgimage(
+pub(crate) fn linear_image_to_srgb_cgimage(
     image: &LinearImage,
     max_long_edge: u32,
 ) -> Result<CFRetained<CGImage>, String> {

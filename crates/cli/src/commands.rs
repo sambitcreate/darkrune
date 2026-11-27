@@ -149,7 +149,10 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd album list|show|save|delete|schema <dir>", "summary": "Persisted Smart Albums in `.rune-session.json` (`--rule min_rating=4 --rule keyword=Places|Paris [--any]`)" },
         { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI (`--slideshow [--interval SECS]` starts a full-screen slideshow)" },
         { "command": "rd tool-preset list|save-curve", "summary": "Per-tool Tone Curve & Levels presets (`rd edit --curve-preset/--levels-preset`), save current curve as `user:<slug>`" },
-        { "command": "rd shortcuts [--html out.html]", "summary": "Keyboard-shortcut cheat sheet (JSON rows incl. custom bindings, or a self-contained HTML page; `--overwrite`, `--settings`)" }
+        { "command": "rd shortcuts [--html out.html]", "summary": "Keyboard-shortcut cheat sheet (JSON rows incl. custom bindings, or a self-contained HTML page; `--overwrite`, `--settings`)" },
+        { "command": "rd cull <paths...> --score [--sort sharpness] [--auto-reject-below T [--reject-eyes-closed] [--apply]]", "summary": "AI Assisted Review: sharpness, subject (face) sharpness, motion-blur hint, clipping, closed eyes; auto-reject is a dry run unless `--apply`" },
+        { "command": "rd heal auto-dust <photo> [--sensitivity 0..1] [--max-spots N]", "summary": "Auto Dust Removal: detect sensor dust and add `dust-*` Spot Heal stamps (honours `--dry-run`)" },
+        { "command": "rd heal copy-dust --from <photo> <targets...>", "summary": "Copy `dust-*` heal stamps to other photos shot with the same sensor dust" }
     ]);
 
     let patch_meta = json!({
@@ -393,6 +396,18 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         (
             "rd shortcuts [--html out.html]",
             "Keyboard shortcut cheat sheet (JSON rows or print-friendly HTML export)",
+        ),
+        (
+            "rd cull <paths...> --score [--sort sharpness] [--auto-reject-below T --apply]",
+            "AI assisted review: focus sharpness, blur, motion, clipping, closed eyes, auto-reject blurry",
+        ),
+        (
+            "rd heal auto-dust <photo> [--sensitivity 0..1]",
+            "Auto remove sensor dust spots as Spot Heal stamps",
+        ),
+        (
+            "rd heal copy-dust --from <photo> <targets...>",
+            "Copy dust spot heal stamps to other photos",
         ),
     ];
     let commands: Vec<Value> = all_cmds
@@ -1137,6 +1152,11 @@ fn edit_single_photo(
 fn cmd_cull(args: CullArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     if args.similar.group_similar {
         return crate::interop::cmd_group_similar(&args, opts, |inputs| {
+            expand_input_paths(inputs, false, &[])
+        });
+    }
+    if args.assist.score {
+        return crate::cmd_assist::cmd_cull_score(&args, opts, |inputs| {
             expand_input_paths(inputs, false, &[])
         });
     }
@@ -4876,6 +4896,8 @@ fn cmd_heal(sub: HealCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
             emit_ok(opts, "heal.clear", data, &human);
             Ok(exit_code::OK)
         }
+        HealCmd::AutoDust(a) => crate::cmd_assist::cmd_auto_dust(a, opts),
+        HealCmd::CopyDust(a) => crate::cmd_assist::cmd_copy_dust(a, opts),
     }
 }
 
@@ -5697,6 +5719,7 @@ mod tests {
                     unflag: false,
                     color_tag: Some("purple".to_owned()),
                     similar: Default::default(),
+                    assist: Default::default(),
                 },
                 &opts,
             )
