@@ -1405,6 +1405,7 @@ pub struct AppState {
     pub export_strip_metadata: bool,
     pub export_color_space: ExportColorSpace,
     pub export_output_dir: Option<PathBuf>,
+    pub export_output: crate::export_output_view::ExportOutputUi,
 
     // Phase 5: Proof Margin, Hot Folder Auto-Ingest & Custom Keyboard Shortcuts
     pub proof_margin: ProofMargin,
@@ -1668,6 +1669,7 @@ impl Default for AppState {
             export_strip_metadata: false,
             export_color_space: ExportColorSpace::Srgb,
             export_output_dir: None,
+            export_output: Default::default(),
             proof_margin: persisted.proof_margin,
             hot_folder_watcher: None,
             hot_folder_dir: None,
@@ -1720,6 +1722,7 @@ impl AppState {
             || self.style_name_edit.focused
             || self.export_naming_edit.focused
             || self.export_watermark_edit.focused
+            || self.export_output.any_focused()
     }
 
     pub fn set_show_export_tx(&mut self, show: bool, tx: &mut Tx) {
@@ -5480,6 +5483,13 @@ impl AppState {
             scale: 1.0,
             position: self.export_watermark_position,
         };
+        let output_overrides = match self.export_output.resolve() {
+            Ok(o) => o,
+            Err(err) => {
+                self.status_message = Some(format!("Export output settings: {err}"));
+                return;
+            }
+        };
         let recipes: Vec<ExportRecipeSpec> = self
             .export_recipes
             .iter()
@@ -5489,6 +5499,7 @@ impl AppState {
                 r.options.strip_metadata = self.export_strip_metadata;
                 r.options.watermark = wm.clone();
                 r.options.color_space = self.export_color_space;
+                output_overrides.apply(&mut r.options);
                 r
             })
             .collect();

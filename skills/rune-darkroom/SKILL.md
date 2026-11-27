@@ -380,3 +380,72 @@ Rune Darkroom ships a localhost-only (`127.0.0.1`) **MCP `2025-11-25`** server w
 | `4` | RAW/image decode failure |
 | `5` | Export/sidecar I/O error or concurrent `SIDECAR_CONFLICT` (pass `--force` to override) |
 | `6` | GPU backend unavailable when `--backend gpu` was explicitly requested |
+
+## Export & Output (2026-11 parity wave)
+
+Capture One "Process Recipe" output options. They are **export-recipe options** (fields of `ExportOptions` / `ExportRecipeSpec.options`), not develop parameters, so they never appear in `rd schema` develop params; every option is reachable from the GUI Export view (`⌘⇧E`), `rd export`, `rd batch run` export targets, multi-recipe JSON (`--recipes` / MCP `recipes`), and MCP `rune_cull_or_export` (`action: "export"`).
+
+### Output color space + embedded ICC profiles
+
+- Color spaces: `srgb` (default), `display-p3`, **`adobe-rgb`** (Adobe RGB (1998): D65 primaries R .64/.33 · G .21/.71 · B .15/.06, pure `563/256` gamma, exact CIE matrix in linear light).
+- A minimal pure-Rust **ICC v2.1 matrix/TRC profile** for the chosen space is embedded into every export: JPEG `APP2 ICC_PROFILE` (chunked ≤ 65519 B), PNG `iCCP` (zlib), TIFF tag `34675`, WebP `VP8X` + `ICCP`.
+- The ICC profile is **kept even with `--strip-metadata` / `strip_metadata: true`** — it is color data (without it, P3 / Adobe RGB files are misread as sRGB), not camera/GPS metadata. Opt out with `rd export --no-icc` / MCP `embed_icc: false` / recipe JSON `"embed_icc": false`.
+
+```bash
+rd export shot.ARW -o out/shot.tif --to tiff16 --color-space adobe-rgb      # Adobe RGB + embedded ICC
+rd export shot.ARW -o out/shot.jpg --color-space display-p3 --strip-metadata  # P3 ICC still embedded
+```
+
+### Output scaling (Capture One scaling modes)
+
+| Mode | `rd export --resize` | JSON (`scale` in recipe/batch, `resize` in MCP) |
+| :--- | :--- | :--- |
+| Original (default; legacy `max_edge` still applies) | `original` | `{"mode":"original"}` |
+| Fixed % (`1..=400`) | `50%` / `percent:50` | `{"mode":"percent","percent":50}` |
+| Width | `width:1200` | `{"mode":"width","width":1200}` |
+| Height | `height:800` | `{"mode":"height","height":800}` |
+| Long Edge | `long:2048` | `{"mode":"long_edge","pixels":2048}` |
+| Short Edge | `short:1080` | `{"mode":"short_edge","pixels":1080}` |
+| Dimensions (fit box) | `1920x1080` / `fit:1920x1080` | `{"mode":"dimensions","width":1920,"height":1080}` |
+
+- The governing edge lands exactly on the requested size, aspect ratio is preserved, and **images are never upscaled** unless `--allow-upscale` / `allow_upscale: true` (bounded to 400%, 32768 px, 200 MP). Resampling stays the linear-light Catmull-Rom filter.
+- `--max-edge N` / `max_edge` keep working unchanged; combining them with a non-`original` `--resize` is a validation error (`--resize long:N` replaces `--max-edge N`). MCP accepts `resize` as a spec string or tagged object.
+
+### Output sharpening (Off / Screen / Print)
+
+- `--sharpen-mode off|screen|print` (MCP `sharpen_mode`, recipe `sharpen_mode`); amount stays `--output-sharpen` / `output_sharpen` `0..=1`, applied after scaling. `screen` (default) is the legacy 3×3 unsharp mask, so existing recipes render identically.
+- `print` uses a Gaussian unsharp mask whose radius follows viewing distance and print resolution: `--print-distance-cm` (`10..=1000`, default `50`) and `--print-ppi` (`72..=1200`, default `300`); MCP/JSON `print_viewing_distance_cm`, `print_ppi`. Sigma ≈ 1 px at 50 cm / 300 ppi and grows with distance.
+
+```bash
+rd export shot.ARW -o prints/ --to tiff16 --resize 6000x4000 --sharpen-mode print --output-sharpen 0.5 \
+  --print-distance-cm 80 --print-ppi 300 --color-space adobe-rgb
+rd export shot.ARW -o web/shot.jpg --resize long:2048 --output-sharpen 0.25          # screen (default)
+```
+
+`rd batch run` export targets accept the same fields (`scale`, `allow_upscale`, `sharpen_mode`, `print_viewing_distance_cm`, `print_ppi`, `color_space`, `embed_icc`, `logo_watermark`). Multi-recipe specs (`--recipes` JSON, MCP `recipes`) carry them inside `options`; top-level flags fill recipes that keep their defaults. GUI: Export view → **Output Scaling & Sharpening** card (`Recipe` keeps each recipe's own setting).
+
+### Image (logo) watermarks
+
+- PNG / JPEG / WebP logo composited after scaling, sharpening and the text watermark, using **premultiplied-alpha "over" blending in linear light** (converted into the output gamut: sRGB / P3 / Adobe RGB).
+- Fields (`logo_watermark` in recipe/batch JSON and MCP): `path` (required), `enabled` (default `true` in MCP), `opacity` `0..=1` (default `0.8`), `scale` = logo long edge as `%` of the exported long edge `1..=100` (default `15`), `position` (`bottom_right` | `bottom_left` | `top_right` | `top_left` | `center`, 3.5% margins), `offset_x` / `offset_y` in `%` of output width/height `-50..=50`.
+- Safety: the path must be an existing **regular file** with a `.png` / `.jpg` / `.jpeg` / `.webp` extension, ≤ **64 MiB** and ≤ **50 MP**, content-sniffed as PNG/JPEG/WebP, and never the source photo (path or file identity). Validation runs before any output file is written (multi-recipe exports validate every recipe up front). MCP rejects unknown keys and out-of-range values.
+
+```bash
+rd export shot.ARW -o web/ --resize long:2048 --logo ~/brand/logo.png --logo-scale 12 \
+  --logo-opacity 0.7 --logo-position bottom_right --logo-offset-x -1 --logo-offset-y -1
+```
+
+MCP: `{"action":"export","path":"shot.ARW","out":"web/shot.jpg","resize":"long:2048","logo_watermark":{"path":"/Users/me/brand/logo.png","scale":12,"opacity":0.7}}`. GUI: Export view → **Image Watermark** card (Choose Logo…, opacity, size, X/Y offset, anchor).
+
+### Contact sheets
+
+Render many photos (each developed from its sidecar recipe through the shared export renderer) as one labelled grid file in the chosen format, output color space, and embedded ICC profile. Destination must match the format extension; sources are never overwritten (`guard_not_source`), and an existing file is refused unless `--overwrite` / `overwrite: true`. Photos that fail to decode are reported (`failed`) and left as empty cells.
+
+- CLI: `rd export <paths...> -o sheet.jpg --contact-sheet [--sheet-columns 1..12] [--sheet-cell 64..1600] [--sheet-caption none|filename|rating] [--sheet-title TEXT]` (≤ 500 photos; supports `--recursive`, `--picks`, `--min-rating`, `--to`, `--color-space`, `--no-icc`, `--dry-run`).
+- MCP: `rune_cull_or_export` `{"action":"export","out":"/abs/sheet.jpg","contact_sheet":{"paths":[...≤200],"columns":4,"cell_px":360,"caption":"rating","title":"Client Proofs"}}`.
+- GUI: Export view → **Contact Sheet** card (columns, captions, *Export Contact Sheet…*; renders the current catalog in the background).
+
+```bash
+rd export ./shoot --picks -o proofs/contact.jpg --contact-sheet --sheet-columns 5 --sheet-caption rating \
+  --sheet-title "Client Proofs" --color-space display-p3
+```

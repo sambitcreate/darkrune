@@ -26,7 +26,7 @@ use rune_editor_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::raw::{fit_dimensions, is_raw_extension};
+use crate::raw::is_raw_extension;
 use crate::{DecodeError, LinearImage};
 
 const fn default_true() -> bool {
@@ -86,15 +86,18 @@ pub enum ExportColorSpace {
     #[default]
     Srgb,
     DisplayP3,
+    /// Adobe RGB (1998): wide-gamut D65 primaries with a pure `563/256` gamma TRC.
+    AdobeRgb,
 }
 
 impl ExportColorSpace {
-    pub const ALL: [Self; 2] = [Self::Srgb, Self::DisplayP3];
+    pub const ALL: [Self; 3] = [Self::Srgb, Self::DisplayP3, Self::AdobeRgb];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Srgb => "sRGB",
             Self::DisplayP3 => "Display P3",
+            Self::AdobeRgb => "Adobe RGB (1998)",
         }
     }
 
@@ -102,6 +105,7 @@ impl ExportColorSpace {
         match self {
             Self::Srgb => "srgb",
             Self::DisplayP3 => "display-p3",
+            Self::AdobeRgb => "adobe-rgb",
         }
     }
 
@@ -109,6 +113,9 @@ impl ExportColorSpace {
         match s.trim().to_ascii_lowercase().as_str() {
             "srgb" => Some(Self::Srgb),
             "display-p3" | "display_p3" | "p3" => Some(Self::DisplayP3),
+            "adobe-rgb" | "adobe_rgb" | "adobergb" | "adobe" | "adobe-rgb-1998" => {
+                Some(Self::AdobeRgb)
+            }
             _ => None,
         }
     }
@@ -128,58 +135,9 @@ pub fn linear_srgb_to_display_p3(rgb: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Anchor corner or center placement for an exported text watermark.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WatermarkPosition {
-    #[default]
-    BottomRight,
-    BottomLeft,
-    TopRight,
-    TopLeft,
-    Center,
-}
-
-impl WatermarkPosition {
-    pub const ALL: [Self; 5] = [
-        Self::BottomRight,
-        Self::BottomLeft,
-        Self::TopRight,
-        Self::TopLeft,
-        Self::Center,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::BottomRight => "Bottom Right",
-            Self::BottomLeft => "Bottom Left",
-            Self::TopRight => "Top Right",
-            Self::TopLeft => "Top Left",
-            Self::Center => "Center",
-        }
-    }
-
-    pub const fn cli_slug(self) -> &'static str {
-        match self {
-            Self::BottomRight => "bottom_right",
-            Self::BottomLeft => "bottom_left",
-            Self::TopRight => "top_right",
-            Self::TopLeft => "top_left",
-            Self::Center => "center",
-        }
-    }
-
-    pub fn from_cli_str(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-            "bottom_right" | "br" => Some(Self::BottomRight),
-            "bottom_left" | "bl" => Some(Self::BottomLeft),
-            "top_right" | "tr" => Some(Self::TopRight),
-            "top_left" | "tl" => Some(Self::TopLeft),
-            "center" | "middle" => Some(Self::Center),
-            _ => None,
-        }
-    }
-}
+pub use rune_editor_core::export_output::{
+    ImageWatermark, OutputScale, OutputSharpenMode, WatermarkPosition,
+};
 
 /// Anti-aliased text watermark rendered onto exported photographs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -253,9 +211,39 @@ pub struct ExportOptions {
     /// Optional anti-aliased text watermark composited onto the exported image.
     #[serde(default)]
     pub watermark: TextWatermark,
-    /// Output color space (`Srgb` default, or `DisplayP3`).
+    /// Output color space (`Srgb` default, `DisplayP3`, or `AdobeRgb`).
     #[serde(default)]
     pub color_space: ExportColorSpace,
+    /// Embeds the matching ICC v2 output profile (default `true`; kept even with
+    /// `strip_metadata` because it is color data, not camera metadata).
+    #[serde(default = "default_true")]
+    pub embed_icc: bool,
+    /// Capture One scaling mode; `Original` keeps the legacy `max_edge` long-edge cap.
+    #[serde(default)]
+    pub scale: OutputScale,
+    /// Permits [`OutputScale`] modes to enlarge the image (default `false`: never upscale).
+    #[serde(default)]
+    pub allow_upscale: bool,
+    /// Output sharpening mode applied after scaling (`output_sharpen` is the amount).
+    #[serde(default)]
+    pub sharpen_mode: OutputSharpenMode,
+    /// Print sharpening viewing distance in centimetres (`10..=1000`, default `50`).
+    #[serde(default = "default_print_distance_cm")]
+    pub print_viewing_distance_cm: f32,
+    /// Print sharpening output resolution in pixels per inch (`72..=1200`, default `300`).
+    #[serde(default = "default_print_ppi")]
+    pub print_ppi: u32,
+    /// Optional PNG/JPEG/WebP logo watermark composited after the text watermark.
+    #[serde(default)]
+    pub logo_watermark: ImageWatermark,
+}
+
+const fn default_print_distance_cm() -> f32 {
+    rune_editor_core::export_output::DEFAULT_PRINT_DISTANCE_CM
+}
+
+const fn default_print_ppi() -> u32 {
+    rune_editor_core::export_output::DEFAULT_PRINT_PPI
 }
 
 impl Default for ExportOptions {
@@ -268,6 +256,13 @@ impl Default for ExportOptions {
             strip_metadata: false,
             watermark: TextWatermark::default(),
             color_space: ExportColorSpace::Srgb,
+            embed_icc: true,
+            scale: OutputScale::Original,
+            allow_upscale: false,
+            sharpen_mode: OutputSharpenMode::Screen,
+            print_viewing_distance_cm: default_print_distance_cm(),
+            print_ppi: default_print_ppi(),
+            logo_watermark: ImageWatermark::default(),
         }
     }
 }
@@ -461,6 +456,7 @@ pub fn builtin_export_recipes() -> Vec<ExportRecipeSpec> {
                 strip_metadata: false,
                 watermark: TextWatermark::default(),
                 color_space: ExportColorSpace::Srgb,
+                ..ExportOptions::default()
             },
         },
         ExportRecipeSpec {
@@ -476,6 +472,7 @@ pub fn builtin_export_recipes() -> Vec<ExportRecipeSpec> {
                 strip_metadata: false,
                 watermark: TextWatermark::default(),
                 color_space: ExportColorSpace::Srgb,
+                ..ExportOptions::default()
             },
         },
         ExportRecipeSpec {
@@ -491,6 +488,7 @@ pub fn builtin_export_recipes() -> Vec<ExportRecipeSpec> {
                 strip_metadata: false,
                 watermark: TextWatermark::default(),
                 color_space: ExportColorSpace::DisplayP3,
+                ..ExportOptions::default()
             },
         },
     ]
@@ -601,6 +599,9 @@ pub fn export_multi_recipe(
     validate_linear_image(image)?;
     let effective_src = source_path.or(image.source_path.as_deref());
     let planned = plan_multi_recipe_paths(out_dir, recipes, base_ctx, effective_src, overwrite)?;
+    for (idx, _) in &planned {
+        crate::export_output::validate_logo_options(&recipes[*idx].options, effective_src)?;
+    }
 
     let mut written = Vec::with_capacity(planned.len());
     for (idx, dest) in planned {
@@ -880,9 +881,8 @@ pub fn export_image_to_jpeg_vec(
         prep.detail_scale,
         prep.frame_meta,
         recipe,
-        0.0,
-        options.color_space,
-        &options.watermark,
+        &options,
+        None,
         to_u8,
     );
     let mut out = Vec::new();
@@ -937,6 +937,8 @@ fn export_image_with_options_dims(
     options: &ExportOptions,
 ) -> Result<(u32, u32), DecodeError> {
     validate_linear_image(image)?;
+    // Validate + decode the optional logo watermark before any expensive work or file I/O.
+    let logo = crate::export_output::load_logo(options, image.source_path.as_deref())?;
 
     // Step 1: Optional linear-space geometry/crop/keystone/lens and Catmull-Rom downscaling.
     let prep = prepare_linear_source(image, recipe, options);
@@ -947,12 +949,6 @@ fn export_image_with_options_dims(
     let src = match prep.owned.as_deref() {
         Some(buf) => LinearSource::RgbF32(buf),
         None => LinearSource::Rgba16F(&image.rgba16f),
-    };
-
-    let sharpen = if options.output_sharpen.is_finite() {
-        options.output_sharpen.clamp(0.0, 1.0)
-    } else {
-        0.0
     };
 
     if let Some(parent) = dest.parent()
@@ -1007,6 +1003,7 @@ fn export_image_with_options_dims(
 
     let encode_result = (|| -> Result<(), DecodeError> {
         let mut writer = BufWriter::new(file);
+        let mut sink = std::io::Cursor::new(Vec::<u8>::new());
 
         match options.format {
             ExportFormat::Jpeg { quality } => {
@@ -1017,12 +1014,11 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
+                    logo.as_ref(),
                     to_u8,
                 );
-                let mut encoder = JpegEncoder::new_with_quality(&mut writer, quality.clamp(1, 100));
+                let mut encoder = JpegEncoder::new_with_quality(&mut sink, quality.clamp(1, 100));
                 encoder
                     .encode(&rgb8, out_w, out_h, ExtendedColorType::Rgb8)
                     .map_err(|source| DecodeError::Image {
@@ -1038,9 +1034,8 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
+                    logo.as_ref(),
                     to_u8,
                 );
                 let buf: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_raw(out_w, out_h, rgb8)
@@ -1049,7 +1044,7 @@ fn export_image_with_options_dims(
                             "Failed to construct Rgb8 ImageBuffer".to_owned(),
                         )
                     })?;
-                buf.write_to(&mut writer, ImageFormat::Png)
+                buf.write_to(&mut sink, ImageFormat::Png)
                     .map_err(|source| DecodeError::Image {
                         path: dest.to_path_buf(),
                         source,
@@ -1063,9 +1058,8 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
+                    logo.as_ref(),
                     to_u16,
                 );
                 let buf: ImageBuffer<Rgb<u16>, Vec<u16>> =
@@ -1074,7 +1068,7 @@ fn export_image_with_options_dims(
                             "Failed to construct Rgb16 ImageBuffer".to_owned(),
                         )
                     })?;
-                buf.write_to(&mut writer, ImageFormat::Png)
+                buf.write_to(&mut sink, ImageFormat::Png)
                     .map_err(|source| DecodeError::Image {
                         path: dest.to_path_buf(),
                         source,
@@ -1088,9 +1082,8 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
+                    logo.as_ref(),
                     to_u16,
                 );
                 let buf: ImageBuffer<Rgb<u16>, Vec<u16>> =
@@ -1099,7 +1092,7 @@ fn export_image_with_options_dims(
                             "Failed to construct Rgb16 ImageBuffer".to_owned(),
                         )
                     })?;
-                buf.write_to(&mut writer, ImageFormat::Tiff)
+                buf.write_to(&mut sink, ImageFormat::Tiff)
                     .map_err(|source| DecodeError::Image {
                         path: dest.to_path_buf(),
                         source,
@@ -1113,12 +1106,11 @@ fn export_image_with_options_dims(
                     detail_scale,
                     frame_meta,
                     recipe,
-                    sharpen,
-                    options.color_space,
-                    &options.watermark,
+                    options,
+                    logo.as_ref(),
                     to_u8,
                 );
-                WebPEncoder::new_lossless(&mut writer)
+                WebPEncoder::new_lossless(&mut sink)
                     .encode(&rgb8, out_w, out_h, ExtendedColorType::Rgb8)
                     .map_err(|source| DecodeError::Image {
                         path: dest.to_path_buf(),
@@ -1127,6 +1119,13 @@ fn export_image_with_options_dims(
             }
         }
 
+        let encoded = crate::export_output::finish_encoded(sink.into_inner(), options, dest)?;
+        writer
+            .write_all(&encoded)
+            .map_err(|source| DecodeError::Io {
+                path: tmp_path.clone(),
+                source,
+            })?;
         writer.flush().map_err(|source| DecodeError::Io {
             path: tmp_path.clone(),
             source,
@@ -1284,10 +1283,9 @@ fn prepare_linear_source(
     let pre_resize_w = cur_w;
     let pre_resize_h = cur_h;
 
-    if let Some(limit) = options.max_edge {
-        let limit = limit.max(1);
-        if cur_w.max(cur_h) > limit {
-            let (dst_w, dst_h) = fit_dimensions(cur_w, cur_h, limit);
+    {
+        let (dst_w, dst_h) = crate::export_output::resolve_output_size(cur_w, cur_h, options);
+        if (dst_w, dst_h) != (cur_w, cur_h) {
             let src = match owned.as_deref() {
                 Some(buf) => LinearSource::RgbF32(buf),
                 None => LinearSource::Rgba16F(&image.rgba16f),
@@ -1991,17 +1989,21 @@ fn render_export_quantized<T: Copy + Default + Send + Sync>(
     detail_scale: [f32; 2],
     frame_meta: ExportFrameMeta,
     recipe: &DevelopRecipe,
-    sharpen: f32,
-    color_space: ExportColorSpace,
-    watermark: &TextWatermark,
+    options: &ExportOptions,
+    logo: Option<&crate::export_output::LoadedLogo>,
     quantize: impl Fn(f32) -> T + Sync,
 ) -> Vec<T> {
     let w = width as usize;
     let h = height as usize;
-    let do_sharpen = sharpen > 0.001 && w >= 2 && h >= 2;
+    let color_space = options.color_space;
+    let watermark = &options.watermark;
+    let finish = crate::export_output::effective_sharpen(options);
+    let do_sharpen =
+        !matches!(finish, crate::export_output::OutputSharpen::None) && w >= 2 && h >= 2;
     let do_watermark = watermark.is_active();
+    let do_logo = logo.is_some();
 
-    if do_sharpen || do_watermark {
+    if do_sharpen || do_watermark || do_logo {
         let mut srgb = vec![[0.0f32; 3]; w * h];
         render_rows_par(
             &mut srgb,
@@ -2018,14 +2020,27 @@ fn render_export_quantized<T: Copy + Default + Send + Sync>(
                 row[x] = px;
             },
         );
-        if do_sharpen && !do_watermark {
+        if let crate::export_output::OutputSharpen::Screen(sharpen) = finish
+            && do_sharpen
+            && !do_watermark
+            && !do_logo
+        {
             return sharpen_and_quantize(&srgb, w, h, sharpen, quantize);
         }
         if do_sharpen {
-            srgb = sharpen_srgb_buffer(&srgb, w, h, sharpen);
+            srgb = crate::export_output::apply_output_sharpen(
+                &srgb,
+                w,
+                h,
+                finish,
+                sharpen_srgb_buffer,
+            );
         }
         if do_watermark {
             composite_text_watermark_srgb(&mut srgb, w, h, watermark);
+        }
+        if let Some(logo) = logo {
+            crate::export_output::composite_logo(&mut srgb, w, h, logo, color_space);
         }
         let mut out = vec![T::default(); w * h * 3];
         out.par_chunks_exact_mut(w * 3)
@@ -2204,7 +2219,7 @@ fn sharpen_srgb_buffer(src: &[[f32; 3]], w: usize, h: usize, amount: f32) -> Vec
 }
 
 /// Returns a crisp 5×7 bitmap glyph (7 rows of 5 bits, MSB on left).
-fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
+pub(crate) fn bitmap_glyph_5x7(ch: char) -> [u8; 7] {
     match ch.to_ascii_uppercase() {
         'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
         'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
@@ -2587,6 +2602,10 @@ fn evaluate_export_pixel_srgb(
     let gamut = match color_space {
         ExportColorSpace::Srgb => mapped,
         ExportColorSpace::DisplayP3 => linear_srgb_to_display_p3(mapped),
+        ExportColorSpace::AdobeRgb => {
+            let a = crate::icc_embed::linear_srgb_to_adobe_rgb(mapped);
+            return a.map(crate::icc_embed::adobe_rgb_encode);
+        }
     };
     [
         linear_to_srgb(gamut[0]),
