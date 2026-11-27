@@ -139,7 +139,13 @@ pub fn expand_rename_template(
     counter: usize,
 ) -> String {
     let with_iptc = expand_iptc_tokens(template, meta);
-    let exif = extract_exif_from_path(representative);
+    // Only read EXIF when the template actually uses an EXIF-backed token.
+    let lower = template.to_ascii_lowercase();
+    let exif = ["{date", "{camera", "{lens", "{iso"]
+        .iter()
+        .any(|t| lower.contains(t))
+        .then(|| extract_exif_from_path(representative))
+        .flatten();
     let (camera, lens, iso, date) = match exif {
         Some(ex) => (
             ex.camera_model.unwrap_or_default(),
@@ -168,28 +174,38 @@ fn path_taken(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
 
-/// Lists same-directory, same-stem (case-insensitive) supported photo siblings of `photo`.
-fn same_stem_siblings(photo: &Path) -> Vec<PathBuf> {
-    let Some(dir) = photo.parent() else {
-        return vec![photo.to_path_buf()];
-    };
-    let dir = if dir.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        dir
-    };
-    let stem = stem_of(photo).to_lowercase();
-    let mut out = vec![photo.to_path_buf()];
+/// Lowercased stem → supported photo file names, per directory (built once per directory).
+type StemIndex = HashMap<String, Vec<std::ffi::OsString>>;
+
+fn index_dir(dir: &Path) -> StemIndex {
+    let mut idx: StemIndex = HashMap::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
-            let is_file = e.file_type().is_ok_and(|t| t.is_file());
-            if is_file
-                && stem_of(&p).to_lowercase() == stem
-                && is_supported_photo(&p)
-                && !out.iter().any(|o| o.file_name() == p.file_name())
-            {
-                out.push(photo.with_file_name(p.file_name().unwrap_or_default()));
+            if e.file_type().is_ok_and(|t| t.is_file()) && is_supported_photo(&p) {
+                idx.entry(stem_of(&p).to_lowercase())
+                    .or_default()
+                    .push(e.file_name());
+            }
+        }
+    }
+    idx
+}
+
+/// Lists same-directory, same-stem (case-insensitive) supported photo siblings of `photo`,
+/// using a per-directory cache so large folders are listed only once.
+fn same_stem_siblings(photo: &Path, cache: &mut HashMap<PathBuf, StemIndex>) -> Vec<PathBuf> {
+    let dir = match photo.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        Some(_) => PathBuf::from("."),
+        None => return vec![photo.to_path_buf()],
+    };
+    let idx = cache.entry(dir.clone()).or_insert_with(|| index_dir(&dir));
+    let mut out = vec![photo.to_path_buf()];
+    if let Some(names) = idx.get(&stem_of(photo).to_lowercase()) {
+        for name in names {
+            if photo.file_name() != Some(name.as_os_str()) {
+                out.push(photo.with_file_name(name));
             }
         }
     }
@@ -209,6 +225,7 @@ pub fn plan_batch_rename(
         return Err(RenameError::TooMany);
     }
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut dir_cache: HashMap<PathBuf, StemIndex> = HashMap::new();
     let mut groups_members: Vec<Vec<PathBuf>> = Vec::new();
     for p in paths {
         let is_file = std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
@@ -218,7 +235,7 @@ pub fn plan_batch_rename(
         if seen.contains(p) {
             continue;
         }
-        let members = same_stem_siblings(p);
+        let members = same_stem_siblings(p, &mut dir_cache);
         for m in &members {
             seen.insert(m.clone());
         }

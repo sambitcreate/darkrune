@@ -2753,6 +2753,9 @@ impl AppState {
 
     pub fn set_active_tab(&mut self, tab: InspectorTab) {
         self.active_tab = tab;
+        if tab == InspectorTab::Metadata {
+            crate::metadata_view::on_tab_opened(self);
+        }
         if tab != InspectorTab::Color {
             self.camera.view_color_range = -1;
             self.color_slice_picker_active = false;

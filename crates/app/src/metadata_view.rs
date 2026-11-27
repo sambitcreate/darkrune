@@ -104,9 +104,26 @@ pub fn on_photo_switch(s: &mut AppState) {
     }
 }
 
+/// Loads the editor for the active photo when the Meta tab opens, unless it already holds
+/// that photo's (possibly unsaved) buffers.
+pub fn on_tab_opened(s: &mut AppState) {
+    if s.meta_editor.for_path.is_none()
+        || s.meta_editor.for_path.as_deref() != s.catalog.active_path()
+    {
+        on_photo_switch(s);
+    }
+}
+
 /// Syncs metadata written to disk by MCP / CLI into matching catalog entries (and the editor
 /// buffers when they hold no unsaved edits). Returns `true` if anything changed.
 pub fn reload_entry_metadata(s: &mut AppState, path: &Path, disk: &PhotoMeta) -> bool {
+    let editor_clean = s.meta_editor.for_path.as_deref() == Some(path)
+        && !s.meta_editor.any_focused()
+        && s.catalog
+            .entries
+            .iter()
+            .find(|e| e.path == path)
+            .is_none_or(|e| !s.meta_editor.is_dirty(&e.meta.iptc));
     let mut changed = false;
     for entry in s.catalog.entries.iter_mut().filter(|e| e.path == path) {
         entry.meta.iptc = disk.iptc.clone();
@@ -114,7 +131,7 @@ pub fn reload_entry_metadata(s: &mut AppState, path: &Path, disk: &PhotoMeta) ->
         entry.meta.history = disk.history.clone();
         changed = true;
     }
-    if s.meta_editor.for_path.as_deref() == Some(path) && !s.meta_editor.any_focused() {
+    if editor_clean {
         s.meta_editor.load(Some(path.to_path_buf()), &disk.iptc);
     }
     changed
@@ -155,6 +172,8 @@ pub fn apply_editor_tx(s: &mut AppState, tx: &mut Tx) {
         return;
     };
     if s.meta_editor.for_path.as_deref() != s.catalog.active_path() {
+        // Buffers were never loaded or belong to another photo: load instead of writing, so
+        // stale / empty buffers can never clear the active photo's metadata.
         on_photo_switch(s);
         return;
     }
@@ -650,6 +669,12 @@ mod tests {
         assert_eq!(s.catalog.active_meta().unwrap().iptc.creator, "Agent");
         assert_eq!(s.catalog.active_meta().unwrap().revision, 9);
         assert_eq!(s.meta_editor.fields[3].text, "Agent");
+        // Unapplied GUI typing is never clobbered by a later agent write.
+        s.meta_editor.fields[0] = TextEdit::new("Typing…");
+        disk.iptc.city = "Paris".to_owned();
+        reload_entry_metadata(&mut s, &path, &disk);
+        assert_eq!(s.meta_editor.fields[0].text, "Typing…");
+        assert_eq!(s.catalog.active_meta().unwrap().iptc.city, "Paris");
 
         let new_path = path.with_file_name("Renamed_0001.jpg");
         assert!(apply_renames(&mut s, &[(path, new_path.clone())]));
