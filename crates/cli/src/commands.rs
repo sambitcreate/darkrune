@@ -143,9 +143,10 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd session watch <dir>", "summary": "Watch a hot folder for incoming photos (`--style`, `--once`, `--interval-ms`)" },
         { "command": "rd preset list|show|apply|save", "summary": "Manage built-in and custom style presets" },
         { "command": "rd profile list|import|delete", "summary": "List bundled Calibration/Film Simulation & user profiles (`--camera`, `--make`), import `.dcp`/`.icc`/`.icm`/`.cube` (`--name`, `--overwrite`), or delete user profiles" },
-        { "command": "rd preview <photo> -o <out.jpg>", "summary": "Render fast vision-agent preview (default 1280px JPEG q=85)" },
+        { "command": "rd preview <photo> -o <out.jpg>", "summary": "Render fast vision-agent preview (default 1280px JPEG q=85; `--proof cmyk --gamut-warning --ink-limit` soft proof)" },
+        { "command": "rd normalize <photo> --at x,y", "summary": "Normalize: neutralise (or match `--target r,g,b`) the picked colour via WB temperature/tint (`--radius`)" },
         { "command": "rd diff <photo> [baseline]", "summary": "Compute CIEDE2000, EV shift, clipping delta, and `--assert` guardrails" },
-        { "command": "rd export <paths...> -o <dest>", "summary": "Full-res, resized, watermarked, Display P3, or simultaneous Multi-Recipe export (`--recipes`, `--naming-template`, `--watermark`, `--color-space`)" },
+        { "command": "rd export <paths...> -o <dest>", "summary": "Full-res, resized, watermarked, Display P3, or simultaneous Multi-Recipe export (`--recipes`, `--naming-template`, `--watermark`, `--color-space`, `--to psd8|psd16`, `--resize`, `--sharpen-mode`, `--logo`, `--contact-sheet`)" },
         { "command": "rd batch run <job.json|->", "summary": "Execute declarative conditional batch rules + multi-target exports" },
         { "command": "rd meta get|set|keyword|copy|xmp|fields <paths...>", "summary": "IPTC metadata & hierarchical keywords (`--set title=…`, `keyword add -k \"Places|Paris\"`, `copy <src> <dst...>`, `--xmp` sidecar sync, `xmp import`)" },
         { "command": "rd rename <paths...> -t <template> [--start N] [--apply]", "summary": "Batch Rename with naming + IPTC tokens (`{Creator}`, `{Title}`, `{Keyword}`…); dry-run by default, collision-checked, moves sidecars & RAW+JPEG pairs" },
@@ -367,7 +368,11 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         ),
         (
             "rd preview <photo> -o <out.jpg>",
-            "Render fast 1280px preview for visual inspection",
+            "Render fast 1280px preview for visual inspection (--proof srgb|display-p3|adobe-rgb|cmyk soft proof, --gamut-warning, --ink-limit)",
+        ),
+        (
+            "rd normalize <photo> --at x,y",
+            "Normalize: neutralise (or match --target r,g,b) the picked colour via WB temperature/tint (--radius)",
         ),
         (
             "rd diff <photo> [baseline]",
@@ -375,7 +380,7 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         ),
         (
             "rd export <paths...> -o <dest>",
-            "Full-resolution or resized export",
+            "Full-resolution or resized export (--to jpeg|png8|png16|tiff16|webp|psd8|psd16, --resize, --sharpen-mode screen|print, --color-space, --logo watermark, --contact-sheet)",
         ),
         (
             "rd batch run <job.json|->",
