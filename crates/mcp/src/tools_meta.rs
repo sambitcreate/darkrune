@@ -237,7 +237,13 @@ pub fn tool_metadata(host: &dyn McpHostBridge, args: &Value) -> Value {
     } else {
         return tool_err("VALIDATION_ERROR", "Arguments must be an object.", None);
     }
-    let action = args.get("action").and_then(Value::as_str).unwrap_or("get");
+    let action = match args.get("action") {
+        None | Some(Value::Null) => "get",
+        Some(Value::String(a)) => a.as_str(),
+        Some(_) => {
+            return tool_err("VALIDATION_ERROR", "`action` must be a string.", None);
+        }
+    };
     if action == "schema" {
         return tool_ok(
             json!({ "ok": true, "schema": iptc_schema_json() }),

@@ -2614,6 +2614,15 @@ fn main() {
                 }
                 true
             });
+        } else if !headless_snap
+            && !has_scene
+            && let Some(interval) = slideshow_interval
+        {
+            // `rd open --slideshow` without a path: run the slideshow over the current catalog.
+            handle.update_if(move |s, tx| {
+                s.start_slideshow_tx(interval, tx);
+                true
+            });
         }
         initial_state
     })
