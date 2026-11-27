@@ -2278,6 +2278,8 @@ fn scene_layers_mask(s: &mut AppState) {
                 angle_deg: 0.0,
                 feather: 0.48,
             },
+            feather: 0.0,
+            source: None,
         },
     ];
     sky_layer.adjustments = LocalAdjustments {

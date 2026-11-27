@@ -13,6 +13,7 @@ pub mod export_output;
 pub mod facets;
 pub mod folder;
 pub mod icc_embed;
+pub mod mask_guide;
 pub mod model_manager;
 pub mod raw;
 pub mod rename;
@@ -42,6 +43,7 @@ pub use folder::{
     generate_demo_thumbnail, load_thumbnail, scan_photo_folder, scan_photo_folder_with_options,
 };
 pub use icc_embed::{embed_icc_profile, linear_srgb_to_adobe_rgb, output_icc_profile};
+pub use mask_guide::mask_guide_from_image;
 pub use model_manager::{
     ActiveEngineSummary, ModelDownloadProgress, ModelError, active_engine_summary, download_model,
     list_model_statuses, remove_model, setup_model_from_local_dir,
@@ -2112,6 +2114,8 @@ mod tests {
                     erase: false,
                 }],
             },
+            feather: 0.0,
+            source: None,
         });
         layer.adjustments = LocalAdjustments {
             exposure: 1.5,

@@ -1902,6 +1902,8 @@ mod tests {
                 end: [0.5, 0.85],
                 feather: 0.4,
             },
+            feather: 0.0,
+            source: None,
         });
         combo_layer.masks.push(LayerMaskItem {
             enabled: true,
@@ -1913,6 +1915,8 @@ mod tests {
                 angle_deg: 0.0,
                 feather: 0.35,
             },
+            feather: 0.0,
+            source: None,
         });
         combo_layer.adjustments = LocalAdjustments {
             exposure: 0.65,
@@ -1934,6 +1938,8 @@ mod tests {
                 low_falloff: 0.15,
                 high_falloff: 0.0,
             },
+            feather: 0.0,
+            source: None,
         });
         luma_layer.adjustments = LocalAdjustments {
             highlights: -0.45,
@@ -1966,6 +1972,8 @@ mod tests {
                     },
                 ],
             },
+            feather: 0.0,
+            source: None,
         });
         brush_layer.adjustments = LocalAdjustments {
             exposure: 0.55,

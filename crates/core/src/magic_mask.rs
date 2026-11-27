@@ -1,0 +1,505 @@
+//! Capture One 16.x-style **Magic Brush**: click a seed point and select the region of similar
+//! colour (CIEDE2000 ΔE tolerance in CIE L\*a\*b\*), either as a contiguous flood fill or a
+//! global colour select, rasterised into a `512×512` mask tile.
+//!
+//! Like AI masks, the result is baked once on the CPU into a [`MaskShape::RasterMask`] so the GPU
+//! viewer (`shaders/develop.wgsl`) and every CPU export (`crates/decode/src/export.rs`) sample the
+//! very same atlas bytes (bit-exact parity). The seed/tolerance parameters are persisted in
+//! [`LayerMaskItem::source`] so CLI/MCP can re-create the mask deterministically from the image:
+//! the same [`MaskGuide`] + [`MagicMaskParams`] always yields the same bytes.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use crate::CoreError;
+use crate::analysis::ciede2000;
+use crate::layers::{
+    AdjustmentLayer, LAYER_MASK_TILE_SIZE, LayerMaskItem, MaskCombineOp, MaskShape,
+};
+use crate::mask_refine::RefineParams;
+
+/// Magic Brush ΔE00 tolerance bounds (`1..=100`).
+pub const MAGIC_TOLERANCE_RANGE: (f32, f32) = (1.0, 100.0);
+/// Default Magic Brush ΔE00 tolerance.
+pub const MAGIC_DEFAULT_TOLERANCE: f32 = 12.0;
+
+/// Parametric record of how a mask item was generated or refined, so CLI/MCP/GUI can explain and
+/// reproduce it. Purely informational for rendering (the baked raster is authoritative).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MaskProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magic: Option<MagicMaskParams>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refine: Option<RefineParams>,
+}
+
+/// Magic Brush parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MagicMaskParams {
+    /// Seed point in normalized source-image UV (`0..=1`).
+    pub seed: [f32; 2],
+    /// CIEDE2000 colour-difference tolerance (`1..=100`).
+    pub tolerance: f32,
+    /// `true` = contiguous flood fill from the seed; `false` = global colour select.
+    #[serde(default = "default_true")]
+    pub contiguous: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for MagicMaskParams {
+    fn default() -> Self {
+        Self {
+            seed: [0.5, 0.5],
+            tolerance: MAGIC_DEFAULT_TOLERANCE,
+            contiguous: true,
+        }
+    }
+}
+
+impl MagicMaskParams {
+    pub fn sanitized(self) -> Self {
+        let c01 = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.5
+            }
+        };
+        let (lo, hi) = MAGIC_TOLERANCE_RANGE;
+        Self {
+            seed: [c01(self.seed[0]), c01(self.seed[1])],
+            tolerance: if self.tolerance.is_finite() {
+                self.tolerance.clamp(lo, hi)
+            } else {
+                MAGIC_DEFAULT_TOLERANCE
+            },
+            contiguous: self.contiguous,
+        }
+    }
+}
+
+/// Downscaled `size × size` CIE L\*a\*b\* (D65) guide grid of the *source* (pre-develop, scene
+/// linear sRGB) image in normalized UV space, used by Magic Brush and Refine Mask.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskGuide {
+    pub size: usize,
+    /// Row-major Lab triples (`L` in `0..=100`).
+    pub lab: Vec<[f32; 3]>,
+}
+
+/// Converts scene-linear sRGB (D65) to CIE L\*a\*b\* (negatives/non-finite clamp to `0`).
+pub fn linear_srgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
+    let c = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let (r, g, b) = (c(rgb[0]), c(rgb[1]), c(rgb[2]));
+    let x = (0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * b) / 0.950_47;
+    let y = 0.212_672_9 * r + 0.715_152_2 * g + 0.072_175_0 * b;
+    let z = (0.019_333_9 * r + 0.119_192 * g + 0.950_304_1 * b) / 1.088_83;
+    fn f(t: f32) -> f32 {
+        const D: f32 = 6.0 / 29.0;
+        if t > D * D * D {
+            t.cbrt()
+        } else {
+            t / (3.0 * D * D) + 4.0 / 29.0
+        }
+    }
+    let (fx, fy, fz) = (f(x), f(y), f(z));
+    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+impl MaskGuide {
+    /// Box-averages a `width × height` scene-linear RGB image (read through `pixel(x, y)`) into a
+    /// `size × size` Lab grid. Deterministic for a given source image.
+    pub fn from_linear_rgb(
+        width: usize,
+        height: usize,
+        size: usize,
+        pixel: impl Fn(usize, usize) -> [f32; 3],
+    ) -> Self {
+        let size = size.max(1);
+        let mut lab = vec![[0.0_f32; 3]; size * size];
+        if width == 0 || height == 0 {
+            return Self { size, lab };
+        }
+        for gy in 0..size {
+            let y0 = gy * height / size;
+            let y1 = ((gy + 1) * height / size).max(y0 + 1).min(height);
+            for gx in 0..size {
+                let x0 = gx * width / size;
+                let x1 = ((gx + 1) * width / size).max(x0 + 1).min(width);
+                let mut acc = [0.0_f64; 3];
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let p = pixel(x, y);
+                        for k in 0..3 {
+                            acc[k] += if p[k].is_finite() {
+                                p[k].max(0.0) as f64
+                            } else {
+                                0.0
+                            };
+                        }
+                    }
+                }
+                let n = ((y1 - y0) * (x1 - x0)) as f64;
+                lab[gy * size + gx] = linear_srgb_to_lab([
+                    (acc[0] / n) as f32,
+                    (acc[1] / n) as f32,
+                    (acc[2] / n) as f32,
+                ]);
+            }
+        }
+        Self { size, lab }
+    }
+
+    /// Nearest-cell Lab lookup at normalized UV.
+    #[inline]
+    fn cell_index(&self, u: f32, v: f32) -> usize {
+        let s = self.size;
+        let x = ((u.clamp(0.0, 1.0) * (s - 1) as f32).round() as usize).min(s - 1);
+        let y = ((v.clamp(0.0, 1.0) * (s - 1) as f32).round() as usize).min(s - 1);
+        y * s + x
+    }
+
+    /// Resampled `out × out` luminance (`L / 100`, `0..=1`) grid at mask-tile texel centres.
+    pub fn luma_grid(&self, out: usize) -> Vec<f32> {
+        let denom = (out.max(2) - 1) as f32;
+        let mut g = vec![0.0_f32; out * out];
+        for y in 0..out {
+            for x in 0..out {
+                let i = self.cell_index(x as f32 / denom, y as f32 / denom);
+                g[y * out + x] = (self.lab[i][0] / 100.0).clamp(0.0, 1.0);
+            }
+        }
+        g
+    }
+
+    /// Mean Lab over the 3×3 cell neighbourhood of `uv` (robust seed colour).
+    pub fn seed_lab(&self, uv: [f32; 2]) -> [f32; 3] {
+        let s = self.size as isize;
+        let c = self.cell_index(uv[0], uv[1]) as isize;
+        let (cx, cy) = (c % s, c / s);
+        let mut acc = [0.0_f32; 3];
+        let mut n = 0.0_f32;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (x, y) = ((cx + dx).clamp(0, s - 1), (cy + dy).clamp(0, s - 1));
+                let p = self.lab[(y * s + x) as usize];
+                for k in 0..3 {
+                    acc[k] += p[k];
+                }
+                n += 1.0;
+            }
+        }
+        [acc[0] / n, acc[1] / n, acc[2] / n]
+    }
+}
+
+#[inline]
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Computes the Magic Brush selection as `LAYER_MASK_TILE_SIZE²` R8 bytes. Pixels within
+/// `0.8·tol` ΔE00 of the seed colour are fully selected, fading smoothly to `0` at `1.2·tol`.
+/// With `contiguous`, only cells 4-connected to the seed through non-zero weights are kept.
+pub fn compute_magic_mask(guide: &MaskGuide, params: MagicMaskParams) -> Vec<u8> {
+    let p = params.sanitized();
+    let out = LAYER_MASK_TILE_SIZE;
+    let denom = (out - 1) as f32;
+    let seed = guide.seed_lab(p.seed);
+    let (lo, hi) = (p.tolerance * 0.8, p.tolerance * 1.2);
+
+    // Weight per guide cell (computed once per cell; reused for every output texel).
+    let cell_w: Vec<f32> = guide
+        .lab
+        .iter()
+        .map(|&lab| 1.0 - smoothstep(lo, hi, ciede2000(seed, lab)))
+        .collect();
+
+    let mut w = vec![0.0_f32; out * out];
+    for y in 0..out {
+        for x in 0..out {
+            w[y * out + x] = cell_w[guide.cell_index(x as f32 / denom, y as f32 / denom)];
+        }
+    }
+
+    if p.contiguous {
+        let sx = ((p.seed[0] * denom).round() as usize).min(out - 1);
+        let sy = ((p.seed[1] * denom).round() as usize).min(out - 1);
+        let mut keep = vec![false; out * out];
+        let mut q = VecDeque::new();
+        let s = sy * out + sx;
+        keep[s] = true;
+        q.push_back(s);
+        while let Some(i) = q.pop_front() {
+            let (x, y) = (i % out, i / out);
+            let mut visit = |j: usize| {
+                if !keep[j] && w[j] > 0.0 {
+                    keep[j] = true;
+                    q.push_back(j);
+                }
+            };
+            if x > 0 {
+                visit(i - 1);
+            }
+            if x + 1 < out {
+                visit(i + 1);
+            }
+            if y > 0 {
+                visit(i - out);
+            }
+            if y + 1 < out {
+                visit(i + out);
+            }
+        }
+        for (v, k) in w.iter_mut().zip(&keep) {
+            if !*k {
+                *v = 0.0;
+            }
+        }
+        // The seed texel is always selected.
+        w[s] = w[s].max(1.0);
+    }
+    w.iter()
+        .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect()
+}
+
+/// Builds a ready-to-push Magic Brush [`LayerMaskItem`] (`Add` or `Subtract`).
+pub fn magic_mask_item(
+    guide: &MaskGuide,
+    params: MagicMaskParams,
+    subtract: bool,
+    feather: f32,
+) -> LayerMaskItem {
+    let p = params.sanitized();
+    let bytes = compute_magic_mask(guide, p);
+    let size = LAYER_MASK_TILE_SIZE as u32;
+    let mut item = LayerMaskItem::new(MaskShape::from_raster_u8(size, size, &bytes));
+    item.op = if subtract {
+        MaskCombineOp::Subtract
+    } else {
+        MaskCombineOp::Add
+    };
+    item.feather = crate::mask_refine::sanitize_feather(feather);
+    item.source = Some(MaskProvenance {
+        magic: Some(p),
+        refine: None,
+    });
+    item
+}
+
+/// Capture One **Copy Mask From**: replaces `layers[dst]`'s masks with an exact (editable) copy
+/// of `layers[src]`'s masks. With `invert`, the target's layer-level inversion becomes the
+/// opposite of the source's, so the copied mask is the exact complement (including live Luma
+/// Range items, which an item-wise invert could not express).
+pub fn copy_layer_mask(
+    layers: &mut [AdjustmentLayer],
+    src: usize,
+    dst: usize,
+    invert: bool,
+) -> Result<(), CoreError> {
+    if src >= layers.len() || dst >= layers.len() {
+        return Err(CoreError::Validation(format!(
+            "Layer index out of range (src {src}, dst {dst}, have {})",
+            layers.len()
+        )));
+    }
+    if src == dst {
+        return Err(CoreError::Validation(
+            "Source and destination layers must differ".to_owned(),
+        ));
+    }
+    let masks = layers[src].masks.clone();
+    let inverted = layers[src].inverted ^ invert;
+    layers[dst].masks = masks;
+    layers[dst].inverted = inverted;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layers::bake_layer_mask_atlas;
+
+    /// Synthetic scene: left half red, right half blue, with a second red patch in the right
+    /// half (disconnected from the left red region by blue).
+    fn scene() -> MaskGuide {
+        let (w, h) = (200usize, 100usize);
+        MaskGuide::from_linear_rgb(w, h, 128, |x, y| {
+            let red = x < 100 || ((150..180).contains(&x) && (40..60).contains(&y));
+            if red {
+                [0.6, 0.05, 0.04]
+            } else {
+                [0.03, 0.06, 0.5]
+            }
+        })
+    }
+
+    #[test]
+    fn lab_conversion_reference_values() {
+        let white = linear_srgb_to_lab([1.0, 1.0, 1.0]);
+        assert!((white[0] - 100.0).abs() < 0.05, "{white:?}");
+        assert!(white[1].abs() < 0.05 && white[2].abs() < 0.05);
+        let black = linear_srgb_to_lab([0.0, 0.0, 0.0]);
+        assert!(black[0].abs() < 1e-4);
+    }
+
+    #[test]
+    fn magic_contiguous_vs_global() {
+        let g = scene();
+        let seed = MagicMaskParams {
+            seed: [0.2, 0.5],
+            tolerance: 10.0,
+            contiguous: true,
+        };
+        let n = LAYER_MASK_TILE_SIZE;
+        let at = |m: &[u8], u: f32, v: f32| {
+            let d = (n - 1) as f32;
+            m[(v * d).round() as usize * n + (u * d).round() as usize]
+        };
+        let cont = compute_magic_mask(&g, seed);
+        assert_eq!(at(&cont, 0.2, 0.5), 255);
+        assert_eq!(at(&cont, 0.6, 0.2), 0, "blue must not be selected");
+        assert_eq!(
+            at(&cont, 0.82, 0.5),
+            0,
+            "disconnected red patch excluded when contiguous"
+        );
+
+        let global = compute_magic_mask(
+            &g,
+            MagicMaskParams {
+                contiguous: false,
+                ..seed
+            },
+        );
+        assert_eq!(
+            at(&global, 0.82, 0.5),
+            255,
+            "global select picks the red patch"
+        );
+        assert_eq!(at(&global, 0.6, 0.2), 0);
+        // Deterministic.
+        assert_eq!(
+            global,
+            compute_magic_mask(
+                &g,
+                MagicMaskParams {
+                    contiguous: false,
+                    ..seed
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn magic_item_bakes_into_atlas_with_subtract_and_feather() {
+        let g = scene();
+        let mut layer = AdjustmentLayer::new_filled("l", "Fill");
+        let item = magic_mask_item(
+            &g,
+            MagicMaskParams {
+                seed: [0.2, 0.5],
+                tolerance: 10.0,
+                contiguous: false,
+            },
+            true,
+            0.0,
+        );
+        assert_eq!(item.op, MaskCombineOp::Subtract);
+        assert!(item.source.as_ref().unwrap().magic.is_some());
+        layer.masks.push(item.clone());
+        let atlas = bake_layer_mask_atlas(&[layer.clone()]);
+        assert!(atlas.sample_tile(0, 0.2, 0.5) < 0.01, "red subtracted");
+        assert!(atlas.sample_tile(0, 0.6, 0.2) > 0.99, "blue kept");
+
+        // Feather softens the boundary at x = 0.5 but leaves interiors intact.
+        layer.masks[1].feather = 0.03;
+        let soft = bake_layer_mask_atlas(&[layer]);
+        let edge = soft.sample_tile(0, 0.5, 0.2);
+        assert!(edge > 0.15 && edge < 0.85, "edge={edge}");
+        assert!(soft.sample_tile(0, 0.05, 0.2) < 0.02);
+        assert!(soft.sample_tile(0, 0.7, 0.2) > 0.98);
+    }
+
+    #[test]
+    fn copy_mask_from_and_invert() {
+        let mut layers = vec![
+            AdjustmentLayer::new_with_mask(
+                "a",
+                "A",
+                MaskShape::RadialGradient {
+                    center: [0.5, 0.5],
+                    radius: [0.2, 0.2],
+                    angle_deg: 0.0,
+                    feather: 0.2,
+                },
+            ),
+            AdjustmentLayer::new("b", "B"),
+        ];
+        copy_layer_mask(&mut layers, 0, 1, false).unwrap();
+        assert_eq!(layers[1].masks, layers[0].masks);
+        let a = bake_layer_mask_atlas(&layers);
+        let w0 = a.evaluate_layer_mask_raw(0, 0.5, 0.5, 0.5, layers[0].inverted);
+        let w1 = a.evaluate_layer_mask_raw(1, 0.5, 0.5, 0.5, layers[1].inverted);
+        assert!((w0 - w1).abs() < 1e-6);
+
+        copy_layer_mask(&mut layers, 0, 1, true).unwrap();
+        let a = bake_layer_mask_atlas(&layers);
+        for (u, v) in [(0.5, 0.5), (0.1, 0.1), (0.62, 0.5)] {
+            let w0 = a.evaluate_layer_mask_raw(0, u, v, 0.5, layers[0].inverted);
+            let w1 = a.evaluate_layer_mask_raw(1, u, v, 0.5, layers[1].inverted);
+            assert!((w0 + w1 - 1.0).abs() < 1e-6, "complement at ({u},{v})");
+        }
+        assert!(copy_layer_mask(&mut layers, 0, 0, false).is_err());
+        assert!(copy_layer_mask(&mut layers, 0, 9, false).is_err());
+    }
+
+    #[test]
+    fn refine_snaps_radial_mask_to_image_edge() {
+        let g = scene(); // hard red/blue edge at u = 0.5
+        let item = LayerMaskItem::new(MaskShape::LinearGradient {
+            start: [0.44, 0.5],
+            end: [0.56, 0.5],
+            feather: 1.0,
+        });
+        let refined = crate::mask_refine::refine_mask_item(
+            &item,
+            &g,
+            RefineParams {
+                radius: 16.0,
+                epsilon: 1e-4,
+            },
+        )
+        .unwrap();
+        assert!(matches!(refined.shape, MaskShape::RasterMask { .. }));
+        assert!(refined.source.as_ref().unwrap().refine.is_some());
+        let before =
+            bake_layer_mask_atlas(&[AdjustmentLayer::new_with_mask("x", "x", item.shape.clone())]);
+        let mut l = AdjustmentLayer::new("y", "y");
+        l.masks.push(refined);
+        let after = bake_layer_mask_atlas(&[l]);
+        let jump = |a: &crate::layers::LayerMaskAtlas| {
+            a.sample_tile(0, 0.49, 0.2) - a.sample_tile(0, 0.51, 0.2)
+        };
+        assert!(
+            jump(&after) > jump(&before) * 1.5,
+            "before={} after={}",
+            jump(&before),
+            jump(&after)
+        );
+        // Luma Range cannot be refined.
+        let luma = LayerMaskItem::new(MaskShape::LumaRange {
+            low: 0.2,
+            high: 0.8,
+            low_falloff: 0.1,
+            high_falloff: 0.1,
+        });
+        assert!(crate::mask_refine::refine_mask_item(&luma, &g, RefineParams::default()).is_err());
+    }
+}
