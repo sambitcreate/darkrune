@@ -7,6 +7,7 @@
 
 pub mod contact_sheet;
 pub mod container;
+pub mod cull_assist;
 pub mod exif;
 pub mod export;
 pub mod export_output;
@@ -21,6 +22,7 @@ pub mod similarity_scan;
 pub mod vision;
 #[cfg(target_os = "macos")]
 pub mod vision_apple;
+pub mod vision_faces;
 pub mod xmp;
 
 use std::path::{Path, PathBuf};

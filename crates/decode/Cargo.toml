@@ -25,7 +25,7 @@ objc2-core-image = { version = "0.3.2", features = ["CIContext", "CIFilter", "CI
 objc2-core-video = { version = "0.3.2", features = ["CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSIndexSet", "NSString", "NSURL", "NSValue", "objc2-core-foundation"] }
 objc2-image-io = { version = "0.3.2", features = ["CGImageProperties", "CGImageSource", "objc2-core-graphics"] }
-objc2-vision = { version = "0.3.2", features = ["VNRequest", "VNRequestHandler", "VNStatefulRequest", "VNGenerateForegroundInstanceMaskRequest", "VNGeneratePersonSegmentationRequest", "VNObservation", "VNTypes", "objc2-core-graphics", "objc2-core-video"] }
+objc2-vision = { version = "0.3.2", features = ["VNRequest", "VNRequestHandler", "VNStatefulRequest", "VNGenerateForegroundInstanceMaskRequest", "VNGeneratePersonSegmentationRequest", "VNDetectFaceLandmarksRequest", "VNDetectFaceRectanglesRequest", "VNFaceLandmarks", "objc2-core-foundation", "VNObservation", "VNTypes", "objc2-core-graphics", "objc2-core-video"] }
 
 [dev-dependencies]
 serde_json.workspace = true
