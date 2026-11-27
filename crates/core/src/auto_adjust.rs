@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     DevelopRecipe, GeometryParams, WbPreset, auto_exposure_and_tone, auto_white_balance,
     color_science::auto_levels_with_clip,
-    patch::{GeometryPatch, LevelsPatch, RecipePatch, ScalarOp},
+    patch::{GeometryPatch, LensPatch, LevelsPatch, RecipePatch, ScalarOp},
 };
 
 /// One tool the configurable Auto Adjust can run.
@@ -48,10 +48,12 @@ pub enum AutoTool {
     Keystone,
     /// Auto Dehaze (`dehaze`, dark-channel prior).
     Dehaze,
+    /// Auto CA Analyze (`lens.chromatic_aberration`, red/blue edge alignment to green).
+    Ca,
 }
 
 impl AutoTool {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Wb,
         Self::Exposure,
         Self::Hdr,
@@ -60,6 +62,7 @@ impl AutoTool {
         Self::Rotate,
         Self::Keystone,
         Self::Dehaze,
+        Self::Ca,
     ];
 
     /// Capture One's default Auto Adjust checklist (colour/tone tools; geometry off).
@@ -81,6 +84,7 @@ impl AutoTool {
             Self::Rotate => "rotate",
             Self::Keystone => "keystone",
             Self::Dehaze => "dehaze",
+            Self::Ca => "ca",
         }
     }
 
@@ -94,6 +98,7 @@ impl AutoTool {
             Self::Rotate => "Rotate (Straighten)",
             Self::Keystone => "Keystone",
             Self::Dehaze => "Dehaze",
+            Self::Ca => "Chromatic Aberration",
         }
     }
 
@@ -107,6 +112,7 @@ impl AutoTool {
             "rotate" | "straighten" | "horizon" => Self::Rotate,
             "keystone" | "perspective" => Self::Keystone,
             "dehaze" | "haze" => Self::Dehaze,
+            "ca" | "chromatic_aberration" | "chromatic-aberration" => Self::Ca,
             _ => return None,
         })
     }
@@ -117,7 +123,7 @@ impl AutoTool {
 }
 
 /// Valid `--auto` / MCP `auto` mode names (tools plus the `tone` and `all` groups).
-pub const AUTO_MODE_HELP: &str = "wb, exposure, hdr, contrast, levels, rotate, keystone, dehaze, tone (exposure+contrast+hdr), all";
+pub const AUTO_MODE_HELP: &str = "wb, exposure, hdr, contrast, levels, rotate, keystone, dehaze, ca, tone (exposure+contrast+hdr), all";
 
 const fn default_levels_clip_bps() -> u16 {
     10
@@ -794,6 +800,8 @@ pub struct AutoAdjustOutcome {
     pub keystone: Option<KeystoneEstimate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dehaze: Option<crate::auto_dehaze::DehazeEstimate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca: Option<crate::auto_ca::CaEstimate>,
 }
 
 /// Runs `tools` on a photo and returns a sparse patch for its recipe.
@@ -868,6 +876,22 @@ pub fn run_auto_tools(
             None => out.skipped.push((
                 AutoTool::Dehaze,
                 "no image structure to estimate haze from".to_owned(),
+            )),
+        }
+    }
+    if tools.contains(&AutoTool::Ca) {
+        match image.and_then(crate::auto_ca::auto_ca) {
+            Some(est) => {
+                out.patch.lens = Some(LensPatch {
+                    chromatic_aberration: Some(ScalarOp::Set(est.chromatic_aberration)),
+                    ..LensPatch::default()
+                });
+                out.ca = Some(est);
+                out.applied.push(AutoTool::Ca);
+            }
+            None => out.skipped.push((
+                AutoTool::Ca,
+                "no off-centre colour edges to align".to_owned(),
             )),
         }
     }

@@ -426,8 +426,8 @@ filtered photos and saves their sidecars; photos edited meanwhile are skipped).
 
 Tools: `wb` (temperature/tint), `exposure`, `hdr` (highlights/shadows), `contrast`, `levels`
 (master black/white, configurable clip), `rotate` (→ `geometry.straighten_deg`, `±45°`),
-`keystone` (→ `geometry.keystone_vertical` / `keystone_horizontal`), `dehaze` (→ `dehaze`, see
-below). Groups: `tone` =
+`keystone` (→ `geometry.keystone_vertical` / `keystone_horizontal`), `dehaze` (→ `dehaze`) and `ca`
+(→ `lens.chromatic_aberration`), both described below. Groups: `tone` =
 exposure+contrast+hdr; `all` = the persisted checklist (default `wb, exposure, hdr, contrast,
 levels` — geometry off, like Capture One).
 
@@ -503,3 +503,22 @@ rd edit landscape.ARW --auto all --auto-tools wb,exposure,dehaze
 MCP `rune_edit_photo`: `"auto": ["dehaze"]` (also valid in `auto_tools`). The response carries
 `auto.dehaze`. GUI: the `A` button on the **CLARITY & DEHAZE** card (Detail tab),
 **Image → Configurable Auto Adjust → Auto Dehaze**, and the *Dehaze* checklist entry.
+
+### Auto CA Analyze (lateral chromatic aberration)
+
+`ca` (alias `chromatic_aberration`) sets the existing `lens.chromatic_aberration` slider
+(`-1..=1`). The lens stage samples red at radial scale `1 + k` and blue at `1 − k`, where
+`k = value × 0.008`. The analyzer looks at strong off-centre radial edges and searches for the
+red and blue scales that best match green, using zero-mean NCC with coarse-to-fine search and a
+parabolic refinement. It averages the channels it trusts (peak NCC `≥ 0.6`) into one value.
+Frames with no off-centre colour edges are skipped. The estimate is absolute: it is measured on
+the source buffer, so `lens.distortion` and geometry do not affect it.
+
+```bash
+rd edit wide.ARW --auto ca --dry-run   # → auto.ca { chromatic_aberration, red_scale, blue_scale, red_ncc, blue_ncc, edge_samples, clamped }
+```
+
+MCP `rune_edit_photo`: `"auto": ["ca"]` (also valid in `auto_tools`). The response carries
+`auto.ca`. GUI: the `A` (Analyze) button on the **LENS CORRECTION** card (Lens tab),
+**Image → Configurable Auto Adjust → Auto CA Analyze**, and the *Chromatic Aberration*
+checklist entry.

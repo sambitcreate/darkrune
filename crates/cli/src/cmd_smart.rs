@@ -676,6 +676,16 @@ mod auto_tests {
         let est = out.dehaze.expect("dehaze estimate");
         assert_eq!(out.applied, vec![AutoTool::Dehaze]);
         assert!((r3.dehaze - est.dehaze).abs() < 1e-6);
+        // `--auto ca` either aligns fringes or reports why it was skipped (grey grid: no CA).
+        let mut r4 = DevelopRecipe::default();
+        let out = apply_cli_auto(&mut r4, &["ca".to_owned()], &[], &img, None).expect("auto ca");
+        match out.ca {
+            Some(est) => {
+                assert!((r4.lens.chromatic_aberration - est.chromatic_aberration).abs() < 1e-6);
+                assert!(est.chromatic_aberration.abs() < 0.1, "{est:?}");
+            }
+            None => assert_eq!(out.skipped[0].0, AutoTool::Ca),
+        }
 
         let err = apply_cli_auto(&mut r2, &["bogus".to_owned()], &[], &img, None);
         assert!(err.is_err());

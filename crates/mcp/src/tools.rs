@@ -4574,7 +4574,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                     "path": { "type": "string", "description": "Optional photo path; omit to edit the live GUI canvas." },
                     "preset": { "type": "string", "enum": presets },
                     "mix": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
-                    "auto": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze", "tone", "all"] }, "description": "Auto tools. `all` runs `auto_tools` (or the settings.json Auto Adjust checklist); `tone` = exposure+contrast+hdr; `rotate`/`keystone` solve geometry.straighten_deg / keystone_vertical+horizontal from line detection; `dehaze` sets dehaze from a dark-channel haze estimate." },
+                    "auto": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze", "ca", "tone", "all"] }, "description": "Auto tools. `all` runs `auto_tools` (or the settings.json Auto Adjust checklist); `tone` = exposure+contrast+hdr; `rotate`/`keystone` solve geometry.straighten_deg / keystone_vertical+horizontal from line detection; `dehaze` sets dehaze from a dark-channel haze estimate; `ca` sets lens.chromatic_aberration by aligning red/blue edges to green." },
                     "levels_pick": {
                         "type": "object",
                         "additionalProperties": false,
@@ -4587,7 +4587,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                             "target_white": { "type": "number", "minimum": 0.5, "maximum": 1.0, "default": 1.0 }
                         }
                     },
-                    "auto_tools": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze"] }, "description": "Tools that `auto: [\"all\"]` runs (overrides the persisted Auto Adjust checklist)." },
+                    "auto_tools": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze", "ca"] }, "description": "Tools that `auto: [\"all\"]` runs (overrides the persisted Auto Adjust checklist)." },
                     "camera_profile": {
                         "type": "string",
                         "description": "Camera calibration or film simulation profile ID (`auto`, `pro_standard`, `camera_generic`, `apple_raw`, `linear_scientific`, `portrait_natural`, `landscape_crisp`, `editorial_neutral`, `classic_chrome`, `vivid_velvia`, `soft_astia`, `acros_mono`, `warm_portra`, `tungsten_cine`, or `user:<slug>`). Applied before `patch` and `set`."

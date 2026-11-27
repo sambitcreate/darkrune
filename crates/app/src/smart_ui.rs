@@ -512,7 +512,7 @@ pub fn auto_adjust_menu(s: &AppState) -> rune::MenuItem<AppState> {
         };
     }
     const _: () = assert!(
-        AutoTool::ALL.len() == 8,
+        AutoTool::ALL.len() == 9,
         "checklist must list every AutoTool"
     );
     let checklist = [
@@ -524,6 +524,7 @@ pub fn auto_adjust_menu(s: &AppState) -> rune::MenuItem<AppState> {
         toggle!(AutoTool::Rotate),
         toggle!(AutoTool::Keystone),
         toggle!(AutoTool::Dehaze),
+        toggle!(AutoTool::Ca),
     ];
     let shortcut: rune::Shortcut = "cmd+l".parse().expect("valid menu shortcut");
     MenuItem::submenu(
@@ -546,6 +547,10 @@ pub fn auto_adjust_menu(s: &AppState) -> rune::MenuItem<AppState> {
                 s.run_single_auto_tool_tx(AutoTool::Dehaze, tx)
             })
             .id("image-auto-dehaze"),
+            MenuItem::new("Auto CA Analyze", |s: &mut AppState, tx| {
+                s.run_single_auto_tool_tx(AutoTool::Ca, tx)
+            })
+            .id("image-auto-ca"),
             MenuItem::separator(),
             MenuItem::submenu("Auto Adjust Checklist", checklist).id("image-auto-config-submenu"),
         ],

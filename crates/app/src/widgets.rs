@@ -5099,7 +5099,23 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 cli_key: "lens.{distortion,chromatic_aberration,purple_fringing,light_falloff}",
                 tier: "Tier 1 · Optics",
             },
-            Some(lens_reset),
+            Some(
+                row()
+                    .items_center()
+                    .gap(space::XS)
+                    .child(mini_auto_btn(
+                        k,
+                        "btn-auto-ca",
+                        "Analyze Chromatic Aberration (align red/blue edges to green)",
+                        |s, tx| {
+                            s.run_single_auto_tool_tx(
+                                rune_editor_core::auto_adjust::AutoTool::Ca,
+                                tx,
+                            )
+                        },
+                    ))
+                    .child(lens_reset),
+            ),
             lens_body,
         ))
         .child(collapsible_section_card(
