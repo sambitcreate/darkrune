@@ -1131,7 +1131,8 @@ fn apply_keystone_uv(ori_uv: vec2<f32>) -> vec2<f32> {
     let kv = clamp(u.geo_keystone.x, -1.0, 1.0) * amount * 0.45;
     let kh = clamp(u.geo_keystone.y, -1.0, 1.0) * amount * 0.45;
     let ka = clamp(u.geo_keystone.z, -0.5, 1.0);
-    if abs(kv) <= 1e-6 && abs(kh) <= 1e-6 && abs(ka) <= 1e-6 {
+    let ks = clamp(u.optics_ext.w, -1.0, 1.0) * amount * 0.30;
+    if abs(kv) <= 1e-6 && abs(kh) <= 1e-6 && abs(ka) <= 1e-6 && abs(ks) <= 1e-6 {
         return ori_uv;
     }
     let x = ori_uv.x - 0.5;
@@ -1140,8 +1141,10 @@ fn apply_keystone_uv(ori_uv: vec2<f32>) -> vec2<f32> {
     let y_a = y * inv_a;
     let w = max(1.0 + kv * y_a + kh * x, 0.15);
     let w_min = max(1.0 - abs(kv) * 0.5 * inv_a - abs(kh) * 0.5, 0.20);
-    let auto_scale = w_min / max(inv_a, 1.0);
-    return vec2<f32>(0.5 + (x * auto_scale) / w, 0.5 + (y_a * auto_scale) / w);
+    // Keystone Skew: affine shear inside the homography, auto-scaled so no empty corners appear
+    let auto_scale = w_min / max(inv_a, 1.0) / (1.0 + abs(ks) * inv_a);
+    let x_s = x + ks * y_a;
+    return vec2<f32>(0.5 + (x_s * auto_scale) / w, 0.5 + (y_a * auto_scale) / w);
 }
 
 fn apply_lens_distortion_uv(uv: vec2<f32>, distortion: f32, src_w: f32, src_h: f32) -> vec2<f32> {

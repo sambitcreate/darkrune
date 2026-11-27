@@ -341,6 +341,10 @@ pub struct GeometryParams {
     /// Keystone correction strength multiplier (`0.0..=1.0`, default `0.8`).
     #[serde(default = "default_keystone_amount")]
     pub keystone_amount: f32,
+    /// Capture One 16.x Keystone `Skew`: affine shear term inside the perspective homography
+    /// correcting a sheared/rotated subject plane (`-1.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub keystone_skew: f32,
 }
 
 impl Default for GeometryParams {
@@ -357,6 +361,7 @@ impl Default for GeometryParams {
             keystone_horizontal: 0.0,
             keystone_aspect: 0.0,
             keystone_amount: default_keystone_amount(),
+            keystone_skew: 0.0,
         }
     }
 }
@@ -380,7 +385,20 @@ impl GeometryParams {
     #[inline]
     pub fn is_keystone_identity(&self) -> bool {
         let [kv, kh, ka, _] = self.sanitized_keystone();
-        kv.abs() <= 1e-6 && kh.abs() <= 1e-6 && ka.abs() <= 1e-6
+        kv.abs() <= 1e-6
+            && kh.abs() <= 1e-6
+            && ka.abs() <= 1e-6
+            && self.sanitized_keystone_skew().abs() <= 1e-6
+    }
+
+    /// Returns the finite, clamped keystone `Skew` (`-1.0..=1.0`).
+    #[inline]
+    pub fn sanitized_keystone_skew(&self) -> f32 {
+        if self.keystone_skew.is_finite() {
+            self.keystone_skew.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
     }
 
     /// Returns finite, clamped `[keystone_vertical, keystone_horizontal, keystone_aspect, keystone_amount]`.
@@ -404,7 +422,8 @@ impl GeometryParams {
         let [kv_raw, kh_raw, ka, amount] = self.sanitized_keystone();
         let kv = kv_raw * amount * 0.45;
         let kh = kh_raw * amount * 0.45;
-        if kv.abs() <= 1e-6 && kh.abs() <= 1e-6 && ka.abs() <= 1e-6 {
+        let ks = self.sanitized_keystone_skew() * amount * 0.30;
+        if kv.abs() <= 1e-6 && kh.abs() <= 1e-6 && ka.abs() <= 1e-6 && ks.abs() <= 1e-6 {
             return [ou, ov];
         }
         let x = ou - 0.5;
@@ -413,8 +432,10 @@ impl GeometryParams {
         let y_a = y * inv_a;
         let w = (1.0 + kv * y_a + kh * x).max(0.15);
         let w_min = (1.0 - kv.abs() * 0.5 * inv_a - kh.abs() * 0.5).max(0.20);
-        let auto_scale = w_min / inv_a.max(1.0);
-        [0.5 + (x * auto_scale) / w, 0.5 + (y_a * auto_scale) / w]
+        // Skew shear widens the sampled span by `|ks| * inv_a`; shrink so no empty corners appear.
+        let auto_scale = w_min / inv_a.max(1.0) / (1.0 + ks.abs() * inv_a);
+        let x_s = x + ks * y_a;
+        [0.5 + (x_s * auto_scale) / w, 0.5 + (y_a * auto_scale) / w]
     }
 
     /// Returns quarter-turns normalized into `0..=3`.

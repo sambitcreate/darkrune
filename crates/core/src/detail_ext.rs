@@ -52,7 +52,7 @@ pub fn optics_ext_uniform(recipe: &DevelopRecipe, image_size: [u32; 2]) -> [f32;
         lens.sharpness_falloff,
         lens.diffraction,
         lens.hide_distorted_zoom(image_size[0], image_size[1]),
-        0.0,
+        recipe.geometry.sanitized_keystone_skew(),
     ]
 }
 
@@ -352,6 +352,7 @@ mod tests {
             ("lens.sharpness_falloff", "0.5"),
             ("lens.diffraction", "0.35"),
             ("lens.hide_distorted", "true"),
+            ("geometry.keystone_skew", "-0.45"),
         ];
         let descriptors = all_param_descriptors();
         let mut r = DevelopRecipe::default();
@@ -376,7 +377,8 @@ mod tests {
             "nr_single_pixel": 0.3,
             "moire_amount": 0.6,
             "moire_pattern": 0.2,
-            "lens": { "sharpness_falloff": 0.5, "diffraction": 0.35, "hide_distorted": true }
+            "lens": { "sharpness_falloff": 0.5, "diffraction": 0.35, "hide_distorted": true },
+            "geometry": { "keystone_skew": -0.45 }
         }))
         .unwrap();
         let mut p = DevelopRecipe::default();
@@ -386,6 +388,36 @@ mod tests {
         let mut q = DevelopRecipe::default();
         rt.apply_to(&mut q, None).unwrap();
         assert_eq!(q, r);
+    }
+
+    #[test]
+    fn keystone_skew_shears_without_empty_corners() {
+        let geo = crate::GeometryParams {
+            keystone_skew: 1.0,
+            keystone_vertical: 0.4,
+            keystone_amount: 1.0,
+            ..crate::GeometryParams::default()
+        };
+        assert!(!geo.is_keystone_identity() && !geo.is_identity());
+        for (ou, ov) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let [u, v] = geo.apply_keystone_uv(ou, ov);
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&u) && (-1e-5..=1.0 + 1e-5).contains(&v),
+                "corner ({ou},{ov}) -> ({u},{v}) leaves the source"
+            );
+        }
+        // Shear: top and bottom edge midpoints shift horizontally in opposite directions.
+        let skew_only = crate::GeometryParams {
+            keystone_skew: 0.8,
+            ..crate::GeometryParams::default()
+        };
+        let top = skew_only.apply_keystone_uv(0.5, 0.0);
+        let bottom = skew_only.apply_keystone_uv(0.5, 1.0);
+        assert!(
+            top[0] < 0.5 && bottom[0] > 0.5,
+            "top {top:?} bottom {bottom:?}"
+        );
+        assert_eq!(skew_only.apply_keystone_uv(0.5, 0.5), [0.5, 0.5]);
     }
 
     #[test]

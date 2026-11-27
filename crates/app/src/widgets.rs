@@ -4907,6 +4907,18 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
             false,
             |r, v| r.geometry.keystone_horizontal = v,
         ))
+        .child(develop_slider_inner(
+            k,
+            "sl-ks-skew",
+            "Skew",
+            None,
+            geo.keystone_skew,
+            descriptor_range("geometry.keystone_skew"),
+            format!("{:+.0}", geo.keystone_skew * 100.0),
+            descriptor_default("geometry.keystone_skew"),
+            false,
+            |r, v| r.geometry.keystone_skew = v,
+        ))
         .child(advanced_disclosure_row(
             k,
             "adv-keystone-fine",
@@ -4949,6 +4961,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
             r.geometry.keystone_horizontal = descriptor_default("geometry.keystone_horizontal");
             r.geometry.keystone_aspect = descriptor_default("geometry.keystone_aspect");
             r.geometry.keystone_amount = descriptor_default("geometry.keystone_amount");
+            r.geometry.keystone_skew = descriptor_default("geometry.keystone_skew");
         });
     });
 
@@ -5131,7 +5144,7 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
                 title: "Keystone Perspective Homography",
                 shortcut: None,
                 description: "Corrects converging vertical and horizontal architectural lines with aspect compensation and strength blending.",
-                cli_key: "geometry.keystone_{vertical,horizontal,aspect,amount}",
+                cli_key: "geometry.keystone_{vertical,horizontal,skew,aspect,amount}",
                 tier: "Tier 1 · Optics",
             },
             Some(ks_reset),

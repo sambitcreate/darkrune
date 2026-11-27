@@ -335,6 +335,7 @@ pub struct GeometryPatch {
     pub keystone_horizontal: Option<ScalarOp>,
     pub keystone_aspect: Option<ScalarOp>,
     pub keystone_amount: Option<ScalarOp>,
+    pub keystone_skew: Option<ScalarOp>,
     pub reset: Option<bool>,
 }
 
@@ -967,6 +968,14 @@ impl RecipePatch {
                     "geometry.keystone_amount",
                 )?;
             }
+            if let Some(op) = gp.keystone_skew {
+                recipe.geometry.keystone_skew = op.apply(
+                    recipe.geometry.keystone_skew,
+                    -1.0,
+                    1.0,
+                    "geometry.keystone_skew",
+                )?;
+            }
         }
 
         if let Some(layers) = &self.layers {
@@ -1337,6 +1346,7 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
             keystone_horizontal: scalar_opt(g.keystone_horizontal, dg.keystone_horizontal),
             keystone_aspect: scalar_opt(g.keystone_aspect, dg.keystone_aspect),
             keystone_amount: scalar_opt(g.keystone_amount, dg.keystone_amount),
+            keystone_skew: scalar_opt(g.keystone_skew, dg.keystone_skew),
             reset: None,
         });
     }

@@ -163,6 +163,18 @@ fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
             },
         ),
         (
+            "keystone_skew",
+            DevelopRecipe {
+                geometry: rune_editor_core::GeometryParams {
+                    keystone_skew: 0.6,
+                    keystone_vertical: 0.2,
+                    keystone_amount: 0.8,
+                    ..rune_editor_core::GeometryParams::default()
+                },
+                ..DevelopRecipe::default()
+            },
+        ),
+        (
             "nr_full_stack",
             DevelopRecipe {
                 noise_reduction: 0.40,

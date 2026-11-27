@@ -415,6 +415,18 @@ rd edit IMG_0042.CR3 --set lens.distortion=0.6 --set lens.hide_distorted=true \
 
 MCP: `{"patch": {"lens": {"distortion": 0.6, "hide_distorted": true, "sharpness_falloff": 0.5, "diffraction": 0.3}}}`.
 
+### Keystone — `Skew` (Lens tab → Keystone)
+
+| id | range | default | effect |
+| :--- | :--- | :--- | :--- |
+| `geometry.keystone_skew` | `-1..1` | `0` | Affine shear term inside the 3×3 keystone homography (scaled by `keystone_amount`) correcting a sheared / rotated subject plane. Auto-scales so no empty corners appear. Geometry-only; GPU viewport, CPU export and GUI picking agree. |
+
+```bash
+rd edit IMG_0042.CR3 --set geometry.keystone_vertical=0.3 --set geometry.keystone_skew=-0.2   # alias: skew
+```
+
+MCP: `{"patch": {"geometry": {"keystone_vertical": 0.3, "keystone_skew": -0.2}}}`.
+
 <!-- develop-tools-wave:end -->
 
 ---

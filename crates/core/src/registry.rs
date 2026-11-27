@@ -587,6 +587,7 @@ pub fn canonical_param_key(raw: &str) -> String {
         "keystone_horizontal" => "geometry.keystone_horizontal".to_owned(),
         "keystone_aspect" => "geometry.keystone_aspect".to_owned(),
         "keystone_amount" => "geometry.keystone_amount".to_owned(),
+        "keystone_skew" | "skew" => "geometry.keystone_skew".to_owned(),
         "straighten" => "geometry.straighten_deg".to_owned(),
         "rotate" => "geometry.rotate_90".to_owned(),
         "aspect" => "geometry.aspect_preset".to_owned(),
@@ -1067,6 +1068,14 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
             1.0,
             0.8,
             "Keystone perspective correction strength multiplier (0..1, default 0.8).",
+        ),
+        (
+            "geometry.keystone_skew",
+            "Keystone Skew",
+            -1.0,
+            1.0,
+            0.0,
+            "Keystone skew/shear correction of a rotated subject plane (-1..1).",
         ),
     ] {
         out.push(ParamDescriptor {
@@ -1633,6 +1642,7 @@ pub fn get_scalar_by_path(recipe: &DevelopRecipe, path: &str) -> Result<f32, Cor
         ["geometry", "keystone_horizontal"] => Ok(recipe.geometry.keystone_horizontal),
         ["geometry", "keystone_aspect"] => Ok(recipe.geometry.keystone_aspect),
         ["geometry", "keystone_amount"] => Ok(recipe.geometry.keystone_amount),
+        ["geometry", "keystone_skew"] => Ok(recipe.geometry.keystone_skew),
         ["film_negative", c] => match *c {
             "base_r" => Ok(recipe.film_negative.base_r),
             "base_g" => Ok(recipe.film_negative.base_g),
@@ -2130,6 +2140,16 @@ pub fn set_param_by_str(
                 parse_finite_f32(val_trim, &key)?,
                 delta,
                 0.0,
+                1.0,
+                &key,
+            )?;
+        }
+        ["geometry", "keystone_skew"] => {
+            set_clamped_f32(
+                &mut recipe.geometry.keystone_skew,
+                parse_finite_f32(val_trim, &key)?,
+                delta,
+                -1.0,
                 1.0,
                 &key,
             )?;
