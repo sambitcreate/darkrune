@@ -238,14 +238,14 @@ fn cmd_capabilities(opts: &RuntimeOpts) -> Result<u8, CliError> {
         "export_backends": ["cpu"],
         "raw_extensions": RAW_EXTENSIONS,
         "raster_extensions": RASTER_EXTENSIONS,
-        "export_formats": ["jpeg", "png8", "png16", "tiff16", "webp"],
+        "export_formats": ["jpeg", "png8", "png16", "tiff16", "webp", "psd8", "psd16"],
         "builtin_presets": presets,
         "builtin_camera_profiles": profiles,
         "profile_import_extensions": ALLOWED_PROFILE_EXTENSIONS,
         "registered_params_count": rune_editor_core::all_param_descriptors().len(),
     });
     let human = format!(
-        "Rune Darkroom CLI v{} ({}/{})\nDecode: {}\nFormats: jpeg, png8, png16, tiff16, webp\nPresets: {}\nCamera Profiles: {} ({} bundled; import .dcp/.icc/.icm/.cube)\nRegistered params: {}",
+        "Rune Darkroom CLI v{} ({}/{})\nDecode: {}\nFormats: jpeg, png8, png16, tiff16, webp, psd8, psd16\nPresets: {}\nCamera Profiles: {} ({} bundled; import .dcp/.icc/.icm/.cube)\nRegistered params: {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -3515,8 +3515,10 @@ fn parse_export_format(raw: &str, quality: u8) -> Result<(ExportFormat, &'static
         "png16" => Ok((ExportFormat::Png16, "png")),
         "tif" | "tiff" | "tiff16" => Ok((ExportFormat::Tiff16, "tif")),
         "webp" => Ok((ExportFormat::WebP, "webp")),
+        "psd8" => Ok((ExportFormat::Psd8, "psd")),
+        "psd" | "psd16" => Ok((ExportFormat::Psd16, "psd")),
         other => Err(CliError::validation(format!(
-            "Unsupported export format '{other}'. Valid: jpeg, png8, png16, tiff16, webp"
+            "Unsupported export format '{other}'. Valid: jpeg, png8, png16, tiff16, webp, psd8, psd16"
         ))),
     }
 }
@@ -3531,6 +3533,7 @@ fn infer_format_from_ext(path: &Path, quality: u8) -> ExportFormat {
         Some("png") => ExportFormat::Png8,
         Some("webp") => ExportFormat::WebP,
         Some("tif" | "tiff") => ExportFormat::Tiff16,
+        Some("psd") => ExportFormat::Psd16,
         _ => ExportFormat::Jpeg { quality },
     }
 }

@@ -507,6 +507,10 @@ pub fn embed_icc_profile(
             WEBP_FLAG_ICC,
             WebpPlacement::BeforeImage,
         ),
+        ExportFormat::Psd8 | ExportFormat::Psd16 => {
+            crate::psd::psd_set_image_resource(bytes, crate::psd::PSD_RESOURCE_ICC, icc)
+                .map_err(|e| ContainerError(e.to_string()))
+        }
     }
 }
 

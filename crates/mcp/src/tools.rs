@@ -49,7 +49,8 @@ mod assist_tools;
 mod mask_tools;
 
 /// Image extensions permitted for MCP file outputs (`out` on `rune_preview_photo` and `rune_cull_or_export`).
-const ALLOWED_MCP_OUTPUT_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff", "webp"];
+const ALLOWED_MCP_OUTPUT_EXTENSIONS: &[&str] =
+    &["jpg", "jpeg", "png", "tif", "tiff", "webp", "psd"];
 
 /// Snapshot of the currently open photograph inside the Rune Darkroom desktop GUI.
 #[derive(Clone, Debug)]
@@ -1080,6 +1081,18 @@ impl McpService {
         {
             return e;
         }
+        // Previews are JPEG bytes: never label them as a Photoshop document.
+        if let Some(dest) = &out_dest
+            && dest
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("psd"))
+        {
+            return tool_err(
+                "VALIDATION_ERROR",
+                "Preview `out` cannot be a .psd file (previews are JPEG).",
+                Some("Use rune_export with format psd8/psd16 for Photoshop output."),
+            );
+        }
 
         let proof = match crate::tools_proof::parse_proof_args(args) {
             Ok(p) => p,
@@ -1403,11 +1416,13 @@ impl McpService {
                     "png16" => ExportFormat::Png16,
                     "tiff16" | "tiff" | "tif" => ExportFormat::Tiff16,
                     "webp" => ExportFormat::WebP,
+                    "psd8" => ExportFormat::Psd8,
+                    "psd16" | "psd" => ExportFormat::Psd16,
                     other => {
                         return tool_err(
                             "VALIDATION_ERROR",
                             format!("Unsupported export format '{other}'"),
-                            Some("Valid: jpeg, png8, png16, tiff16, webp"),
+                            Some("Valid: jpeg, png8, png16, tiff16, webp, psd8, psd16"),
                         );
                     }
                 };
@@ -4284,7 +4299,7 @@ pub(crate) fn validate_mcp_output_path(
             "VALIDATION_ERROR",
             format!("Invalid output file path '{}'.", dest.display()),
             Some(
-                "Provide a destination file path ending in .jpg, .jpeg, .png, .tif, .tiff, or .webp.",
+                "Provide a destination file path ending in .jpg, .jpeg, .png, .tif, .tiff, .webp, or .psd.",
             ),
         ));
     }
@@ -4296,7 +4311,9 @@ pub(crate) fn validate_mcp_output_path(
                 "Refusing to write to RAW/camera source extension '{}'.",
                 dest.display()
             ),
-            Some("Use a developed image extension: .jpg, .jpeg, .png, .tif, .tiff, or .webp."),
+            Some(
+                "Use a developed image extension: .jpg, .jpeg, .png, .tif, .tiff, .webp, or .psd.",
+            ),
         ));
     }
 
@@ -4311,10 +4328,10 @@ pub(crate) fn validate_mcp_output_path(
         return Err(tool_err(
             "VALIDATION_ERROR",
             format!(
-                "Disallowed output extension for '{}': only image outputs (.jpg, .jpeg, .png, .tif, .tiff, .webp) are permitted.",
+                "Disallowed output extension for '{}': only image outputs (.jpg, .jpeg, .png, .tif, .tiff, .webp, .psd) are permitted.",
                 dest.display()
             ),
-            Some("Pass an image path ending in .jpg, .jpeg, .png, .tif, .tiff, or .webp."),
+            Some("Pass an image path ending in .jpg, .jpeg, .png, .tif, .tiff, .webp, or .psd."),
         ));
     }
 
@@ -4866,7 +4883,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                     "color_tag": { "type": "string", "enum": ["none", "red", "orange", "yellow", "green", "blue", "purple", "pink"] },
                     "out": { "type": "string", "description": "Destination image file path (.jpg/.jpeg/.png/.tif/.tiff/.webp) or output directory when `recipes` / `naming_template` is set." },
                     "overwrite": { "type": "boolean", "default": false, "description": "Must be explicitly `true` to overwrite an existing `out` file (never permits overwriting the original source photo)." },
-                    "format": { "type": "string", "enum": ["jpeg", "png8", "png16", "tiff16", "webp"], "default": "jpeg" },
+                    "format": { "type": "string", "enum": ["jpeg", "png8", "png16", "tiff16", "webp", "psd8", "psd16"], "default": "jpeg" },
                     "quality": { "type": "integer", "minimum": 1, "maximum": 100, "default": 92 },
                     "max_edge": { "type": "integer", "minimum": 64 },
                     "naming_template": { "type": "string", "description": "Capture One dynamic naming template e.g. `{ImageName}_{Recipe}_{Variant}`." },

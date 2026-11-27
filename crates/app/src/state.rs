@@ -6164,6 +6164,7 @@ impl AppState {
             "png" => (ExportFormat::Png16, "16-bit PNG"),
             "tif" | "tiff" => (ExportFormat::Tiff16, "16-bit TIFF"),
             "webp" => (ExportFormat::WebP, "WebP"),
+            "psd" => (ExportFormat::Psd16, "16-bit PSD"),
             _ => (ExportFormat::Jpeg { quality: 92 }, "JPEG (92%)"),
         };
         let options = ExportOptions {

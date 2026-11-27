@@ -739,6 +739,7 @@ fn format_for_dest(dest: &std::path::Path) -> ExportFormat {
         Some("png") => ExportFormat::Png8,
         Some("tif" | "tiff") => ExportFormat::Tiff16,
         Some("webp") => ExportFormat::WebP,
+        Some("psd") => ExportFormat::Psd16,
         _ => ExportFormat::Jpeg { quality: 90 },
     }
 }
@@ -814,7 +815,7 @@ fn choose_contact_sheet_dest(tx: &mut rune::Tx) {
     }
     .filter(
         "Contact sheet",
-        &["jpg", "jpeg", "png", "tif", "tiff", "webp"],
+        &["jpg", "jpeg", "png", "tif", "tiff", "webp", "psd"],
     );
     tx.save_file(options, |s: &mut AppState, result, _tx| match result {
         Ok(Some(dest)) => run_contact_sheet(s, dest),
