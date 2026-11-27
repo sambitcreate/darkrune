@@ -4550,7 +4550,23 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
                 cli_key: "clarity  ·  structure  ·  dehaze  ·  clarity_method",
                 tier: "Tier 0 · Detail",
             },
-            Some(clarity_reset),
+            Some(
+                row()
+                    .items_center()
+                    .gap(space::XS)
+                    .child(mini_auto_btn(
+                        k,
+                        "btn-auto-dehaze",
+                        "Auto Dehaze (dark-channel haze estimate)",
+                        |s, tx| {
+                            s.run_single_auto_tool_tx(
+                                rune_editor_core::auto_adjust::AutoTool::Dehaze,
+                                tx,
+                            )
+                        },
+                    ))
+                    .child(clarity_reset),
+            ),
             clarity_controls,
         ))
         .child(collapsible_section_card(

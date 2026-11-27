@@ -669,6 +669,14 @@ mod auto_tests {
         assert_eq!(r2.geometry.straighten_deg, 0.0);
         assert_eq!(r2.exposure, 0.0);
 
+        // `--auto dehaze` writes the dark-channel estimate into `dehaze`.
+        let mut r3 = DevelopRecipe::default();
+        let out =
+            apply_cli_auto(&mut r3, &["haze".to_owned()], &[], &img, None).expect("auto dehaze");
+        let est = out.dehaze.expect("dehaze estimate");
+        assert_eq!(out.applied, vec![AutoTool::Dehaze]);
+        assert!((r3.dehaze - est.dehaze).abs() < 1e-6);
+
         let err = apply_cli_auto(&mut r2, &["bogus".to_owned()], &[], &img, None);
         assert!(err.is_err());
         let _ = std::fs::remove_dir_all(&dir);

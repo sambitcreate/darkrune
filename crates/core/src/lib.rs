@@ -8,6 +8,7 @@
 
 pub mod analysis;
 pub mod auto_adjust;
+pub mod auto_dehaze;
 pub mod color_science;
 pub mod curves;
 pub mod geometry;

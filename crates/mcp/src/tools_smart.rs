@@ -562,6 +562,16 @@ mod tests {
             "{res}"
         );
 
+        let res = edit(
+            &svc,
+            json!({ "path": p, "auto": ["dehaze"], "dry_run": true }),
+        );
+        assert_eq!(res["isError"], false, "{res}");
+        let d = res["structuredContent"]["auto"]["dehaze"]["dehaze"]
+            .as_f64()
+            .expect("dehaze estimate");
+        assert!((0.0..=1.0).contains(&d), "{res}");
+
         assert_eq!(
             edit(&svc, json!({ "path": p, "auto": ["bogus"] }))["isError"],
             true

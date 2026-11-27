@@ -426,7 +426,8 @@ filtered photos and saves their sidecars; photos edited meanwhile are skipped).
 
 Tools: `wb` (temperature/tint), `exposure`, `hdr` (highlights/shadows), `contrast`, `levels`
 (master black/white, configurable clip), `rotate` (→ `geometry.straighten_deg`, `±45°`),
-`keystone` (→ `geometry.keystone_vertical` / `keystone_horizontal`). Groups: `tone` =
+`keystone` (→ `geometry.keystone_vertical` / `keystone_horizontal`), `dehaze` (→ `dehaze`, see
+below). Groups: `tone` =
 exposure+contrast+hdr; `all` = the persisted checklist (default `wb, exposure, hdr, contrast,
 levels` — geometry off, like Capture One).
 
@@ -483,3 +484,22 @@ GUI: **LEVELS** card header `◐` (shadow) / `○` (highlight) eyedroppers — c
 (Esc cancels). With the RGB tab active they set master points; with R/G/B active they set
 per-channel points. The card's current output points act as Target Levels. The `A` button and
 `⌘L` Levels use the configured clip (`settings.json → auto_adjust.levels_clip_bps`).
+
+### Auto Dehaze (dark-channel prior)
+
+`dehaze` (alias `haze`) is an Auto tool that sets the existing `dehaze` slider (`0..=1`). It
+measures haze density as the perceptual median of the normalised dark channel (He et al.) of
+the photo **as it enters the Dehaze stage**, which is after WB, exposure, tones, contrast and
+Levels, including any of those changed in the same Auto run. Density at or below a typical
+haze-free photo (`0.32`) sets `0`. Density at dense fog (`0.75`) or above sets `1`
+(`clamped: true`). Flat or empty frames are skipped. The estimator is not in the default
+checklist; add it to `auto_adjust.tools` to include it in `⌘L`.
+
+```bash
+rd edit landscape.ARW --auto dehaze --dry-run       # → auto.dehaze { dehaze, haze_before, haze_after, airlight, clamped }
+rd edit landscape.ARW --auto all --auto-tools wb,exposure,dehaze
+```
+
+MCP `rune_edit_photo`: `"auto": ["dehaze"]` (also valid in `auto_tools`). The response carries
+`auto.dehaze`. GUI: the `A` button on the **CLARITY & DEHAZE** card (Detail tab),
+**Image → Configurable Auto Adjust → Auto Dehaze**, and the *Dehaze* checklist entry.

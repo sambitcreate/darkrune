@@ -46,10 +46,12 @@ pub enum AutoTool {
     Rotate,
     /// Auto Keystone (`geometry.keystone_vertical` / `keystone_horizontal`).
     Keystone,
+    /// Auto Dehaze (`dehaze`, dark-channel prior).
+    Dehaze,
 }
 
 impl AutoTool {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Wb,
         Self::Exposure,
         Self::Hdr,
@@ -57,6 +59,7 @@ impl AutoTool {
         Self::Levels,
         Self::Rotate,
         Self::Keystone,
+        Self::Dehaze,
     ];
 
     /// Capture One's default Auto Adjust checklist (colour/tone tools; geometry off).
@@ -77,6 +80,7 @@ impl AutoTool {
             Self::Levels => "levels",
             Self::Rotate => "rotate",
             Self::Keystone => "keystone",
+            Self::Dehaze => "dehaze",
         }
     }
 
@@ -89,6 +93,7 @@ impl AutoTool {
             Self::Levels => "Levels",
             Self::Rotate => "Rotate (Straighten)",
             Self::Keystone => "Keystone",
+            Self::Dehaze => "Dehaze",
         }
     }
 
@@ -101,6 +106,7 @@ impl AutoTool {
             "levels" => Self::Levels,
             "rotate" | "straighten" | "horizon" => Self::Rotate,
             "keystone" | "perspective" => Self::Keystone,
+            "dehaze" | "haze" => Self::Dehaze,
             _ => return None,
         })
     }
@@ -111,8 +117,7 @@ impl AutoTool {
 }
 
 /// Valid `--auto` / MCP `auto` mode names (tools plus the `tone` and `all` groups).
-pub const AUTO_MODE_HELP: &str =
-    "wb, exposure, hdr, contrast, levels, rotate, keystone, tone (exposure+contrast+hdr), all";
+pub const AUTO_MODE_HELP: &str = "wb, exposure, hdr, contrast, levels, rotate, keystone, dehaze, tone (exposure+contrast+hdr), all";
 
 const fn default_levels_clip_bps() -> u16 {
     10
@@ -787,6 +792,8 @@ pub struct AutoAdjustOutcome {
     pub straighten: Option<StraightenEstimate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keystone: Option<KeystoneEstimate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dehaze: Option<crate::auto_dehaze::DehazeEstimate>,
 }
 
 /// Runs `tools` on a photo and returns a sparse patch for its recipe.
@@ -842,6 +849,27 @@ pub fn run_auto_tools(
             ..LevelsPatch::default()
         });
         out.applied.push(AutoTool::Levels);
+    }
+    if tools.contains(&AutoTool::Dehaze) {
+        // Dehaze runs after stages 1–4, so estimate on the recipe with this run's tone patch.
+        let mut staged = recipe.clone();
+        let est = out
+            .patch
+            .apply_to(&mut staged, None)
+            .ok()
+            .and(image)
+            .and_then(|img| crate::auto_dehaze::auto_dehaze(img, &staged));
+        match est {
+            Some(est) => {
+                out.patch.dehaze = Some(ScalarOp::Set(est.dehaze));
+                out.dehaze = Some(est);
+                out.applied.push(AutoTool::Dehaze);
+            }
+            None => out.skipped.push((
+                AutoTool::Dehaze,
+                "no image structure to estimate haze from".to_owned(),
+            )),
+        }
     }
 
     let mut geo = recipe.geometry;

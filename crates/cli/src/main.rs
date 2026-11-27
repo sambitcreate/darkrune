@@ -461,7 +461,7 @@ pub struct EditArgs {
     /// Blend strength `0.0..=1.0` when applying `--preset` (default 1.0).
     #[arg(long, default_value_t = 1.0)]
     pub mix: f32,
-    /// Auto-adjustments (`wb`, `exposure`, `hdr`, `contrast`, `levels`, `rotate`, `keystone`, `tone`, `all`).
+    /// Auto-adjustments (`wb`, `exposure`, `hdr`, `contrast`, `levels`, `rotate`, `keystone`, `dehaze`, `tone`, `all`).
     #[arg(long, value_delimiter = ',')]
     pub auto: Vec<String>,
     /// Tools that `--auto all` runs (overrides `settings.json → auto_adjust.tools`).
