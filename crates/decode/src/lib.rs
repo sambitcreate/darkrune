@@ -14,6 +14,7 @@ pub mod sam_ort;
 pub mod vision;
 #[cfg(target_os = "macos")]
 pub mod vision_apple;
+pub mod xmp;
 
 use std::path::{Path, PathBuf};
 

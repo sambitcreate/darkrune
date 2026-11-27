@@ -1146,6 +1146,8 @@ fn export_image_with_options_dims(
         return Err(err);
     }
 
+    crate::xmp::embed_source_metadata_in_export(&tmp_path, image.source_path.as_deref(), options);
+
     std::fs::rename(&tmp_path, dest).map_err(|source| {
         let _ = std::fs::remove_file(&tmp_path);
         DecodeError::Io {

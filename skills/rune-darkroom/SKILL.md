@@ -422,3 +422,7 @@ Inspector **Meta** tab: all IPTC fields, keyword list (add with `Places|Europe|P
 ### XMP sidecars
 
 `<stem>.xmp` (Lightroom / Capture One convention, so a RAW+JPEG pair shares one) holds `dc:title/description/creator/rights/subject`, `lr:hierarchicalSubject`, `photoshop:Headline/AuthorsPosition/Credit/Source/City/State/Country/TransmissionReference/Instructions`, `xmpRights:UsageTerms`, `xmp:Rating` (`-1` = Reject) and `xmp:Label` (color tag). Writing is opt-in, atomic, and refuses to replace an `.xmp` written by another application unless `--xmp-overwrite` / `xmp_overwrite: true`. On folder scan, photos without a `.rune-edit.json` import rating, label, keywords and IPTC from an existing `.xmp`. The reader is bounded (1 MiB) and rejects DTD / entity declarations.
+
+### Metadata embedded in exports
+
+Every export path (GUI Export…, `rd export`, `rd batch run`, multi-recipe export, MCP `rune_cull_or_export`) embeds the source photo's metadata (from `.rune-edit.json`, else `<stem>.xmp`) as an XMP packet: JPEG APP1 (`http://ns.adobe.com/xap/1.0/`), PNG `iTXt` (`XML:com.adobe.xmp`), TIFF tag 700. WebP output is left unchanged. `strip_metadata` / `--strip-metadata` / the GUI "Strip EXIF metadata" switch disables embedding. Photos with no IPTC, rating or color tag export unchanged. Embedding is best-effort and never fails an export.
