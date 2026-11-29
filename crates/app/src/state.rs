@@ -1350,7 +1350,6 @@ pub const MAX_VISIBLE_TOASTS: usize = 4;
 #[derive(Clone, Debug)]
 pub struct CommandPaletteState {
     pub open: bool,
-    pub query: String,
     pub selected: usize,
     pub query_edit: TextEdit,
 }
@@ -1359,7 +1358,6 @@ impl Default for CommandPaletteState {
     fn default() -> Self {
         Self {
             open: false,
-            query: String::new(),
             selected: 0,
             query_edit: TextEdit::new(""),
         }
@@ -2344,7 +2342,6 @@ impl AppState {
     /// Opens the `⌘K` Command Palette with a clean search query.
     pub fn open_command_palette(&mut self) {
         self.command_palette.open = true;
-        self.command_palette.query.clear();
         self.command_palette.query_edit.clear();
         self.command_palette.selected = 0;
         self.overlays_popover_open = false;
@@ -2361,17 +2358,8 @@ impl AppState {
     /// Closes the `⌘K` Command Palette.
     pub fn close_command_palette(&mut self) {
         self.command_palette.open = false;
-        self.command_palette.query.clear();
         self.command_palette.query_edit.clear();
-        self.command_palette.selected = 0;
-    }
-
-    /// Updates the `⌘K` Command Palette search query and resets list selection to `0`.
-    #[allow(dead_code)]
-    pub fn set_command_palette_query(&mut self, query: impl Into<String>) {
-        let q = query.into();
-        self.command_palette.query = q.clone();
-        self.command_palette.query_edit = TextEdit::new(&q);
+        self.command_palette.query_edit.focused = false;
         self.command_palette.selected = 0;
     }
 

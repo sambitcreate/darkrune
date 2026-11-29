@@ -1307,22 +1307,20 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.end_speed_edit_tx(tx);
     }
 
-    // `⌘K` toggles the Darkroom Command Palette cleanly from any state (except active shortcut capture).
-    if s.recording_shortcut.is_none()
-        && cmd
-        && !ev.mods.alt
-        && matches!(&ev.key, Key::Text(ch) if ch.eq_ignore_ascii_case("k"))
-    {
-        if s.command_palette.open {
-            s.close_command_palette();
-        } else {
-            s.open_command_palette_tx(tx);
+    // `⌘K` toggles the Darkroom Command Palette cleanly (blocked by blocking dialogs or shortcut capture).
+    if !s.show_about && !s.confirm_close && s.recording_shortcut.is_none() {
+        if command_palette::is_toggle_shortcut(ev) {
+            if s.command_palette.open {
+                s.close_command_palette();
+                tx.instant();
+            } else {
+                s.open_command_palette_tx(tx);
+            }
+            return true;
         }
-        return true;
-    }
-
-    if s.command_palette.open {
-        return command_palette::handle_key(s, ev, tx);
+        if s.command_palette.open {
+            return command_palette::handle_key(s, ev, tx);
+        }
     }
 
     // Interactive shortcut recording inside Settings → Shortcuts & Workflow

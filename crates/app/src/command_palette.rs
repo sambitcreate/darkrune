@@ -13,6 +13,19 @@ use crate::scroller::darkroom_vscroll;
 use crate::state::{AppState, CanvasTool, InspectorTab, SettingsSection};
 use crate::tokens::{self, DialogSize, border, size, space, ty};
 
+/// Maximum number of ranked results rendered and navigable inside the Command Palette list.
+pub const MAX_VISIBLE_RESULTS: usize = 60;
+
+/// Returns `true` when `ev` is the `⌘K` / `Ctrl+K` Command Palette toggle chord.
+pub fn is_toggle_shortcut(ev: &KeyEvent) -> bool {
+    if ev.mods.alt || ev.mods.shift {
+        return false;
+    }
+    ev.is_command('k')
+        || ((ev.mods.cmd || ev.mods.ctrl)
+            && matches!(&ev.key, Key::Text(ch) if ch.eq_ignore_ascii_case("k")))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandCategory {
     Tool,
@@ -529,9 +542,14 @@ pub fn filter_commands(items: &[CommandItem], query: &str) -> Vec<(usize, i32)> 
     scored
 }
 
-fn reveal_tool_tab(s: &mut AppState, tab: InspectorTab) {
+fn reveal_canvas(s: &mut AppState) {
     s.show_settings = false;
     s.show_export = false;
+    s.show_grid_browser = false;
+}
+
+fn reveal_tool_tab(s: &mut AppState, tab: InspectorTab) {
+    reveal_canvas(s);
     s.show_inspector = true;
     s.set_active_tab(tab);
 }
@@ -721,9 +739,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "ai_subject" => {
-                s.show_settings = false;
-                s.show_export = false;
-                s.set_active_tab(InspectorTab::Layers);
+                reveal_tool_tab(s, InspectorTab::Layers);
                 if let Some(t) = tx {
                     s.add_ai_subject_layer_tx(false, t);
                 } else {
@@ -731,9 +747,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "ai_background" => {
-                s.show_settings = false;
-                s.show_export = false;
-                s.set_active_tab(InspectorTab::Layers);
+                reveal_tool_tab(s, InspectorTab::Layers);
                 if let Some(t) = tx {
                     s.add_ai_subject_layer_tx(true, t);
                 } else {
@@ -741,8 +755,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "ai_select_tool" => {
-                s.show_settings = false;
-                s.show_export = false;
+                reveal_canvas(s);
                 if let Some(t) = tx {
                     s.set_canvas_tool_tx(CanvasTool::AiSelect, t);
                 } else {
@@ -750,6 +763,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "new_variant" => {
+                reveal_canvas(s);
                 if let Some(t) = tx {
                     s.new_variant_tx(None, t);
                 } else {
@@ -757,6 +771,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "clone_variant" => {
+                reveal_canvas(s);
                 if let Some(t) = tx {
                     s.clone_variant_tx(None, t);
                 } else {
@@ -764,12 +779,14 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "toggle_compare" => {
+                reveal_canvas(s);
                 s.camera.split_compare = !s.camera.split_compare;
                 if let Some(t) = tx {
                     s.sync_window_state(t);
                 }
             }
             "toggle_compare_variant" => {
+                reveal_canvas(s);
                 if let Some(t) = tx {
                     s.toggle_compare_variant_tx(t);
                 } else if s.compare_reference.is_some() {
@@ -779,6 +796,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "toggle_loupe" => {
+                reveal_canvas(s);
                 if let Some(t) = tx {
                     s.toggle_loupe_tx(t);
                 } else {
@@ -786,6 +804,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "toggle_clipping" => {
+                reveal_canvas(s);
                 if let Some(t) = tx {
                     s.toggle_exposure_warning_tx(t);
                 } else {
@@ -793,6 +812,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "toggle_focus_mask" => {
+                reveal_canvas(s);
                 if let Some(t) = tx {
                     s.toggle_focus_mask_tx(t);
                 } else {
@@ -800,6 +820,8 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "toggle_grid_browser" => {
+                s.show_settings = false;
+                s.show_export = false;
                 if let Some(t) = tx {
                     s.toggle_grid_browser_tx(t);
                 } else {
@@ -807,12 +829,15 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 }
             }
             "toggle_filmstrip" => {
+                reveal_canvas(s);
                 s.show_filmstrip = !s.show_filmstrip;
                 if let Some(t) = tx {
                     s.sync_window_state(t);
                 }
             }
             "toggle_inspector" => {
+                s.show_settings = false;
+                s.show_export = false;
                 s.show_inspector = !s.show_inspector;
                 if let Some(t) = tx {
                     s.sync_window_state(t);
@@ -885,47 +910,69 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
     false
 }
 
-/// Handles `Up` / `Down` / `Enter` / `Escape` navigation while the `⌘K` Command Palette is open.
+/// Handles `⌘K`/`Ctrl+K`, `Up`, `Down`, `Enter`, and `Escape` while the Command Palette is open.
 pub fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !s.command_palette.open {
+    if !s.command_palette.open || s.show_about || s.confirm_close {
         return false;
     }
-    let items = all_commands(s);
-    let matches = filter_commands(&items, &s.command_palette.query);
+    if is_toggle_shortcut(ev) {
+        s.close_command_palette();
+        tx.instant();
+        return true;
+    }
     match &ev.key {
         Key::Escape => {
             s.close_command_palette();
             tx.instant();
             true
         }
-        Key::Up => {
-            if !matches.is_empty() {
-                s.command_palette.selected = if s.command_palette.selected == 0 {
-                    matches.len() - 1
-                } else {
-                    s.command_palette.selected - 1
-                };
+        Key::Up | Key::Down | Key::Enter => {
+            let items = all_commands(s);
+            let matches = filter_commands(&items, &s.command_palette.query_edit.text);
+            let visible_len = matches.len().min(MAX_VISIBLE_RESULTS);
+            match &ev.key {
+                Key::Up => {
+                    if visible_len > 0 {
+                        let clamped = s.command_palette.selected.min(visible_len - 1);
+                        s.command_palette.selected = if clamped == 0 {
+                            visible_len - 1
+                        } else {
+                            clamped - 1
+                        };
+                    } else {
+                        s.command_palette.selected = 0;
+                    }
+                    tx.instant();
+                    true
+                }
+                Key::Down => {
+                    if visible_len > 0 {
+                        let clamped = s.command_palette.selected.min(visible_len - 1);
+                        s.command_palette.selected = (clamped + 1) % visible_len;
+                    } else {
+                        s.command_palette.selected = 0;
+                    }
+                    tx.instant();
+                    true
+                }
+                Key::Enter => {
+                    if visible_len > 0 {
+                        let clamped = s.command_palette.selected.min(visible_len - 1);
+                        if let Some(&(item_idx, _)) = matches.get(clamped)
+                            && let Some(item) = items.get(item_idx)
+                        {
+                            let id = item.id.clone();
+                            s.execute_command_palette_item(&id, Some(tx));
+                        } else {
+                            s.close_command_palette();
+                        }
+                    } else {
+                        s.close_command_palette();
+                    }
+                    true
+                }
+                _ => unreachable!(),
             }
-            tx.instant();
-            true
-        }
-        Key::Down => {
-            if !matches.is_empty() {
-                s.command_palette.selected = (s.command_palette.selected + 1) % matches.len();
-            }
-            tx.instant();
-            true
-        }
-        Key::Enter => {
-            if let Some(&(item_idx, _)) = matches.get(s.command_palette.selected)
-                && let Some(item) = items.get(item_idx)
-            {
-                let id = item.id.clone();
-                s.execute_command_palette_item(&id, Some(tx));
-            } else {
-                s.close_command_palette();
-            }
-            true
         }
         _ => false,
     }
@@ -938,11 +985,12 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
     }
 
     let items = all_commands(s);
-    let matches = filter_commands(&items, &s.command_palette.query);
+    let matches = filter_commands(&items, &s.command_palette.query_edit.text);
+    let visible_len = matches.len().min(MAX_VISIBLE_RESULTS);
     let selected_idx = s
         .command_palette
         .selected
-        .min(matches.len().saturating_sub(1));
+        .min(visible_len.saturating_sub(1));
 
     let dialog_w = DialogSize::Large.width(win_size.0).max(320.0);
     let dialog_h = DialogSize::Large.height(win_size.1).max(260.0);
@@ -963,18 +1011,11 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
             k.c.text_faint,
         )
         .caret(k.c.text_base, k.c.border_focus.alpha(0.32))
-        .on_edit(|s: &mut AppState| {
-            s.command_palette.query = s.command_palette.query_edit.text.clone();
+        .on_edit(|s: &mut AppState| &mut s.command_palette.query_edit)
+        .on_input_change(|s: &mut AppState, _tx| {
             s.command_palette.selected = 0;
-            &mut s.command_palette.query_edit
         })
-        .on_input_key(|s: &mut AppState, ev, tx| {
-            if handle_key(s, ev, tx) {
-                return true;
-            }
-            // Keep query string mirrored after text edits on next frame
-            false
-        });
+        .on_input_key(handle_key);
 
     let search_bar = row()
         .key("command-palette-search")
@@ -1016,7 +1057,7 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
             ),
         );
     } else {
-        for (pos, &(item_idx, _)) in matches.iter().take(60).enumerate() {
+        for (pos, &(item_idx, _)) in matches.iter().take(MAX_VISIBLE_RESULTS).enumerate() {
             let item = &items[item_idx];
             let active = pos == selected_idx;
             let cmd_id = item.id.clone();
@@ -1164,6 +1205,7 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
                 s.close_command_palette();
                 tx.instant();
             })
+            .on_key_preview(handle_key)
             .on_press(|_: &mut AppState| {})
             .child(search_bar)
             .child(darkroom_vscroll("command-palette-scroll", k, list_col))

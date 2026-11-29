@@ -75,11 +75,306 @@ fn command_palette_fuzzy_filter_and_execution() {
 
     // Modal dialog renders cleanly inside DialogSize::Large bounds
     s.open_command_palette();
-    s.set_command_palette_query("curve");
+    s.command_palette.query_edit = rune::TextEdit::new("curve");
     let rt = make_runtime(s, size::WINDOW_DEFAULT);
     let dlg = find_rect(&rt, "command-palette-dialog");
     assert!((dlg[2] - DialogSize::Large.width(size::WINDOW_DEFAULT.0)).abs() < 1.0);
     assert!((dlg[3] - DialogSize::Large.height(size::WINDOW_DEFAULT.1)).abs() < 1.0);
+}
+
+#[test]
+fn command_palette_live_query_typing_and_paste_have_zero_lag() {
+    let mut rt = make_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    rt.update(|s, tx| s.open_command_palette_tx(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.command_palette.open);
+
+    // Move selection away from 0, then type a single character:
+    // query_edit.text must update immediately (no 1-keystroke lag) and selected must reset to 0.
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.command_palette.selected, 1);
+
+    rt.key(KeyEvent {
+        key: Key::Text("k".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.command_palette.query_edit.text, "k");
+    assert_eq!(rt.state.command_palette.selected, 0);
+
+    // Count rendered cmd-row-* items: must match live filter for "k" immediately (not unfiltered!)
+    let all = command_palette::all_commands(&rt.state);
+    let expected_k = command_palette::filter_commands(&all, "k")
+        .len()
+        .min(command_palette::MAX_VISIBLE_RESULTS);
+    let rendered_k = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("cmd-row-")))
+        .count();
+    assert_eq!(rendered_k, expected_k);
+    assert!(
+        rendered_k < all.len().min(command_palette::MAX_VISIBLE_RESULTS),
+        "single-keystroke filter must narrow results immediately without 1-keystroke lag"
+    );
+
+    // Paste into focused search field: must immediately update query_edit.text, filter, and reset selection
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.command_palette.selected, 1);
+
+    rt.paste("eystone");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.command_palette.query_edit.text, "keystone");
+    assert_eq!(rt.state.command_palette.selected, 0);
+
+    let expected_ks = command_palette::filter_commands(&all, "keystone")
+        .len()
+        .min(command_palette::MAX_VISIBLE_RESULTS);
+    let rendered_ks = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("cmd-row-")))
+        .count();
+    assert_eq!(rendered_ks, expected_ks);
+    assert!(rendered_ks >= 1);
+
+    // Pressing Enter immediately runs the top live-filtered result ("tool:keystone")
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.command_palette.open);
+    assert_eq!(rt.state.active_tab, InspectorTab::Crop);
+    assert!(rt.state.keystone_open);
+}
+
+#[test]
+fn command_palette_navigation_and_enter_clamp_to_max_visible_results() {
+    let mut s = AppState::default();
+    // Ensure catalog strictly exceeds MAX_VISIBLE_RESULTS (60)
+    let mut extra = 0usize;
+    while command_palette::all_commands(&s).len() <= command_palette::MAX_VISIBLE_RESULTS + 12 {
+        s.user_styles.push(rune_editor_core::UserStyle {
+            name: format!("Extra Look {extra:02}"),
+            description: "Synthetic test style".to_owned(),
+            groups: Vec::new(),
+            patch: rune_editor_core::RecipePatch::default(),
+        });
+        extra += 1;
+    }
+    s.user_styles.push(rune_editor_core::UserStyle {
+        name: "zzclamp First".to_owned(),
+        description: "First clamp probe".to_owned(),
+        groups: Vec::new(),
+        patch: rune_editor_core::RecipePatch {
+            exposure: Some(rune_editor_core::ScalarOp::Set(0.5)),
+            ..Default::default()
+        },
+    });
+    s.user_styles.push(rune_editor_core::UserStyle {
+        name: "zzclamp Second".to_owned(),
+        description: "Second clamp probe".to_owned(),
+        groups: Vec::new(),
+        patch: rune_editor_core::RecipePatch {
+            exposure: Some(rune_editor_core::ScalarOp::Set(-0.5)),
+            ..Default::default()
+        },
+    });
+    let total = command_palette::all_commands(&s).len();
+    assert!(total > command_palette::MAX_VISIBLE_RESULTS);
+
+    let mut rt = make_runtime(s, size::WINDOW_DEFAULT);
+    rt.update(|s, tx| s.open_command_palette_tx(tx));
+    rt.frame(1.0 / 60.0);
+
+    // Up from row 0 wraps to MAX_VISIBLE_RESULTS - 1 (59), never to invisible row 60+
+    rt.key(KeyEvent {
+        key: Key::Up,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.command_palette.selected,
+        command_palette::MAX_VISIBLE_RESULTS - 1
+    );
+
+    // Down from MAX_VISIBLE_RESULTS - 1 wraps back to 0
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.command_palette.selected, 0);
+
+    // When results shrink below stale `selected`, Up/Down/Enter clamp to visible_len - 1
+    rt.update(|s, _| {
+        s.command_palette.query_edit = rune::TextEdit::new("zzclamp");
+        s.command_palette.selected = 50;
+    });
+    rt.frame(1.0 / 60.0);
+    let all = command_palette::all_commands(&rt.state);
+    let clamp_matches = command_palette::filter_commands(&all, "zzclamp");
+    assert_eq!(clamp_matches.len(), 2);
+
+    // Up from out-of-bounds 50 clamps to 1 first, then steps to 0
+    rt.key(KeyEvent {
+        key: Key::Up,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.command_palette.selected, 0);
+
+    // Reset selected out-of-bounds again, then Down clamps to 1 and wraps cleanly to 0
+    rt.update(|s, _| {
+        s.command_palette.selected = 55;
+    });
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.command_palette.selected, 0);
+
+    // Reset selected out-of-bounds again, then Enter must execute the clamped highlighted row (index 1 -> "zzclamp Second")
+    rt.update(|s, _| {
+        s.command_palette.selected = 55;
+    });
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.command_palette.open);
+    assert!(
+        (rt.state.recipe.exposure - (-0.5)).abs() < 1e-4,
+        "Enter with stale out-of-bounds selected must execute clamped last visible item (exposure -0.5), got {}",
+        rt.state.recipe.exposure
+    );
+}
+
+#[test]
+fn command_palette_modal_precedence_and_cmd_k_toggle_close() {
+    let cmd_k_command = KeyEvent {
+        key: Key::Command('k'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    let ctrl_k_text = KeyEvent {
+        key: Key::Text("k".into()),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    };
+
+    // 1. Blocked while About dialog is open
+    let mut rt = make_runtime(
+        AppState {
+            show_about: true,
+            ..AppState::default()
+        },
+        size::WINDOW_DEFAULT,
+    );
+    rt.update(|s, tx| {
+        assert!(!handle_key(s, &cmd_k_command, tx));
+        assert!(!handle_key(s, &ctrl_k_text, tx));
+    });
+    assert!(!rt.state.command_palette.open);
+
+    // 2. Blocked while Confirm Close dialog is open
+    rt.update(|s, tx| {
+        s.show_about = false;
+        s.confirm_close = true;
+        assert!(!handle_key(s, &cmd_k_command, tx));
+        assert!(!handle_key(s, &ctrl_k_text, tx));
+    });
+    assert!(!rt.state.command_palette.open);
+
+    // 3. Blocked while recording a shortcut
+    rt.update(|s, tx| {
+        s.confirm_close = false;
+        s.recording_shortcut = Some(ShortcutAction::Brush);
+        assert!(!handle_key(s, &cmd_k_command, tx));
+    });
+    assert!(!rt.state.command_palette.open);
+
+    // 4. Opens normally once blocking dialogs & shortcut recording are cleared
+    rt.update(|s, tx| {
+        s.recording_shortcut = None;
+        assert!(handle_key(s, &cmd_k_command, tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.command_palette.open);
+
+    // 5. While open and search input is focused, pressing ⌘K toggles palette closed cleanly
+    rt.key(cmd_k_command.clone());
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.command_palette.open,
+        "⌘K must toggle Command Palette closed even while search input is focused"
+    );
+
+    // 6. Re-open, type query, then Ctrl+K toggles closed cleanly (not eaten by editor kill-line)
+    rt.update(|s, tx| s.open_command_palette_tx(tx));
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent {
+        key: Key::Text("a".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.command_palette.query_edit.text, "a");
+
+    rt.key(ctrl_k_text);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.command_palette.open,
+        "Ctrl+K must toggle Command Palette closed even while search input is focused"
+    );
+}
+
+#[test]
+fn command_palette_canvas_actions_and_tools_exit_non_canvas_modes() {
+    for cmd_id in [
+        "tool:tone_curve",
+        "tool:ai_select",
+        "action:toggle_compare",
+        "action:toggle_clipping",
+        "action:toggle_focus_mask",
+        "action:toggle_loupe",
+        "action:ai_select_tool",
+        "action:ai_subject",
+        "action:ai_background",
+        "action:toggle_compare_variant",
+    ] {
+        let mut s = AppState {
+            show_settings: true,
+            show_export: true,
+            show_grid_browser: true,
+            ..AppState::default()
+        };
+        s.open_command_palette();
+        assert!(
+            s.execute_command_palette_item(cmd_id, None),
+            "expected command `{cmd_id}` to execute"
+        );
+        assert!(
+            !s.show_settings && !s.show_export && !s.show_grid_browser,
+            "command `{cmd_id}` must exit settings, export, and grid browser modes"
+        );
+    }
 }
 
 #[test]

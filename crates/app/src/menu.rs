@@ -509,7 +509,14 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .checked(show_inspector),
         MenuItem::separator().menu("View"),
         MenuItem::new("Command Palette…", |s: &mut AppState, tx| {
-            s.open_command_palette_tx(tx);
+            if s.show_about || s.confirm_close || s.recording_shortcut.is_some() {
+                return;
+            }
+            if s.command_palette.open {
+                s.close_command_palette();
+            } else {
+                s.open_command_palette_tx(tx);
+            }
         })
         .id("view-command-palette")
         .menu("View")
