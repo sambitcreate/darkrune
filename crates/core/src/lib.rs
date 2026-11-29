@@ -40,6 +40,7 @@ pub mod smart;
 pub mod soft_proof;
 pub mod styles;
 pub mod tool_presets;
+pub mod workspace;
 pub mod xmp;
 
 use std::path::{Path, PathBuf};
@@ -58,7 +59,9 @@ pub use crate::color_science::{
     kelvin_to_temperature, pick_white_balance, rgb_to_hsl_and_lab, sample_color_slice_from_rgb,
     sample_film_base_from_rgb, temperature_to_kelvin, wb_preset_values,
 };
-pub use crate::curves::{CURVE_LUT_SIZE, ToneCurves, default_curve_points, sample_curve_lut};
+pub use crate::curves::{
+    CURVE_LUT_SIZE, MonotonicSpline, ToneCurves, default_curve_points, sample_curve_lut,
+};
 pub use crate::geometry::{
     CompositionGrid, CropAspect, GeometryParams, LensParams, apply_lens_distortion_uv,
     format_crop_ratio, parse_crop_ratio_str,
@@ -128,6 +131,10 @@ pub use crate::styles::{
     delete_user_style_in_dir, list_user_styles, list_user_styles_in_dir, load_user_style,
     load_user_style_in_dir, sanitize_style_slug, save_user_style, save_user_style_in_dir,
     stack_style_onto_recipe,
+};
+pub use crate::workspace::{
+    BuiltInTabId, CustomButtonAction, CustomButtonSpec, CustomPanelItem, CustomPanelSpec,
+    InspectorSide, ToolCardId, ToolbarItemId, WorkspaceIconId, WorkspaceLayoutConfig,
 };
 
 /// Version tag embedded in `.rune-edit.json` sidecar files.
@@ -701,26 +708,25 @@ impl Default for DevelopRecipe {
 
 impl DevelopRecipe {
     pub fn is_neutral(&self) -> bool {
-        let d = Self::default();
-        self.camera_profile == d.camera_profile
-            && (self.profile_strength - d.profile_strength).abs() <= 1e-6
-            && self.film_curve == d.film_curve
-            && self.exposure == d.exposure
-            && self.contrast == d.contrast
-            && self.highlights == d.highlights
-            && self.shadows == d.shadows
-            && self.whites == d.whites
-            && self.blacks == d.blacks
-            && self.wb_preset == d.wb_preset
-            && self.temperature == d.temperature
-            && self.tint == d.tint
-            && self.vibrance == d.vibrance
-            && self.saturation == d.saturation
-            && self.vignette == d.vignette
-            && self.vignette_method == d.vignette_method
-            && self.grain == d.grain
-            && self.grain_type == d.grain_type
-            && (self.grain_size - d.grain_size).abs() <= 1e-6
+        self.camera_profile == DEFAULT_CAMERA_PROFILE
+            && (self.profile_strength - DEFAULT_PROFILE_STRENGTH).abs() <= 1e-6
+            && self.film_curve == FilmCurve::FilmStandard
+            && self.exposure == 0.0
+            && self.contrast == 0.0
+            && self.highlights == 0.0
+            && self.shadows == 0.0
+            && self.whites == 0.0
+            && self.blacks == 0.0
+            && self.wb_preset == WbPreset::AsShot
+            && self.temperature == 0.0
+            && self.tint == 0.0
+            && self.vibrance == 0.0
+            && self.saturation == 0.0
+            && self.vignette == 0.0
+            && self.vignette_method == VignetteMethod::EllipticOnCrop
+            && self.grain == 0.0
+            && self.grain_type == GrainType::Fine
+            && (self.grain_size - 0.35).abs() <= 1e-6
             && self.shadows_wheel.is_neutral()
             && self.midtones_wheel.is_neutral()
             && self.highlights_wheel.is_neutral()
@@ -730,9 +736,9 @@ impl DevelopRecipe {
             && self.advanced_color.iter().all(ColorEditorSlice::is_neutral)
             && self.skin_tone.is_neutral()
             && self.clarity == 0.0
-            && self.clarity_method == d.clarity_method
+            && self.clarity_method == ClarityMethod::Natural
             && self.sharpen == 0.0
-            && (self.sharpen_radius - d.sharpen_radius).abs() <= 1e-6
+            && (self.sharpen_radius - 1.0).abs() <= 1e-6
             && self.sharpen_threshold == 0.0
             && self.sharpen_halo == 0.0
             && self.noise_reduction == 0.0
@@ -740,7 +746,7 @@ impl DevelopRecipe {
             && self.nr_details == 0.0
             && self.nr_single_pixel == 0.0
             && self.moire_amount == 0.0
-            && (self.moire_pattern - d.moire_pattern).abs() <= 1e-6
+            && (self.moire_pattern - 0.5).abs() <= 1e-6
             && self.highlight_recovery == 0.0
             && self.brightness == 0.0
             && self.structure == 0.0
@@ -966,6 +972,9 @@ pub struct ViewportCamera {
     /// Interactive crop framing mode (shows full uncropped frame with dimmed outer mask & grid).
     #[serde(default)]
     pub crop_mode: bool,
+    /// Shows the recipe's composition grid overlay even outside Crop mode (toggled from Overlays ▾ or Composition Grid).
+    #[serde(default)]
+    pub grid_overlay_always: bool,
     /// Transient `View Selected Color Range` mask preview (`-1` = off, `0..=3` = Advanced slice, `4` = Skin Tone).
     #[serde(default = "default_view_color_range")]
     pub view_color_range: i32,
@@ -1004,6 +1013,7 @@ impl Default for ViewportCamera {
             exposure_warning: false,
             focus_mask: false,
             crop_mode: false,
+            grid_overlay_always: false,
             view_color_range: -1,
             loupe_enabled: false,
             loupe_uv: default_loupe_uv(),
@@ -1250,10 +1260,12 @@ pub fn builtin_presets() -> Vec<StylePreset> {
 }
 
 /// Bounded undo/redo history stack for non-destructive recipes.
+/// Stores entries behind `Arc` so cloning `HistoryStack` is O(N) refcount bumps
+/// rather than deep-cloning megabyte raster masks on every slider press.
 #[derive(Clone, Debug)]
 pub struct HistoryStack {
-    past: Vec<DevelopRecipe>,
-    future: Vec<DevelopRecipe>,
+    past: std::collections::VecDeque<Arc<DevelopRecipe>>,
+    future: Vec<Arc<DevelopRecipe>>,
     max_len: usize,
 }
 
@@ -1266,29 +1278,29 @@ impl Default for HistoryStack {
 impl HistoryStack {
     pub fn new(max_len: usize) -> Self {
         Self {
-            past: Vec::new(),
+            past: std::collections::VecDeque::new(),
             future: Vec::new(),
             max_len,
         }
     }
 
     pub fn push(&mut self, previous: DevelopRecipe) {
-        if self.past.last() == Some(&previous) {
+        if self.past.back().map(Arc::as_ref) == Some(&previous) {
             return;
         }
-        self.past.push(previous);
+        self.past.push_back(Arc::new(previous));
         if self.past.len() > self.max_len {
-            self.past.remove(0);
+            self.past.pop_front();
         }
         self.future.clear();
     }
 
     pub fn undo(&mut self, current: &mut DevelopRecipe) -> bool {
-        let Some(prev) = self.past.pop() else {
+        let Some(prev) = self.past.pop_back() else {
             return false;
         };
-        let old = std::mem::replace(current, prev);
-        self.future.push(old);
+        let old = std::mem::replace(current, Arc::unwrap_or_clone(prev));
+        self.future.push(Arc::new(old));
         true
     }
 
@@ -1296,8 +1308,8 @@ impl HistoryStack {
         let Some(next) = self.future.pop() else {
             return false;
         };
-        let old = std::mem::replace(current, next);
-        self.past.push(old);
+        let old = std::mem::replace(current, Arc::unwrap_or_clone(next));
+        self.past.push_back(Arc::new(old));
         true
     }
 
@@ -1421,7 +1433,11 @@ impl CompiledRecipe {
             || !master_wheel.is_neutral();
 
         let curves_active = !recipe.curves.is_identity();
-        let curve_lut = recipe.curves.bake_curve_lut_f32();
+        let curve_lut = if curves_active {
+            recipe.curves.bake_curve_lut_f32()
+        } else {
+            [[0.0; 4]; CURVE_LUT_SIZE]
+        };
         let hsl_active = recipe.hsl.iter().any(|b| !b.is_neutral());
         let mut advanced_color = recipe.advanced_color;
         for s in &mut advanced_color {
@@ -2002,16 +2018,14 @@ pub fn compute_histogram_compiled(
     }
 
     // Normalize against 98th percentile peak so extreme black/white borders don't crush midtones.
-    let mut all_counts = Vec::with_capacity(HISTOGRAM_BINS * 3);
-    all_counts.extend_from_slice(&r_bins[1..HISTOGRAM_BINS - 1]);
-    all_counts.extend_from_slice(&g_bins[1..HISTOGRAM_BINS - 1]);
-    all_counts.extend_from_slice(&b_bins[1..HISTOGRAM_BINS - 1]);
-    all_counts.sort_unstable();
-    let peak = all_counts
-        .get((all_counts.len() * 98) / 100)
-        .copied()
-        .unwrap_or(1)
-        .max(1) as f32;
+    const INNER_BINS: usize = HISTOGRAM_BINS - 2;
+    let mut all_counts = [0u32; INNER_BINS * 3];
+    all_counts[..INNER_BINS].copy_from_slice(&r_bins[1..HISTOGRAM_BINS - 1]);
+    all_counts[INNER_BINS..INNER_BINS * 2].copy_from_slice(&g_bins[1..HISTOGRAM_BINS - 1]);
+    all_counts[INNER_BINS * 2..].copy_from_slice(&b_bins[1..HISTOGRAM_BINS - 1]);
+    let pct_idx = (all_counts.len() * 98) / 100;
+    let (_, peak_val, _) = all_counts.select_nth_unstable(pct_idx);
+    let peak = (*peak_val).max(1) as f32;
 
     let mut out = HistogramData::default();
     for i in 0..HISTOGRAM_BINS {
