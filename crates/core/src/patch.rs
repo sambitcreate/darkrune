@@ -24,6 +24,10 @@ const fn default_one() -> f32 {
     1.0
 }
 
+const fn default_half() -> f32 {
+    0.5
+}
+
 /// Scalar mutation accepting bare numbers (`0.35`), signed relative strings (`"+0.25"`, `"-0.10"`),
 /// or explicit objects (`{"set": 0.35}`, `{"add": 0.25}`, `{"scale": 1.2}`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -415,6 +419,9 @@ pub struct RecipePatch {
     pub geometry: Option<GeometryPatch>,
     pub layers: Option<Vec<crate::AdjustmentLayer>>,
     pub heal_spots: Option<Vec<crate::HealSpot>>,
+    pub look_seed: Option<u64>,
+    pub creative_layers: Option<Vec<crate::CreativeLayer>>,
+    pub creative_ops: Option<Vec<crate::CreativeLayerOp>>,
 }
 
 impl RecipePatch {
@@ -1028,6 +1035,23 @@ impl RecipePatch {
                 .map(crate::HealSpot::sanitized)
                 .collect();
         }
+        if let Some(seed) = self.look_seed {
+            recipe.look_seed = seed;
+        }
+        if let Some(clayers) = &self.creative_layers {
+            recipe.creative_layers = clayers
+                .iter()
+                .take(crate::MAX_CREATIVE_LAYERS)
+                .map(crate::CreativeLayer::sanitized)
+                .collect();
+        }
+        if let Some(ops) = &self.creative_ops {
+            crate::creative::apply_creative_ops(
+                &mut recipe.creative_layers,
+                &mut recipe.look_seed,
+                ops,
+            )?;
+        }
 
         let diffs = recipe_field_diffs(&before, recipe);
         if !diffs.is_empty() {
@@ -1404,6 +1428,12 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
     if !r.heal_spots.is_empty() {
         patch.heal_spots = Some(r.heal_spots);
     }
+    if r.look_seed != 0 {
+        patch.look_seed = Some(r.look_seed);
+    }
+    if !r.creative_layers.is_empty() {
+        patch.creative_layers = Some(r.creative_layers);
+    }
 
     patch
 }
@@ -1569,6 +1599,11 @@ pub fn blend_recipes(base: &DevelopRecipe, target: &DevelopRecipe, mix: f32) -> 
     out.bw.split_shadow_sat = lerp(base.bw.split_shadow_sat, target.bw.split_shadow_sat);
     out.bw.split_highlight_hue = lerp(base.bw.split_highlight_hue, target.bw.split_highlight_hue);
     out.bw.split_highlight_sat = lerp(base.bw.split_highlight_sat, target.bw.split_highlight_sat);
+    if t >= 0.5 {
+        out.look_seed = target.look_seed;
+        out.creative_layers = target.creative_layers.clone();
+        out.active_look = target.active_look.clone();
+    }
     out.preset_name = None;
     out
 }
@@ -1624,6 +1659,31 @@ pub enum EditOp {
         preserve_geometry: bool,
         #[serde(default = "default_one")]
         mix: f32,
+    },
+    ApplyLook {
+        id: String,
+        #[serde(default = "default_one")]
+        intensity: f32,
+        #[serde(default)]
+        preserve_wb: bool,
+        #[serde(default = "default_true")]
+        preserve_geometry: bool,
+        #[serde(default)]
+        seed: Option<u64>,
+    },
+    RemixLook {
+        look_a: String,
+        look_b: String,
+        #[serde(default = "default_half")]
+        mix: f32,
+        #[serde(default = "default_one")]
+        intensity: f32,
+        #[serde(default)]
+        preserve_wb: bool,
+        #[serde(default = "default_true")]
+        preserve_geometry: bool,
+        #[serde(default)]
+        seed: Option<u64>,
     },
     Patch(Box<RecipePatch>),
     AutoWb,
