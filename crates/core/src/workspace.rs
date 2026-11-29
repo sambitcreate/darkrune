@@ -124,13 +124,14 @@ impl WorkspaceIconId {
     }
 }
 
-/// The 7 built-in darkroom inspector tabs.
+/// The 8 built-in darkroom inspector tabs (`Studio` creativity-first default + 7 `Develop` tabs).
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum BuiltInTabId {
     #[default]
+    Studio,
     Light,
     Color,
     Detail,
@@ -141,7 +142,19 @@ pub enum BuiltInTabId {
 }
 
 impl BuiltInTabId {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
+        Self::Studio,
+        Self::Light,
+        Self::Color,
+        Self::Detail,
+        Self::Crop,
+        Self::Layers,
+        Self::Presets,
+        Self::Metadata,
+    ];
+
+    /// The 7 precision Develop darkroom tabs shown when switched to Develop mode.
+    pub const DEVELOP_TABS: [Self; 7] = [
         Self::Light,
         Self::Color,
         Self::Detail,
@@ -153,6 +166,7 @@ impl BuiltInTabId {
 
     const fn meta(self) -> (&'static str, &'static str) {
         match self {
+            Self::Studio => ("studio", "Studio"),
             Self::Light => ("light", "Light"),
             Self::Color => ("color", "Color"),
             Self::Detail => ("detail", "Detail"),
@@ -161,6 +175,10 @@ impl BuiltInTabId {
             Self::Presets => ("presets", "Style"),
             Self::Metadata => ("metadata", "Info"),
         }
+    }
+
+    pub const fn is_studio(self) -> bool {
+        matches!(self, Self::Studio)
     }
 
     pub const fn slug(self) -> &'static str {
@@ -172,10 +190,14 @@ impl BuiltInTabId {
     }
 }
 
-/// Stable identifier for all 33 darkroom inspector tool cards.
+/// Stable identifier for all 37 darkroom inspector tool cards (4 Studio + 33 Develop).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCardId {
+    LookDna,
+    CreativeStack,
+    LookGallery,
+    QuickTune,
     Histogram,
     BaseCharacteristics,
     FilmNegative,
@@ -212,7 +234,11 @@ pub enum ToolCardId {
 }
 
 impl ToolCardId {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 37] = [
+        Self::LookDna,
+        Self::CreativeStack,
+        Self::LookGallery,
+        Self::QuickTune,
         Self::Histogram,
         Self::BaseCharacteristics,
         Self::FilmNegative,
@@ -251,6 +277,10 @@ impl ToolCardId {
     const fn meta(self) -> (&'static str, &'static str, BuiltInTabId) {
         use BuiltInTabId as T;
         match self {
+            Self::LookDna => ("look_dna", "Look DNA", T::Studio),
+            Self::CreativeStack => ("creative_stack", "Creative Stack", T::Studio),
+            Self::LookGallery => ("look_gallery", "Looks & Knowledge", T::Studio),
+            Self::QuickTune => ("quick_tune", "Quick Tune", T::Studio),
             Self::Histogram => ("histogram", "Histogram & Color Probe", T::Light),
             Self::BaseCharacteristics => ("base_characteristics", "Base Characteristics", T::Light),
             Self::FilmNegative => ("film_negative", "Film Negative", T::Light),
@@ -304,6 +334,12 @@ impl ToolCardId {
     /// Canonical default card order for each built-in darkroom tab.
     pub fn default_cards_for_tab(tab: BuiltInTabId) -> Vec<Self> {
         match tab {
+            BuiltInTabId::Studio => vec![
+                Self::LookDna,
+                Self::CreativeStack,
+                Self::LookGallery,
+                Self::QuickTune,
+            ],
             BuiltInTabId::Light => vec![
                 Self::BaseCharacteristics,
                 Self::FilmNegative,
@@ -777,13 +813,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_cover_all_33_tool_cards_and_sanitize() {
+    fn defaults_cover_all_37_tool_cards_and_sanitize() {
         let cfg = WorkspaceLayoutConfig::default();
+        assert_eq!(BuiltInTabId::default(), BuiltInTabId::Studio);
+        assert_eq!(BuiltInTabId::ALL.len(), 8);
+        assert_eq!(BuiltInTabId::DEVELOP_TABS.len(), 7);
         assert_eq!(cfg.inspector_side, InspectorSide::Left);
         assert!(cfg.pin_histogram);
-        assert_eq!(ToolCardId::ALL.len(), 33);
+        assert_eq!(ToolCardId::ALL.len(), 37);
         let slugs: HashSet<_> = ToolCardId::ALL.iter().map(|c| c.slug()).collect();
-        assert_eq!(slugs.len(), 33);
+        assert_eq!(slugs.len(), 37);
 
         let mut seen = HashSet::new();
         for tab in BuiltInTabId::ALL {
@@ -791,7 +830,16 @@ mod tests {
                 assert!(seen.insert(card));
             }
         }
-        assert_eq!(seen.len(), 32);
+        assert_eq!(seen.len(), 36);
+        assert_eq!(
+            ToolCardId::default_cards_for_tab(BuiltInTabId::Studio),
+            vec![
+                ToolCardId::LookDna,
+                ToolCardId::CreativeStack,
+                ToolCardId::LookGallery,
+                ToolCardId::QuickTune,
+            ]
+        );
 
         let mut dirty = WorkspaceLayoutConfig::default();
         dirty.tab_cards.insert(

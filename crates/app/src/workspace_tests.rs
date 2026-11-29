@@ -533,6 +533,7 @@ fn shortcuts_json_roundtrip_survives_panel_named_shortcuts() {
 #[test]
 fn pinned_histogram_and_histogram_card_never_duplicate_keys() {
     let mut s = AppState::default();
+    s.set_active_tab(InspectorTab::Light);
     s.workspace.config.pin_histogram = true;
     s.workspace
         .config
@@ -547,6 +548,7 @@ fn pinned_histogram_and_histogram_card_never_duplicate_keys() {
 #[test]
 fn edit_mode_gates_darkroom_shortcuts_and_scrolls_many_custom_panels() {
     let mut s = AppState::default();
+    s.set_active_tab(InspectorTab::Light);
     s.workspace.edit_mode = true;
     for i in 0..6 {
         s.workspace.config.custom_panels.push(CustomPanelSpec {
@@ -577,4 +579,112 @@ fn edit_mode_gates_darkroom_shortcuts_and_scrolls_many_custom_panels() {
         }
         assert!(!s.camera.crop_mode && !s.show_grid_browser);
     });
+}
+
+#[test]
+fn studio_mode_default_switching_looks_remix_creative_stack_and_layout() {
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    assert!(rt.state.is_studio_mode());
+    assert_eq!(rt.state.workspace_mode(), WorkspaceMode::Studio);
+    assert_no_traffic_light_overlap(&rt, "studio-default");
+
+    // Mode switcher pill renders cleanly in toolbar
+    let mode_seg = find_rect(&rt, "toolbar-mode-seg");
+    assert!(mode_seg[2] > 90.0 && mode_seg[3] >= 24.0);
+    let dna = find_rect(&rt, "card-look-dna");
+    let stack = find_rect(&rt, "card-creative-stack");
+    let gallery = find_rect(&rt, "card-look-gallery");
+    let qt = find_rect(&rt, "card-quick-tune");
+    assert!(dna[2] > 280.0 && stack[2] > 280.0 && gallery[2] > 280.0 && qt[2] > 280.0);
+
+    // ⌘2 switches to Develop mode (revealing 7-tab rail); ⌘1 returns to Studio mode
+    rt.update(|s, tx| {
+        assert!(handle_key(
+            s,
+            &KeyEvent {
+                key: Key::Text("2".into()),
+                mods: Mods {
+                    cmd: true,
+                    ..Mods::default()
+                },
+            },
+            tx,
+        ));
+        assert!(!s.is_studio_mode());
+        assert_eq!(s.active_tab, InspectorTab::Light);
+
+        assert!(handle_key(
+            s,
+            &KeyEvent {
+                key: Key::Text("1".into()),
+                mods: Mods {
+                    cmd: true,
+                    ..Mods::default()
+                },
+            },
+            tx,
+        ));
+        assert!(s.is_studio_mode());
+    });
+
+    // Apply Look, Reroll Seed, Remix, Save Look, Suggest for Photo, and Reset with unified undo + MCP sync
+    rt.update(|s, tx| {
+        let look = rune_editor_core::resolve_look("portra_400_cotton", None).unwrap();
+        s.apply_creative_look_tx(&look, 1.0, tx);
+        assert_eq!(
+            s.recipe.active_look.as_ref().map(|m| m.id.as_str()),
+            Some("portra_400_cotton")
+        );
+        assert!(!s.recipe.creative_layers.is_empty());
+        assert!(s.history.can_undo());
+        assert_eq!(
+            s.mcp_shared_canvas
+                .lock()
+                .unwrap()
+                .recipe
+                .active_look
+                .as_ref()
+                .map(|m| m.id.as_str()),
+            Some("portra_400_cotton")
+        );
+
+        let seed0 = s.recipe.look_seed;
+        s.reroll_look_seed_tx(tx);
+        assert_ne!(s.recipe.look_seed, seed0);
+
+        s.remix_active_look_tx(tx);
+        assert!(
+            s.recipe
+                .active_look
+                .as_ref()
+                .is_some_and(|m| !m.remixed_from.is_empty())
+        );
+
+        s.save_current_look_tx(Some("Test Studio Look"), tx);
+        assert!(
+            s.studio
+                .user_looks
+                .iter()
+                .any(|l| l.name == "Test Studio Look")
+        );
+
+        s.suggest_looks_for_current_photo_tx(tx);
+        assert!(!s.studio.suggestions.is_empty());
+
+        s.reset_studio_look_tx(tx);
+        assert!(s.recipe.creative_layers.is_empty());
+        assert!(s.recipe.active_look.is_none());
+    });
+
+    // Studio verification scenes render with zero traffic-light or toolbar overlap even at WINDOW_MIN
+    for (name, setup) in [
+        ("studio", scene_studio as fn(&mut AppState)),
+        ("creative-stack", scene_creative_stack as fn(&mut AppState)),
+        ("look-remix", scene_look_remix as fn(&mut AppState)),
+    ] {
+        let mut s = AppState::default();
+        setup(&mut s);
+        let rt_min = make_ws_runtime(s, size::WINDOW_MIN);
+        assert_no_traffic_light_overlap(&rt_min, name);
+    }
 }

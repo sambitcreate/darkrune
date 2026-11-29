@@ -131,10 +131,19 @@ pub fn exposure_bounds() -> (f32, f32) {
     scalar_bounds("exposure")
 }
 
-/// Right inspector tab selection (Capture One / Lightroom darkroom layout).
+/// Primary titlebar workspace mode (`Studio` creativity-first default vs `Develop` 7-tab darkroom).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WorkspaceMode {
+    #[default]
+    Studio,
+    Develop,
+}
+
+/// Right inspector tab selection (`Studio` default + 7 Capture One / Lightroom Develop tabs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InspectorTab {
     #[default]
+    Studio,
     Light,
     Color,
     Detail,
@@ -145,6 +154,7 @@ pub enum InspectorTab {
 }
 
 impl InspectorTab {
+    /// The 7 precision Develop darkroom tabs shown in the Develop rail / tab bar.
     pub const ALL: [Self; 7] = [
         Self::Light,
         Self::Color,
@@ -167,11 +177,23 @@ impl InspectorTab {
             Self::Layers => 4,
             Self::Presets => 5,
             Self::Metadata => 6,
+            Self::Studio => 7,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Studio => "Studio",
+            other => Self::LABELS[other.index()],
         }
     }
 
     pub fn from_index(i: usize) -> Self {
-        Self::ALL.get(i).copied().unwrap_or(Self::Light)
+        if i == 7 {
+            Self::Studio
+        } else {
+            Self::ALL.get(i).copied().unwrap_or(Self::Light)
+        }
     }
 }
 
@@ -1171,6 +1193,9 @@ pub struct AppState {
 
     // Inspector & workspace layout state
     pub active_tab: InspectorTab,
+    pub last_develop_tab: InspectorTab,
+    /// Creativity-First Studio Mode state (`studio_panel.rs`, `creative_stack_ui.rs`, `look_gallery_ui.rs`).
+    pub studio: crate::studio_panel::StudioUiState,
     pub curve_channel: CurveChannel,
     pub levels_channel: LevelsChannel,
     pub color_balance_view: ColorBalanceView,
@@ -1496,7 +1521,9 @@ impl Default for AppState {
             camera: ViewportCamera::default(),
             histogram,
             presets,
-            active_tab: InspectorTab::Light,
+            active_tab: InspectorTab::Studio,
+            last_develop_tab: InspectorTab::Light,
+            studio: crate::studio_panel::StudioUiState::default(),
             curve_channel: CurveChannel::Luma,
             levels_channel: LevelsChannel::Rgb,
             color_balance_view: ColorBalanceView::ThreeWay,
@@ -1720,6 +1747,7 @@ impl AppState {
             || self.settings_search.focused
             || self.settings_shortcut_filter.focused
             || self.workspace_any_text_focused()
+            || self.studio.any_text_focused()
     }
 
     // -------------------------------------------------------------------------
@@ -1850,6 +1878,7 @@ impl AppState {
         self.is_mcp_running().hash(&mut h);
         self.show_settings.hash(&mut h);
         self.show_export.hash(&mut h);
+        self.is_studio_mode().hash(&mut h);
         h.finish()
     }
 
@@ -2077,6 +2106,37 @@ impl AppState {
             .map(|m| self.meta_editor.is_dirty(&m.iptc))
             .hash(&mut h);
         self.recipe.layers.len().hash(&mut h);
+        self.recipe.creative_layers.len().hash(&mut h);
+        self.recipe.look_seed.hash(&mut h);
+        if let Some(ref meta) = self.recipe.active_look {
+            true.hash(&mut h);
+            meta.id.hash(&mut h);
+            meta.name.hash(&mut h);
+            meta.intensity.to_bits().hash(&mut h);
+            meta.remixed_from.len().hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        for cl in &self.recipe.creative_layers {
+            cl.id.hash(&mut h);
+            cl.enabled.hash(&mut h);
+            cl.opacity.to_bits().hash(&mut h);
+            cl.fill_opacity.to_bits().hash(&mut h);
+            cl.blend_mode.hash(&mut h);
+            cl.seed.hash(&mut h);
+            cl.masks.len().hash(&mut h);
+            cl.blend_if_underlying
+                .map(|r| {
+                    [
+                        r.black_lo.to_bits(),
+                        r.black_hi.to_bits(),
+                        r.white_lo.to_bits(),
+                        r.white_hi.to_bits(),
+                    ]
+                })
+                .hash(&mut h);
+        }
+        self.studio.hash_ui_state(&mut h);
         self.recipe.heal_spots.len().hash(&mut h);
         self.recipe.camera_profile.hash(&mut h);
         self.recipe.preset_name.hash(&mut h);
@@ -3480,11 +3540,63 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
+    /// Returns `true` when the workspace is currently in Creativity-First Studio mode.
+    #[inline]
+    pub fn is_studio_mode(&self) -> bool {
+        matches!(
+            self.resolved_active_panel_ref(),
+            crate::workspace_state::ActivePanelRef::BuiltIn(InspectorTab::Studio)
+        )
+    }
+
+    #[inline]
+    pub fn workspace_mode(&self) -> WorkspaceMode {
+        if self.is_studio_mode() {
+            WorkspaceMode::Studio
+        } else {
+            WorkspaceMode::Develop
+        }
+    }
+
+    pub fn set_workspace_mode(&mut self, mode: WorkspaceMode) {
+        self.reveal_develop_inspector();
+        match mode {
+            WorkspaceMode::Studio => {
+                if self.active_tab != InspectorTab::Studio {
+                    self.last_develop_tab = self.active_tab;
+                }
+                self.set_active_tab(InspectorTab::Studio);
+            }
+            WorkspaceMode::Develop => {
+                let target = if self.last_develop_tab == InspectorTab::Studio {
+                    InspectorTab::Light
+                } else {
+                    self.last_develop_tab
+                };
+                self.set_active_tab(target);
+            }
+        }
+        self.bump_all_ui_revs();
+    }
+
+    pub fn set_workspace_mode_tx(&mut self, mode: WorkspaceMode, tx: &mut Tx) {
+        self.set_workspace_mode(mode);
+        self.sync_window_state(tx);
+    }
+
     fn switch_builtin_tab_preserving_pickers(&mut self, tab: InspectorTab) {
+        let was_studio = self.is_studio_mode();
+        if tab != InspectorTab::Studio {
+            self.last_develop_tab = tab;
+        }
         self.active_tab = tab;
         self.workspace.active_panel = crate::workspace_state::ActiveInspectorPanel::BuiltIn(tab);
         self.workspace.drag = None;
         self.workspace.item_rects.borrow_mut().clear();
+        if was_studio != (tab == InspectorTab::Studio) {
+            self.bump_chrome_rev();
+        }
+        self.bump_inspector_rev();
     }
 
     pub fn set_active_tab(&mut self, tab: InspectorTab) {

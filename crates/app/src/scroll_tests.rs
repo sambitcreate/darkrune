@@ -294,6 +294,7 @@ fn studio_airy_overlays_and_info_popover_render_cleanly() {
         tier: "Tier 0 · Tone",
     };
     let mut s_dark = AppState::default();
+    s_dark.set_active_tab(InspectorTab::Light);
     s_dark.set_hovered_info(dark_tip);
     let rt_dark = make_runtime(s_dark, size::WINDOW_DEFAULT);
     let badge_dark = find_rect(&rt_dark, "info-badge-Exposure & Tone");

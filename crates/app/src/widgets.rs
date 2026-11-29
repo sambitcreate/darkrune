@@ -5641,13 +5641,18 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
     let inspector_w = s
         .inspector_w
         .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W);
-    let use_rail = s.appearance.inspector_nav == InspectorNavStyle::Rail;
+    let is_studio = s.is_studio_mode();
+    let use_rail = !is_studio && s.appearance.inspector_nav == InspectorNavStyle::Rail;
     let rail_w = if use_rail { VERTICAL_RAIL_W } else { 0.0 };
     let _width_guard = InspectorDeltaGuard::enter(inspector_w, rail_w);
 
-    let pin_histogram = s.workspace.config.pin_histogram
+    let pin_look_dna = is_studio
+        && !s.workspace.edit_mode
+        && s.active_panel_contains(rune_editor_core::ToolCardId::LookDna);
+    let pin_histogram = !is_studio
+        && s.workspace.config.pin_histogram
         && !s.active_panel_contains(rune_editor_core::ToolCardId::Histogram);
-    let has_pinned_header = pin_histogram || !use_rail;
+    let has_pinned_header = pin_look_dna || pin_histogram || (!is_studio && !use_rail);
     let pinned_header = if has_pinned_header {
         let mut hdr = col()
             .key("inspector-pinned")
@@ -5658,10 +5663,13 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
                 [border::NONE, border::NONE, border::REGULAR, border::NONE],
                 theme.divider,
             );
+        if pin_look_dna {
+            hdr = hdr.child(crate::studio_panel::look_dna_card(s, k));
+        }
         if pin_histogram {
             hdr = hdr.child(histogram_panel(s, k));
         }
-        if !use_rail {
+        if !is_studio && !use_rail {
             hdr = hdr.child(inspector_tabs_nav(s, k));
         }
         Some(hdr)
@@ -5673,7 +5681,7 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
     let controls_region = rune::region_with("inspector-controls", controls_key, || {
         let panel_label = match &active_panel {
             ActiveInspectorPanel::BuiltIn(tab) => {
-                format!("{} adjustments", InspectorTab::LABELS[tab.index()])
+                format!("{} adjustments", tab.label())
             }
             ActiveInspectorPanel::Custom(id) => s
                 .workspace

@@ -604,6 +604,7 @@ mod tests {
     #[test]
     fn capsule_double_click_reset_coalesces_click1_without_undo_pollution() {
         let mut s = AppState::default();
+        s.set_active_tab(crate::state::InspectorTab::Light);
         s.recipe.exposure = 2.0;
         let mut rt = Runtime::new(s, crate::view, size::WINDOW_DEFAULT, Env::new(true, 1.0));
         rt.set_system_scroll_bars(ScrollBars::Always);

@@ -20,6 +20,7 @@ pub use drag::{JigglePose, WorkspaceDragState, WorkspaceDragTarget, jiggle_pose,
 #[inline]
 pub const fn tab_to_builtin(tab: InspectorTab) -> BuiltInTabId {
     match tab {
+        InspectorTab::Studio => BuiltInTabId::Studio,
         InspectorTab::Light => BuiltInTabId::Light,
         InspectorTab::Color => BuiltInTabId::Color,
         InspectorTab::Detail => BuiltInTabId::Detail,
@@ -30,7 +31,7 @@ pub const fn tab_to_builtin(tab: InspectorTab) -> BuiltInTabId {
     }
 }
 
-/// Active inspector selection: one of the 7 built-in tabs or a user custom panel ID.
+/// Active inspector selection: Studio mode, one of the 7 built-in Develop tabs, or a user custom panel ID.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ActiveInspectorPanel {
     BuiltIn(InspectorTab),
@@ -46,7 +47,7 @@ pub enum ActivePanelRef<'a> {
 
 impl Default for ActiveInspectorPanel {
     fn default() -> Self {
-        Self::BuiltIn(InspectorTab::Light)
+        Self::BuiltIn(InspectorTab::Studio)
     }
 }
 
@@ -123,7 +124,7 @@ impl WorkspaceRuntimeState {
         Self {
             config,
             edit_mode: false,
-            active_panel: ActiveInspectorPanel::BuiltIn(InspectorTab::Light),
+            active_panel: ActiveInspectorPanel::BuiltIn(InspectorTab::Studio),
             jiggle_time: 0.0,
             jiggle_tick: 0,
             layout_rev: 0,

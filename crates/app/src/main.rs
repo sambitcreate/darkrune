@@ -21,12 +21,14 @@ mod command_palette;
 mod composition_ui;
 mod compositor;
 mod context_menu;
+mod creative_stack_ui;
 mod export_output_view;
 mod export_view;
 mod filmstrip;
 mod info_popover;
 mod layers_panel;
 mod list_view;
+mod look_gallery_ui;
 mod masks_ui;
 mod mcp_bridge;
 mod menu;
@@ -44,6 +46,7 @@ mod slideshow;
 mod smart_ui;
 mod state;
 mod state_settings;
+mod studio_panel;
 mod styles_interop;
 mod toast_view;
 mod tokens;
@@ -85,6 +88,7 @@ use crate::state::{
     ActivePickerKind, AppState, CanvasTool, ColorBalanceView, ColorEditorMode, CompareReference,
     CursorColorReadout, CurveChannel, InspectorTab, LevelsChannel, PHOTO_VIEWPORT_MARK,
     PinnedReadout, ProofMargin, RailResizeState, SettingsSection, ShortcutAction, SpeedEditParam,
+    WorkspaceMode,
 };
 use crate::tokens::{DialogSize, border, color, radius, size, space, ty};
 use crate::toolbar::{overlays_popover_overlay, top_toolbar};
@@ -1796,12 +1800,20 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.camera.reset();
             true
         }
-        Key::Text(ch) if cmd && ch == "1" => {
+        Key::Text(ch) if cmd && ev.mods.alt && ch == "1" => {
             s.camera.zoom = 1.5;
             true
         }
-        Key::Text(ch) if cmd && ch == "2" => {
+        Key::Text(ch) if cmd && ev.mods.alt && ch == "2" => {
             s.camera.zoom = 2.0;
+            true
+        }
+        Key::Text(ch) if cmd && !ev.mods.alt && ch == "1" => {
+            s.set_workspace_mode_tx(WorkspaceMode::Studio, tx);
+            true
+        }
+        Key::Text(ch) if cmd && !ev.mods.alt && ch == "2" => {
+            s.set_workspace_mode_tx(WorkspaceMode::Develop, tx);
             true
         }
         _ => false,
@@ -2986,6 +2998,109 @@ fn scene_workspace_edit(s: &mut AppState) {
     s.status_message = Some("Workspace Edit Mode • Drag cards, custom panels & toolbar".to_owned());
 }
 
+fn scene_studio(s: &mut AppState) {
+    s.set_workspace_mode(WorkspaceMode::Studio);
+    if let Ok(look) = rune_editor_core::resolve_look("portra_400_cotton", None) {
+        let mut next = s.recipe.clone();
+        if rune_editor_core::apply_look_to_recipe(
+            &mut next,
+            &look,
+            1.0,
+            Some("studio_scene"),
+            false,
+        )
+        .is_ok()
+        {
+            s.studio.active_look_def = Some(look.clone());
+            s.studio.macro_base_layers = next.creative_layers.clone();
+            s.studio.macro_values[0] = 1.0;
+            for (i, m) in look.macros.iter().take(3).enumerate() {
+                s.studio.macro_values[i + 1] = m.default_value;
+            }
+            s.studio.selected_creative_layer_id =
+                next.creative_layers.first().map(|l| l.id.clone());
+            s.recipe = next;
+        }
+    }
+    s.studio.creative_stack_open = true;
+    s.studio.look_gallery_open = true;
+    s.studio.quick_tune_open = false;
+    s.status_message = Some("Studio Mode • Portra 400 Cotton Print • Analog Stack".to_owned());
+    s.recompute_histogram();
+}
+
+fn scene_creative_stack(s: &mut AppState) {
+    s.set_workspace_mode(WorkspaceMode::Studio);
+    if let Ok(look) = rune_editor_core::resolve_look("cinestill_800t_halation", None) {
+        let mut next = s.recipe.clone();
+        if rune_editor_core::apply_look_to_recipe(
+            &mut next,
+            &look,
+            1.0,
+            Some("creative_stack_scene"),
+            false,
+        )
+        .is_ok()
+        {
+            if let Some(tex) = next.creative_layers.iter_mut().find(|l| {
+                matches!(
+                    l.kind,
+                    rune_editor_core::CreativeLayerKind::TextureStack { .. }
+                )
+            }) {
+                tex.blend_if_underlying =
+                    Some(rune_editor_core::BlendIfRange::new(0.06, 0.22, 0.78, 0.94));
+                s.studio.selected_creative_layer_id = Some(tex.id.clone());
+            }
+            s.studio.active_look_def = Some(look.clone());
+            s.studio.macro_base_layers = next.creative_layers.clone();
+            s.recipe = next;
+        }
+    }
+    s.studio.creative_stack_open = true;
+    s.studio.blend_if_open = true;
+    s.studio.look_gallery_open = false;
+    s.studio.quick_tune_open = false;
+    s.status_message =
+        Some("Creative Stack • CineStill 800T Halation + Screen/Diff Grain + Blend-If".to_owned());
+    s.recompute_histogram();
+}
+
+fn scene_look_remix(s: &mut AppState) {
+    s.set_workspace_mode(WorkspaceMode::Studio);
+    if let (Ok(a), Ok(b)) = (
+        rune_editor_core::resolve_look("portra_400_cotton", None),
+        rune_editor_core::resolve_look("cyanotype_sunprint", None),
+    ) {
+        let remixed = rune_editor_core::remix_looks(&a, &b, 0.5, None, None);
+        let mut next = s.recipe.clone();
+        if rune_editor_core::apply_look_to_recipe(
+            &mut next,
+            &remixed,
+            0.9,
+            Some("remix_scene"),
+            false,
+        )
+        .is_ok()
+        {
+            s.studio.active_look_def = Some(remixed);
+            s.studio.macro_base_layers = next.creative_layers.clone();
+            s.studio.macro_values[0] = 0.9;
+            s.recipe = next;
+        }
+    }
+    let analysis =
+        rune_editor_core::analyze_linear_proxy(&s.image.histogram_proxy, &s.recipe, None);
+    s.studio.suggestions = rune_editor_core::suggest_looks_for_analysis(&analysis);
+    s.studio.creative_stack_open = false;
+    s.studio.look_gallery_open = true;
+    s.studio.knowledge_open = true;
+    s.studio.quick_tune_open = true;
+    s.status_message =
+        Some("Look Remix • Portra 400 × Cyanotype Cotton + Creative Knowledge".to_owned());
+    s.recompute_histogram();
+}
+
 fn scene_inspector_right(s: &mut AppState) {
     scene_editorial(s);
     s.workspace.config.inspector_side = InspectorSide::Right;
@@ -3040,6 +3155,10 @@ fn main() {
         families: rune_theme_opencode::FAMILIES,
         poll: Some(poll_app),
         scenes: &[
+            ("default", |_| {}),
+            ("studio", scene_studio),
+            ("creative-stack", scene_creative_stack),
+            ("look-remix", scene_look_remix),
             ("editorial", scene_editorial),
             ("color", scene_color),
             ("color-master", scene_color_master),
