@@ -794,6 +794,13 @@ pub(crate) fn file_ext_upper(path: &Path) -> String {
         .unwrap_or_else(|| "IMAGE".to_owned())
 }
 
+/// Reclaims any cached CoreImage intermediate GPU/IOSurface buffers held by the shared
+/// decode context on macOS (no-op on other platforms or if no decode has run yet).
+pub fn clear_core_image_caches() {
+    #[cfg(target_os = "macos")]
+    macos::clear_ci_caches();
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) mod macos {
     use std::ffi::c_void;
@@ -810,7 +817,8 @@ pub(crate) mod macos {
     };
     use objc2_core_graphics::{CGColorSpace, kCGColorSpaceExtendedLinearSRGB};
     use objc2_core_image::{
-        CIContext, CIImage, CIRAWFilter, kCIFormatRGBAh, kCIImageApplyOrientationProperty,
+        CIContext, CIImage, CIRAWFilter, kCIContextCacheIntermediates,
+        kCIContextUseSoftwareRenderer, kCIFormatRGBAh, kCIImageApplyOrientationProperty,
     };
     use objc2_foundation::{NSDictionary, NSNumber, NSObjectProtocol, NSString, NSURL};
     use objc2_image_io::{
@@ -831,14 +839,37 @@ pub(crate) mod macos {
     struct SharedCIContext(Retained<CIContext>);
 
     // SAFETY: Apple documents `CIContext` as immutable and thread-safe for concurrent
-    // `render:toBitmap:rowBytes:bounds:format:colorSpace:` invocations across threads.
+    // `render:toBitmap:rowBytes:bounds:format:colorSpace:` and `clearCaches` invocations.
     unsafe impl Send for SharedCIContext {}
     unsafe impl Sync for SharedCIContext {}
 
+    static SHARED_CI_CONTEXT: OnceLock<SharedCIContext> = OnceLock::new();
+
     fn shared_ci_context() -> &'static CIContext {
-        static CTX: OnceLock<SharedCIContext> = OnceLock::new();
-        &CTX.get_or_init(|| SharedCIContext(unsafe { CIContext::context() }))
+        &SHARED_CI_CONTEXT
+            .get_or_init(|| {
+                autoreleasepool(|_| {
+                    let no = NSNumber::new_bool(false);
+                    let no_obj: &AnyObject = no.as_ref();
+                    // Disable intermediate IOSurface caching (`kCIContextCacheIntermediates = false`)
+                    // while keeping GPU hardware decoding (`kCIContextUseSoftwareRenderer = false`)
+                    // so multi-hundred-MB RAW demosaic intermediates are never retained across decodes.
+                    let keys =
+                        unsafe { [kCIContextCacheIntermediates, kCIContextUseSoftwareRenderer] };
+                    let vals = [no_obj, no_obj];
+                    let options = NSDictionary::from_slices(&keys, &vals);
+                    SharedCIContext(unsafe { CIContext::contextWithOptions(Some(&options)) })
+                })
+            })
             .0
+    }
+
+    pub(crate) fn clear_ci_caches() {
+        if let Some(ctx) = SHARED_CI_CONTEXT.get() {
+            autoreleasepool(|_| unsafe {
+                ctx.0.clearCaches();
+            });
+        }
     }
 
     /// Header-only `<1ms` dimension probe via `ImageIO::CGImageSourceCopyPropertiesAtIndex`,
@@ -1078,6 +1109,12 @@ pub(crate) mod macos {
                     Some(&color_space),
                 );
             }
+            // Drop the CoreImage graph before clearing caches so any CIRAWFilter-allocated
+            // intermediate IOSurfaces/textures are immediately reclaimed.
+            drop(ci_image);
+            unsafe {
+                ci_context.clearCaches();
+            }
 
             // Sanitize any negative/NaN sensor excursions while preserving >1.0 HDR headroom.
             for px in rgba16f.as_chunks_mut::<4>().0 {
@@ -1137,5 +1174,16 @@ pub(crate) mod macos {
                 message: "CoreImage could not open image URL".to_owned(),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_core_image_caches_is_safe_and_idempotent() {
+        clear_core_image_caches();
+        clear_core_image_caches();
     }
 }
