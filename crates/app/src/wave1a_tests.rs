@@ -303,17 +303,19 @@ fn command_palette_modal_precedence_and_cmd_k_toggle_close() {
     });
     assert!(!rt.state.command_palette.open);
 
-    // 3. Blocked while recording a shortcut
+    // 3. Blocked while recording a shortcut (consumed with recording error instead of opening palette)
     rt.update(|s, tx| {
         s.confirm_close = false;
         s.recording_shortcut = Some(ShortcutAction::Brush);
-        assert!(!handle_key(s, &cmd_k_command, tx));
+        assert!(handle_key(s, &cmd_k_command, tx));
+        assert!(s.recording_shortcut_error.is_some());
     });
     assert!(!rt.state.command_palette.open);
 
     // 4. Opens normally once blocking dialogs & shortcut recording are cleared
     rt.update(|s, tx| {
         s.recording_shortcut = None;
+        s.recording_shortcut_error = None;
         assert!(handle_key(s, &cmd_k_command, tx));
     });
     rt.frame(1.0 / 60.0);

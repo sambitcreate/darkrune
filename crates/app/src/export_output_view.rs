@@ -20,7 +20,7 @@ use rune_kit::{
 };
 
 use crate::state::AppState;
-use crate::tokens::{border, color, size, space, ty};
+use crate::tokens::{border, color, size, space, ty, with_disabled_cursor};
 
 /// Scaling segments: index `0` keeps each recipe's own size.
 const SCALE_SEGMENTS: [&str; 7] = [
@@ -898,11 +898,7 @@ pub fn contact_sheet_card(s: &AppState, k: &Kit) -> El {
                     .disabled(disabled)
                     .on_press_tx(|_: &mut AppState, tx| choose_contact_sheet_dest(tx))
                     .build(k);
-                    if disabled {
-                        btn.cursor(Cursor::NotAllowed)
-                    } else {
-                        btn
-                    }
+                    with_disabled_cursor(btn, disabled)
                 }),
         )
         .child(Divider::horizontal().build(k))

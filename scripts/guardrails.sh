@@ -28,6 +28,94 @@ warnings = 0
 print("== Rune Darkroom Guardrails ==")
 
 # ── 1. Single `anomalyco/rune` rev pin across all Cargo.toml files ────────────
+try:
+    import tomllib  # Python 3.11+
+except ImportError:
+    tomllib = None  # type: ignore[assignment]
+
+
+def collect_rune_git_deps_from_toml(text: str, rel: str) -> list[tuple[str, str | None]]:
+    found: list[tuple[str, str | None]] = []
+    if tomllib is not None:
+        doc = tomllib.loads(text)
+
+        def walk(node, path: str) -> None:
+            if isinstance(node, dict):
+                git_url = node.get("git")
+                if isinstance(git_url, str) and "github.com/anomalyco/rune" in git_url:
+                    rev = node.get("rev")
+                    loc = f"{rel}:{path}" if path else rel
+                    found.append((loc, rev if isinstance(rev, str) and rev else None))
+                for key, val in node.items():
+                    child = f"{path}.{key}" if path else key
+                    walk(val, child)
+            elif isinstance(node, list):
+                for idx, item in enumerate(node):
+                    walk(item, f"{path}[{idx}]")
+
+        walk(doc, "")
+        return found
+
+    # Fallback for Python <3.11: handle both inline tables and multi-line [table] sections.
+    section: str | None = None
+    sec_git_line: int | None = None
+    sec_rev: str | None = None
+
+    def flush_section() -> None:
+        nonlocal sec_git_line, sec_rev
+        if sec_git_line is not None:
+            loc = f"{rel}:{sec_git_line}" + (f" [{section}]" if section else "")
+            found.append((loc, sec_rev))
+        sec_git_line = None
+        sec_rev = None
+
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        clean = raw.split("#", 1)[0].strip()
+        if not clean:
+            continue
+        sec_m = re.match(r"^\[([^\]]+)\]$", clean)
+        if sec_m:
+            flush_section()
+            section = sec_m.group(1).strip()
+            continue
+        if "github.com/anomalyco/rune" in clean:
+            if "{" in clean:
+                rev_m = re.search(r'\brev\s*=\s*"([^"]+)"', clean)
+                found.append((f"{rel}:{lineno}", rev_m.group(1) if rev_m else None))
+            else:
+                sec_git_line = lineno
+                rev_m = re.search(r'\brev\s*=\s*"([^"]+)"', clean)
+                if rev_m:
+                    sec_rev = rev_m.group(1)
+        elif sec_git_line is not None and sec_rev is None:
+            rev_m = re.match(r'^rev\s*=\s*"([^"]+)"', clean)
+            if rev_m:
+                sec_rev = rev_m.group(1)
+    flush_section()
+    return found
+
+
+# Self-check: verify both inline tables and multi-line [workspace.dependencies.rune] tables work.
+_toml_check = collect_rune_git_deps_from_toml(
+    """
+[dependencies]
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "abc123" }
+
+[workspace.dependencies.rune]
+git = "https://github.com/anomalyco/rune"
+rev = "abc123"
+
+[dependencies.rune-missing]
+git = "https://github.com/anomalyco/rune"
+""",
+    "<self-test>",
+)
+assert dict(_toml_check) == {
+    "<self-test>:dependencies.rune-kit": "abc123",
+    "<self-test>:workspace.dependencies.rune": "abc123",
+    "<self-test>:dependencies.rune-missing": None,
+}, f"TOML check failed: {_toml_check}"
+
 manifests = sorted(
     [os.path.join(root, "Cargo.toml")]
     + glob.glob(os.path.join(root, "crates", "*", "Cargo.toml"))
@@ -41,16 +129,13 @@ for manifest in manifests:
         continue
     rel = os.path.relpath(manifest, root)
     with open(manifest, "r", encoding="utf-8") as f:
-        for lineno, raw in enumerate(f, 1):
-            clean = raw.split("#", 1)[0]
-            if "github.com/anomalyco/rune" not in clean:
-                continue
-            total_rune_refs += 1
-            m = re.search(r'\brev\s*=\s*"([^"]+)"', clean)
-            if not m:
-                missing_rev.append(f"{rel}:{lineno}")
-            else:
-                revs.setdefault(m.group(1), []).append(f"{rel}:{lineno}")
+        text = f.read()
+    for loc, rev in collect_rune_git_deps_from_toml(text, rel):
+        total_rune_refs += 1
+        if not rev:
+            missing_rev.append(loc)
+        else:
+            revs.setdefault(rev, []).append(loc)
 
 if missing_rev:
     errors += 1
@@ -74,12 +159,69 @@ CURSOR_POINTER_CEILING = 0
 app_src = os.path.join(root, "crates", "app", "src")
 rs_files = sorted(glob.glob(os.path.join(app_src, "**", "*.rs"), recursive=True))
 
+# Single-pass left-to-right Rust lexer matching line comments, nested block comments,
+# raw strings (r#*"..."#*), regular strings, and char literals without masking real code.
+RUST_LEX_RE = re.compile(
+    r"""
+    (?P<line_comment>//[^\n]*)
+    | (?P<block_open>/\*)
+    | (?P<raw_open>(?<![A-Za-z0-9_])(?:b|c)?r(?P<hashes>\#*)")
+    | (?P<string>"(?:\\.|[^"\\])*")
+    | (?P<char>'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])')
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
+
 def strip_rust_comments_and_strings(src: str) -> str:
-    # Remove block comments, line comments, and simple string literals so comments/docs aren't counted.
-    out = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
-    out = re.sub(r"//[^\n]*", "", out)
-    out = re.sub(r'"(?:\\.|[^"\\])*"', '""', out)
-    return out
+    out: list[str] = []
+    pos = 0
+    n = len(src)
+    while pos < n:
+        m = RUST_LEX_RE.search(src, pos)
+        if not m:
+            out.append(src[pos:])
+            break
+        out.append(src[pos : m.start()])
+        kind = m.lastgroup
+        if kind == "line_comment":
+            out.append(" ")
+            pos = m.end()
+        elif kind == "block_open":
+            depth = 1
+            i = m.end()
+            while i < n and depth > 0:
+                if src.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif src.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            out.append(" ")
+            pos = i
+        elif kind == "raw_open":
+            closing = '"' + m.group("hashes")
+            end_idx = src.find(closing, m.end())
+            out.append('""')
+            pos = n if end_idx == -1 else end_idx + len(closing)
+        elif kind == "string":
+            out.append('""')
+            pos = m.end()
+        elif kind == "char":
+            out.append("''")
+            pos = m.end()
+    return "".join(out)
+
+
+# Self-check: string/comment delimiters must never swallow subsequent real Rust code.
+assert "Cursor::Pointer" in strip_rust_comments_and_strings('let s = "/*"; el.cursor(Cursor::Pointer);')
+assert "Cursor::Pointer" in strip_rust_comments_and_strings("// /*\nel.cursor(Cursor::Pointer);")
+assert "Cursor::Pointer" in strip_rust_comments_and_strings('let c = \'"\'; el.cursor(Cursor::Pointer);')
+assert "Cursor::Pointer" in strip_rust_comments_and_strings("fn f<'a>(s: &'a str) { el.cursor(Cursor::Pointer); }")
+assert "Cursor::Pointer" not in strip_rust_comments_and_strings('let s = r#"Cursor::Pointer"#;')
+assert "Cursor::Pointer" not in strip_rust_comments_and_strings("/* outer /* inner */ Cursor::Pointer */")
 
 cursor_hits: list[tuple[int, str]] = []
 cursor_total = 0
@@ -99,6 +241,8 @@ if cursor_total > CURSOR_POINTER_CEILING:
         f"  ERROR  [cursor] {cursor_total} Cursor::Pointer calls in crates/app/src/ "
         f"(ceiling {CURSOR_POINTER_CEILING}; ratchet down toward 0 for macOS HIG)"
     )
+elif CURSOR_POINTER_CEILING == 0:
+    print("  OK     [cursor] 0/0 Cursor::Pointer calls — macOS native arrow discipline verified")
 else:
     print(
         f"  OK     [cursor] {cursor_total}/{CURSOR_POINTER_CEILING} Cursor::Pointer calls "

@@ -5,8 +5,19 @@
 //! and semantic scope/diagnostic colors exclusively from this module.
 
 use rune::color::srgb_decode;
-use rune::{Color, Spring, TextStyle};
+use rune::{Color, Cursor, El, Spring, TextStyle};
 use rune_kit::Kit;
+
+/// Applies `Cursor::NotAllowed` to a disabled control while leaving enabled controls
+/// on the default macOS arrow cursor.
+#[inline]
+pub(crate) fn with_disabled_cursor(el: El, disabled: bool) -> El {
+    if disabled {
+        el.cursor(Cursor::NotAllowed)
+    } else {
+        el
+    }
+}
 
 /// Standardized modal dialog footprints clamped to the active window (`opencode-rune` parity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,11 +69,9 @@ pub mod motion {
     /// Smooth critically damped spring for inspector/filmstrip rail collapse and toast transitions.
     pub const PANEL_SPRING: Spring = Spring::new(0.24, 0.0);
     /// Standard popover entrance duration in seconds (`120 ms`).
-    #[allow(dead_code)]
     pub const POPOVER_OPEN_SECS: f32 = 0.12;
 }
 
-#[allow(unused_imports)]
 pub use motion::{PANEL_SPRING, POPOVER_OPEN_SECS};
 
 /// Returns the canonical Anomaly OpenCode dark `Kit`.
@@ -134,8 +143,6 @@ pub mod size {
     pub const FILMSTRIP_HEADER_H: f32 = 36.0;
     pub const THUMB_CARD_W: f32 = 150.0;
     pub const THUMB_PREVIEW_W: f32 = 140.0;
-    #[allow(dead_code)]
-    pub const THUMB_PREVIEW_H: f32 = 74.0;
     pub const THUMB_EMPTY_H: f32 = 92.0;
     pub const FLAG_BADGE: f32 = 16.0;
 
@@ -186,10 +193,6 @@ pub mod size {
     pub const DIVIDER_TOOLBAR_H: f32 = 16.0;
     pub const DIVIDER_STATUS_H: f32 = 12.0;
 
-    #[allow(dead_code)]
-    pub const DIALOG_ABOUT_W: f32 = 360.0;
-    #[allow(dead_code)]
-    pub const DIALOG_CLOSE_W: f32 = 380.0;
     pub const SETTINGS_SIDEBAR_W: f32 = 224.0;
     pub const SETTINGS_CONTENT_MAX_W: f32 = 700.0;
     pub const STATUS_DOT: f32 = 7.0;

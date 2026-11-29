@@ -1014,6 +1014,20 @@ impl ShortcutBindings {
         if !(c.is_ascii_alphanumeric() || matches!(c, '\\' | '[' | ']' | '/' | '.' | ',' | ';')) {
             return Err(format!("Unsupported shortcut key '{c}'"));
         }
+        if let Some(conflict) = ShortcutAction::ALL
+            .into_iter()
+            .find(|&other| other != action && self.key_for(other).eq_ignore_ascii_case(&norm))
+        {
+            let display = if norm == "\\" {
+                "\\".to_owned()
+            } else {
+                norm.to_ascii_uppercase()
+            };
+            return Err(format!(
+                "Key '{display}' is already bound to {}",
+                conflict.label()
+            ));
+        }
         if norm == action.default_key() {
             self.overrides.remove(action.id());
         } else {
@@ -1293,7 +1307,6 @@ pub struct InfoTip {
 }
 
 /// Default hover-intent delay (`180 ms`) before revealing floating info popovers.
-#[allow(dead_code)]
 pub const HOVER_INTENT_DELAY_MS: u64 = 180;
 
 /// Hover-intent timing state used to gate floating `ⓘ` popovers cleanly.
@@ -1553,6 +1566,7 @@ pub struct AppState {
     pub hot_folder_ingested_count: usize,
     pub shortcuts: ShortcutBindings,
     pub recording_shortcut: Option<ShortcutAction>,
+    pub recording_shortcut_error: Option<String>,
 
     // Folder / session catalog & filmstrip culling state
     pub catalog: SessionCatalog,
@@ -1842,6 +1856,7 @@ impl Default for AppState {
             hot_folder_ingested_count: 0,
             shortcuts: persisted.shortcuts,
             recording_shortcut: None,
+            recording_shortcut_error: None,
             catalog,
             demo_mode: true,
             thumbnails,
@@ -2724,6 +2739,9 @@ impl AppState {
         if show {
             self.show_export = false;
             self.refresh_ai_models();
+        } else {
+            self.recording_shortcut = None;
+            self.recording_shortcut_error = None;
         }
         self.mcp_copied_tag = None;
         self.sync_window_state(tx);
@@ -6112,49 +6130,6 @@ impl AppState {
             Some(id) => format!("Hot Folder auto-apply style: {id}"),
             None => "Hot Folder auto-apply style: None".to_owned(),
         });
-        self.sync_window_state(tx);
-    }
-
-    pub fn set_shortcut_binding(
-        &mut self,
-        action: ShortcutAction,
-        key: &str,
-    ) -> Result<(), String> {
-        self.shortcuts.set_key(action, key)?;
-        self.recording_shortcut = None;
-        self.save_app_settings();
-        self.status_message = Some(format!(
-            "Bound '{}' → {}",
-            action.label(),
-            self.shortcuts.display_key(action)
-        ));
-        Ok(())
-    }
-
-    pub fn set_shortcut_binding_tx(
-        &mut self,
-        action: ShortcutAction,
-        key: &str,
-        tx: &mut Tx,
-    ) -> Result<(), String> {
-        let res = self.set_shortcut_binding(action, key);
-        if res.is_ok() {
-            self.sync_window_state(tx);
-        } else if let Err(ref err) = res {
-            self.status_message = Some(err.clone());
-        }
-        res
-    }
-
-    pub fn reset_shortcut_defaults(&mut self) {
-        self.shortcuts.reset_defaults();
-        self.recording_shortcut = None;
-        self.save_app_settings();
-        self.status_message = Some("Reset keyboard shortcuts to Capture One defaults".to_owned());
-    }
-
-    pub fn reset_shortcut_defaults_tx(&mut self, tx: &mut Tx) {
-        self.reset_shortcut_defaults();
         self.sync_window_state(tx);
     }
 

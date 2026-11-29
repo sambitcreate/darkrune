@@ -1360,14 +1360,20 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         match &ev.key {
             Key::Escape => {
                 s.recording_shortcut = None;
+                s.recording_shortcut_error = None;
                 s.status_message = Some("Cancelled shortcut rebind".to_owned());
                 return true;
             }
-            Key::Text(ch) if !cmd && !ev.mods.alt => {
+            Key::Text(ch) if !cmd && !ev.mods.alt && !ch.trim().is_empty() => {
                 let _ = s.set_shortcut_binding_tx(action, ch, tx);
                 return true;
             }
-            _ => return false,
+            _ => {
+                let msg = "Press a single letter or punctuation key (Esc to cancel)".to_owned();
+                s.recording_shortcut_error = Some(msg.clone());
+                s.status_message = Some(msg);
+                return true;
+            }
         }
     }
 

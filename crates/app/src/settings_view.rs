@@ -5,7 +5,7 @@
 //! badges replacing walls of helper prose, and inline `▸` progressive disclosure drawers.
 
 use rune::file_dialog::FileDialogOptions;
-use rune::{Color, Cursor, El, ScrollSpec, Shadow, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, Shadow, col, el, icon, row, text};
 use rune_editor_core::{
     ModelId, ModelInstallState, ModelStatus, SegmentationEngine, models_root_dir,
 };
@@ -21,7 +21,7 @@ use crate::state::{
     AppState, InfoTip, McpClientGuide, ModelDownloadPhase, ProofMargin, SettingsSection,
     ShortcutAction, ShortcutCategory,
 };
-use crate::tokens::{border, color, radius, size, space, ty};
+use crate::tokens::{border, color, radius, size, space, ty, with_disabled_cursor};
 use crate::widgets::{advanced_disclosure_row, info_badge};
 
 const PORT_PRESETS: [u16; 3] = [37420, 37421, 38080];
@@ -114,6 +114,10 @@ fn settings_sidebar(s: &AppState, k: &Kit) -> El {
                 .focusable(true)
                 .on_press(move |s: &mut AppState| {
                     s.settings_section = sec;
+                    if sec != SettingsSection::Shortcuts {
+                        s.recording_shortcut = None;
+                        s.recording_shortcut_error = None;
+                    }
                     s.dismiss_hovered_info();
                 })
                 .child(
@@ -1613,11 +1617,7 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
         );
 
     // 2. Custom Keyboard Shortcuts Card (Studio Airy grouped rows + macOS keycaps)
-    let recording_err = s.status_message.as_deref().filter(|msg| {
-        msg.starts_with("Digits 0–5")
-            || msg.starts_with("Unsupported shortcut")
-            || msg.starts_with("Shortcut must")
-    });
+    let recording_err = s.recording_shortcut_error.as_deref();
     let mut shortcut_groups = col().w_full().gap(space::GROUP_GAP);
     for cat in ShortcutCategory::ALL {
         let mut group_col = col().w_full().gap(space::ROW_GAP).child(
@@ -1780,8 +1780,10 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                 recorder = recorder.on_press(move |s: &mut AppState| {
                     if s.recording_shortcut == Some(action) {
                         s.recording_shortcut = None;
+                        s.recording_shortcut_error = None;
                     } else {
                         s.recording_shortcut = Some(action);
+                        s.recording_shortcut_error = None;
                         s.status_message = Some(format!(
                             "Press any key to rebind '{}' (Esc to cancel)",
                             action.label()
@@ -2144,14 +2146,6 @@ fn tool_list_summary(k: &Kit) -> El {
         );
     }
     list
-}
-
-fn with_disabled_cursor(el: El, disabled: bool) -> El {
-    if disabled {
-        el.cursor(Cursor::NotAllowed)
-    } else {
-        el
-    }
 }
 
 fn status_dot(k: &Kit, running: bool) -> El {
