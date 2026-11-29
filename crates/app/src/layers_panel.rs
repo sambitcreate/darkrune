@@ -1,7 +1,7 @@
 //! Phase 4 Capture One Pro 16.9 Layers, Composable Masks (`Add | Sub | Int`),
 //! Local Adjustments, AI Subject/Background & Spot Heal/Clone inspector panel.
 
-use rune::{Cursor, El, Tx, col, el, row, text};
+use rune::{Cursor, El, Tx, col, el, icon, row, text};
 use rune_editor_core::{
     DevelopRecipe, HealMode, MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, MAX_MASKS_PER_LAYER,
     MaskCombineOp, MaskShape,
@@ -58,11 +58,6 @@ pub(crate) fn tool_param_capsule(
         .range_value(f64::from(value), f64::from(min), f64::from(max))
         .a11y_value(value_fmt)
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
         .cursor(Cursor::ResizeColumn)
         .w(width)
         .h(size::CAPSULE_SLIDER_H)
@@ -128,24 +123,87 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
     let layer_count = s.recipe.layers.len();
     let at_cap = layer_count >= MAX_ADJUSTMENT_LAYERS;
 
-    let add_btn = |key: &'static str,
-                   label: &'static str,
-                   help: &'static str,
-                   on_press: fn(&mut AppState, &mut Tx)| {
+    let add_layer_menu_btn = row()
+        .key("layer-add-menu")
+        .role("button")
+        .label("Add adjustment layer")
+        .help(if at_cap {
+            "Maximum 8 adjustment layers reached"
+        } else {
+            "Add adjustment layer (Empty, Filled, Linear, Radial, Luma, AI)"
+        })
+        .focusable(!at_cap)
+        .cursor(if at_cap {
+            Cursor::NotAllowed
+        } else {
+            Cursor::Default
+        })
+        .grow(1.25)
+        .min_w(0.0)
+        .h(size::PILL_COMPACT_H)
+        .px(space::SM)
+        .center()
+        .gap(space::XS)
+        .radius(k.radius.sm)
+        .fill(if at_cap { k.c.bg_base } else { k.c.layer_02 })
+        .hover(if at_cap { k.c.bg_base } else { k.c.layer_03 })
+        .border(
+            border::HAIRLINE,
+            if at_cap {
+                k.c.border_muted
+            } else {
+                k.c.border_strong
+            },
+        )
+        .child(
+            text("+ Add Layer")
+                .font(ty::control_label_medium(k))
+                .color(if at_cap {
+                    k.c.text_faint
+                } else {
+                    k.c.text_base
+                })
+                .truncate_fade(),
+        )
+        .child(
+            icon(&icons::CHEVRON_DOWN, size::ICON_XS)
+                .color(if at_cap {
+                    k.c.text_faint
+                } else {
+                    k.c.icon_muted
+                })
+                .a11y_hidden(),
+        )
+        .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+            if s.recipe.layers.len() < MAX_ADJUSTMENT_LAYERS {
+                crate::context_menu::show_add_layer_menu(s, "layer-add-menu", tx);
+            }
+        });
+
+    let ai_add_btn = |key: &'static str,
+                      label: &'static str,
+                      help: &'static str,
+                      grow_weight: f32,
+                      on_press: fn(&mut AppState, &mut Tx)| {
         row()
             .key(key)
             .role("button")
             .label(help)
-            .help(help)
+            .help(if at_cap {
+                "Maximum 8 adjustment layers reached"
+            } else {
+                help
+            })
             .focusable(!at_cap)
             .cursor(if at_cap {
-                Cursor::Default
+                Cursor::NotAllowed
             } else {
-                Cursor::Pointer
+                Cursor::Default
             })
-            .grow(1.0)
+            .grow(grow_weight)
             .min_w(0.0)
             .h(size::PILL_COMPACT_H)
+            .px(space::XS)
             .center()
             .radius(k.radius.sm)
             .fill(k.c.bg_base)
@@ -159,7 +217,7 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                     } else {
                         k.c.text_base
                     })
-                    .truncate(),
+                    .truncate_fade(),
             )
             .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
                 if s.recipe.layers.len() < MAX_ADJUSTMENT_LAYERS {
@@ -168,53 +226,23 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             })
     };
 
-    let create_row1 = row()
+    let create_row = row()
+        .key("layer-create-row")
         .w_full()
         .gap(space::XS)
-        .child(add_btn(
-            "layer-add-empty",
-            "+ Empty",
-            "Add empty adjustment layer",
-            AppState::add_empty_layer_tx,
-        ))
-        .child(add_btn(
-            "layer-add-filled",
-            "+ Filled",
-            "Add filled adjustment layer",
-            AppState::add_filled_layer_tx,
-        ))
-        .child(add_btn(
-            "layer-add-linear",
-            "+ Linear",
-            "Add linear gradient mask layer (L)",
-            AppState::add_linear_layer_tx,
-        ))
-        .child(add_btn(
-            "layer-add-radial",
-            "+ Radial",
-            "Add radial gradient mask layer (T)",
-            AppState::add_radial_layer_tx,
-        ));
-
-    let create_row2 = row()
-        .w_full()
-        .gap(space::XS)
-        .child(add_btn(
-            "layer-add-luma",
-            "+ Luma",
-            "Add luminance range mask layer",
-            AppState::add_luma_layer_tx,
-        ))
-        .child(add_btn(
+        .child(add_layer_menu_btn)
+        .child(ai_add_btn(
             "layer-add-ai-subj",
             "+ AI Subject",
             "Auto-detect subject mask",
+            1.05,
             |s, tx| s.add_ai_subject_layer_tx(false, tx),
         ))
-        .child(add_btn(
+        .child(ai_add_btn(
             "layer-add-ai-bg",
             "+ AI Bg",
             "Auto-detect background mask",
+            0.8,
             |s, tx| s.add_ai_subject_layer_tx(true, tx),
         ));
 
@@ -253,7 +281,6 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                 .role("button")
                 .label("Open AI Models Settings")
                 .help("Configure Apple Vision, SAM 2.1, and SAM 3 models in Settings")
-                .cursor(Cursor::Pointer)
                 .px(space::SM)
                 .py(space::MICRO)
                 .radius(k.radius.xs)
@@ -372,7 +399,6 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             .role("checkbox")
             .label(format!("Toggle visibility for {}", layer.name))
             .checked(layer.enabled)
-            .cursor(Cursor::Pointer)
             .size(16.0, 16.0)
             .center()
             .radius(k.radius.xs)
@@ -392,7 +418,6 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             .min_w(0.0)
             .items_center()
             .gap(space::SM)
-            .cursor(Cursor::Pointer)
             .child(
                 text(layer.name.as_str())
                     .font(if selected {
@@ -407,7 +432,7 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                     } else {
                         k.c.text_muted
                     })
-                    .truncate(),
+                    .truncate_fade(),
             )
             .child(
                 el().px(space::XS)
@@ -423,49 +448,57 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             )
             .on_press_tx(move |s: &mut AppState, tx| s.select_layer_tx(Some(idx), tx));
 
-        let up_btn = row()
-            .key(format!("layer-up-{idx}"))
-            .role("button")
-            .label("Move layer up")
-            .cursor(if idx + 1 < layer_count {
-                Cursor::Pointer
-            } else {
-                Cursor::Default
-            })
-            .size(16.0, 16.0)
-            .center()
-            .radius(k.radius.xs)
-            .hover(k.c.hover)
-            .child(
-                text("↑")
-                    .font(ty::mono_micro(k))
-                    .color(if idx + 1 < layer_count {
-                        k.c.text_muted
-                    } else {
-                        k.c.border_strong
-                    }),
-            )
-            .on_press_tx(move |s: &mut AppState, tx| s.move_layer_tx(idx, 1, tx));
+        let can_up = idx + 1 < layer_count;
+        let up_btn = {
+            let mut b = row()
+                .key(format!("layer-up-{idx}"))
+                .role("button")
+                .label("Move layer up")
+                .cursor(if can_up {
+                    Cursor::Default
+                } else {
+                    Cursor::NotAllowed
+                })
+                .size(16.0, 16.0)
+                .center()
+                .radius(k.radius.xs)
+                .child(text("↑").font(ty::mono_micro(k)).color(if can_up {
+                    k.c.text_muted
+                } else {
+                    k.c.border_strong
+                }))
+                .on_press_tx(move |s: &mut AppState, tx| s.move_layer_tx(idx, 1, tx));
+            if can_up {
+                b = b.hover(k.c.hover);
+            }
+            b
+        };
 
-        let dn_btn = row()
-            .key(format!("layer-dn-{idx}"))
-            .role("button")
-            .label("Move layer down")
-            .cursor(if idx > 0 {
-                Cursor::Pointer
-            } else {
-                Cursor::Default
-            })
-            .size(16.0, 16.0)
-            .center()
-            .radius(k.radius.xs)
-            .hover(k.c.hover)
-            .child(text("↓").font(ty::mono_micro(k)).color(if idx > 0 {
-                k.c.text_muted
-            } else {
-                k.c.border_strong
-            }))
-            .on_press_tx(move |s: &mut AppState, tx| s.move_layer_tx(idx, -1, tx));
+        let can_dn = idx > 0;
+        let dn_btn = {
+            let mut b = row()
+                .key(format!("layer-dn-{idx}"))
+                .role("button")
+                .label("Move layer down")
+                .cursor(if can_dn {
+                    Cursor::Default
+                } else {
+                    Cursor::NotAllowed
+                })
+                .size(16.0, 16.0)
+                .center()
+                .radius(k.radius.xs)
+                .child(text("↓").font(ty::mono_micro(k)).color(if can_dn {
+                    k.c.text_muted
+                } else {
+                    k.c.border_strong
+                }))
+                .on_press_tx(move |s: &mut AppState, tx| s.move_layer_tx(idx, -1, tx));
+            if can_dn {
+                b = b.hover(k.c.hover);
+            }
+            b
+        };
 
         let dup_btn = IconButton::new(&icons::COPY)
             .variant(IconButtonVariant::GhostMuted)
@@ -511,7 +544,10 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                 )
                 .child(vis_btn)
                 .child(name_btn)
-                .child(actions),
+                .child(actions)
+                .on_secondary_press(move |s: &mut AppState, at, tx| {
+                    crate::context_menu::show_layer_row_menu(s, idx, at, tx);
+                }),
         );
     }
 
@@ -522,7 +558,6 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             .key("layer-row-background")
             .role("button")
             .label("Select Background base image")
-            .cursor(Cursor::Pointer)
             .w_full()
             .px(space::SM)
             .py(space::XS)
@@ -559,8 +594,7 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
     let mut body = col()
         .w_full()
         .gap(space::ROW_GAP)
-        .child(create_row1)
-        .child(create_row2)
+        .child(create_row)
         .child(tool_strip);
     if let Some(magic) = crate::masks_ui::magic_brush_panel(s, k) {
         body = body.child(magic);
@@ -678,7 +712,7 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                         text(engine_badge_text)
                             .font(ty::mono_micro(k))
                             .color(k.c.text_accent)
-                            .truncate(),
+                            .truncate_fade(),
                     )
                     .child(
                         text(prompt_count_label)
@@ -723,13 +757,12 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                         text(ai_status.compact_badge())
                             .font(ty::mono_micro(k))
                             .color(k.c.text_muted)
-                            .truncate(),
+                            .truncate_fade(),
                     )
                     .child(
                         row()
                             .key("ai-status-models-link")
                             .role("button")
-                            .cursor(Cursor::Pointer)
                             .child(
                                 text("AI Models…")
                                     .font(ty::mono_micro(k))
@@ -1016,7 +1049,6 @@ fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
                     .role("radio")
                     .label(format!("Combine mode {}", op.label()))
                     .checked(active)
-                    .cursor(Cursor::Pointer)
                     .h(22.0)
                     .px(space::SM)
                     .center()
@@ -1039,7 +1071,6 @@ fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
             .key(format!("mask-inv-{layer_idx}-{mask_idx}"))
             .role("button")
             .label("Invert this mask item")
-            .cursor(Cursor::Pointer)
             .h(22.0)
             .px(space::SM)
             .center()

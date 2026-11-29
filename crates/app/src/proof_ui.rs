@@ -5,7 +5,7 @@
 //! the recipe, sidecars or exports. Turning it on defaults the proof space to the current export
 //! recipe's output colour space.
 
-use rune::{Cursor, El, MenuItem, Tx, row, text};
+use rune::{El, MenuItem, Tx, row, text};
 use rune_editor_core::soft_proof::ProofProfile;
 use rune_editor_decode::ExportColorSpace;
 use rune_kit::Kit;
@@ -161,7 +161,6 @@ pub fn proof_space_row(s: &AppState, k: &Kit) -> El {
         .h(size::PILL_H)
         .radius(k.radius.md)
         .hover(k.c.layer_02)
-        .cursor(Cursor::Pointer)
         .child(
             text("Proof Space")
                 .font(ty::control_label(k))

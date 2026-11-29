@@ -1,9 +1,10 @@
 //! Pro Capture One / Lightroom darkroom inspector widgets styled exclusively with
 //! centralized Anomaly OpenCode tokens (`crate::tokens`).
 
+use std::cell::Cell;
+
 use rune::{
-    Color, Cursor, Drag, El, Key, KeyEvent, LineCap, Phase, ScrollSpec, Shape, Tx, col, el, icon,
-    row, text,
+    Color, Cursor, Drag, El, Key, KeyEvent, LineCap, Phase, Shape, Tx, col, el, icon, row, text,
 };
 use rune_editor_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, BUILTIN_CAMERA_PROFILES, BlackAndWhiteParams,
@@ -22,16 +23,55 @@ use rune_theme_opencode::icons;
 use crate::color_wheel_tex::{
     hsv_to_rgb, pointer_to_wheel_xy, wheel_pixels, wheel_puck_color, wheel_xy_to_point,
 };
+pub(crate) use crate::info_popover::{floating_info_popover, info_badge};
 use crate::state::{
     AppState, ColorBalanceView, ColorEditorMode, CurveChannel, InfoTip, InspectorTab,
     LevelsChannel, descriptor_default, descriptor_range, scalar_default, scalar_range,
 };
 use crate::tokens::{self, border, color, radius, size, space, ty};
 
+thread_local! {
+    /// Width delta (`clamped_inspector_w - size::INSPECTOR_W`) while building `right_inspector`,
+    /// so sliders, levels strip, and tone curve stretch smoothly with resizable inspector width
+    /// without changing `pub(crate)` helper signatures.
+    static ACTIVE_INSPECTOR_DELTA: Cell<f32> = const { Cell::new(0.0) };
+
+    /// Drag anchor for `⌥`-drag `0.2×` fine precision delta scrubbing: `(anchor_val, anchor_dx, alt_active)`.
+    static CAPSULE_DRAG_ANCHOR: Cell<(f32, f32, bool)> = const { Cell::new((0.0, 0.0, false)) };
+}
+
+struct InspectorDeltaGuard(f32);
+
+impl InspectorDeltaGuard {
+    fn enter(inspector_w: f32) -> Self {
+        let prev = ACTIVE_INSPECTOR_DELTA.replace(inspector_w - size::INSPECTOR_W);
+        Self(prev)
+    }
+}
+
+impl Drop for InspectorDeltaGuard {
+    fn drop(&mut self) {
+        ACTIVE_INSPECTOR_DELTA.set(self.0);
+    }
+}
+
+#[inline]
+fn active_card_inner_w() -> f32 {
+    (size::CARD_INNER_W + ACTIVE_INSPECTOR_DELTA.get()).max(180.0)
+}
+
+#[inline]
+fn scaled_card_w(base_w: f32) -> f32 {
+    (base_w + ACTIVE_INSPECTOR_DELTA.get()).max(120.0)
+}
+
 /// Pinned live RGB + Luminance histogram with shadow/highlight clipping telemetry
 /// and a fixed-height live cursor `RGB • HSL • Lab` color readout footer.
 pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
-    let w = size::HISTOGRAM_W;
+    let inspector_w = s
+        .inspector_w
+        .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W);
+    let w = (size::HISTOGRAM_W + (inspector_w - size::INSPECTOR_W)).max(180.0);
     let h = size::HISTOGRAM_H;
     let step = w / (HISTOGRAM_BINS.saturating_sub(1).max(1)) as f32;
 
@@ -298,7 +338,6 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
                             el().key(format!("pin-rm-{idx}"))
                                 .role("button")
                                 .label(format!("Remove pinned readout #{}", idx + 1))
-                                .cursor(Cursor::Pointer)
                                 .px(space::XXS)
                                 .child(
                                     icon(&icons::CLOSE, size::ICON_XS)
@@ -326,143 +365,6 @@ fn card_header_divider(k: &Kit) -> El {
         .h(border::HAIRLINE)
         .fill(k.c.border_muted)
         .a11y_hidden()
-}
-
-/// Reusable `15pt` circular Tier 2 `ⓘ` hover info badge.
-/// Hovering updates transient `AppState.hovered_info` (never dirties recipe or undo history).
-pub(crate) fn info_badge(k: &Kit, tip: InfoTip, hovered: bool) -> El {
-    let sz = size::INFO_BADGE_SIZE;
-    row()
-        .key(format!("info-badge-{}", tip.title))
-        .role("button")
-        .label(format!("Info: {}", tip.title))
-        .help(tip.description)
-        .cursor(Cursor::Default)
-        .size(sz, sz)
-        .center()
-        .radius(radius::circle(sz))
-        .fill(if hovered {
-            k.c.text_accent.alpha(0.18)
-        } else {
-            color::info_badge_bg()
-        })
-        .border(
-            border::REGULAR,
-            if hovered {
-                k.c.text_accent
-            } else {
-                color::info_badge_border()
-            },
-        )
-        .child(text("i").font(ty::mono_probe(k)).color(if hovered {
-            k.c.text_accent
-        } else {
-            k.c.text_muted
-        }))
-        .on_hover_change(move |s: &mut AppState, inside, _tx| {
-            if inside {
-                s.set_hovered_info(tip);
-            } else {
-                s.clear_hovered_info(tip.title);
-            }
-        })
-}
-
-/// Floating frosted darkroom info card rendered whenever `state.hovered_info` is `Some(...)`.
-/// Positioned cleanly at top-right of the photo canvas (or bottom-left of Settings/Export)
-/// so it never overlaps macOS traffic lights or clips off-screen.
-pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
-    let tip = s.hovered_info?;
-
-    let mut header = row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(space::SM)
-        .child(
-            text(tip.title)
-                .font(ty::brand_title(k))
-                .color(k.c.text_base)
-                .truncate(),
-        );
-
-    let mut badges = row().items_center().gap(space::XS);
-    if let Some(sc) = tip.shortcut {
-        badges = badges.child(
-            el().px(space::SM)
-                .py(space::MICRO)
-                .radius(k.radius.xs)
-                .fill(k.c.bg_deep)
-                .border(border::HAIRLINE, k.c.border_strong)
-                .child(text(sc).font(ty::mono_probe(k)).color(k.c.text_base)),
-        );
-    }
-    badges = badges.child(
-        el().px(space::SM)
-            .py(space::MICRO)
-            .radius(k.radius.xs)
-            .fill(k.c.layer_02)
-            .border(border::HAIRLINE, k.c.border_muted)
-            .child(text(tip.tier).font(ty::mono_probe(k)).color(k.c.text_muted)),
-    );
-    header = header.child(badges);
-
-    let card = col()
-        .key("floating-info-popover")
-        .role("tooltip")
-        .label(tip.title)
-        .w(size::INFO_POPOVER_W)
-        .padding(space::CARD_PAD)
-        .gap(space::ROW_GAP)
-        .radius(k.radius.lg)
-        .continuous_corners()
-        .backdrop_blur(size::HUD_BLUR_STRONG)
-        .fill(color::popover_bg())
-        .border(border::HAIRLINE, k.c.border_strong)
-        .child(header)
-        .child(
-            text(tip.description)
-                .font(ty::caption(k))
-                .color(k.c.text_muted)
-                .wrap(),
-        )
-        .child(
-            el().w_full()
-                .px(space::MD)
-                .py(space::XS)
-                .radius(k.radius.sm)
-                .fill(k.c.bg_deep)
-                .border(border::HAIRLINE, k.c.border_muted)
-                .child(
-                    text(tip.cli_key)
-                        .font(ty::mono_probe(k))
-                        .color(k.c.text_accent)
-                        .wrap(),
-                ),
-        );
-
-    let pinned = if s.show_settings || s.show_export {
-        card.pin(
-            Some(size::SETTINGS_SIDEBAR_W + space::MODAL_PAD),
-            None,
-            None,
-            Some(size::STATUS_BAR_H + space::HUD_Y),
-        )
-    } else {
-        let right_offset = if s.show_inspector {
-            size::INSPECTOR_W + space::HUD_X
-        } else {
-            space::HUD_X
-        };
-        card.pin(
-            None,
-            Some(size::TITLEBAR_H + space::HUD_Y),
-            Some(right_offset),
-            None,
-        )
-    };
-
-    Some(k.elevate(pinned, &k.elevation.floating))
 }
 
 /// Reusable inline Tier 1 `Advanced ▸` progressive disclosure toggle row.
@@ -520,12 +422,6 @@ pub(crate) fn advanced_disclosure_row(
         .label(format!("Toggle {label}"))
         .expanded(is_open)
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .w_full()
         .h(size::PILL_H)
         .px(space::MD)
@@ -590,9 +486,7 @@ pub(crate) fn collapsible_section_card(
         .label(format!("Toggle {title}"))
         .expanded(open)
         .focusable(true)
-        .focus_ring(border::FOCUS_RING, border::FOCUS_OFFSET, k.c.border_focus)
         .radius(k.radius.xs)
-        .cursor(Cursor::Pointer)
         .items_center()
         .gap(space::SM)
         .child(
@@ -678,12 +572,6 @@ fn mini_auto_btn(
         .label(help)
         .help(help)
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
         .center()
         .radius(k.radius.sm)
@@ -710,8 +598,35 @@ fn capsule_value_from_norm(norm: f32, min: f32, max: f32, reset_val: f32) -> f32
     (min + n * span).clamp(min, max)
 }
 
+/// Fine `⌥`-drag delta scrub (`0.2×` sensitivity around the drag anchor value,
+/// without magnetic zero snapping so `0.01` micro-adjustments near zero work cleanly).
+#[inline]
+fn capsule_fine_drag_value(anchor_val: f32, dx: f32, width: f32, min: f32, max: f32) -> f32 {
+    let span = max - min;
+    if !span.is_finite() || span <= 0.0 {
+        return anchor_val.clamp(min, max);
+    }
+    let w = width.max(1.0);
+    (anchor_val + (dx / w) * span * 0.2).clamp(min, max)
+}
+
+/// Keyboard nudge step for focused Scrubbable Capsules:
+/// `Shift+Arrow` = `5×` coarse, `Option+Arrow` = `0.2×` fine, plain `Arrow` = standard (`1/40` span).
+#[inline]
+fn capsule_kbd_step(span: f32, shift: bool, alt: bool) -> f32 {
+    let base = (span / 40.0).max(1e-4);
+    if shift {
+        base * 5.0
+    } else if alt {
+        base * 0.2
+    } else {
+        base
+    }
+}
+
 /// Core token-driven monochrome Scrubbable Capsule slider (no protruding knob;
-/// entire row is horizontally scrubbable, double-click resets to `reset_val`).
+/// entire row is horizontally scrubbable, `⌥`-drag enables `0.2×` fine precision,
+/// double-click resets to `reset_val`).
 #[allow(clippy::too_many_arguments)]
 fn capsule_slider_el(
     k: &Kit,
@@ -748,16 +663,13 @@ fn capsule_slider_el(
         .key(key)
         .role("slider")
         .label(a11y_label)
-        .help("Drag horizontally to adjust • Double-click to reset")
+        .help(
+            "Drag horizontally to adjust • ⌥-drag for 0.2× fine precision • Double-click to reset",
+        )
         .range_value(f64::from(value), f64::from(min), f64::from(max))
         .range_step(kbd_step)
         .a11y_value(value_fmt)
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
         .cursor(Cursor::ResizeColumn)
         .w(width)
         .h(height)
@@ -814,18 +726,49 @@ fn capsule_slider_el(
                 return;
             }
             let w = d.w.max(1.0);
-            let next = capsule_value_from_norm(d.x / w, min, max, reset_val);
+            let alt = s.current_mods.alt;
+            let next = match d.phase {
+                Phase::Down => {
+                    let initial = if alt {
+                        value.clamp(min, max)
+                    } else {
+                        capsule_value_from_norm(d.x / w, min, max, reset_val)
+                    };
+                    d.data = initial;
+                    CAPSULE_DRAG_ANCHOR.set((initial, d.dx, alt));
+                    initial
+                }
+                Phase::Move | Phase::Up => {
+                    let (mut anchor_val, mut anchor_dx, was_alt) = CAPSULE_DRAG_ANCHOR.get();
+                    if alt && !was_alt {
+                        anchor_val = d.data;
+                        anchor_dx = d.dx;
+                        CAPSULE_DRAG_ANCHOR.set((anchor_val, anchor_dx, true));
+                    }
+                    let v = if alt {
+                        capsule_fine_drag_value(anchor_val, d.dx - anchor_dx, w, min, max)
+                    } else {
+                        let abs_v = capsule_value_from_norm(d.x / w, min, max, reset_val);
+                        if was_alt {
+                            CAPSULE_DRAG_ANCHOR.set((abs_v, d.dx, false));
+                        }
+                        abs_v
+                    };
+                    d.data = v;
+                    v
+                }
+            };
             match d.phase {
                 Phase::Down | Phase::Move => apply(s, tx, next, false),
                 Phase::Up => apply(s, tx, next, true),
             }
         })
         .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
-            let step = if ev.mods.shift {
-                span * 0.1
-            } else {
-                span * 0.025
-            };
+            let step = capsule_kbd_step(
+                span,
+                ev.mods.shift || s.current_mods.shift,
+                ev.mods.alt || s.current_mods.alt,
+            );
             match &ev.key {
                 Key::Left | Key::Down => {
                     apply(s, tx, (value - step).clamp(min, max), true);
@@ -932,7 +875,7 @@ pub(crate) fn develop_slider_sized(
         key_str,
         label.to_owned(),
         size::CAPSULE_SLIDER_H,
-        width,
+        scaled_card_w(width),
         value,
         range,
         value_fmt,
@@ -995,7 +938,7 @@ fn levels_section(s: &AppState, k: &Kit) -> El {
     let lv_all = s.recipe.levels.sanitized();
     let active_ch = s.levels_channel;
     let ch_lv = active_ch.channel(&lv_all);
-    let w = size::CARD_INNER_W;
+    let w = active_card_inner_w();
     let h = size::LEVELS_STRIP_H;
     let step = w / (HISTOGRAM_BINS.saturating_sub(1).max(1)) as f32;
 
@@ -1076,12 +1019,6 @@ fn levels_section(s: &AppState, k: &Kit) -> El {
             .label(format!("{} levels channel", ch_opt.label()))
             .checked(active)
             .focusable(true)
-            .focus_ring(
-                border::FOCUS_RING,
-                border::FOCUS_OFFSET_TIGHT,
-                k.c.border_focus,
-            )
-            .cursor(Cursor::Pointer)
             .grow(1.0)
             .min_w(0.0)
             .h(size::PILL_H)
@@ -1259,7 +1196,7 @@ fn levels_section(s: &AppState, k: &Kit) -> El {
 /// Interactive Tone Curve Editor with Fritsch-Carlson monotonic cubic spline preview,
 /// Luma / R / G / B channel switcher, background histogram silhouette, and draggable handles.
 fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
-    let cw = size::CARD_INNER_W;
+    let cw = active_card_inner_w();
     let ch = size::CURVE_H;
     let active_ch = s.curve_channel;
     let active_pts = active_ch.points(&s.recipe.curves);
@@ -1532,12 +1469,6 @@ fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
             .label(format!("{} curve channel", ch_opt.label()))
             .checked(active)
             .focusable(true)
-            .focus_ring(
-                border::FOCUS_RING,
-                border::FOCUS_OFFSET_TIGHT,
-                k.c.border_focus,
-            )
-            .cursor(Cursor::Pointer)
             .items_center()
             .gap(space::XS)
             .h(size::PILL_H)
@@ -1733,7 +1664,6 @@ fn color_wheel_disc(k: &Kit, slot: WheelSlot, wheel: ColorWheel, diameter: f32) 
         .label(format!("{} color balance wheel", slot.title()))
         .help(format!("Drag to tint {} hue and chroma", slot.title()))
         .focusable(true)
-        .focus_ring(border::FOCUS_RING, border::FOCUS_OFFSET, k.c.border_focus)
         .size(diameter, diameter)
         .radius(radius::circle(diameter))
         .pixels(wheel_pixels())
@@ -1773,12 +1703,6 @@ fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
         .label(format!("Reset {} wheel", slot.title()))
         .help(format!("Click to reset {} color wheel", slot.title()))
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .items_center()
         .gap(space::XS)
         .child(
@@ -1928,12 +1852,6 @@ fn color_wheels_section(s: &AppState, k: &Kit) -> El {
             .label(format!("{label} color balance view"))
             .checked(active)
             .focusable(true)
-            .focus_ring(
-                border::FOCUS_RING,
-                border::FOCUS_OFFSET_TIGHT,
-                k.c.border_focus,
-            )
-            .cursor(Cursor::Pointer)
             .grow(1.0)
             .min_w(0.0)
             .h(size::PILL_H)
@@ -2275,12 +2193,6 @@ fn color_editor_basic_body(s: &AppState, k: &Kit) -> El {
                 HSL_BAND_NAMES[i]
             ))
             .focusable(true)
-            .focus_ring(
-                border::FOCUS_RING,
-                border::FOCUS_OFFSET_TIGHT,
-                k.c.border_focus,
-            )
-            .cursor(Cursor::Pointer)
             .items_center()
             .gap(space::TINY)
             .child(
@@ -2432,12 +2344,6 @@ fn color_editor_advanced_body(s: &AppState, k: &Kit) -> El {
             .label(format!("Color slice {}", i + 1))
             .checked(selected)
             .focusable(true)
-            .focus_ring(
-                border::FOCUS_RING,
-                border::FOCUS_OFFSET_TIGHT,
-                k.c.border_focus,
-            )
-            .cursor(Cursor::Pointer)
             .grow(1.0)
             .min_w(0.0)
             .h(size::PILL_H)
@@ -2910,12 +2816,6 @@ fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
             .label(format!("{} color editor", mode.label()))
             .checked(active)
             .focusable(true)
-            .focus_ring(
-                border::FOCUS_RING,
-                border::FOCUS_OFFSET_TIGHT,
-                k.c.border_focus,
-            )
-            .cursor(Cursor::Pointer)
             .grow(1.0)
             .min_w(0.0)
             .h(size::PILL_H)
@@ -3116,7 +3016,7 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                 ty::control_label(k)
             })
             .color(k.c.text_base)
-            .truncate(),
+            .truncate_fade(),
     );
 
     let profile_selector_btn = row()
@@ -3125,12 +3025,6 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
         .label(format!("Camera Profile: {active_profile_name}"))
         .expanded(s.profile_picker_open)
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .w_full()
         .h(size::CAPSULE_SLIDER_H)
         .px(space::XL)
@@ -3223,7 +3117,7 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                     } else {
                         k.c.text_muted
                     })
-                    .truncate(),
+                    .truncate_fade(),
             );
             let mut item = row()
                 .key(format!("profile-opt-{pid}"))
@@ -3231,12 +3125,6 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                 .label(format!("Camera profile {}", auto_spec.name))
                 .checked(active)
                 .focusable(true)
-                .focus_ring(
-                    border::FOCUS_RING,
-                    border::FOCUS_OFFSET_TIGHT,
-                    k.c.border_focus,
-                )
-                .cursor(Cursor::Pointer)
                 .w_full()
                 .h(size::PILL_COMPACT_H)
                 .px(space::MD)
@@ -3289,7 +3177,7 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                         } else {
                             k.c.text_muted
                         })
-                        .truncate(),
+                        .truncate_fade(),
                 );
                 r = r.child(
                     row()
@@ -3298,12 +3186,6 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                         .label(format!("Camera profile {}", spec.name))
                         .checked(active)
                         .focusable(true)
-                        .focus_ring(
-                            border::FOCUS_RING,
-                            border::FOCUS_OFFSET_TIGHT,
-                            k.c.border_focus,
-                        )
-                        .cursor(Cursor::Pointer)
                         .grow(1.0)
                         .min_w(0.0)
                         .h(size::PILL_COMPACT_H)
@@ -3369,7 +3251,7 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                         } else {
                             k.c.text_muted
                         })
-                        .truncate(),
+                        .truncate_fade(),
                 );
                 r = r.child(
                     row()
@@ -3378,12 +3260,6 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                         .label(format!("Film simulation {}", spec.name))
                         .checked(active)
                         .focusable(true)
-                        .focus_ring(
-                            border::FOCUS_RING,
-                            border::FOCUS_OFFSET_TIGHT,
-                            k.c.border_focus,
-                        )
-                        .cursor(Cursor::Pointer)
                         .grow(1.0)
                         .min_w(0.0)
                         .h(size::PILL_COMPACT_H)
@@ -3446,7 +3322,7 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                         } else {
                             k.c.text_muted
                         })
-                        .truncate(),
+                        .truncate_fade(),
                 );
                 let mut item = row()
                     .key(format!("profile-opt-{}", desc.id))
@@ -3454,12 +3330,6 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                     .label(format!("User camera profile {}", desc.name))
                     .checked(active)
                     .focusable(true)
-                    .focus_ring(
-                        border::FOCUS_RING,
-                        border::FOCUS_OFFSET_TIGHT,
-                        k.c.border_focus,
-                    )
-                    .cursor(Cursor::Pointer)
                     .w_full()
                     .h(size::PILL_COMPACT_H)
                     .px(space::MD)
@@ -3504,12 +3374,6 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
             .role("button")
             .label("Import Camera Profile (.dcp, .icc, .cube)")
             .focusable(true)
-            .focus_ring(
-                border::FOCUS_RING,
-                border::FOCUS_OFFSET_TIGHT,
-                k.c.border_focus,
-            )
-            .cursor(Cursor::Pointer)
             .w_full()
             .h(size::PILL_H)
             .px(space::MD)
@@ -3522,7 +3386,7 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                 text("Import Profile (.dcp / .icc / .cube)…")
                     .font(ty::control_label_medium(k))
                     .color(k.c.text_base)
-                    .truncate(),
+                    .truncate_fade(),
             )
             .on_press_tx(|_s: &mut AppState, tx: &mut Tx| {
                 crate::menu::trigger_import_profile_dialog(tx);
@@ -3928,7 +3792,6 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
         .role("button")
         .label("Toggle White Balance Illuminant Presets")
         .expanded(s.wb_presets_open)
-        .cursor(Cursor::Pointer)
         .w_full()
         .h(size::PILL_H)
         .px(space::MD)
@@ -4774,12 +4637,6 @@ pub(crate) fn crop_pill_btn(
         .role(role)
         .label(aria_label.into())
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .grow(1.0)
         .min_w(0.0)
         .h(height)
@@ -5453,12 +5310,6 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                 .role("button")
                 .label(format!("Apply style {name}"))
                 .focusable(true)
-                .focus_ring(
-                    border::FOCUS_RING,
-                    border::FOCUS_OFFSET_TIGHT,
-                    k.c.border_focus,
-                )
-                .cursor(Cursor::Pointer)
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(space::XXS)
@@ -5481,9 +5332,15 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                             k.c.text_accent
                         } else {
                             k.c.text_base
-                        }),
+                        })
+                        .truncate_fade(),
                 )
-                .child(text(subtitle).font(ty::caption(k)).color(k.c.text_faint))
+                .child(
+                    text(subtitle)
+                        .font(ty::caption(k))
+                        .color(k.c.text_faint)
+                        .truncate_fade(),
+                )
                 .on_press_tx(move |s: &mut AppState, tx| s.apply_preset_tx(id, tx));
 
             r = r.child(card);
@@ -5512,12 +5369,17 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                 .build(k),
         );
 
-    let strength_w = size::CARD_INNER_W;
-    let strength_fill = (s.style_strength.clamp(0.0, 1.0) * strength_w).max(0.0);
+    let strength_w = active_card_inner_w();
+    let strength_val = s.style_strength.clamp(0.0, 1.0);
+    let strength_fill = (strength_val * strength_w).max(0.0);
     let strength_capsule = el()
         .key("sl-style-strength")
         .role("slider")
         .label("Style strength")
+        .help(
+            "Drag horizontally to adjust • ⌥-drag for 0.2× fine precision • Double-click to reset",
+        )
+        .focusable(true)
         .cursor(Cursor::ResizeColumn)
         .w(strength_w)
         .h(size::CAPSULE_SLIDER_H)
@@ -5545,18 +5407,80 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                         .color(k.c.text_muted),
                 )
                 .child(
-                    text(format!("{:.0}%", s.style_strength * 100.0))
+                    text(format!("{:.0}%", strength_val * 100.0))
                         .font(ty::mono_value(k))
                         .color(k.c.text_base),
                 ),
         )
-        .on_drag(|s: &mut AppState, d: &mut Drag, _| {
-            if d.clicks >= 2 && d.phase == Phase::Down {
-                s.style_strength = 1.0;
+        .on_drag(move |s: &mut AppState, d: &mut Drag, _| {
+            if d.clicks >= 2 {
+                if d.phase == Phase::Down {
+                    s.style_strength = 1.0;
+                }
                 return;
             }
-            if matches!(d.phase, Phase::Down | Phase::Move | Phase::Up) {
-                s.style_strength = (d.x / d.w.max(1.0)).clamp(0.0, 1.0);
+            let w = d.w.max(1.0);
+            let alt = s.current_mods.alt;
+            match d.phase {
+                Phase::Down => {
+                    let initial = if alt {
+                        strength_val
+                    } else {
+                        (d.x / w).clamp(0.0, 1.0)
+                    };
+                    d.data = initial;
+                    CAPSULE_DRAG_ANCHOR.set((initial, d.dx, alt));
+                    s.style_strength = initial;
+                }
+                Phase::Move | Phase::Up => {
+                    let (mut anchor_val, mut anchor_dx, was_alt) = CAPSULE_DRAG_ANCHOR.get();
+                    if alt && !was_alt {
+                        anchor_val = d.data;
+                        anchor_dx = d.dx;
+                        CAPSULE_DRAG_ANCHOR.set((anchor_val, anchor_dx, true));
+                    }
+                    let v = if alt {
+                        capsule_fine_drag_value(anchor_val, d.dx - anchor_dx, w, 0.0, 1.0)
+                    } else {
+                        let abs_v = (d.x / w).clamp(0.0, 1.0);
+                        if was_alt {
+                            CAPSULE_DRAG_ANCHOR.set((abs_v, d.dx, false));
+                        }
+                        abs_v
+                    };
+                    d.data = v;
+                    s.style_strength = v;
+                }
+            }
+        })
+        .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
+            let step = capsule_kbd_step(
+                1.0,
+                ev.mods.shift || s.current_mods.shift,
+                ev.mods.alt || s.current_mods.alt,
+            );
+            match &ev.key {
+                Key::Left | Key::Down => {
+                    s.style_strength = (strength_val - step).clamp(0.0, 1.0);
+                    true
+                }
+                Key::Right | Key::Up => {
+                    s.style_strength = (strength_val + step).clamp(0.0, 1.0);
+                    true
+                }
+                Key::Backspace | Key::Delete => {
+                    s.style_strength = 1.0;
+                    true
+                }
+                Key::Home => {
+                    s.style_strength = 0.0;
+                    true
+                }
+                Key::End => {
+                    s.style_strength = 1.0;
+                    true
+                }
+                _ => false,
             }
         });
 
@@ -5617,7 +5541,6 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                 .fill(k.c.bg_base)
                 .hover(k.c.hover)
                 .border(border::HAIRLINE, k.c.border_base)
-                .cursor(Cursor::Pointer)
                 .child(
                     col()
                         .min_w(0.0)
@@ -5626,7 +5549,7 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                             text(st.name.as_str())
                                 .font(ty::control_label_medium(k))
                                 .color(k.c.text_base)
-                                .truncate(),
+                                .truncate_fade(),
                         )
                         .child(
                             text(format!("{} group(s)", st.groups.len()))
@@ -5684,7 +5607,6 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                         k.c.border_muted
                     },
                 )
-                .cursor(Cursor::Pointer)
                 .child(
                     Checkbox::new(checked)
                         .label(group_label)
@@ -5700,7 +5622,7 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                         } else {
                             k.c.text_muted
                         })
-                        .truncate(),
+                        .truncate_fade(),
                 )
                 .on_press(move |s: &mut AppState| s.toggle_clipboard_group(group_id));
             r = r.child(cell);
@@ -5837,9 +5759,14 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
         ))
 }
 
-/// Complete tabbed Capture One / OpenCode right inspector with pinned Histogram and
-/// native OpenCode scroll bar.
+/// Complete tabbed Capture One / OpenCode right inspector with pinned Histogram,
+/// sub-region memoized scrollable controls, and native OpenCode scroll bar.
 pub fn right_inspector(s: &AppState, k: &Kit) -> El {
+    let inspector_w = s
+        .inspector_w
+        .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W);
+    let _width_guard = InspectorDeltaGuard::enter(inspector_w);
+
     let mut tabs = row()
         .key("inspector-tabs")
         .role("tablist")
@@ -5862,10 +5789,9 @@ pub fn right_inspector(s: &AppState, k: &Kit) -> El {
                 .focusable(true)
                 .focus_ring(
                     border::FOCUS_RING,
-                    border::FOCUS_OFFSET_TIGHT,
+                    -border::FOCUS_OFFSET_TIGHT,
                     k.c.border_focus,
                 )
-                .cursor(Cursor::Pointer)
                 .grow(1.0)
                 .min_w(0.0)
                 .h(size::PILL_H)
@@ -5921,39 +5847,45 @@ pub fn right_inspector(s: &AppState, k: &Kit) -> El {
         .child(histogram_panel(s, k))
         .child(tabs);
 
-    let tab_body = match s.active_tab {
-        InspectorTab::Light => light_tab_content(s, k),
-        InspectorTab::Color => color_tab_content(s, k),
-        InspectorTab::Detail => detail_tab_content(s, k),
-        InspectorTab::Crop => crop_tab_content(s, k),
-        InspectorTab::Layers => crate::layers_panel::layers_tab_content(s, k),
-        InspectorTab::Presets => presets_tab_content(s, k),
-        InspectorTab::Metadata => crate::metadata_view::metadata_tab_content(s, k),
-    };
+    let controls_region = rune::region_with(
+        "inspector-controls",
+        s.inspector_controls_region_key(),
+        || {
+            let tab_body = match s.active_tab {
+                InspectorTab::Light => light_tab_content(s, k),
+                InspectorTab::Color => color_tab_content(s, k),
+                InspectorTab::Detail => detail_tab_content(s, k),
+                InspectorTab::Crop => crop_tab_content(s, k),
+                InspectorTab::Layers => crate::layers_panel::layers_tab_content(s, k),
+                InspectorTab::Presets => presets_tab_content(s, k),
+                InspectorTab::Metadata => crate::metadata_view::metadata_tab_content(s, k),
+            };
 
-    let scroll_content = col()
-        .key("inspector-tabpanel")
-        .role("tabpanel")
-        .label(format!(
-            "{} adjustments",
-            InspectorTab::LABELS[s.active_tab.index()]
-        ))
-        .w_full()
-        .padding(space::CARD_PAD)
-        .child(tab_body);
+            col().w_full().child(
+                col()
+                    .key("inspector-tabpanel")
+                    .role("tabpanel")
+                    .label(format!(
+                        "{} adjustments",
+                        InspectorTab::LABELS[s.active_tab.index()]
+                    ))
+                    .w_full()
+                    .padding(space::CARD_PAD)
+                    .child(tab_body),
+            )
+        },
+    );
 
-    let scroll_viewport = col()
-        .key("inspector-scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(size::SCROLL_FADE)
-        .child(scroll_content);
+    let scroll_viewport = crate::scroller::darkroom_vscroll_fade(
+        "inspector-scroll",
+        k,
+        size::SCROLL_FADE,
+        controls_region,
+    );
 
     col()
         .key("develop-inspector")
-        .w(size::INSPECTOR_W)
+        .w(inspector_w)
         .h_full()
         .min_h(0.0)
         .fill(k.c.bg_base)
@@ -5962,5 +5894,36 @@ pub fn right_inspector(s: &AppState, k: &Kit) -> El {
             k.c.border_base,
         )
         .child(pinned_header)
-        .child(k.scroll_bar(scroll_viewport))
+        .child(scroll_viewport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capsule_fine_drag_and_keyboard_precision() {
+        // 0.2× fine delta scrub around anchor value without snapping near zero
+        let v = capsule_fine_drag_value(0.0, 16.6, 332.0, -5.0, 5.0);
+        assert!((v - 0.1).abs() < 1e-4, "expected +0.10 EV, got {v}");
+        let micro = capsule_fine_drag_value(0.0, 1.66, 332.0, -5.0, 5.0);
+        assert!(
+            (micro - 0.01).abs() < 1e-4,
+            "expected +0.01 EV micro step, got {micro}"
+        );
+        // Clamps cleanly to bounds
+        assert_eq!(capsule_fine_drag_value(4.95, 200.0, 332.0, -5.0, 5.0), 5.0);
+        assert_eq!(
+            capsule_fine_drag_value(-4.95, -200.0, 332.0, -5.0, 5.0),
+            -5.0
+        );
+
+        // Keyboard step ratios: Shift = 5×, Option = 0.2×, plain = 1×
+        let plain = capsule_kbd_step(10.0, false, false);
+        let coarse = capsule_kbd_step(10.0, true, false);
+        let fine = capsule_kbd_step(10.0, false, true);
+        assert!((plain - 0.25).abs() < 1e-6);
+        assert!((coarse - plain * 5.0).abs() < 1e-6);
+        assert!((fine - plain * 0.2).abs() < 1e-6);
+    }
 }

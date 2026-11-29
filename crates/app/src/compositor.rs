@@ -9,10 +9,23 @@ use crate::state::{AppState, PHOTO_VIEWPORT_MARK};
 pub struct DarkroomCompositor {
     device_key: Option<DeviceKey>,
     gpu: Option<DevelopGpuResources>,
+    drew_own: bool,
 }
 
 impl Compositor<AppState> for DarkroomCompositor {
     fn render(&mut self, f: &mut Frame<'_, AppState>) {
+        // Fast-path pure-UI modes (Settings, Export, Grid Browser) — skip GPU photo/LUT/mask
+        // upload checks and `DevelopUniforms` construction when no photo viewport is active.
+        let photo_viewport_active = f.rt.state.slideshow.active
+            || !(f.rt.state.show_settings
+                || f.rt.state.show_export
+                || f.rt.state.show_grid_browser);
+        if !photo_viewport_active {
+            self.drew_own = false;
+            f.draw_ui();
+            return;
+        }
+
         let key = f.device_key();
         if self.device_key != Some(key) {
             self.gpu = Some(DevelopGpuResources::new(f.device));
@@ -20,6 +33,7 @@ impl Compositor<AppState> for DarkroomCompositor {
         }
 
         let Some(gpu) = self.gpu.as_mut() else {
+            self.drew_own = false;
             f.draw_ui();
             return;
         };
@@ -49,10 +63,12 @@ impl Compositor<AppState> for DarkroomCompositor {
         f.ui.set_fade_stops(f.rt.fade_stops());
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
 
+        let mut drew_photo = false;
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
             if site.mark != PHOTO_VIEWPORT_MARK {
                 return;
             }
+            drew_photo = true;
             let mut site_uniforms = base_uniforms;
             site_uniforms.slot_rect = [
                 site.instance.rect[0] - site.origin[0],
@@ -66,10 +82,16 @@ impl Compositor<AppState> for DarkroomCompositor {
             queue.write_buffer(gpu.uniform_buffer(), 0, bytemuck::bytes_of(&site_uniforms));
             gpu.draw(device, site.format, pass);
         });
+        self.drew_own = drew_photo;
+    }
+
+    fn draws_own(&self) -> bool {
+        self.drew_own
     }
 
     fn release_gpu(&mut self) {
         self.gpu = None;
         self.device_key = None;
+        self.drew_own = false;
     }
 }

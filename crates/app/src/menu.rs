@@ -507,8 +507,22 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .key_equivalent(sc("i"))
         .keys_first()
         .checked(show_inspector),
-        // 5. Window menu (augments standard macOS Window menu with Settings access)
+        MenuItem::separator().menu("View"),
+        MenuItem::new("Command Palette…", |s: &mut AppState, tx| {
+            s.open_command_palette_tx(tx);
+        })
+        .id("view-command-palette")
+        .menu("View")
+        .key_equivalent(sc("cmd+k"))
+        .keys_first(),
+        // 5. Window menu (augments standard macOS Window menu with layout & Settings access)
         MenuItem::separator().menu("Window"),
+        MenuItem::new("Reset Workspace Layout", |s: &mut AppState, tx| {
+            s.reset_workspace_layout();
+            s.sync_window_state(tx);
+        })
+        .id("window-reset-layout")
+        .menu("Window"),
         MenuItem::new("Settings & Local MCP…", |s: &mut AppState, tx| {
             let next = !s.show_settings;
             s.set_show_settings_tx(next, tx);

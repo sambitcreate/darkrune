@@ -16,11 +16,14 @@ mod assist_ui;
 mod browser;
 mod color_probe;
 mod color_wheel_tex;
+mod command_palette;
 mod composition_ui;
 mod compositor;
+mod context_menu;
 mod export_output_view;
 mod export_view;
 mod filmstrip;
+mod info_popover;
 mod layers_panel;
 mod list_view;
 mod masks_ui;
@@ -30,6 +33,7 @@ mod metadata_view;
 mod normalize_ui;
 mod pickers_ui;
 mod proof_ui;
+mod scroller;
 mod session_templates_ui;
 mod settings_view;
 mod shortcuts_export;
@@ -38,15 +42,17 @@ mod slideshow;
 mod smart_ui;
 mod state;
 mod styles_interop;
+mod toast_view;
 mod tokens;
 mod tool_presets_ui;
 mod toolbar;
 mod widgets;
 
 use rune::{
-    App, AppSpec, CloseResponse, Color, ColorScheme, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap,
-    MacColorSpace, MacWindowOptions, MagnifyEvent, Mods, Phase, PointerEvent, PrewarmEffects,
-    RotateEvent, Shape, SurfaceFit, Titlebar, Tx, WheelEvent, col, effect, el, row, text,
+    Anim, App, AppSpec, CloseResponse, Color, ColorScheme, Cursor, Cx, Drag, El, Key, KeyEvent,
+    LineCap, MacColorSpace, MacWindowOptions, MagnifyEvent, Mods, Phase, PointerEvent,
+    PrewarmEffects, RotateEvent, Shape, Spring, SurfaceFit, Titlebar, Transition, Tx, WheelEvent,
+    col, effect, el, row, text,
 };
 use rune_editor_core::{
     AdjustmentLayer, ClarityMethod, ColorTag, ColorWheel, CompositionGrid, CropAspect, CullFlag,
@@ -56,7 +62,8 @@ use rune_editor_core::{
 };
 use rune_editor_decode::{ExportColorSpace, WatermarkPosition};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Divider, Keybind, KeybindVariant, Kit, scrim_tx,
+    Button, ButtonVariant, ControlSize, Divider, Keybind, KeybindVariant, Kit, TooltipAppearance,
+    TooltipStyle,
 };
 
 use crate::browser::grid_browser_view;
@@ -70,9 +77,9 @@ use crate::settings_view::settings_view;
 use crate::state::{
     AppState, CanvasTool, ColorBalanceView, ColorEditorMode, CompareReference, CursorColorReadout,
     CurveChannel, InspectorTab, LevelsChannel, PHOTO_VIEWPORT_MARK, PinnedReadout, ProofMargin,
-    SettingsSection, ShortcutAction, SpeedEditParam,
+    RailResizeState, SettingsSection, ShortcutAction, SpeedEditParam,
 };
-use crate::tokens::{border, color, radius, size, space, ty};
+use crate::tokens::{DialogSize, border, color, radius, size, space, ty};
 use crate::toolbar::{overlays_popover_overlay, top_toolbar};
 use crate::widgets::{floating_info_popover, right_inspector};
 
@@ -126,16 +133,30 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             s.viewport_scale = tx.scale();
             tx.live_only();
         })
-        .on_pointer_move_local(|s: &mut AppState, p: PointerEvent, _| {
-            s.update_cursor_readout(p.x, p.y);
-            if s.camera.loupe_enabled {
-                s.update_loupe_uv(p.x, p.y);
+        .on_pointer_move_local(|s: &mut AppState, p: PointerEvent, tx| {
+            let readout_changed = s.update_cursor_readout_changed(p.x, p.y);
+            let loupe_changed = if s.camera.loupe_enabled {
+                s.update_loupe_uv_changed(p.x, p.y)
+            } else {
+                false
+            };
+            if !readout_changed && !loupe_changed {
+                tx.live_only();
             }
         })
-        .on_hover_change(|s: &mut AppState, inside, _| {
+        .on_hover_change(|s: &mut AppState, inside, tx| {
             if !inside {
-                s.cursor_readout = None;
+                if s.cursor_readout.take().is_some() {
+                    s.bump_cursor_rev();
+                } else {
+                    tx.live_only();
+                }
+            } else {
+                tx.live_only();
             }
+        })
+        .on_secondary_press_local(|s: &mut AppState, p: PointerEvent, tx: &mut Tx| {
+            context_menu::show_canvas_menu(s, p.window(), Some((p.x, p.y)), tx);
         })
         .on_magnify(|s: &mut AppState, ev: MagnifyEvent, _| {
             s.camera.zoom_by((1.0 + ev.delta).clamp(0.5, 2.0));
@@ -1091,7 +1112,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
                 text(exif_parts.join("  ·  "))
                     .font(mono)
                     .color(k.c.text_base)
-                    .truncate(),
+                    .truncate_fade(),
             );
         }
     }
@@ -1103,7 +1124,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
             text(msg)
                 .font(ty::caption(k))
                 .color(k.c.text_muted)
-                .truncate(),
+                .truncate_fade(),
         );
     }
 
@@ -1147,19 +1168,24 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
         .child(right)
 }
 
-fn about_dialog_overlay(k: &Kit) -> El {
+fn about_dialog_overlay(k: &Kit, win_size: (f32, f32)) -> El {
+    let dialog_w = DialogSize::Normal.width(win_size.0).max(280.0);
     let card = k.elevate(
         col()
             .key("about-card")
             .role("dialog")
             .label("About Rune Darkroom")
-            .w(size::DIALOG_ABOUT_W)
+            .w(dialog_w)
             .gap(space::XL)
             .padding(space::MODAL_PAD)
             .radius(k.radius.xl)
             .continuous_corners()
             .fill(k.c.bg_base)
             .border(border::HAIRLINE, k.c.border_strong)
+            .transition(Transition::scale(0.97))
+            .motion(tokens::PANEL_SPRING)
+            .modal(true, |s: &mut AppState| s.show_about = false)
+            .on_press(|_: &mut AppState| {})
             .child(
                 text("Rune Darkroom")
                     .font(ty::dialog_title(k))
@@ -1183,27 +1209,34 @@ fn about_dialog_overlay(k: &Kit) -> El {
         &k.elevation.overlay,
     );
 
-    scrim_tx("about-scrim", |s: &mut AppState, _| {
-        s.show_about = false;
-    })
-    .fill(k.c.scrim)
-    .center()
-    .child(card)
+    el().key("about-scrim")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(k.c.scrim)
+        .center()
+        .raise()
+        .child(card)
 }
 
-fn close_confirm_overlay(k: &Kit) -> El {
+fn close_confirm_overlay(k: &Kit, win_size: (f32, f32)) -> El {
+    let dialog_w = DialogSize::Normal.width(win_size.0).max(280.0);
     let card = k.elevate(
         col()
             .key("close-confirm-card")
             .role("dialog")
             .label("Unsaved adjustments")
-            .w(size::DIALOG_CLOSE_W)
+            .w(dialog_w)
             .gap(space::XL)
             .padding(space::MODAL_PAD)
             .radius(k.radius.xl)
             .continuous_corners()
             .fill(k.c.bg_base)
             .border(border::HAIRLINE, k.c.border_strong)
+            .transition(Transition::scale(0.97))
+            .motion(tokens::PANEL_SPRING)
+            .modal(true, |s: &mut AppState| s.confirm_close = false)
+            .on_press(|_: &mut AppState| {})
             .child(
                 text("Save adjustments before closing?")
                     .font(ty::dialog_title(k))
@@ -1255,12 +1288,14 @@ fn close_confirm_overlay(k: &Kit) -> El {
         &k.elevation.overlay,
     );
 
-    scrim_tx("close-scrim", |s: &mut AppState, _| {
-        s.confirm_close = false;
-    })
-    .fill(k.c.scrim)
-    .center()
-    .child(card)
+    el().key("close-scrim")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(k.c.scrim)
+        .center()
+        .raise()
+        .child(card)
 }
 
 fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1270,6 +1305,24 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let cmd = ev.mods.cmd || ev.mods.ctrl;
     if (cmd || ev.mods.alt) && s.speed_edit.is_some() {
         s.end_speed_edit_tx(tx);
+    }
+
+    // `⌘K` toggles the Darkroom Command Palette cleanly from any state (except active shortcut capture).
+    if s.recording_shortcut.is_none()
+        && cmd
+        && !ev.mods.alt
+        && matches!(&ev.key, Key::Text(ch) if ch.eq_ignore_ascii_case("k"))
+    {
+        if s.command_palette.open {
+            s.close_command_palette();
+        } else {
+            s.open_command_palette_tx(tx);
+        }
+        return true;
+    }
+
+    if s.command_palette.open {
+        return command_palette::handle_key(s, ev, tx);
     }
 
     // Interactive shortcut recording inside Settings → Shortcuts & Workflow
@@ -1290,6 +1343,10 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
     match &ev.key {
         Key::Escape => {
+            if !matches!(s.rail_resize, RailResizeState::Idle) {
+                s.cancel_rail_resize();
+                return true;
+            }
             if s.overlays_popover_open {
                 s.overlays_popover_open = false;
                 return true;
@@ -1670,7 +1727,7 @@ fn variant_strip_bar(s: &AppState, k: &Kit) -> El {
                 .role("radio")
                 .label(format!("Variant {label}"))
                 .checked(active)
-                .cursor(Cursor::Pointer)
+                .cursor(Cursor::Default)
                 .h(size::PILL_COMPACT_H)
                 .px(space::MD)
                 .center()
@@ -1780,9 +1837,64 @@ fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
         .child(ref_badge)
 }
 
+fn filmstrip_resize_handle(k: &Kit) -> El {
+    el().key("filmstrip-resize-handle")
+        .pin(
+            Some(0.0),
+            Some(-size::RESIZE_HANDLE_HIT * 0.5),
+            Some(0.0),
+            None,
+        )
+        .h(size::RESIZE_HANDLE_HIT)
+        .hit()
+        .cursor(Cursor::ResizeRow)
+        .hover(k.c.border_focus.alpha(0.30))
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx| match d.phase {
+            Phase::Down => s.start_filmstrip_resize(),
+            Phase::Move => {
+                s.drag_filmstrip_resize(d.dy);
+                tx.instant();
+            }
+            Phase::Up => s.end_rail_resize(),
+        })
+        .a11y_hidden()
+}
+
+fn inspector_resize_handle(k: &Kit) -> El {
+    el().key("inspector-resize-handle")
+        .pin(
+            Some(-size::RESIZE_HANDLE_HIT * 0.5),
+            Some(0.0),
+            None,
+            Some(0.0),
+        )
+        .w(size::RESIZE_HANDLE_HIT)
+        .hit()
+        .cursor(Cursor::ResizeColumn)
+        .hover(k.c.border_focus.alpha(0.30))
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx| match d.phase {
+            Phase::Down => s.start_inspector_resize(),
+            Phase::Move => {
+                s.drag_inspector_resize(d.dx);
+                tx.instant();
+            }
+            Phase::Up => s.end_rail_resize(),
+        })
+        .a11y_hidden()
+}
+
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let k = tokens::kit();
     let insets = cx.chrome_insets();
+    let win_size = cx
+        .layout_size("root")
+        .map_or(size::WINDOW_DEFAULT, |[w, h]| (w, h));
+
+    cx.foreground(k.c.text_base);
+    cx.focus_ring(border::FOCUS_RING, border::FOCUS_OFFSET, k.c.border_focus);
+    cx.web_focus();
+    let tip = TooltipStyle::from_kit(k, TooltipAppearance::Compact);
+    cx.help_look(tip.help_look());
 
     if s.slideshow.active {
         let stage = col()
@@ -1790,6 +1902,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .w_full()
             .h_full()
             .fill(k.c.black)
+            .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
             .on_key(handle_key)
             .on_key_up(handle_key_up)
             .child(slideshow::slideshow_view(s, k, photo_viewport(s, k)));
@@ -1829,7 +1942,24 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 stage_col = stage_col.child(photo_viewport(s, k));
             }
             if s.show_filmstrip {
-                stage_col = stage_col.child(filmstrip_bar(s, k));
+                let filmstrip_motion = if matches!(s.rail_resize, RailResizeState::Filmstrip { .. })
+                {
+                    Spring::NONE
+                } else {
+                    tokens::PANEL_SPRING
+                };
+                let filmstrip_el =
+                    rune::region_with("filmstrip-bar", s.filmstrip_region_key(), || {
+                        filmstrip_bar(s, k)
+                    });
+                let filmstrip_rail = col()
+                    .key("filmstrip-rail")
+                    .w_full()
+                    .h(s.filmstrip_h)
+                    .motion(filmstrip_motion)
+                    .child(filmstrip_el)
+                    .child(filmstrip_resize_handle(k));
+                stage_col = stage_col.child(filmstrip_rail);
             }
         }
 
@@ -1841,21 +1971,44 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .child(stage_col);
 
         if s.show_inspector {
-            workspace = workspace.child(right_inspector(s, k));
+            let inspector_motion = if matches!(s.rail_resize, RailResizeState::Inspector { .. }) {
+                Spring::NONE
+            } else {
+                tokens::PANEL_SPRING
+            };
+            let inspector_el =
+                rune::region_with("develop-inspector", s.inspector_region_key(), || {
+                    right_inspector(s, k)
+                });
+            let inspector_rail = row()
+                .key("inspector-rail")
+                .w(s.inspector_w)
+                .h_full()
+                .min_h(0.0)
+                .motion(inspector_motion)
+                .child(inspector_el)
+                .child(inspector_resize_handle(k));
+            workspace = workspace.child(inspector_rail);
         }
         workspace
     };
+
+    let toolbar_el = rune::region_with("toolbar", s.toolbar_region_key(insets), || {
+        top_toolbar(s, k, insets)
+    });
+    let status_el = rune::region_with("status-bar", s.status_region_key(), || status_bar(s, k));
 
     let base = col()
         .key("root")
         .w_full()
         .h_full()
         .fill(k.c.page)
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .on_key(handle_key)
         .on_key_up(handle_key_up)
-        .child(top_toolbar(s, k, insets))
+        .child(toolbar_el)
         .child(body)
-        .child(status_bar(s, k));
+        .child(status_el);
 
     let mut overlays = Vec::new();
     if s.overlays_popover_open {
@@ -1864,11 +2017,17 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(info_card) = floating_info_popover(s, k) {
         overlays.push(info_card);
     }
+    if let Some(toasts) = toast_view::overlay(s, k) {
+        overlays.push(toasts);
+    }
+    if let Some(palette) = command_palette::overlay(s, k, win_size) {
+        overlays.push(palette);
+    }
     if s.show_about {
-        overlays.push(about_dialog_overlay(k));
+        overlays.push(about_dialog_overlay(k, win_size));
     }
     if s.confirm_close {
-        overlays.push(close_confirm_overlay(k));
+        overlays.push(close_confirm_overlay(k, win_size));
     }
 
     rune_kit::root(base, overlays)
@@ -2527,11 +2686,33 @@ fn scene_settings_shortcuts(s: &mut AppState) {
     s.status_message = Some("Settings — Keyboard Shortcuts & Hot Folder Auto-Ingest".to_owned());
 }
 
+/// Frame poll handler: advances 180ms hover-intent popovers without requiring extra mouse
+/// movement and prunes expired floating toasts. Returns `true` only when visible state changed.
+fn poll_app(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
+    let now = std::time::Instant::now();
+    let mut changed = s.poll_hover_intent(now);
+    if !changed
+        && s.hovered_info.is_some()
+        && !s.hover_intent.hover_info_ready
+        && let Some(since) = s.hover_intent.hovered_info_since
+    {
+        let elapsed = now.saturating_duration_since(since);
+        let delay = std::time::Duration::from_millis(crate::state::HOVER_INTENT_DELAY_MS);
+        if elapsed < delay {
+            tx.wake_after(delay - elapsed);
+        }
+    }
+    changed |= s.prune_expired_toasts_at(now);
+    changed
+}
+
 fn main() {
+    rune::text::set_pretty_wrap(true);
     let spec = AppSpec::<AppState> {
         min_size: Some(size::WINDOW_MIN),
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
+        poll: Some(poll_app),
         scenes: &[
             ("editorial", scene_editorial),
             ("color", scene_color),
@@ -2601,9 +2782,11 @@ fn main() {
         .color_scheme(ColorScheme::Dark)
         .titlebar(Titlebar::new(size::TITLEBAR_H))
         .standard_menus()
+        .tab_visits_controls(true)
         .macos_window(MacWindowOptions::default().color_space(MacColorSpace::Srgb))
         .prewarm_effects(PrewarmEffects::BACKDROP_BLUR)
         .compositor(DarkroomCompositor::default())
+        .on_rest(|s, _tx| s.on_rest_reclaim())
         .on_modifiers(|s, mods, _| {
             s.current_mods = mods;
         })
@@ -2680,484 +2863,6 @@ fn main() {
 }
 
 #[cfg(test)]
-mod scroll_tests {
-    use super::*;
-    use rune::{Env, Runtime, ScrollBars};
-
-    fn find_rect(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("missing element with key {key:?}"))
-            .rect
-    }
-
-    fn find_first_child_rect(rt: &Runtime<AppState>, parent_key: &str) -> [f32; 4] {
-        let elems = rt.elements();
-        let parent_path = elems
-            .iter()
-            .find(|e| e.key.as_deref() == Some(parent_key))
-            .unwrap_or_else(|| panic!("missing element with key {parent_key:?}"))
-            .path
-            .clone();
-        let prefix = format!("{parent_path}/");
-        elems
-            .into_iter()
-            .find(|e| {
-                e.path
-                    .strip_prefix(&prefix)
-                    .is_some_and(|rest| !rest.contains('/'))
-            })
-            .unwrap_or_else(|| panic!("missing direct child of {parent_key:?}"))
-            .rect
-    }
-
-    fn make_runtime(state: AppState, size: (f32, f32)) -> Runtime<AppState> {
-        let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
-        rt.set_system_scroll_bars(ScrollBars::Always);
-        rt.frame(0.0);
-        rt.frame(1.0 / 60.0);
-        rt
-    }
-
-    #[test]
-    fn right_inspector_scrolls_vertically_across_tabs_and_reaches_bottom() {
-        type TabSetup = (&'static str, fn(&mut AppState));
-        let tabs: &[TabSetup] = &[
-            ("Light", |s| {
-                scene_editorial(s);
-                s.active_tab = InspectorTab::Light;
-                s.levels_open = true;
-                s.curve_open = true;
-            }),
-            ("Color", |s| {
-                scene_color(s);
-                s.active_tab = InspectorTab::Color;
-                s.color_balance_open = true;
-                s.hsl_open = true;
-                s.bw_open = true;
-            }),
-            ("Detail", |s| {
-                scene_detail(s);
-                s.active_tab = InspectorTab::Detail;
-                s.clarity_open = true;
-                s.sharpen_open = true;
-                s.grain_open = true;
-                s.vignette_open = true;
-            }),
-            ("Crop/Lens", |s| {
-                scene_lens_keystone(s);
-                s.active_tab = InspectorTab::Crop;
-                s.crop_open = true;
-                s.rotate_open = true;
-                s.keystone_open = true;
-                s.lens_open = true;
-                s.grid_open = true;
-            }),
-            ("Layers", |s| {
-                scene_layers_mask(s);
-                s.heal_open = true;
-            }),
-            ("Style", |s| {
-                scene_clipboard_styles(s);
-                s.variants_open = true;
-                s.styles_open = true;
-                s.user_styles_open = true;
-                s.clipboard_open = true;
-            }),
-        ];
-
-        for &(label, setup) in tabs {
-            let mut state = AppState::default();
-            setup(&mut state);
-            let mut rt = make_runtime(state, size::WINDOW_DEFAULT);
-
-            let vp = find_rect(&rt, "inspector-scroll");
-            let content_before = find_rect(&rt, "inspector-tabpanel");
-            let bar = find_rect(&rt, "scroll-bar");
-
-            assert!(
-                content_before[3] > vp[3] + 20.0,
-                "{label} tab content ({}) must exceed inspector-scroll viewport ({}) rather than being clamped",
-                content_before[3],
-                vp[3],
-            );
-            assert!(
-                bar[3] > 100.0,
-                "{label} tab scroll-bar must be visible with non-zero height, got {bar:?}",
-            );
-
-            let cx = vp[0] + vp[2] * 0.5;
-            let cy = vp[1] + vp[3] * 0.5;
-            let initial_zoom = rt.state.camera.zoom;
-
-            // Scroll down in steps until the bottom of content is visible.
-            for _ in 0..8 {
-                rt.wheel_event(WheelEvent::new(0.0, -240.0).at(cx, cy));
-                rt.frame(1.0 / 60.0);
-            }
-            for _ in 0..30 {
-                rt.frame(1.0 / 60.0);
-            }
-
-            let content_after = find_rect(&rt, "inspector-tabpanel");
-            assert!(
-                content_after[1] < content_before[1] - 100.0,
-                "{label} tab did not scroll on wheel: before={content_before:?} after={content_after:?}",
-            );
-            let content_bottom = content_after[1] + content_after[3];
-            let vp_bottom = vp[1] + vp[3];
-            assert!(
-                content_bottom <= vp_bottom + 1.5,
-                "{label} tab could not scroll all the way to bottom: content_bottom={content_bottom} vp_bottom={vp_bottom}",
-            );
-            assert_eq!(
-                rt.state.camera.zoom, initial_zoom,
-                "wheeling over {label} inspector must not affect viewport camera zoom",
-            );
-        }
-    }
-
-    #[test]
-    fn settings_export_browser_and_filmstrip_scroll() {
-        // 1. Settings pane vertical scroll (short window height).
-        {
-            let mut state = AppState::default();
-            scene_settings_shortcuts(&mut state);
-            let mut rt = make_runtime(state, size::WINDOW_MIN);
-            let vp = find_rect(&rt, "settings-scroll");
-            let before = find_first_child_rect(&rt, "settings-scroll");
-            assert!(
-                before[3] > vp[3] + 20.0,
-                "settings content ({}) must exceed viewport ({})",
-                before[3],
-                vp[3],
-            );
-            rt.wheel_event(
-                WheelEvent::new(0.0, -240.0).at(vp[0] + vp[2] * 0.5, vp[1] + vp[3] * 0.5),
-            );
-            for _ in 0..20 {
-                rt.frame(1.0 / 60.0);
-            }
-            let after = find_first_child_rect(&rt, "settings-scroll");
-            assert!(
-                after[1] < before[1] - 50.0,
-                "settings pane did not scroll: before={before:?} after={after:?}",
-            );
-        }
-
-        // 2. Export pane vertical scroll (short window height).
-        {
-            let mut state = AppState::default();
-            scene_export_recipes(&mut state);
-            let mut rt = make_runtime(state, size::WINDOW_MIN);
-            let vp = find_rect(&rt, "export-scroll");
-            let before = find_first_child_rect(&rt, "export-scroll");
-            assert!(
-                before[3] > vp[3] + 20.0,
-                "export content ({}) must exceed viewport ({})",
-                before[3],
-                vp[3],
-            );
-            rt.wheel_event(
-                WheelEvent::new(0.0, -240.0).at(vp[0] + vp[2] * 0.5, vp[1] + vp[3] * 0.5),
-            );
-            for _ in 0..20 {
-                rt.frame(1.0 / 60.0);
-            }
-            let after = find_first_child_rect(&rt, "export-scroll");
-            assert!(
-                after[1] < before[1] - 50.0,
-                "export pane did not scroll: before={before:?} after={after:?}",
-            );
-        }
-
-        // 3. Grid browser vertical scroll with >12 photos (4+ rows).
-        {
-            let mut state = AppState::default();
-            scene_grid_browser(&mut state);
-            while state.catalog.entries.len() < 16 {
-                let mut dup = state.catalog.entries[0].clone();
-                let n = state.catalog.entries.len();
-                dup.path = std::path::PathBuf::from(format!("Frame_{n:03}.ARW"));
-                state.catalog.entries.push(dup);
-            }
-            let mut rt = make_runtime(state, size::WINDOW_DEFAULT);
-            let vp = find_rect(&rt, "grid-browser-scroll");
-            let before = find_rect(&rt, "grid-browser-cards");
-            assert!(
-                before[3] > vp[3] + 20.0,
-                "grid browser content ({}) must exceed viewport ({})",
-                before[3],
-                vp[3],
-            );
-            rt.wheel_event(
-                WheelEvent::new(0.0, -240.0).at(vp[0] + vp[2] * 0.5, vp[1] + vp[3] * 0.5),
-            );
-            for _ in 0..20 {
-                rt.frame(1.0 / 60.0);
-            }
-            let after = find_rect(&rt, "grid-browser-cards");
-            assert!(
-                after[1] < before[1] - 50.0,
-                "grid browser did not scroll: before={before:?} after={after:?}",
-            );
-        }
-
-        // 4. Filmstrip horizontal scroll with >10 photos.
-        {
-            let mut state = AppState::default();
-            scene_filmstrip(&mut state);
-            while state.catalog.entries.len() < 12 {
-                let mut dup = state.catalog.entries[0].clone();
-                let n = state.catalog.entries.len();
-                dup.path = std::path::PathBuf::from(format!("Strip_{n:03}.ARW"));
-                state.catalog.entries.push(dup);
-            }
-            let mut rt = make_runtime(state, size::WINDOW_DEFAULT);
-            let vp = find_rect(&rt, "filmstrip-scroll");
-            let before = find_rect(&rt, "filmstrip-items");
-            assert!(
-                before[2] > vp[2] + 50.0,
-                "filmstrip items ({}) must exceed horizontal viewport ({})",
-                before[2],
-                vp[2],
-            );
-            rt.wheel_event(
-                WheelEvent::new(-240.0, 0.0).at(vp[0] + vp[2] * 0.5, vp[1] + vp[3] * 0.5),
-            );
-            for _ in 0..20 {
-                rt.frame(1.0 / 60.0);
-            }
-            let after = find_rect(&rt, "filmstrip-items");
-            assert!(
-                after[0] < before[0] - 50.0,
-                "filmstrip did not scroll horizontally: before={before:?} after={after:?}",
-            );
-        }
-    }
-
-    #[test]
-    fn studio_airy_overlays_and_info_popover_render_cleanly() {
-        // 1. Overlays popover renders below titlebar and clears macOS traffic lights
-        let s = AppState {
-            overlays_popover_open: true,
-            ..AppState::default()
-        };
-        let rt = make_runtime(s, size::WINDOW_DEFAULT);
-        let inspector = find_rect(&rt, "develop-inspector");
-        assert!(
-            (inspector[2] - size::INSPECTOR_W).abs() < 1.0,
-            "inspector width must match Studio Airy 388pt, got {:?}",
-            inspector
-        );
-        let popover = find_rect(&rt, "overlays-popover-card");
-        assert!(
-            popover[1] >= size::TITLEBAR_H,
-            "overlays popover must open below titlebar, got {popover:?}"
-        );
-        assert!(popover[2] > 200.0 && popover[3] > 120.0);
-
-        // 2. Floating hover `ⓘ` info popover renders in Darkroom and Settings without clipping
-        let tip = crate::state::InfoTip {
-            title: "Exposure & Tone",
-            shortcut: Some("Q / W / A / S"),
-            description: "Scene-referred EV exposure and tonal recovery.",
-            cli_key: "exposure  ·  contrast  ·  highlights  ·  shadows",
-            tier: "Tier 0 · Tone",
-        };
-        let mut s_dark = AppState::default();
-        s_dark.set_hovered_info(tip);
-        let rt_dark = make_runtime(s_dark, size::WINDOW_DEFAULT);
-        let card_dark = find_rect(&rt_dark, "floating-info-popover");
-        assert!(card_dark[1] >= size::TITLEBAR_H);
-        assert!(card_dark[0] + card_dark[2] <= size::WINDOW_DEFAULT.0 - size::INSPECTOR_W);
-
-        let mut s_set = AppState::default();
-        scene_settings(&mut s_set);
-        s_set.set_hovered_info(tip);
-        let rt_set = make_runtime(s_set, size::WINDOW_DEFAULT);
-        let card_set = find_rect(&rt_set, "floating-info-popover");
-        assert!(card_set[0] >= size::SETTINGS_SIDEBAR_W);
-        assert!(card_set[1] + card_set[3] <= size::WINDOW_DEFAULT.1 - size::STATUS_BAR_H);
-    }
-
-    #[test]
-    fn camera_profiles_scene_layout_and_tx_sync() {
-        let mut s = AppState::default();
-        scene_camera_profiles(&mut s);
-        let mut rt = make_runtime(s, size::WINDOW_DEFAULT);
-
-        let inspector = find_rect(&rt, "develop-inspector");
-        let vp = find_rect(&rt, "inspector-scroll");
-        let selector = find_rect(&rt, "camera-profile-selector");
-        let strength = find_rect(&rt, "slider-profile-strength");
-        let picker = find_rect(&rt, "camera-profile-picker");
-        let cal_group = find_rect(&rt, "profile-group-calibration");
-        let sim_group = find_rect(&rt, "profile-group-film-simulations");
-        let user_group = find_rect(&rt, "profile-group-user");
-        let import_btn = find_rect(&rt, "import-camera-profile-btn");
-        let pro_std_btn = find_rect(&rt, "profile-opt-pro_standard");
-
-        // All Camera Profile controls sit inside the right inspector, strictly below titlebar
-        // (zero overlap on macOS traffic lights) and within the visible viewport.
-        for (name, rect) in [
-            ("camera-profile-selector", selector),
-            ("slider-profile-strength", strength),
-            ("camera-profile-picker", picker),
-            ("profile-group-calibration", cal_group),
-            ("profile-group-film-simulations", sim_group),
-            ("profile-group-user", user_group),
-            ("import-camera-profile-btn", import_btn),
-            ("profile-opt-pro_standard", pro_std_btn),
-        ] {
-            assert!(
-                rect[2] > 40.0 && rect[3] >= 20.0,
-                "{name} must have non-zero size, got {rect:?}"
-            );
-            assert!(
-                rect[0] >= inspector[0] - 0.5
-                    && rect[0] + rect[2] <= inspector[0] + inspector[2] + 0.5,
-                "{name} ({rect:?}) must stay within inspector horizontal bounds ({inspector:?})"
-            );
-            assert!(
-                rect[1] >= size::TITLEBAR_H,
-                "{name} ({rect:?}) must render strictly below titlebar / traffic lights"
-            );
-        }
-        assert!(
-            (strength[3] - size::CAPSULE_SLIDER_H).abs() < 1.0,
-            "Profile Strength capsule must match Studio Airy 32pt height, got {strength:?}"
-        );
-        assert!(
-            strength[1] + strength[3] <= vp[1] + vp[3] + 1.0,
-            "Profile Strength capsule ({strength:?}) must be immediately visible inside viewport ({vp:?})"
-        );
-        assert!(
-            import_btn[1] + import_btn[3] <= vp[1] + vp[3] + 1.0,
-            "Import Profile button ({import_btn:?}) must be visible inside viewport ({vp:?})"
-        );
-
-        // Clicking `Rune ProStandard` invokes `set_camera_profile_tx`, pushes undo, and syncs MCP snapshot
-        let click_x = pro_std_btn[0] + pro_std_btn[2] * 0.5;
-        let click_y = pro_std_btn[1] + pro_std_btn[3] * 0.5;
-        rt.pointer_move(click_x, click_y);
-        rt.pointer_down(click_x, click_y);
-        rt.pointer_up(click_x, click_y);
-        rt.frame(1.0 / 60.0);
-
-        assert_eq!(rt.state.recipe.camera_profile, "pro_standard");
-        assert!(rt.state.history.can_undo());
-        assert_eq!(
-            rt.state
-                .mcp_shared_canvas
-                .lock()
-                .unwrap()
-                .recipe
-                .camera_profile,
-            "pro_standard"
-        );
-        assert_eq!(
-            rt.state.active_camera_profile_label(),
-            ("Rune ProStandard".to_owned(), false)
-        );
-    }
-
-    #[test]
-    fn ai_select_and_settings_ai_models_layout_zero_overlap() {
-        // 1. Layers AI Select scene: controls sit cleanly inside inspector below titlebar;
-        //    clicking `AI Models…` jumps straight to Settings → AI Models.
-        {
-            let mut s = AppState::default();
-            scene_layers_ai_select(&mut s);
-            let mut rt = make_runtime(s, size::WINDOW_DEFAULT);
-
-            let inspector = find_rect(&rt, "develop-inspector");
-            for key in [
-                "tool-ai-select",
-                "ai-select-controls",
-                "ai-sel-include",
-                "ai-sel-exclude",
-                "ai-sel-invert",
-                "ai-sel-clear",
-                "ai-sel-done",
-                "layers-ai-models-link",
-            ] {
-                let r = find_rect(&rt, key);
-                assert!(r[2] > 20.0 && r[3] >= 14.0, "{key} non-zero rect: {r:?}");
-                assert!(
-                    r[0] >= inspector[0] - 0.5 && r[0] + r[2] <= inspector[0] + inspector[2] + 0.5,
-                    "{key} ({r:?}) must stay within inspector bounds ({inspector:?})"
-                );
-                assert!(
-                    r[1] >= size::TITLEBAR_H,
-                    "{key} ({r:?}) must clear titlebar / traffic lights"
-                );
-            }
-
-            let hud = find_rect(&rt, "hud-ai-select");
-            let guides = find_rect(&rt, "canvas-vector-guides");
-            assert!(hud[1] >= size::TITLEBAR_H && hud[2] > 120.0);
-            assert!(guides[1] >= size::TITLEBAR_H && guides[2] > 200.0 && guides[3] > 200.0);
-
-            // Pressing Esc during AI Select runs `ai_select_done_tx` (clears prompts + returns to Hand)
-            rt.update(|s, tx| {
-                assert!(handle_key(
-                    s,
-                    &KeyEvent {
-                        key: Key::Escape,
-                        mods: Mods::default(),
-                    },
-                    tx,
-                ));
-            });
-            rt.frame(1.0 / 60.0);
-            assert_eq!(rt.state.active_tool, CanvasTool::Hand);
-            assert!(rt.state.ai_select_points.is_empty());
-            assert!(rt.state.ai_select_bbox.is_none());
-            assert!(rt.state.ai_select_target_layer.is_none());
-
-            // Click one-click `AI Models…` link -> jumps straight to Settings → AI Models
-            let link = find_rect(&rt, "layers-ai-models-link");
-            let lx = link[0] + link[2] * 0.5;
-            let ly = link[1] + link[3] * 0.5;
-            rt.pointer_move(lx, ly);
-            rt.pointer_down(lx, ly);
-            rt.pointer_up(lx, ly);
-            rt.frame(1.0 / 60.0);
-            assert!(rt.state.show_settings);
-            assert_eq!(rt.state.settings_section, SettingsSection::AiModels);
-        }
-
-        // 2. Settings → AI Models scene: all 4 model cards + engine selector + footer render
-        //    with zero overlap on macOS traffic lights or left sidebar, and scroll cleanly at WINDOW_MIN.
-        {
-            let mut s = AppState::default();
-            scene_settings_ai_models(&mut s);
-            let rt = make_runtime(s, size::WINDOW_DEFAULT);
-
-            let sidebar = find_rect(&rt, "settings-sidebar");
-            assert!(sidebar[1] >= size::TITLEBAR_H);
-            for key in [
-                "settings-ai-engine-card",
-                "settings-ai-engine-pills",
-                "settings-ai-model-apple-vision",
-                "settings-ai-model-sam21",
-                "settings-ai-model-sam3-q4f16",
-                "settings-ai-model-sam3-fp16",
-                "settings-ai-footer-card",
-            ] {
-                let r = find_rect(&rt, key);
-                assert!(r[2] > 200.0 && r[3] >= 24.0, "{key} non-zero rect: {r:?}");
-                assert!(
-                    r[1] >= size::TITLEBAR_H,
-                    "{key} ({r:?}) must clear titlebar / traffic lights"
-                );
-                assert!(
-                    r[0] >= sidebar[0] + sidebar[2] - 0.5,
-                    "{key} ({r:?}) must not overlap settings sidebar ({sidebar:?})"
-                );
-            }
-        }
-    }
-}
+mod scroll_tests;
+#[cfg(test)]
+mod wave1a_tests;

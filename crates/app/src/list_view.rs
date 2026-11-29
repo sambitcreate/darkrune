@@ -1,9 +1,17 @@
 //! Capture One-style **List View** for the session browser: one compact row per photo with
 //! thumbnail, file name, camera · lens, interactive star rating, flag, color tag, edited tool
-//! groups and variant count. Same filters / search / Group Similar stacks as the grid; the
-//! CLI / MCP equivalent of this table is `rd session scan` (per-photo JSON rows).
+//! groups and variant count. Virtualized via `El::virtual_rows` with a sticky column header
+//! and native macOS right-click context menus. Same filters / search / Group Similar stacks as
+//! the grid; the CLI / MCP equivalent of this table is `rd session scan`.
 
-use rune::{Cursor, El, SurfaceFit, col, el, row, text};
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use rune::{
+    El, GrowthSpec, LiveRegion, PointerPress, PopupItem, PopupMenu, Shortcut, SurfaceFit, Tx, col,
+    el, row, text,
+};
 use rune_editor_core::registry::modified_recipe_groups;
 use rune_editor_core::{ColorTag, CullFlag};
 use rune_kit::{Kit, SegmentedControl};
@@ -13,6 +21,7 @@ use crate::tokens::{border, color, radius, size, space, ty};
 
 const THUMB_W: f32 = 56.0;
 const THUMB_H: f32 = 38.0;
+const LIST_ROW_ESTIMATE_H: f32 = 48.0;
 const COL_RATING_W: f32 = 92.0;
 const COL_FLAG_W: f32 = 64.0;
 const COL_TAG_W: f32 = 84.0;
@@ -43,10 +52,18 @@ fn header_cell(k: &Kit, label: &str, w: Option<f32>) -> El {
 fn list_header(k: &Kit) -> El {
     row()
         .key("list-view-header")
+        .sticky_top(0.0)
         .w_full()
         .items_center()
         .gap(space::LG)
         .px(space::MD)
+        .pt(space::MD)
+        .pb(space::SM)
+        .fill(k.c.page)
+        .border_sides(
+            [border::NONE, border::NONE, border::HAIRLINE, border::NONE],
+            k.c.border_muted,
+        )
         .child(el().w(THUMB_W).a11y_hidden())
         .child(header_cell(k, "NAME", None))
         .child(header_cell(k, "CAMERA · LENS", None))
@@ -61,6 +78,7 @@ fn list_row(s: &AppState, k: &Kit, idx: usize) -> El {
     let active = s.catalog.active_index == Some(idx);
     let rating = entry.meta.rating;
     let tag = entry.effective_color_tag();
+    let entry_path = entry.path.clone();
     let name = entry
         .path
         .file_name()
@@ -97,11 +115,11 @@ fn list_row(s: &AppState, k: &Kit, idx: usize) -> El {
     let mut stars = row().w(COL_RATING_W).items_center().gap(space::MICRO);
     for star in 1..=5u8 {
         let filled = star <= rating;
+        let star_path = entry_path.clone();
         stars = stars.child(
             el().key(format!("list-{idx}-star-{star}"))
                 .role("button")
                 .label(format!("Rate {name} {star} stars"))
-                .cursor(Cursor::Pointer)
                 .child(
                     text(if filled { "★" } else { "☆" })
                         .font(ty::caption(k))
@@ -112,8 +130,11 @@ fn list_row(s: &AppState, k: &Kit, idx: usize) -> El {
                         }),
                 )
                 .on_press_tx(move |s: &mut AppState, tx| {
-                    let next = if rating == star { 0 } else { star };
-                    s.set_entry_rating_tx(idx, next, tx);
+                    if let Some(target) = resolve_catalog_index(s, &star_path, idx) {
+                        let cur = s.catalog.entries[target].meta.rating;
+                        let next = if cur == star { 0 } else { star };
+                        s.set_entry_rating_tx(target, next, tx);
+                    }
                 }),
         );
     }
@@ -134,26 +155,26 @@ fn list_row(s: &AppState, k: &Kit, idx: usize) -> El {
             )
             .child(
                 text(tag.label())
+                    .grow(1.0)
+                    .min_w(0.0)
                     .font(ty::mono_micro(k))
                     .color(k.c.text_muted)
-                    .truncate(),
+                    .truncate_fade(),
             );
     } else {
         tag_cell = tag_cell.child(text("—").font(ty::mono_micro(k)).color(k.c.text_faint));
     }
     let edits_label = edits_label(edits, variants);
 
+    let press_path = entry_path.clone();
+    let menu_path = entry_path;
+
     let r = row()
         .key(format!("list-row-{idx}"))
         .role("button")
         .label(format!("Select photo {name}"))
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
+        .focus_ring(border::FOCUS_RING, -border::FOCUS_RING, k.c.border_focus)
         .w_full()
         .items_center()
         .gap(space::LG)
@@ -174,21 +195,23 @@ fn list_row(s: &AppState, k: &Kit, idx: usize) -> El {
         .child(
             row().grow(1.0).min_w(0.0).child(
                 text(&name)
+                    .w_full()
                     .font(ty::control_label_medium(k))
                     .color(if active {
                         k.c.text_base
                     } else {
                         k.c.text_muted
                     })
-                    .truncate(),
+                    .truncate_fade(),
             ),
         )
         .child(
             row().grow(1.0).min_w(0.0).child(
                 text(meta_line)
+                    .w_full()
                     .font(ty::mono_micro(k))
                     .color(k.c.text_faint)
-                    .truncate(),
+                    .truncate_fade(),
             ),
         )
         .child(stars)
@@ -205,7 +228,14 @@ fn list_row(s: &AppState, k: &Kit, idx: usize) -> El {
                     .color(k.c.text_muted),
             ),
         )
-        .on_press_tx(move |s: &mut AppState, tx| s.switch_catalog_index_tx(idx, tx));
+        .on_press_tx(move |s: &mut AppState, tx| {
+            if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
+                s.switch_catalog_index_tx(target, tx);
+            }
+        })
+        .on_secondary_press(move |s: &mut AppState, at, tx| {
+            open_photo_context_menu_by_path(s, &menu_path, idx, at, tx);
+        });
     if entry.meta.flag == CullFlag::Reject && !active {
         r.layer_opacity(color::REJECT_CARD_OPACITY)
     } else {
@@ -223,20 +253,319 @@ fn edits_label(edits: usize, variants: usize) -> String {
     }
 }
 
-/// List body for the browser scroll viewport (`visible` = filtered, stack-collapsed indices).
-pub fn list_body(s: &AppState, k: &Kit, visible: &[usize]) -> El {
-    let mut body = col()
+/// Virtualized list body for the browser scroll viewport (`visible` = filtered, stack-collapsed indices).
+pub fn list_body(_s: &AppState, k: &Kit, visible: &[usize]) -> El {
+    let visible_rc = Rc::new(visible.to_vec());
+    let vis_for_key = Rc::clone(&visible_rc);
+    let vis_for_build = Rc::clone(&visible_rc);
+
+    let virtual_list = col()
         .key("list-view-rows")
         .w_full()
         .gap(space::XS)
-        .padding(space::HUD_X)
-        .child(list_header(k));
-    for &idx in visible {
-        if idx < s.catalog.entries.len() {
-            body = body.child(list_row(s, k, idx));
-        }
+        .pt(space::XS)
+        .pb(space::HUD_X)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            visible_rc.len(),
+            LIST_ROW_ESTIMATE_H,
+            move |s: &AppState, i: usize| {
+                let idx = vis_for_key[i];
+                if let Some(entry) = s.catalog.entries.get(idx) {
+                    Cow::Owned(format!("lr-{idx}-{}", entry.path.display()))
+                } else {
+                    Cow::Owned(format!("lr-{idx}"))
+                }
+            },
+            move |s: &AppState, i: usize| {
+                let k = crate::tokens::kit();
+                let idx = vis_for_build[i];
+                if idx < s.catalog.entries.len() {
+                    list_row(s, k, idx)
+                } else {
+                    el().h(LIST_ROW_ESTIMATE_H)
+                }
+            },
+        )
+        .virtual_overscan(1.0, 0.5);
+
+    col()
+        .key("list-view-container")
+        .w_full()
+        .px(space::HUD_X)
+        .child(list_header(k))
+        .child(virtual_list)
+}
+
+/// Resolves a catalog entry stably by path (fast-pathing `fallback_idx` when unchanged)
+/// so virtualized row handlers never act on the wrong photo after reordering or filtering.
+pub(crate) fn resolve_catalog_index(
+    s: &AppState,
+    path: &Path,
+    fallback_idx: usize,
+) -> Option<usize> {
+    if s.catalog
+        .entries
+        .get(fallback_idx)
+        .is_some_and(|e| e.path == path)
+    {
+        return Some(fallback_idx);
     }
-    body
+    s.catalog
+        .entries
+        .iter()
+        .position(|e| e.path == path)
+        .or_else(|| (fallback_idx < s.catalog.entries.len()).then_some(fallback_idx))
+}
+
+fn shortcut(spec: &str) -> Shortcut {
+    spec.parse().expect("valid photo context menu shortcut")
+}
+
+fn menu_item(id: &str, title: &str, key: Option<&str>, symbol: &str) -> PopupItem {
+    let item = PopupItem::new(id, title).symbol(symbol);
+    match key {
+        Some(sc) => item.key_equivalent(shortcut(sc)),
+        None => item,
+    }
+}
+
+/// Builds the native macOS right-click context menu shared across Grid Browser cards,
+/// List View rows, and Filmstrip cards.
+pub(crate) fn build_photo_context_menu(s: &AppState, idx: usize) -> PopupMenu {
+    let entry = &s.catalog.entries[idx];
+    let (rating, flag, color_tag) = (
+        entry.meta.rating,
+        entry.meta.flag,
+        entry.effective_color_tag(),
+    );
+    let has_clipboard = s.catalog.has_clipboard();
+    let on_disk = !s.demo_mode && entry.path.exists();
+    let compare_label = if s.compare_reference.is_some() {
+        "Clear Compare Variant"
+    } else {
+        "Compare Variant"
+    };
+
+    let mut rating_menu = PopupMenu::new().item(
+        PopupItem::new("rate-0", "No Rating")
+            .checked(rating == 0)
+            .key_equivalent(shortcut("0")),
+    );
+    for r in 1..=5u8 {
+        rating_menu = rating_menu.item(
+            PopupItem::new(format!("rate-{r}"), "★".repeat(usize::from(r)))
+                .checked(rating == r)
+                .key_equivalent(shortcut(&r.to_string())),
+        );
+    }
+
+    let mut tag_menu = PopupMenu::new();
+    for &tag in &ColorTag::ALL {
+        tag_menu = tag_menu.item(
+            PopupItem::new(format!("tag-{}", tag.cli_slug()), tag.label())
+                .checked(color_tag == tag),
+        );
+    }
+
+    PopupMenu::new()
+        .submenu("Rating", rating_menu)
+        .separator()
+        .item(
+            menu_item("flag-pick", "Pick", Some("p"), "checkmark.circle")
+                .checked(flag == CullFlag::Pick),
+        )
+        .item(
+            menu_item("flag-reject", "Reject", Some("x"), "xmark.circle")
+                .checked(flag == CullFlag::Reject),
+        )
+        .item(
+            menu_item("flag-none", "Clear Flag", Some("u"), "circle.slash")
+                .enabled(flag != CullFlag::None),
+        )
+        .separator()
+        .submenu("Color Tag", tag_menu)
+        .separator()
+        .item(menu_item(
+            "copy-adj",
+            "Copy Adjustments",
+            Some("cmd+shift+c"),
+            "doc.on.doc",
+        ))
+        .item(
+            menu_item(
+                "paste-adj",
+                "Paste Adjustments",
+                Some("cmd+shift+v"),
+                "doc.on.clipboard",
+            )
+            .enabled(has_clipboard),
+        )
+        .separator()
+        .item(menu_item(
+            "new-variant",
+            "New Virtual Variant",
+            None,
+            "plus.square.on.square",
+        ))
+        .item(menu_item(
+            "compare-variant",
+            compare_label,
+            Some("cmd+enter"),
+            "rectangle.split.2x1",
+        ))
+        .separator()
+        .item(
+            menu_item(
+                "move-selects",
+                "Move to Selects",
+                Some("cmd+j"),
+                "folder.badge.plus",
+            )
+            .enabled(on_disk),
+        )
+        .item(menu_item("reveal-finder", "Reveal in Finder", None, "folder").enabled(on_disk))
+}
+
+/// Opens the native macOS right-click context menu for the photo identified by `path`
+/// (with `fallback_idx`) at pointer position `at`.
+pub(crate) fn open_photo_context_menu_by_path(
+    s: &AppState,
+    path: &Path,
+    fallback_idx: usize,
+    at: PointerPress,
+    tx: &mut Tx,
+) {
+    let Some(idx) = resolve_catalog_index(s, path, fallback_idx) else {
+        return;
+    };
+    let menu = build_photo_context_menu(s, idx);
+    let owned_path: PathBuf = s.catalog.entries[idx].path.clone();
+    tx.popup_menu(menu, at, move |s: &mut AppState, picked, tx| {
+        if let Some(action) = picked
+            && let Some(target) = resolve_catalog_index(s, &owned_path, idx)
+        {
+            apply_photo_context_action(s, target, action, tx);
+        }
+    });
+}
+
+fn ensure_active_catalog_index(s: &mut AppState, idx: usize, tx: &mut Tx) {
+    if s.catalog.active_index != Some(idx) {
+        s.switch_catalog_index_tx(idx, tx);
+    }
+}
+
+fn set_entry_flag_tx(s: &mut AppState, index: usize, flag: CullFlag, tx: &mut Tx) {
+    if s.catalog.active_index == Some(index) {
+        let cur = s
+            .catalog
+            .entries
+            .get(index)
+            .map_or(CullFlag::None, |e| e.meta.flag);
+        if flag == CullFlag::None {
+            if cur != CullFlag::None {
+                s.toggle_active_flag_tx(cur, tx);
+            }
+        } else if cur != flag {
+            s.toggle_active_flag_tx(flag, tx);
+        }
+        return;
+    }
+    if s.catalog.set_flag(index, flag) {
+        if !s.demo_mode {
+            let _ = s.catalog.save_entry_sidecar_mut(index);
+        }
+        let msg = match flag {
+            CullFlag::Pick => "Flagged as Pick",
+            CullFlag::Reject => "Flagged as Reject",
+            CullFlag::None => "Cleared culling flag",
+        };
+        s.status_message = Some(msg.to_owned());
+        s.sync_window_state(tx);
+        tx.announce(msg, LiveRegion::Polite);
+    }
+}
+
+fn reveal_in_finder(s: &mut AppState, path: &Path) {
+    if s.demo_mode || !path.exists() {
+        s.status_message = Some("Open a photo from disk to reveal it in Finder".to_owned());
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn();
+    #[cfg(target_os = "windows")]
+    let res = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let res = std::process::Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(path))
+        .spawn();
+    s.status_message = Some(match res {
+        Ok(_) => format!(
+            "Revealed {} in Finder",
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+        ),
+        Err(err) => format!("Reveal in Finder failed: {err}"),
+    });
+}
+
+fn apply_photo_context_action(s: &mut AppState, idx: usize, action: &str, tx: &mut Tx) {
+    if let Some(rest) = action.strip_prefix("rate-") {
+        if let Ok(r) = rest.parse::<u8>() {
+            s.set_entry_rating_tx(idx, r.min(5), tx);
+        }
+        return;
+    }
+    if let Some(slug) = action.strip_prefix("tag-") {
+        if let Some(&tag) = ColorTag::ALL.iter().find(|t| t.cli_slug() == slug) {
+            s.set_entry_color_tag_tx(idx, tag, tx);
+        }
+        return;
+    }
+    match action {
+        "flag-pick" => set_entry_flag_tx(s, idx, CullFlag::Pick, tx),
+        "flag-reject" => set_entry_flag_tx(s, idx, CullFlag::Reject, tx),
+        "flag-none" => set_entry_flag_tx(s, idx, CullFlag::None, tx),
+        "copy-adj" => {
+            if s.catalog.active_index == Some(idx) {
+                s.copy_adjustments_tx(tx);
+            } else if let Some(recipe) = s.catalog.entries.get(idx).map(|e| e.meta.recipe.clone()) {
+                s.catalog.copy_adjustments(&recipe);
+                s.status_message = Some("Copied develop adjustments to clipboard".to_owned());
+                s.sync_window_state(tx);
+                tx.announce("Copied adjustments", LiveRegion::Polite);
+            }
+        }
+        "paste-adj" => {
+            ensure_active_catalog_index(s, idx, tx);
+            s.paste_selected_adjustments_tx(tx);
+        }
+        "new-variant" => {
+            ensure_active_catalog_index(s, idx, tx);
+            s.new_variant_tx(None, tx);
+        }
+        "compare-variant" => {
+            ensure_active_catalog_index(s, idx, tx);
+            s.toggle_compare_variant_tx(tx);
+        }
+        "move-selects" => {
+            ensure_active_catalog_index(s, idx, tx);
+            s.move_active_to_selects_tx(tx);
+        }
+        "reveal-finder" => {
+            if let Some(path) = s.catalog.entries.get(idx).map(|e| e.path.clone()) {
+                reveal_in_finder(s, &path);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -253,5 +582,28 @@ mod tests {
             !AppState::default().browser_list_view,
             "grid stays the default layout"
         );
+    }
+
+    #[test]
+    fn photo_context_menu_builds_all_actions_cleanly() {
+        let state = AppState::default();
+        assert!(!state.catalog.entries.is_empty());
+        let menu = build_photo_context_menu(&state, 0);
+        for id in [
+            "rate-0",
+            "rate-5",
+            "flag-pick",
+            "flag-reject",
+            "flag-none",
+            "tag-red",
+            "copy-adj",
+            "paste-adj",
+            "new-variant",
+            "compare-variant",
+            "move-selects",
+            "reveal-finder",
+        ] {
+            assert!(menu.find(id).is_some(), "missing context menu item `{id}`");
+        }
     }
 }

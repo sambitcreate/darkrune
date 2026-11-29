@@ -232,12 +232,15 @@ pub fn slideshow_view(s: &AppState, k: &Kit, viewport: El) -> El {
         .w_full()
         .justify_between()
         .items_center()
+        .gap(space::MD)
         .px(space::HUD_X)
         .py(space::MD)
         .child(
             text(format!("{name}  ·  {pos}/{}", visible.len()))
                 .font(ty::caption(k))
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .shrink()
+                .truncate_fade(),
         )
         .child(
             text(format!(

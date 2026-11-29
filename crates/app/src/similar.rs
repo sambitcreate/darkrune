@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use rune::{Cursor, El, Tx, row, text};
+use rune::{El, Tx, row, text};
 use rune_editor_core::similarity::SimilarityOptions;
 use rune_editor_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
 use rune_kit::{Kit, Switch};
@@ -102,7 +102,7 @@ pub fn stack_badge(s: &AppState, k: &Kit, idx: usize) -> Option<El> {
             } else {
                 format!("Expand stack of {len} similar frames")
             })
-            .cursor(Cursor::Pointer)
+            .focusable(true)
             .pin(None, None, Some(space::SM), Some(space::SM))
             .px(space::TIGHT)
             .py(space::MICRO)

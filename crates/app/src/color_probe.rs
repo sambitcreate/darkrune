@@ -1,6 +1,6 @@
 //! Color probe CMYK readout mode (naive full-GCR sRGB → CMYK, see `rune_editor_core::cmyk`).
 
-use rune::{Cursor, El, row, text};
+use rune::{El, row, text};
 use rune_editor_core::cmyk::{format_cmyk, srgb_to_cmyk_percent};
 use rune_kit::Kit;
 
@@ -25,7 +25,6 @@ pub fn readout_mode_toggle(s: &AppState, k: &Kit) -> El {
         .role("button")
         .label("Toggle color probe readout between HSL · Lab and CMYK")
         .help("Click to switch the probe readout (HSL · Lab ↔ CMYK)")
-        .cursor(Cursor::Pointer)
         .child(text(label).font(ty::mono_micro(k)).color(k.c.text_faint))
         .on_press(|s: &mut AppState| s.probe_cmyk = !s.probe_cmyk)
 }

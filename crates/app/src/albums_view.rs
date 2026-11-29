@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use rune::{Cursor, El, TextEdit, Tx, col, row, text};
+use rune::{El, TextEdit, Tx, col, row, text};
 use rune_editor_core::CullFilter;
 use rune_editor_core::albums::{
     AlbumRule, Facets, MatchMode, PhotoFacts, SessionSettings, SmartAlbum, compute_facets,
@@ -13,7 +13,7 @@ use rune_editor_decode::facets::photo_facts_with_meta;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::state::AppState;
-use crate::tokens::{border, space, ty};
+use crate::tokens::{border, size, space, ty};
 
 /// GUI Smart Album / facet state.
 pub struct AlbumsState {
@@ -160,14 +160,21 @@ fn chip(k: &Kit, key: String, label: String, active: bool) -> El {
         .key(key)
         .role("button")
         .label(label.clone())
-        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .min_w(0.0)
+        .max_w(size::CARD_INNER_W)
         .px(space::MD)
         .py(space::XXS)
         .radius(k.radius.sm)
         .fill(if active { k.c.layer_03 } else { k.c.layer_01 })
         .hover(k.c.hover)
         .border(border::HAIRLINE, k.c.border_base)
-        .child(text(label).font(ty::mono_micro(k)).color(k.c.text_base))
+        .child(
+            text(label)
+                .font(ty::mono_micro(k))
+                .color(k.c.text_base)
+                .truncate_fade(),
+        )
 }
 
 fn facet_row(k: &Kit, title: &'static str, entries: Vec<(String, usize, AlbumRule)>) -> El {
@@ -223,7 +230,8 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
         card = card.child(
             text(format!("Filter: {label}"))
                 .font(ty::caption(k))
-                .color(k.c.text_accent),
+                .color(k.c.text_accent)
+                .truncate_fade(),
         );
     }
     if let Some(idx) = active_label
@@ -325,7 +333,8 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
         card = card.child(
             text(status.as_str())
                 .font(ty::caption(k))
-                .color(k.c.text_accent),
+                .color(k.c.text_accent)
+                .truncate_fade(),
         );
     }
     card.child(

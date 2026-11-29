@@ -443,7 +443,7 @@ impl AppState {
 /// styled like the card's `A` (Auto) button and highlighted while armed.
 pub fn levels_picker_btn(s: &AppState, k: &rune_kit::Kit, white: bool) -> rune::El {
     use crate::tokens::{border, size, ty};
-    use rune::{Cursor, row, text};
+    use rune::{row, text};
     let armed = s.smart.levels_picker == Some(white);
     let (key, glyph, help) = if white {
         (
@@ -469,12 +469,6 @@ pub fn levels_picker_btn(s: &AppState, k: &rune_kit::Kit, white: bool) -> rune::
         .label(help)
         .help(help)
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
         .center()
         .radius(k.radius.sm)

@@ -1,8 +1,13 @@
 //! Capture One-style Multi-Column Grid Browser (`G`) with faceted culling filters
 //! (`All | Picks | ★3+`, 7 Color Tags, case-insensitive search), Auto-Advance toggle,
-//! Variant badges (`V2`), Color Tag dots, and interactive star ratings.
+//! Variant badges (`V2`), Color Tag dots, interactive star ratings, `El::virtual_rows`
+//! virtualization for 1,500+ photo shoots, and native macOS right-click context menus.
 
-use rune::{Cursor, El, ScrollSpec, SurfaceFit, col, el, icon, row, text};
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::rc::Rc;
+
+use rune::{Color, El, GrowthSpec, ScrollSpec, SurfaceFit, col, el, icon, row, text};
 use rune_editor_core::{ColorTag, CullFilter, CullFlag};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch,
@@ -10,9 +15,28 @@ use rune_kit::{
 };
 use rune_theme_opencode::icons;
 
+use crate::list_view::{open_photo_context_menu_by_path, resolve_catalog_index};
 use crate::menu::{trigger_open_folder, trigger_watch_hot_folder};
 use crate::state::AppState;
 use crate::tokens::{border, color, radius, size, space, ty};
+
+/// Estimated vertical height of one grid card row (padding + preview + 2 text lines + stars).
+const GRID_ROW_ESTIMATE_H: f32 = 220.0;
+
+/// Computes responsive grid columns (`3..=6`) from the scroll viewport's laid-out width,
+/// defaulting cleanly to `4` on initial layout or headless snapshots.
+fn grid_column_count(viewport_width: Option<f32>) -> usize {
+    let Some(w) = viewport_width else {
+        return 4;
+    };
+    if !w.is_finite() || w <= 1.0 {
+        return 4;
+    }
+    let usable = (w - space::HUD_X * 2.0).max(size::GRID_CARD_W);
+    let step = size::GRID_CARD_W + space::XXL;
+    let cols = ((usable + space::XXL) / step).floor() as usize;
+    cols.clamp(3, 6)
+}
 
 pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
     let (total, picks, _rejects) = s.catalog.counts();
@@ -76,12 +100,6 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
             .help(help)
             .checked(active)
             .focusable(true)
-            .focus_ring(
-                border::FOCUS_RING,
-                border::FOCUS_OFFSET_TIGHT,
-                k.c.border_focus,
-            )
-            .cursor(Cursor::Pointer)
             .size(size::COLOR_TAG_BTN, size::COLOR_TAG_BTN)
             .center()
             .radius(radius::circle(size::COLOR_TAG_BTN))
@@ -278,31 +296,63 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                 .child(search_input),
         );
 
-    let mut grid_rows = col()
-        .key("grid-browser-cards")
-        .w_full()
-        .gap(space::XXL)
-        .padding(space::HUD_X);
+    let cols = rune::memo::layout_with("grid-browser-scroll", |r| grid_column_count(Some(r[2])))
+        .unwrap_or(4);
 
-    if visible.is_empty() {
-        grid_rows = grid_rows.child(
-            row().w_full().h(180.0).center().child(
-                text("No photographs match the current filter or search query")
-                    .font(ty::dialog_body(k))
-                    .color(k.c.text_muted),
-            ),
-        );
+    let content = if visible.is_empty() {
+        col()
+            .key("grid-browser-cards")
+            .w_full()
+            .gap(space::XXL)
+            .padding(space::HUD_X)
+            .child(
+                row().w_full().h(180.0).center().child(
+                    text("No photographs match the current filter or search query")
+                        .font(ty::dialog_body(k))
+                        .color(k.c.text_muted),
+                ),
+            )
     } else if s.browser_list_view {
-        grid_rows = crate::list_view::list_body(s, k, &visible);
+        crate::list_view::list_body(s, k, &visible)
     } else {
-        for chunk in visible.chunks(4) {
-            let mut r = row().w_full().gap(space::XXL);
-            for &idx in chunk {
-                r = r.child(grid_photo_card(s, k, idx));
-            }
-            grid_rows = grid_rows.child(r);
-        }
-    }
+        let visible_rc = Rc::new(visible);
+        let row_count = visible_rc.len().div_ceil(cols);
+        let vis_for_key = Rc::clone(&visible_rc);
+        let vis_for_build = Rc::clone(&visible_rc);
+
+        col()
+            .key("grid-browser-cards")
+            .w_full()
+            .gap(space::XXL)
+            .padding(space::HUD_X)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                row_count,
+                GRID_ROW_ESTIMATE_H,
+                move |_s: &AppState, row_idx: usize| {
+                    let start = row_idx * cols;
+                    let end = (start + cols).min(vis_for_key.len());
+                    let mut key = format!("gr-{cols}");
+                    for &idx in &vis_for_key[start..end] {
+                        let _ = write!(key, "-{idx}");
+                    }
+                    Cow::Owned(key)
+                },
+                move |s: &AppState, row_idx: usize| {
+                    let k = crate::tokens::kit();
+                    let start = row_idx * cols;
+                    let end = (start + cols).min(vis_for_build.len());
+                    let mut r = row().w_full().gap(space::XXL);
+                    for &idx in &vis_for_build[start..end] {
+                        if idx < s.catalog.entries.len() {
+                            r = r.child(grid_photo_card(s, k, idx));
+                        }
+                    }
+                    r
+                },
+            )
+            .virtual_overscan(1.0, 0.5)
+    };
 
     let scroll_vp = col()
         .key("grid-browser-scroll")
@@ -310,7 +360,9 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(grid_rows);
+        .scroll_edge_fade(size::SCROLL_FADE)
+        .scroll_margin(size::SCROLL_FADE)
+        .child(content);
 
     col()
         .key("grid-browser-view")
@@ -326,8 +378,6 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
         .child(k.scroll_bar(scroll_vp))
 }
 
-use rune::Color;
-
 fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
     let entry = &s.catalog.entries[idx];
     let active = s.catalog.active_index == Some(idx);
@@ -336,6 +386,7 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
     let rating = entry.meta.rating;
     let color_tag = entry.effective_color_tag();
     let variant_count = entry.meta.variant_count();
+    let entry_path = entry.path.clone();
 
     let name = entry
         .path
@@ -361,22 +412,20 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
         .radius(k.radius.sm)
         .fill(k.c.layer_01)
         .border(border::HAIRLINE, k.c.border_muted);
-
     if let Some(px) = s.thumbnails.get(&entry.path) {
         preview = preview.pixels_fit(px, SurfaceFit::Fill);
     }
-
     if color_tag != ColorTag::None {
+        let dot = size::COLOR_TAG_DOT + 2.0;
         preview = preview.child(
             el().pin(Some(space::SM), Some(space::SM), None, None)
-                .size(size::COLOR_TAG_DOT + 2.0, size::COLOR_TAG_DOT + 2.0)
-                .radius(radius::circle(size::COLOR_TAG_DOT + 2.0))
+                .size(dot, dot)
+                .radius(radius::circle(dot))
                 .fill(color::color_tag_swatch(color_tag, k))
                 .border(border::REGULAR, k.c.bg_deep)
                 .a11y_hidden(),
         );
     }
-
     if variant_count > 1 {
         preview = preview.child(
             row()
@@ -393,52 +442,37 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                 ),
         );
     }
-
     if let Some(badge) = crate::similar::stack_badge(s, k, idx) {
         preview = preview.child(badge);
     }
     if let Some(badge) = crate::assist_ui::score_badge(s, k, idx) {
         preview = preview.child(badge);
     }
-
-    if picked {
+    if picked || rejected {
+        let (bg, glyph, fg) = if picked {
+            (k.c.success.fg, &icons::CHECK, k.c.black)
+        } else {
+            (k.c.danger.fg, &icons::CLOSE, k.c.white)
+        };
         preview = preview.child(
             row()
                 .pin(None, Some(space::SM), Some(space::SM), None)
                 .size(size::FLAG_BADGE, size::FLAG_BADGE)
                 .center()
                 .radius(radius::circle(size::FLAG_BADGE))
-                .fill(k.c.success.fg)
-                .child(
-                    icon(&icons::CHECK, size::ICON_XS)
-                        .color(k.c.black)
-                        .a11y_hidden(),
-                ),
-        );
-    } else if rejected {
-        preview = preview.child(
-            row()
-                .pin(None, Some(space::SM), Some(space::SM), None)
-                .size(size::FLAG_BADGE, size::FLAG_BADGE)
-                .center()
-                .radius(radius::circle(size::FLAG_BADGE))
-                .fill(k.c.danger.fg)
-                .child(
-                    icon(&icons::CLOSE, size::ICON_XS)
-                        .color(k.c.white)
-                        .a11y_hidden(),
-                ),
+                .fill(bg)
+                .child(icon(glyph, size::ICON_XS).color(fg).a11y_hidden()),
         );
     }
 
     let mut stars = row().items_center().gap(space::MICRO);
     for star in 1..=5u8 {
         let filled = star <= rating;
+        let star_path = entry_path.clone();
         stars = stars.child(
             el().key(format!("grid-{idx}-star-{star}"))
                 .role("button")
                 .label(format!("Rate {name} {star} stars"))
-                .cursor(Cursor::Pointer)
                 .px(space::MICRO)
                 .child(
                     text(if filled { "★" } else { "☆" })
@@ -450,8 +484,11 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                         }),
                 )
                 .on_press_tx(move |s: &mut AppState, tx| {
-                    let next = if rating == star { 0 } else { star };
-                    s.set_entry_rating_tx(idx, next, tx);
+                    if let Some(target) = resolve_catalog_index(s, &star_path, idx) {
+                        let cur = s.catalog.entries[target].meta.rating;
+                        let next = if cur == star { 0 } else { star };
+                        s.set_entry_rating_tx(target, next, tx);
+                    }
                 }),
         );
     }
@@ -464,17 +501,14 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
         text("").font(ty::mono_micro(k)).color(k.c.text_faint)
     };
 
+    let press_path = entry_path.clone();
+    let menu_path = entry_path;
+
     let card = col()
         .key(format!("grid-card-{idx}"))
         .role("button")
         .label(format!("Select photo {name}"))
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .w(size::GRID_CARD_W)
         .gap(space::SM)
         .padding(space::MD)
@@ -492,19 +526,21 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
         .child(preview)
         .child(
             text(&name)
+                .w_full()
                 .font(ty::control_label_medium(k))
                 .color(if active {
                     k.c.text_base
                 } else {
                     k.c.text_muted
                 })
-                .truncate(),
+                .truncate_fade(),
         )
         .child(
             text(meta_line)
+                .w_full()
                 .font(ty::mono_micro(k))
                 .color(k.c.text_faint)
-                .truncate(),
+                .truncate_fade(),
         )
         .child(
             row()
@@ -515,12 +551,33 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                 .child(tag_badge),
         )
         .on_press_tx(move |s: &mut AppState, tx| {
-            s.switch_catalog_index_tx(idx, tx);
+            if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
+                s.switch_catalog_index_tx(target, tx);
+            }
+        })
+        .on_secondary_press(move |s: &mut AppState, at, tx| {
+            open_photo_context_menu_by_path(s, &menu_path, idx, at, tx);
         });
 
     if rejected && !active {
         card.layer_opacity(color::REJECT_CARD_OPACITY)
     } else {
         card
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn responsive_grid_columns_clamp_and_default_to_four() {
+        assert_eq!(grid_column_count(None), 4);
+        assert_eq!(grid_column_count(Some(0.0)), 4);
+        assert_eq!(grid_column_count(Some(720.0)), 3);
+        assert_eq!(grid_column_count(Some(972.0)), 4);
+        assert_eq!(grid_column_count(Some(1280.0)), 5);
+        assert_eq!(grid_column_count(Some(1640.0)), 6);
+        assert_eq!(grid_column_count(Some(2400.0)), 6);
     }
 }

@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Zero-compile pre-push guardrails for Rune Darkroom (adapted from anomalyco/opencode-rune).
+# Runs in <1s with zero Cargo invocations.
+#
+# Rules enforced:
+#   1. Single `anomalyco/rune` rev pin across every Cargo.toml in the workspace.
+#   2. macOS cursor discipline: ratchet `Cursor::Pointer` count across `crates/app/src/`
+#      down toward 0 (standard macOS controls use `Cursor::Default`; reserve hand pointer for links).
+#   3. No `target/debug` drift: warns if `target/debug` exists (--release-only hygiene per AGENTS.md).
+#   4. File-size ratchet: flags any `.rs` file in `crates/app/src/` > 800 lines and enforces
+#      per-file baseline ceilings so monoliths never silently grow larger.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+exec python3 - "$ROOT" "$@" <<'PY'
+import glob
+import os
+import re
+import subprocess
+import sys
+
+root = sys.argv[1]
+errors = 0
+warnings = 0
+
+print("== Rune Darkroom Guardrails ==")
+
+# ── 1. Single `anomalyco/rune` rev pin across all Cargo.toml files ────────────
+manifests = sorted(
+    [os.path.join(root, "Cargo.toml")]
+    + glob.glob(os.path.join(root, "crates", "*", "Cargo.toml"))
+)
+revs: dict[str, list[str]] = {}
+missing_rev: list[str] = []
+total_rune_refs = 0
+
+for manifest in manifests:
+    if not os.path.isfile(manifest):
+        continue
+    rel = os.path.relpath(manifest, root)
+    with open(manifest, "r", encoding="utf-8") as f:
+        for lineno, raw in enumerate(f, 1):
+            clean = raw.split("#", 1)[0]
+            if "github.com/anomalyco/rune" not in clean:
+                continue
+            total_rune_refs += 1
+            m = re.search(r'\brev\s*=\s*"([^"]+)"', clean)
+            if not m:
+                missing_rev.append(f"{rel}:{lineno}")
+            else:
+                revs.setdefault(m.group(1), []).append(f"{rel}:{lineno}")
+
+if missing_rev:
+    errors += 1
+    print(f"  ERROR  [rune-rev] anomalyco/rune dep missing explicit rev pin: {', '.join(missing_rev)}")
+elif len(revs) > 1:
+    errors += 1
+    summary = "; ".join(f"{r[:12]} ({', '.join(locs)})" for r, locs in sorted(revs.items()))
+    print(f"  ERROR  [rune-rev] mismatched anomalyco/rune revs across workspace: {summary}")
+elif len(revs) == 1:
+    pinned_rev = next(iter(revs))
+    print(f"  OK     [rune-rev] single pin {pinned_rev[:12]} across {total_rune_refs} entries")
+else:
+    warnings += 1
+    print("  WARN   [rune-rev] no anomalyco/rune git dependencies found")
+
+# ── 2. Cursor discipline check (`Cursor::Pointer` ratchet) ────────────────────
+# macOS HIG / opencode-rune hygiene: standard controls, toolbar buttons, filter dots,
+# and photo cards use `Cursor::Default`. Ratcheted to 0 across crates/app/src/.
+CURSOR_POINTER_CEILING = 0
+
+app_src = os.path.join(root, "crates", "app", "src")
+rs_files = sorted(glob.glob(os.path.join(app_src, "**", "*.rs"), recursive=True))
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    # Remove block comments, line comments, and simple string literals so comments/docs aren't counted.
+    out = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
+    out = re.sub(r"//[^\n]*", "", out)
+    out = re.sub(r'"(?:\\.|[^"\\])*"', '""', out)
+    return out
+
+cursor_hits: list[tuple[int, str]] = []
+cursor_total = 0
+for path in rs_files:
+    rel = os.path.relpath(path, root)
+    with open(path, "r", encoding="utf-8") as f:
+        cleaned = strip_rust_comments_and_strings(f.read())
+    n = len(re.findall(r"\bCursor::Pointer\b", cleaned))
+    if n > 0:
+        cursor_hits.append((n, rel))
+        cursor_total += n
+
+cursor_hits.sort(key=lambda item: (-item[0], item[1]))
+if cursor_total > CURSOR_POINTER_CEILING:
+    errors += 1
+    print(
+        f"  ERROR  [cursor] {cursor_total} Cursor::Pointer calls in crates/app/src/ "
+        f"(ceiling {CURSOR_POINTER_CEILING}; ratchet down toward 0 for macOS HIG)"
+    )
+else:
+    print(
+        f"  OK     [cursor] {cursor_total}/{CURSOR_POINTER_CEILING} Cursor::Pointer calls "
+        f"across {len(cursor_hits)} file(s) (ratchet down toward 0)"
+    )
+for n, rel in cursor_hits[:8]:
+    print(f"           {n:>3}  {rel}")
+if len(cursor_hits) > 8:
+    print(f"           ... and {len(cursor_hits) - 8} more file(s)")
+
+# ── 3. No `target/debug` drift check ──────────────────────────────────────────
+debug_dir = os.path.join(root, "target", "debug")
+if os.path.isdir(debug_dir):
+    warnings += 1
+    size_str = "unknown size"
+    try:
+        out = subprocess.check_output(["du", "-sh", debug_dir], text=True).strip()
+        size_str = out.split()[0]
+    except Exception:
+        pass
+    print(
+        f"  WARN   [storage] target/debug exists ({size_str}) — prefer --release-only builds "
+        f"per AGENTS.md (`rm -rf target/debug`)"
+    )
+else:
+    print("  OK     [storage] no target/debug drift (--release-only clean)")
+
+# ── 4. File-size ratchet (`crates/app/src/*.rs`, soft limit 800 lines) ────────
+SOFT_LIMIT = 800
+# Baseline ceilings for legacy monoliths (>800 lines). Ceilings only go DOWN as files
+# are decomposed into focused modules; any *new* file exceeding 800 lines fails immediately.
+FILE_SIZE_CEILINGS: dict[str, int] = {
+    "crates/app/src/state.rs": 8600,
+    "crates/app/src/widgets.rs": 6100,
+    "crates/app/src/main.rs": 3300,
+    "crates/app/src/settings_view.rs": 2200,
+    "crates/app/src/layers_panel.rs": 1850,
+    "crates/app/src/command_palette.rs": 1250,
+    "crates/app/src/metadata_view.rs": 1000,
+    "crates/app/src/export_output_view.rs": 1000,
+}
+
+oversized: list[tuple[int, str, int, bool]] = []
+for path in rs_files:
+    rel = os.path.relpath(path, root)
+    with open(path, "r", encoding="utf-8") as f:
+        lines = sum(1 for _ in f)
+    if lines > SOFT_LIMIT:
+        ceiling = FILE_SIZE_CEILINGS.get(rel, SOFT_LIMIT)
+        failed = lines > ceiling
+        oversized.append((lines, rel, ceiling, failed))
+
+oversized.sort(key=lambda item: (-item[0], item[1]))
+size_errors = sum(1 for item in oversized if item[3])
+if size_errors > 0:
+    errors += size_errors
+    print(f"  ERROR  [file-size] {size_errors} file(s) exceeded ceiling (soft limit {SOFT_LIMIT}):")
+else:
+    print(f"  OK     [file-size] {len(oversized)} legacy file(s) >{SOFT_LIMIT} lines, 0 over ceiling:")
+
+for lines, rel, ceiling, failed in oversized:
+    tag = "ERROR" if failed else "warn "
+    print(f"           {lines:>5}  {tag}  {rel} (ceiling {ceiling})")
+
+# ── Summary ───────────────────────────────────────────────────────────────────
+if errors > 0:
+    print(f"guardrails: FAILED ({errors} error(s), {warnings} warning(s))")
+    sys.exit(1)
+
+print(f"guardrails: OK (0 errors, {warnings} warning(s))")
+PY

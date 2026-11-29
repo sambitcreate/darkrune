@@ -2,12 +2,14 @@
 //! live cursor color readout, interactive crop, and macOS document-state sync.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use rune::{AppHandle, LiveRegion, Mods, Pixels, TextEdit, Tx};
+use rune::{AppHandle, ChromeInsets, LiveRegion, Mods, Pixels, TextEdit, Tx};
 use rune_editor_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, AdjustmentLayer, AiModelConfig, BrushDab,
     CameraProfileDescriptor, ChannelLevels, ClarityMethod, ColorTag, CompiledRecipe, CropAspect,
@@ -1290,6 +1292,95 @@ pub struct InfoTip {
     pub tier: &'static str,
 }
 
+/// Default hover-intent delay (`180 ms`) before revealing floating info popovers.
+#[allow(dead_code)]
+pub const HOVER_INTENT_DELAY_MS: u64 = 180;
+
+/// Hover-intent timing state used to gate floating `ⓘ` popovers cleanly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HoverIntentState {
+    pub hovered_info_since: Option<Instant>,
+    pub hover_info_ready: bool,
+}
+
+/// Active resize gesture state for the resizable right inspector & bottom filmstrip rails.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RailResizeState {
+    #[default]
+    Idle,
+    Inspector {
+        start_w: f32,
+    },
+    Filmstrip {
+        start_h: f32,
+    },
+}
+
+/// Visual severity tone of a floating toast notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastTone {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// Action executed when the user clicks a toast's optional action pill.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToastAction {
+    RevealPath(PathBuf),
+    Undo,
+}
+
+/// Single toast entry in the bottom-right notification stack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToastItem {
+    pub id: u64,
+    pub title: String,
+    pub detail: Option<String>,
+    pub tone: ToastTone,
+    pub action: Option<(String, ToastAction)>,
+    pub created_at: Instant,
+}
+
+/// Maximum simultaneous toasts displayed in the floating toast stack.
+pub const MAX_VISIBLE_TOASTS: usize = 4;
+
+/// State of the `⌘K` Darkroom Command Palette modal.
+#[derive(Clone, Debug)]
+pub struct CommandPaletteState {
+    pub open: bool,
+    pub query: String,
+    pub selected: usize,
+    pub query_edit: TextEdit,
+}
+
+impl Default for CommandPaletteState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            selected: 0,
+            query_edit: TextEdit::new(""),
+        }
+    }
+}
+
+/// Unified read-only view over every interactive eyedropper / canvas picker on `AppState`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActivePickerKind {
+    WhiteBalance,
+    FilmBase,
+    ColorSlice,
+    SkinTone,
+    ColorReadout,
+    LevelsBlack,
+    LevelsWhite,
+    NormalizeSource,
+    NormalizeTarget,
+    CurvePoint,
+}
+
 pub struct AppState {
     pub image: Arc<LinearImage>,
     /// Incremented whenever `image` changes so the GPU compositor re-uploads once.
@@ -1505,6 +1596,20 @@ pub struct AppState {
     pub ai_segmenting_label: Option<String>,
     /// Monotonic token used to discard superseded background AI segmentation results.
     pub ai_seg_request_seq: Arc<AtomicU64>,
+
+    // Wave 1A: Subtree memoization revisions, resizable rails, toasts, ⌘K palette & hover intent
+    pub ui_chrome_rev: u64,
+    pub ui_inspector_rev: u64,
+    pub ui_filmstrip_rev: u64,
+    pub ui_status_rev: u64,
+    pub ui_cursor_rev: u64,
+    pub inspector_w: f32,
+    pub filmstrip_h: f32,
+    pub rail_resize: RailResizeState,
+    pub toasts: Vec<ToastItem>,
+    pub toast_next_id: u64,
+    pub command_palette: CommandPaletteState,
+    pub hover_intent: HoverIntentState,
 }
 
 fn image_camera_make_model(image: &LinearImage) -> (Option<&str>, Option<&str>) {
@@ -1770,6 +1875,18 @@ impl Default for AppState {
             ai_download_revision: 0,
             ai_segmenting_label: None,
             ai_seg_request_seq: Arc::new(AtomicU64::new(0)),
+            ui_chrome_rev: 1,
+            ui_inspector_rev: 1,
+            ui_filmstrip_rev: 1,
+            ui_status_rev: 1,
+            ui_cursor_rev: 1,
+            inspector_w: crate::tokens::size::INSPECTOR_W,
+            filmstrip_h: crate::tokens::size::FILMSTRIP_H,
+            rail_resize: RailResizeState::Idle,
+            toasts: Vec::new(),
+            toast_next_id: 1,
+            command_palette: CommandPaletteState::default(),
+            hover_intent: HoverIntentState::default(),
         }
     }
 }
@@ -1780,7 +1897,9 @@ impl AppState {
     }
 
     pub fn any_text_input_focused(&self) -> bool {
-        self.browser_search_edit.focused
+        self.command_palette.open
+            || self.command_palette.query_edit.focused
+            || self.browser_search_edit.focused
             || self.style_name_edit.focused
             || self.crop_ratio_edit.focused
             || self.export_naming_edit.focused
@@ -1789,6 +1908,587 @@ impl AppState {
             || self.meta_editor.any_focused()
             || self.albums.name_edit.focused
             || self.tool_presets.curve_name_edit.focused
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 1A: Subtree revision stamps, Rail Resize, Toasts, ⌘K Palette,
+    // Hover Intent, Unified Pickers & Idle Memory Reclaim
+    // -------------------------------------------------------------------------
+
+    /// Advances all non-cursor UI subtree revisions so toolbar, inspector, filmstrip,
+    /// and status bar regions stay fresh after recipe, photo, or workspace mutations.
+    pub fn bump_all_ui_revs(&mut self) {
+        self.ui_chrome_rev = self.ui_chrome_rev.wrapping_add(1);
+        self.ui_inspector_rev = self.ui_inspector_rev.wrapping_add(1);
+        self.ui_filmstrip_rev = self.ui_filmstrip_rev.wrapping_add(1);
+        self.ui_status_rev = self.ui_status_rev.wrapping_add(1);
+    }
+
+    #[inline]
+    pub fn bump_chrome_rev(&mut self) {
+        self.ui_chrome_rev = self.ui_chrome_rev.wrapping_add(1);
+    }
+
+    #[inline]
+    pub fn bump_inspector_rev(&mut self) {
+        self.ui_inspector_rev = self.ui_inspector_rev.wrapping_add(1);
+    }
+
+    #[inline]
+    pub fn bump_filmstrip_rev(&mut self) {
+        self.ui_filmstrip_rev = self.ui_filmstrip_rev.wrapping_add(1);
+    }
+
+    #[inline]
+    pub fn bump_status_rev(&mut self) {
+        self.ui_status_rev = self.ui_status_rev.wrapping_add(1);
+    }
+
+    #[inline]
+    pub fn bump_cursor_rev(&mut self) {
+        self.ui_cursor_rev = self.ui_cursor_rev.wrapping_add(1);
+    }
+
+    /// Exact hash input for `rune::region_with("top-toolbar", ...)`.
+    /// Deliberately excludes `ui_cursor_rev`, `cursor_readout`, and `camera.loupe_uv` so
+    /// pointer movement across the photo canvas never rebuilds the titlebar toolbar.
+    pub fn toolbar_region_key(&self, insets: ChromeInsets) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.ui_chrome_rev.hash(&mut h);
+        insets.leading.to_bits().hash(&mut h);
+        insets.trailing.to_bits().hash(&mut h);
+        insets.height.to_bits().hash(&mut h);
+        self.image_generation.hash(&mut h);
+        self.image.display_name.hash(&mut h);
+        self.is_dirty().hash(&mut h);
+        self.camera.zoom.to_bits().hash(&mut h);
+        self.camera.split_compare.hash(&mut h);
+        self.active_overlay_count().hash(&mut h);
+        self.overlays_popover_open.hash(&mut h);
+        self.show_grid_browser.hash(&mut h);
+        self.is_mcp_running().hash(&mut h);
+        self.show_settings.hash(&mut h);
+        self.show_export.hash(&mut h);
+        h.finish()
+    }
+
+    /// Exact hash input for `rune::region_with("status-bar", ...)`.
+    /// Deliberately excludes `ui_cursor_rev`, `cursor_readout`, and `camera.loupe_uv`.
+    pub fn status_region_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.ui_status_rev.hash(&mut h);
+        self.image_generation.hash(&mut h);
+        self.image.width.hash(&mut h);
+        self.image.height.hash(&mut h);
+        self.image.format_label.hash(&mut h);
+        self.camera.zoom.to_bits().hash(&mut h);
+        self.camera.rotation_deg.to_bits().hash(&mut h);
+        self.status_message.hash(&mut h);
+        std::mem::discriminant(&self.proof_margin).hash(&mut h);
+        h.finish()
+    }
+
+    /// Exact hash input for `rune::region_with("filmstrip-bar", ...)`.
+    /// Deliberately excludes `ui_cursor_rev`, `cursor_readout`, and `camera.loupe_uv`.
+    pub fn filmstrip_region_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.ui_filmstrip_rev.hash(&mut h);
+        self.filmstrip_h.to_bits().hash(&mut h);
+        self.auto_advance.hash(&mut h);
+        self.catalog.folder.hash(&mut h);
+        self.catalog.active_index.hash(&mut h);
+        std::mem::discriminant(&self.catalog.filter).hash(&mut h);
+        if let CullFilter::MinRating(r) = self.catalog.filter {
+            r.hash(&mut h);
+        }
+        self.catalog
+            .color_tag_filter
+            .as_ref()
+            .map(std::mem::discriminant)
+            .hash(&mut h);
+        self.catalog.search_query.hash(&mut h);
+        self.catalog.album_filter.is_some().hash(&mut h);
+        self.thumbnails.len().hash(&mut h);
+        self.assist.enabled.hash(&mut h);
+        self.assist.computing.hash(&mut h);
+        self.assist.sort_by_sharpness.hash(&mut h);
+        self.assist.generation.hash(&mut h);
+        self.similar.enabled.hash(&mut h);
+        self.similar.computing.hash(&mut h);
+        self.similar.generation.hash(&mut h);
+        self.similar.expanded.len().hash(&mut h);
+        self.catalog.entries.len().hash(&mut h);
+        for entry in &self.catalog.entries {
+            entry.path.hash(&mut h);
+            entry.meta.rating.hash(&mut h);
+            std::mem::discriminant(&entry.meta.flag).hash(&mut h);
+            std::mem::discriminant(&entry.effective_color_tag()).hash(&mut h);
+            entry.meta.variant_count().hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Hash input for the scrollable inspector controls (excluding `ui_cursor_rev` / `cursor_readout`).
+    /// Wave 2 `widgets.rs` can memoize the scroll body with this key while keeping `histogram_panel`
+    /// independently reactive to `ui_cursor_rev`.
+    pub fn inspector_controls_region_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.ui_inspector_rev.hash(&mut h);
+        self.inspector_w.to_bits().hash(&mut h);
+        self.image_generation.hash(&mut h);
+        self.active_tab.index().hash(&mut h);
+        std::mem::discriminant(&self.curve_channel).hash(&mut h);
+        std::mem::discriminant(&self.levels_channel).hash(&mut h);
+        std::mem::discriminant(&self.color_balance_view).hash(&mut h);
+        std::mem::discriminant(&self.color_editor_mode).hash(&mut h);
+        self.selected_color_slice.hash(&mut h);
+        self.dragging_curve_pt.hash(&mut h);
+        self.selected_hsl_band.hash(&mut h);
+        // Card & progressive disclosure booleans (may be toggled directly from widgets.rs)
+        for flag in [
+            self.base_open,
+            self.wb_open,
+            self.tone_open,
+            self.levels_open,
+            self.curve_open,
+            self.color_balance_open,
+            self.presence_open,
+            self.bw_open,
+            self.hsl_open,
+            self.clarity_open,
+            self.sharpen_open,
+            self.nr_open,
+            self.grain_open,
+            self.vignette_open,
+            self.crop_open,
+            self.rotate_open,
+            self.keystone_open,
+            self.lens_open,
+            self.grid_open,
+            self.layers_open,
+            self.masks_open,
+            self.local_adj_open,
+            self.heal_open,
+            self.film_neg_open,
+            self.profile_picker_open,
+            self.base_advanced_open,
+            self.wb_presets_open,
+            self.tone_advanced_open,
+            self.levels_advanced_open,
+            self.film_neg_advanced_open,
+            self.color_adv_range_open,
+            self.skin_tone_advanced_open,
+            self.bw_split_open,
+            self.clarity_advanced_open,
+            self.sharpen_advanced_open,
+            self.grain_advanced_open,
+            self.vignette_advanced_open,
+            self.crop_advanced_open,
+            self.keystone_advanced_open,
+            self.lens_advanced_open,
+            self.layers_mask_actions_open,
+            self.local_adj_advanced_open,
+            self.heal_advanced_open,
+            self.user_styles_advanced_open,
+            self.clipboard_groups_open,
+            self.clipboard_open,
+            self.variants_open,
+            self.styles_open,
+            self.user_styles_open,
+            self.probe_cmyk,
+            self.stack_styles,
+            self.normalize.open,
+            self.ai_select_invert,
+            self.ai_select_include_mode,
+            self.camera.crop_mode,
+        ] {
+            flag.hash(&mut h);
+        }
+        self.active_picker_kind().hash(&mut h);
+        std::mem::discriminant(&self.active_tool).hash(&mut h);
+        self.active_layer_index.hash(&mut h);
+        self.camera.view_color_range.hash(&mut h);
+        self.camera.mask_overlay_mode.hash(&mut h);
+        self.camera.soft_proof.is_active().hash(&mut h);
+        self.camera.soft_proof.gamut_warning.hash(&mut h);
+        self.pinned_readouts.len().hash(&mut h);
+        self.style_strength.to_bits().hash(&mut h);
+        self.brush_radius.to_bits().hash(&mut h);
+        self.brush_hardness.to_bits().hash(&mut h);
+        self.brush_opacity.to_bits().hash(&mut h);
+        self.heal_radius.to_bits().hash(&mut h);
+        self.heal_feather.to_bits().hash(&mut h);
+        self.heal_opacity.to_bits().hash(&mut h);
+        self.ai_select_points.len().hash(&mut h);
+        self.ai_select_bbox.is_some().hash(&mut h);
+        self.ai_segmenting_label.hash(&mut h);
+        self.clipboard_groups.len().hash(&mut h);
+        self.user_styles.len().hash(&mut h);
+        self.user_profiles.len().hash(&mut h);
+        self.active_variant_count().hash(&mut h);
+        self.active_variant_index().hash(&mut h);
+        self.style_name_edit.text.hash(&mut h);
+        self.style_name_edit.focused.hash(&mut h);
+        self.crop_ratio_edit.text.hash(&mut h);
+        self.crop_ratio_edit.focused.hash(&mut h);
+        self.tool_presets.curve_open.hash(&mut h);
+        self.tool_presets.levels_open.hash(&mut h);
+        self.tool_presets.curve_name_edit.text.hash(&mut h);
+        self.tool_presets.curve_name_edit.focused.hash(&mut h);
+        self.albums.name_edit.text.hash(&mut h);
+        self.albums.name_edit.focused.hash(&mut h);
+        self.meta_editor.any_focused().hash(&mut h);
+        self.recipe.layers.len().hash(&mut h);
+        self.recipe.heal_spots.len().hash(&mut h);
+        self.recipe.camera_profile.hash(&mut h);
+        self.recipe.preset_name.hash(&mut h);
+        self.recipe.exposure.to_bits().hash(&mut h);
+        self.recipe.temperature.to_bits().hash(&mut h);
+        self.recipe.geometry.straighten_deg.to_bits().hash(&mut h);
+        for v in self.recipe.geometry.crop {
+            v.to_bits().hash(&mut h);
+        }
+        self.recipe.geometry.rotate_90.hash(&mut h);
+        self.recipe.geometry.flip_h.hash(&mut h);
+        self.recipe.geometry.flip_v.hash(&mut h);
+        std::mem::discriminant(&self.recipe.geometry.grid).hash(&mut h);
+        self.recipe.geometry.grid_orientation.hash(&mut h);
+        h.finish()
+    }
+
+    /// Exact hash input for `rune::region_with("right-inspector", ...)` in Wave 1A.
+    /// Includes `ui_cursor_rev` / quantized `cursor_readout` RGB so the pinned histogram color probe
+    /// updates live on photo hover, while skipping rebuilds on unrelated chrome/loupe-only updates.
+    pub fn inspector_region_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.inspector_controls_region_key().hash(&mut h);
+        self.ui_cursor_rev.hash(&mut h);
+        self.cursor_readout.map(|c| c.rgb8).hash(&mut h);
+        h.finish()
+    }
+
+    /// Starts resizing the right inspector rail from its left divider handle.
+    pub fn start_inspector_resize(&mut self) {
+        self.rail_resize = RailResizeState::Inspector {
+            start_w: self.inspector_w,
+        };
+    }
+
+    /// Updates `inspector_w` from cumulative horizontal drag delta (dragging left widens inspector).
+    pub fn drag_inspector_resize(&mut self, delta_x: f32) {
+        if let RailResizeState::Inspector { start_w } = self.rail_resize {
+            let next = (start_w - delta_x).clamp(
+                crate::tokens::size::INSPECTOR_MIN_W,
+                crate::tokens::size::INSPECTOR_MAX_W,
+            );
+            if (next - self.inspector_w).abs() > 0.25 {
+                self.inspector_w = next;
+                self.bump_inspector_rev();
+            }
+        }
+    }
+
+    /// Starts resizing the bottom filmstrip rail from its top divider handle.
+    pub fn start_filmstrip_resize(&mut self) {
+        self.rail_resize = RailResizeState::Filmstrip {
+            start_h: self.filmstrip_h,
+        };
+    }
+
+    /// Updates `filmstrip_h` from cumulative vertical drag delta (dragging up tallens filmstrip).
+    pub fn drag_filmstrip_resize(&mut self, delta_y: f32) {
+        if let RailResizeState::Filmstrip { start_h } = self.rail_resize {
+            let next = (start_h - delta_y).clamp(
+                crate::tokens::size::FILMSTRIP_MIN_H,
+                crate::tokens::size::FILMSTRIP_MAX_H,
+            );
+            if (next - self.filmstrip_h).abs() > 0.25 {
+                self.filmstrip_h = next;
+                self.bump_filmstrip_rev();
+            }
+        }
+    }
+
+    /// Commits the active rail resize gesture.
+    pub fn end_rail_resize(&mut self) {
+        self.rail_resize = RailResizeState::Idle;
+    }
+
+    /// Cancels an active rail resize gesture and restores the rail's starting dimension.
+    pub fn cancel_rail_resize(&mut self) {
+        match self.rail_resize {
+            RailResizeState::Idle => {}
+            RailResizeState::Inspector { start_w } => {
+                self.inspector_w = start_w.clamp(
+                    crate::tokens::size::INSPECTOR_MIN_W,
+                    crate::tokens::size::INSPECTOR_MAX_W,
+                );
+                self.rail_resize = RailResizeState::Idle;
+                self.bump_inspector_rev();
+            }
+            RailResizeState::Filmstrip { start_h } => {
+                self.filmstrip_h = start_h.clamp(
+                    crate::tokens::size::FILMSTRIP_MIN_H,
+                    crate::tokens::size::FILMSTRIP_MAX_H,
+                );
+                self.rail_resize = RailResizeState::Idle;
+                self.bump_filmstrip_rev();
+            }
+        }
+    }
+
+    /// Resets workspace panel dimensions and visibility to Studio Airy defaults.
+    pub fn reset_workspace_layout(&mut self) {
+        self.inspector_w = crate::tokens::size::INSPECTOR_W;
+        self.filmstrip_h = crate::tokens::size::FILMSTRIP_H;
+        self.rail_resize = RailResizeState::Idle;
+        self.show_inspector = true;
+        self.show_filmstrip = false;
+        self.status_message = Some("Reset workspace layout to Studio Airy defaults".to_owned());
+        self.bump_all_ui_revs();
+    }
+
+    /// Appends a toast notification to the floating bottom-right stack (bounded to `MAX_VISIBLE_TOASTS`).
+    pub fn push_toast(
+        &mut self,
+        title: impl Into<String>,
+        detail: Option<String>,
+        tone: ToastTone,
+        action: Option<(String, ToastAction)>,
+    ) -> u64 {
+        let id = self.toast_next_id;
+        self.toast_next_id = self.toast_next_id.wrapping_add(1).max(1);
+        self.toasts.push(ToastItem {
+            id,
+            title: title.into(),
+            detail,
+            tone,
+            action,
+            created_at: Instant::now(),
+        });
+        while self.toasts.len() > MAX_VISIBLE_TOASTS {
+            self.toasts.remove(0);
+        }
+        id
+    }
+
+    /// Dismisses a toast by its unique ID. Returns `true` if a toast was removed.
+    pub fn dismiss_toast(&mut self, id: u64) -> bool {
+        let before = self.toasts.len();
+        self.toasts.retain(|t| t.id != id);
+        self.toasts.len() != before
+    }
+
+    /// Prunes toasts older than their severity TTL (`5.5s` info/success, `8.5s` warning/error).
+    pub fn prune_expired_toasts(&mut self) -> bool {
+        self.prune_expired_toasts_at(Instant::now())
+    }
+
+    /// Deterministic clock variant of [`Self::prune_expired_toasts`] for unit testing.
+    pub fn prune_expired_toasts_at(&mut self, now: Instant) -> bool {
+        let before = self.toasts.len();
+        self.toasts.retain(|t| {
+            let ttl = match t.tone {
+                ToastTone::Info | ToastTone::Success => Duration::from_millis(5500),
+                ToastTone::Warning | ToastTone::Error => Duration::from_millis(8500),
+            };
+            now.saturating_duration_since(t.created_at) < ttl
+        });
+        self.toasts.len() != before
+    }
+
+    /// Executes a toast's action button (`Reveal in Finder` / `Undo`) and dismisses the toast.
+    pub fn run_toast_action_tx(&mut self, id: u64, tx: &mut Tx) {
+        let action = self
+            .toasts
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.action.as_ref().map(|(_, a)| a.clone()));
+        self.dismiss_toast(id);
+        match action {
+            Some(ToastAction::RevealPath(path)) => {
+                Self::reveal_path_in_file_manager(&path);
+            }
+            Some(ToastAction::Undo) => {
+                self.undo_tx(tx);
+            }
+            None => {}
+        }
+    }
+
+    /// Reveals `path` in macOS Finder (or OS file manager on Linux/Windows).
+    pub fn reveal_path_in_file_manager(path: &Path) {
+        #[cfg(target_os = "macos")]
+        {
+            let mut cmd = Command::new("open");
+            if !path.is_dir() {
+                cmd.arg("-R");
+            }
+            let _ = cmd.arg(path).spawn();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let target = if path.is_dir() {
+                path
+            } else {
+                path.parent().unwrap_or(path)
+            };
+            let _ = Command::new("xdg-open").arg(target).spawn();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = Command::new("explorer").arg(path).spawn();
+        }
+    }
+
+    /// Opens the `⌘K` Command Palette with a clean search query.
+    pub fn open_command_palette(&mut self) {
+        self.command_palette.open = true;
+        self.command_palette.query.clear();
+        self.command_palette.query_edit.clear();
+        self.command_palette.selected = 0;
+        self.overlays_popover_open = false;
+        self.hovered_info = None;
+        self.clear_hover_intent();
+    }
+
+    /// Opens the `⌘K` Command Palette and focuses its search field immediately.
+    pub fn open_command_palette_tx(&mut self, tx: &mut Tx) {
+        self.open_command_palette();
+        tx.focus("command-palette-input", false);
+    }
+
+    /// Closes the `⌘K` Command Palette.
+    pub fn close_command_palette(&mut self) {
+        self.command_palette.open = false;
+        self.command_palette.query.clear();
+        self.command_palette.query_edit.clear();
+        self.command_palette.selected = 0;
+    }
+
+    /// Updates the `⌘K` Command Palette search query and resets list selection to `0`.
+    #[allow(dead_code)]
+    pub fn set_command_palette_query(&mut self, query: impl Into<String>) {
+        let q = query.into();
+        self.command_palette.query = q.clone();
+        self.command_palette.query_edit = TextEdit::new(&q);
+        self.command_palette.selected = 0;
+    }
+
+    /// Executes a `⌘K` Command Palette entry by its canonical command ID.
+    pub fn execute_command_palette_item(&mut self, item_id: &str, tx: Option<&mut Tx>) -> bool {
+        let ran = crate::command_palette::execute_command(self, item_id, tx);
+        self.close_command_palette();
+        if ran {
+            self.bump_all_ui_revs();
+        }
+        ran
+    }
+
+    /// Records the start of hovering a Tier 2 `ⓘ` badge (for 180ms hover-intent gating).
+    pub fn begin_hover_intent(&mut self, tip: InfoTip, now: Instant) {
+        let same_tip = self.hovered_info == Some(tip);
+        self.hovered_info = Some(tip);
+        if !same_tip {
+            self.hover_intent.hovered_info_since = Some(now);
+            self.hover_intent.hover_info_ready = false;
+        }
+    }
+
+    /// Advances hover-intent readiness once `HOVER_INTENT_DELAY_MS` has elapsed.
+    pub fn poll_hover_intent(&mut self, now: Instant) -> bool {
+        if self.hovered_info.is_none() {
+            self.hover_intent = HoverIntentState::default();
+            return false;
+        }
+        if self.hover_intent.hover_info_ready {
+            return false;
+        }
+        if let Some(since) = self.hover_intent.hovered_info_since
+            && now.saturating_duration_since(since) >= Duration::from_millis(HOVER_INTENT_DELAY_MS)
+        {
+            self.hover_intent.hover_info_ready = true;
+            return true;
+        }
+        false
+    }
+
+    /// Resets hover-intent timing state.
+    pub fn clear_hover_intent(&mut self) {
+        self.hover_intent = HoverIntentState::default();
+    }
+
+    /// Idle memory reclaim hook (`App::on_rest`): trims non-adjacent full-res FP16 frames from
+    /// `prefetch_cache` (retaining only active photo ± 2 neighbors) and prunes expired toasts.
+    /// Returns `true` only when visible UI state changed (e.g. an expired toast was removed).
+    pub fn on_rest_reclaim(&mut self) -> bool {
+        let keep: HashSet<PathBuf> = if let Some(active) = self.catalog.active_index {
+            let start = active.saturating_sub(2);
+            let end = (active + 2).min(self.catalog.entries.len().saturating_sub(1));
+            self.catalog
+                .entries
+                .get(start..=end)
+                .into_iter()
+                .flatten()
+                .map(|e| e.path.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+
+        if let Ok(mut cache) = self.prefetch_cache.lock() {
+            cache.retain(|path, _| keep.contains(path));
+        }
+
+        self.prune_expired_toasts()
+    }
+
+    /// Returns the currently armed eyedropper / canvas picker, if any.
+    pub fn active_picker_kind(&self) -> Option<ActivePickerKind> {
+        if self.wb_eyedropper_active {
+            return Some(ActivePickerKind::WhiteBalance);
+        }
+        if self.film_base_picker_active {
+            return Some(ActivePickerKind::FilmBase);
+        }
+        if self.color_slice_picker_active {
+            return Some(ActivePickerKind::ColorSlice);
+        }
+        if self.skin_picker_active {
+            return Some(ActivePickerKind::SkinTone);
+        }
+        if self.readout_picker_active {
+            return Some(ActivePickerKind::ColorReadout);
+        }
+        if let Some(white) = self.smart.levels_picker {
+            return Some(if white {
+                ActivePickerKind::LevelsWhite
+            } else {
+                ActivePickerKind::LevelsBlack
+            });
+        }
+        if let Some(norm) = self.normalize.picker {
+            return Some(match norm {
+                crate::normalize_ui::NormalizePick::Source => ActivePickerKind::NormalizeSource,
+                crate::normalize_ui::NormalizePick::Target => ActivePickerKind::NormalizeTarget,
+            });
+        }
+        if self.pickers.armed.is_some() {
+            return Some(ActivePickerKind::CurvePoint);
+        }
+        None
+    }
+
+    /// Disarms every canvas eyedropper / picker cleanly so no two pickers can conflict.
+    pub fn clear_all_pickers(&mut self) {
+        self.wb_eyedropper_active = false;
+        self.film_base_picker_active = false;
+        self.color_slice_picker_active = false;
+        self.skin_picker_active = false;
+        self.readout_picker_active = false;
+        self.smart.levels_picker = None;
+        self.normalize.picker = None;
+        self.pickers.armed = None;
     }
 
     pub fn set_show_export_tx(&mut self, show: bool, tx: &mut Tx) {
@@ -1804,12 +2504,15 @@ impl AppState {
     /// Sets the transient Tier 2 hover `ⓘ` info popover without dirtying recipe or undo history.
     pub fn set_hovered_info(&mut self, tip: InfoTip) {
         self.hovered_info = Some(tip);
+        self.hover_intent.hovered_info_since = Some(Instant::now());
+        self.hover_intent.hover_info_ready = true;
     }
 
     /// Clears the transient hover `ⓘ` info popover only if it still matches `title`.
     pub fn clear_hovered_info(&mut self, title: &'static str) {
         if self.hovered_info.is_some_and(|t| t.title == title) {
             self.hovered_info = None;
+            self.clear_hover_intent();
         }
     }
 
@@ -1852,15 +2555,13 @@ impl AppState {
         if self.show_grid_browser {
             self.camera.crop_mode = false;
             self.camera.loupe_enabled = false;
-            self.wb_eyedropper_active = false;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
-            self.readout_picker_active = false;
+            self.clear_all_pickers();
             self.status_message =
                 Some("Grid Browser — click to select, press G for Viewer".to_owned());
         } else {
             self.status_message = Some("Single-Frame Viewer".to_owned());
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
@@ -2464,6 +3165,7 @@ impl AppState {
         self.compiled_recipe = CompiledRecipe::from_recipe(&self.recipe);
         self.histogram =
             compute_histogram_compiled(&self.image.histogram_proxy, &self.compiled_recipe);
+        self.bump_all_ui_revs();
         self.sync_mcp_canvas_snapshot();
     }
 
@@ -2507,6 +3209,9 @@ impl AppState {
         self.recipe.preset_name = None;
         if refresh_histogram {
             self.recompute_histogram();
+        } else {
+            self.bump_inspector_rev();
+            self.bump_chrome_rev();
         }
         if done {
             self.catalog.update_active_recipe(self.recipe.clone());
@@ -2861,12 +3566,10 @@ impl AppState {
     }
 
     pub fn toggle_color_slice_picker_tx(&mut self, tx: &mut Tx) {
-        self.color_slice_picker_active = !self.color_slice_picker_active;
+        let next = !self.color_slice_picker_active;
+        self.clear_all_pickers();
+        self.color_slice_picker_active = next;
         if self.color_slice_picker_active {
-            self.smart.levels_picker = None;
-            self.pickers.armed = None;
-            self.wb_eyedropper_active = false;
-            self.skin_picker_active = false;
             self.camera.crop_mode = false;
             self.crop_drag = None;
             self.active_tab = InspectorTab::Color;
@@ -2879,16 +3582,15 @@ impl AppState {
         } else {
             self.status_message = Some("Cancelled Color Picker".to_owned());
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
     pub fn toggle_skin_picker_tx(&mut self, tx: &mut Tx) {
-        self.skin_picker_active = !self.skin_picker_active;
+        let next = !self.skin_picker_active;
+        self.clear_all_pickers();
+        self.skin_picker_active = next;
         if self.skin_picker_active {
-            self.smart.levels_picker = None;
-            self.pickers.armed = None;
-            self.wb_eyedropper_active = false;
-            self.color_slice_picker_active = false;
             self.camera.crop_mode = false;
             self.crop_drag = None;
             self.active_tab = InspectorTab::Color;
@@ -2899,6 +3601,7 @@ impl AppState {
         } else {
             self.status_message = Some("Cancelled Skin Tone Picker".to_owned());
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
@@ -3041,9 +3744,7 @@ impl AppState {
     pub fn toggle_crop_mode_tx(&mut self, tx: &mut Tx) {
         self.camera.crop_mode = !self.camera.crop_mode;
         if self.camera.crop_mode {
-            self.wb_eyedropper_active = false;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
+            self.clear_all_pickers();
             self.camera.view_color_range = -1;
             self.camera.split_compare = false;
             self.active_tab = InspectorTab::Crop;
@@ -3054,16 +3755,15 @@ impl AppState {
             self.crop_drag = None;
             self.status_message = Some("Applied crop preview".to_owned());
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
     pub fn toggle_wb_eyedropper_tx(&mut self, tx: &mut Tx) {
-        self.wb_eyedropper_active = !self.wb_eyedropper_active;
+        let next = !self.wb_eyedropper_active;
+        self.clear_all_pickers();
+        self.wb_eyedropper_active = next;
         if self.wb_eyedropper_active {
-            self.smart.levels_picker = None;
-            self.pickers.armed = None;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
             self.camera.view_color_range = -1;
             self.camera.crop_mode = false;
             self.crop_drag = None;
@@ -3074,6 +3774,7 @@ impl AppState {
         } else {
             self.status_message = Some("Cancelled WB Eyedropper".to_owned());
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
@@ -3100,13 +3801,26 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
-    /// O(1) live cursor color probe (`RGB • HSL • Lab`). Never recomputes the histogram.
+    /// O(1) live cursor color probe (`RGB • HSL • Lab`). Never recomputes the histogram
+    /// and bumps ONLY `ui_cursor_rev` when the sampled readout actually changes.
+    #[allow(dead_code)]
     pub fn update_cursor_readout(&mut self, local_x: f32, local_y: f32) {
+        let _ = self.update_cursor_readout_changed(local_x, local_y);
+    }
+
+    /// Variant of [`Self::update_cursor_readout`] returning `true` only when `cursor_readout`
+    /// changed so pointer-move handlers can call `tx.live_only()` on identical samples.
+    pub fn update_cursor_readout_changed(&mut self, local_x: f32, local_y: f32) -> bool {
+        let prev = self.cursor_readout;
         let w = self.viewport_rect_pts[0];
         let h = self.viewport_rect_pts[1];
         if w <= 1.0 || h <= 1.0 {
             self.cursor_readout = None;
-            return;
+            let changed = prev != self.cursor_readout;
+            if changed {
+                self.bump_cursor_rev();
+            }
+            return changed;
         }
         let slot_u = (local_x / w).clamp(0.0, 1.0);
         let is_before = self.camera.show_original
@@ -3120,7 +3834,11 @@ impl AppState {
             self.viewport_local_to_source_uv_with_distortion(local_x, local_y, distortion)
         else {
             self.cursor_readout = None;
-            return;
+            let changed = prev != self.cursor_readout;
+            if changed {
+                self.bump_cursor_rev();
+            }
+            return changed;
         };
         let src_lin = self.sample_raw_pixel_linear(su, sv);
         let graded_lin = if is_before {
@@ -3139,7 +3857,13 @@ impl AppState {
             (srgb[2] * 255.0).round().clamp(0.0, 255.0) as u8,
         ];
         let (hsl, lab) = rgb_to_hsl_and_lab(srgb);
-        self.cursor_readout = Some(CursorColorReadout { rgb8, hsl, lab });
+        let next = Some(CursorColorReadout { rgb8, hsl, lab });
+        let changed = prev != next;
+        self.cursor_readout = next;
+        if changed {
+            self.bump_cursor_rev();
+        }
+        changed
     }
 
     pub(crate) fn viewport_local_to_source_uv(
@@ -3773,10 +4497,7 @@ impl AppState {
         if tool.is_retouch_or_mask() {
             self.camera.crop_mode = false;
             self.crop_drag = None;
-            self.wb_eyedropper_active = false;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
-            self.readout_picker_active = false;
+            self.clear_all_pickers();
             self.camera.view_color_range = -1;
             self.show_grid_browser = false;
             self.active_tab = InspectorTab::Layers;
@@ -3788,6 +4509,7 @@ impl AppState {
                 self.ai_select_target_layer = self.active_layer_index;
             }
         }
+        self.bump_all_ui_revs();
         self.status_message = Some(match tool {
             CanvasTool::Hand => "Hand cursor active".to_owned(),
             CanvasTool::AiSelect => {
@@ -3979,6 +4701,12 @@ impl AppState {
         let mut msg = format!("{name} · {}", status.compact_badge());
         if let Some(note) = &status.fallback_note {
             msg.push_str(&format!(" ({note})"));
+            self.push_toast(
+                format!("{name} used fallback"),
+                Some(note.clone()),
+                ToastTone::Warning,
+                None,
+            );
         }
         self.last_ai_mask_status = Some(status);
         self.status_message = Some(msg);
@@ -4135,7 +4863,9 @@ impl AppState {
                 true
             }
             Err(err) => {
-                self.status_message = Some(format!("AI Select failed: {err}"));
+                let err_str = err.to_string();
+                self.status_message = Some(format!("AI Select failed: {err_str}"));
+                self.push_toast("AI Select failed", Some(err_str), ToastTone::Error, None);
                 false
             }
         }
@@ -4981,14 +5711,10 @@ impl AppState {
     }
 
     pub fn toggle_film_base_picker_tx(&mut self, tx: &mut Tx) {
-        self.film_base_picker_active = !self.film_base_picker_active;
+        let next = !self.film_base_picker_active;
+        self.clear_all_pickers();
+        self.film_base_picker_active = next;
         if self.film_base_picker_active {
-            self.smart.levels_picker = None;
-            self.pickers.armed = None;
-            self.wb_eyedropper_active = false;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
-            self.readout_picker_active = false;
             self.active_tool = CanvasTool::Hand;
             self.camera.crop_mode = false;
             self.active_tab = InspectorTab::Light;
@@ -4998,6 +5724,7 @@ impl AppState {
         } else {
             self.status_message = Some("Cancelled Film Base Picker".to_owned());
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
@@ -5496,28 +6223,39 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
+    #[allow(dead_code)]
     pub fn update_loupe_uv(&mut self, local_x: f32, local_y: f32) {
+        let _ = self.update_loupe_uv_changed(local_x, local_y);
+    }
+
+    /// Updates `camera.loupe_uv` and returns `true` only when the UV moved measurably.
+    /// Does not bump toolbar, inspector, filmstrip, or status revisions.
+    pub fn update_loupe_uv_changed(&mut self, local_x: f32, local_y: f32) -> bool {
         let w = self.viewport_rect_pts[0];
         let h = self.viewport_rect_pts[1];
         if w > 1.0 && h > 1.0 {
-            self.camera.loupe_uv = [(local_x / w).clamp(0.0, 1.0), (local_y / h).clamp(0.0, 1.0)];
+            let next = [(local_x / w).clamp(0.0, 1.0), (local_y / h).clamp(0.0, 1.0)];
+            let prev = self.camera.loupe_uv;
+            if (next[0] - prev[0]).abs() > 1e-5 || (next[1] - prev[1]).abs() > 1e-5 {
+                self.camera.loupe_uv = next;
+                return true;
+            }
         }
+        false
     }
 
     pub fn toggle_readout_picker_tx(&mut self, tx: &mut Tx) {
-        self.readout_picker_active = !self.readout_picker_active;
+        let next = !self.readout_picker_active;
+        self.clear_all_pickers();
+        self.readout_picker_active = next;
         if self.readout_picker_active {
-            self.smart.levels_picker = None;
-            self.pickers.armed = None;
-            self.wb_eyedropper_active = false;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
             self.camera.crop_mode = false;
             self.status_message =
                 Some("Pin Readout — click photo to pin live RGB/Lab marker (#1–#4)".to_owned());
         } else {
             self.status_message = Some("Pin Readout tool OFF".to_owned());
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
@@ -5664,12 +6402,24 @@ impl AppState {
                     out_dir.display()
                 );
                 self.status_message = Some(msg.clone());
+                self.push_toast(
+                    format!("Exported {} recipe(s)", items.len()),
+                    Some(out_dir.display().to_string()),
+                    ToastTone::Success,
+                    Some((
+                        "Reveal in Finder".to_owned(),
+                        ToastAction::RevealPath(out_dir),
+                    )),
+                );
                 self.show_export = false;
+                self.bump_all_ui_revs();
                 self.sync_window_state(tx);
                 tx.announce(msg, LiveRegion::Polite);
             }
             Err(err) => {
-                self.status_message = Some(format!("Multi-recipe export failed: {err}"));
+                let err_str = err.to_string();
+                self.status_message = Some(format!("Multi-recipe export failed: {err_str}"));
+                self.push_toast("Export failed", Some(err_str), ToastTone::Error, None);
             }
         }
     }
@@ -5679,7 +6429,16 @@ impl AppState {
     }
 
     pub fn reset_recipe_tx(&mut self, tx: &mut Tx) {
+        let was_modified = !self.recipe.is_neutral();
         self.reset_recipe();
+        if was_modified {
+            self.push_toast(
+                "Reset adjustments to Neutral",
+                None,
+                ToastTone::Info,
+                Some(("Undo".to_owned(), ToastAction::Undo)),
+            );
+        }
         self.sync_window_state(tx);
         tx.announce("Reset all adjustments", LiveRegion::Polite);
     }
@@ -5768,11 +6527,20 @@ impl AppState {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "sidecar".to_owned());
                 self.status_message = Some(format!("Saved sidecar {name}"));
+                self.push_toast(
+                    "Sidecar saved",
+                    Some(name.clone()),
+                    ToastTone::Success,
+                    Some(("Reveal".to_owned(), ToastAction::RevealPath(sidecar))),
+                );
+                self.bump_all_ui_revs();
                 self.sync_window_state(tx);
                 tx.announce(format!("Saved sidecar {name}"), LiveRegion::Polite);
             }
             Err(err) => {
-                self.status_message = Some(format!("Sidecar save failed: {err}"));
+                let err_str = err.to_string();
+                self.status_message = Some(format!("Sidecar save failed: {err_str}"));
+                self.push_toast("Sidecar save failed", Some(err_str), ToastTone::Error, None);
             }
         }
     }
@@ -5833,11 +6601,10 @@ impl AppState {
                 crate::metadata_view::on_photo_switch(self);
                 self.history.clear();
                 self.camera.reset();
-                self.wb_eyedropper_active = false;
-                self.color_slice_picker_active = false;
-                self.skin_picker_active = false;
+                self.clear_all_pickers();
                 self.camera.view_color_range = -1;
                 self.cursor_readout = None;
+                self.bump_cursor_rev();
                 self.recompute_histogram();
                 self.status_message = Some(format!("Loaded {name} ({dims})"));
 
@@ -5996,11 +6763,10 @@ impl AppState {
             self.clear_transient_interactions();
             self.reset_ai_select_for_photo_switch();
             crate::metadata_view::on_photo_switch(self);
-            self.wb_eyedropper_active = false;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
+            self.clear_all_pickers();
             self.camera.view_color_range = -1;
             self.cursor_readout = None;
+            self.bump_cursor_rev();
             self.history.clear();
             self.recompute_histogram();
             self.status_message = Some(format!("Switched to demo frame: {name}"));
@@ -6040,11 +6806,10 @@ impl AppState {
                 crate::metadata_view::on_photo_switch(self);
                 self.history.clear();
                 self.camera.reset();
-                self.wb_eyedropper_active = false;
-                self.color_slice_picker_active = false;
-                self.skin_picker_active = false;
+                self.clear_all_pickers();
                 self.camera.view_color_range = -1;
                 self.cursor_readout = None;
+                self.bump_cursor_rev();
                 self.recompute_histogram();
                 self.status_message = Some(format!("Loaded {name} ({dims})"));
                 tx.set_represented_file(Some(path));
@@ -6183,16 +6948,17 @@ impl AppState {
 
     pub fn export_to_path_tx(&mut self, dest: PathBuf, tx: &mut Tx) {
         if is_raw_extension(&dest) {
-            self.status_message = Some(format!(
-                "Export blocked: refusing to write to RAW/camera file '{}'",
-                dest.display()
-            ));
+            let msg = format!("Refusing to overwrite RAW/camera file '{}'", dest.display());
+            self.status_message = Some(format!("Export blocked: {msg}"));
+            self.push_toast("Export blocked", Some(msg), ToastTone::Error, None);
             return;
         }
         if let Some(src) = self.image.source_path.as_deref()
             && let Err(err) = guard_not_source(src, &dest)
         {
-            self.status_message = Some(format!("Export blocked: {err}"));
+            let msg = err.to_string();
+            self.status_message = Some(format!("Export blocked: {msg}"));
+            self.push_toast("Export blocked", Some(msg), ToastTone::Error, None);
             return;
         }
         let ext = dest
@@ -6219,10 +6985,20 @@ impl AppState {
                     .unwrap_or_else(|| dest.display().to_string());
                 let msg = format!("Exported {name} ({label})");
                 self.status_message = Some(msg.clone());
+                self.push_toast(
+                    format!("Exported {name}"),
+                    Some(label.to_owned()),
+                    ToastTone::Success,
+                    Some(("Reveal in Finder".to_owned(), ToastAction::RevealPath(dest))),
+                );
+                self.bump_status_rev();
                 tx.announce(msg, LiveRegion::Polite);
             }
             Err(err) => {
-                self.status_message = Some(format!("Export failed: {err}"));
+                let err_str = err.to_string();
+                self.status_message = Some(format!("Export failed: {err_str}"));
+                self.push_toast("Export failed", Some(err_str), ToastTone::Error, None);
+                self.bump_status_rev();
             }
         }
     }

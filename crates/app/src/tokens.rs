@@ -5,8 +5,65 @@
 //! and semantic scope/diagnostic colors exclusively from this module.
 
 use rune::color::srgb_decode;
-use rune::{Color, TextStyle};
+use rune::{Color, Spring, TextStyle};
 use rune_kit::Kit;
+
+/// Standardized modal dialog footprints clamped to the active window (`opencode-rune` parity).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum DialogSize {
+    /// 480 × 368 — confirmations, about sheets, and compact forms.
+    #[default]
+    Normal,
+    /// 680 × 600 — command palette, pickers, and searchable lists.
+    Large,
+    /// 880 × 680 — long documents and settings-style modal panels.
+    XLarge,
+}
+
+impl DialogSize {
+    /// Nominal width clamped to `win_w - 32.0`.
+    #[inline]
+    pub fn width(self, win_w: f32) -> f32 {
+        let nominal = match self {
+            Self::Normal => 480.0,
+            Self::Large => 680.0,
+            Self::XLarge => 880.0,
+        };
+        (win_w - 32.0).min(nominal).max(0.0)
+    }
+
+    /// Nominal height clamped cleanly inside the window.
+    #[inline]
+    pub fn height(self, win_h: f32) -> f32 {
+        match self {
+            Self::Normal => (win_h - 32.0).min(368.0),
+            Self::Large => (win_h - 96.0).min(600.0),
+            Self::XLarge => (win_h - 96.0).min(680.0),
+        }
+        .max(0.0)
+    }
+
+    /// Top inset keeping a top-anchored modal vertically balanced inside the window.
+    #[inline]
+    pub fn top(self, win_h: f32) -> f32 {
+        ((win_h - self.height(win_h)) * 0.5).max(16.0)
+    }
+}
+
+/// Centralized motion constants (`Studio Airy` panel collapse & popover open cadence).
+pub mod motion {
+    use super::Spring;
+
+    /// Smooth critically damped spring for inspector/filmstrip rail collapse and toast transitions.
+    pub const PANEL_SPRING: Spring = Spring::new(0.24, 0.0);
+    /// Standard popover entrance duration in seconds (`120 ms`).
+    #[allow(dead_code)]
+    pub const POPOVER_OPEN_SECS: f32 = 0.12;
+}
+
+#[allow(unused_imports)]
+pub use motion::{PANEL_SPRING, POPOVER_OPEN_SECS};
 
 /// Returns the canonical Anomaly OpenCode dark `Kit`.
 #[inline]
@@ -60,6 +117,8 @@ pub mod size {
     pub const TITLEBAR_H: f32 = 50.0;
     pub const STATUS_BAR_H: f32 = 30.0;
     pub const INSPECTOR_W: f32 = 388.0;
+    pub const INSPECTOR_MIN_W: f32 = 320.0;
+    pub const INSPECTOR_MAX_W: f32 = 540.0;
     pub const CARD_INNER_W: f32 = 332.0;
 
     pub const HISTOGRAM_W: f32 = 332.0;
@@ -69,6 +128,9 @@ pub mod size {
     pub const CURVE_H: f32 = 152.0;
 
     pub const FILMSTRIP_H: f32 = 160.0;
+    pub const FILMSTRIP_MIN_H: f32 = 116.0;
+    pub const FILMSTRIP_MAX_H: f32 = 240.0;
+    pub const RESIZE_HANDLE_HIT: f32 = 8.0;
     pub const FILMSTRIP_HEADER_H: f32 = 36.0;
     pub const THUMB_CARD_W: f32 = 150.0;
     pub const THUMB_PREVIEW_W: f32 = 140.0;
@@ -122,7 +184,9 @@ pub mod size {
     pub const DIVIDER_TOOLBAR_H: f32 = 16.0;
     pub const DIVIDER_STATUS_H: f32 = 12.0;
 
+    #[allow(dead_code)]
     pub const DIALOG_ABOUT_W: f32 = 360.0;
+    #[allow(dead_code)]
     pub const DIALOG_CLOSE_W: f32 = 380.0;
     pub const SETTINGS_SIDEBAR_W: f32 = 224.0;
     pub const SETTINGS_CONTENT_MAX_W: f32 = 700.0;

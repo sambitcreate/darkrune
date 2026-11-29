@@ -3,7 +3,7 @@
 //! The overlay itself is drawn by `apply_crop_overlay` in `shaders/develop.wgsl`; the recipe
 //! fields (`geometry.grid`, `geometry.grid_orientation`) are shared with the CLI and MCP.
 
-use rune::{Cursor, El, Tx, col, row, text};
+use rune::{El, Tx, col, row, text};
 use rune_editor_core::CompositionGrid;
 use rune_editor_core::geometry::{
     GRID_ORIENT_FLIP_H, GRID_ORIENT_FLIP_V, GRID_ORIENT_TRANSPOSE, rotate_grid_orientation,
@@ -40,7 +40,6 @@ fn orient_btn(
         .role("button")
         .label(label)
         .focusable(true)
-        .cursor(Cursor::Pointer)
         .grow(1.0)
         .min_w(0.0)
         .justify_center()
@@ -58,7 +57,7 @@ fn orient_btn(
                 } else {
                     k.c.text_base
                 })
-                .truncate(),
+                .truncate_fade(),
         )
         .on_press_tx(on_press)
 }

@@ -2,7 +2,7 @@
 //! a collapsible "Presets" disclosure listing the shared `rune_editor_core::tool_presets`
 //! tables (+ user curve presets) and a "Save current curve" row. CLI/MCP use the same tables.
 
-use rune::{Cursor, El, TextEdit, Tx, col, row, text};
+use rune::{El, TextEdit, Tx, col, row, text};
 use rune_editor_core::ToneCurves;
 use rune_editor_core::tool_presets::{
     BUILTIN_CURVE_PRESETS, BUILTIN_LEVELS_PRESETS, USER_CURVE_PRESET_PREFIX, UserCurvePreset,
@@ -46,7 +46,6 @@ fn pill(
         .role("button")
         .label(format!("Apply preset {label}"))
         .focusable(true)
-        .cursor(Cursor::Pointer)
         .grow(1.0)
         .min_w(0.0)
         .px(space::MD)
@@ -63,7 +62,7 @@ fn pill(
                 } else {
                     k.c.text_base
                 })
-                .truncate(),
+                .truncate_fade(),
         )
         .on_press_tx(on_press)
 }

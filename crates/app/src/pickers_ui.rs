@@ -6,7 +6,7 @@
 //! point on the active curve tab. The new point is then dragged in the curve widget as usual.
 //! Edits go through `commit_recipe_change` (undo history, dirty tracking, MCP sync).
 
-use rune::{Cursor, El, Tx, row, text};
+use rune::{El, Tx, row, text};
 use rune_editor_core::curve_pick::{CurvePickChannel, pick_curve_point};
 use rune_kit::Kit;
 
@@ -155,12 +155,6 @@ pub fn picker_btn(
         .label(help)
         .help(help)
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
         .center()
         .radius(k.radius.sm)

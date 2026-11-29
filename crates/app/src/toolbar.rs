@@ -4,7 +4,10 @@
 //! with titlebar controls, enables native `.window_drag()` on empty bar area, and keeps
 //! diagnostic overlays tucked inside a crisp frosted `Overlays ▾` popover.
 
-use rune::{ChromeInsets, Color, Cursor, El, Tx, col, el, icon, row, text};
+use rune::{
+    Align, ChromeInsets, Color, Curve, Easing, El, Side, Transition, Tx, Vec2, col, el, icon, row,
+    text,
+};
 use rune_editor_core::CompositionGrid;
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, Kit, SegmentedControl,
@@ -13,7 +16,7 @@ use rune_kit::{
 use rune_theme_opencode::icons;
 
 use crate::state::AppState;
-use crate::tokens::{border, color, radius, size, space, ty};
+use crate::tokens::{POPOVER_OPEN_SECS, border, color, radius, size, space, ty};
 
 pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
     let left_pad = insets.leading + space::XXL;
@@ -32,6 +35,7 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
             row()
                 .items_center()
                 .gap(space::SM)
+                .help("Rune Darkroom — Command Palette (⌘K)")
                 .child(
                     icon(&icons::PHOTO, size::ICON_LG)
                         .color(k.c.icon_base)
@@ -48,7 +52,7 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
             text(s.image.display_name.as_str())
                 .font(ty::control_label(k))
                 .color(k.c.text_muted)
-                .truncate(),
+                .truncate_fade(),
         );
 
     if s.is_dirty() {
@@ -113,12 +117,6 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .help("Toggle Exposure Clipping, Focus Mask, Mask Overlay, Loupe & Composition Grid")
         .expanded(overlays_open)
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .h(size::ACTION_PILL_H)
         .px(space::LG)
         .items_center()
@@ -208,12 +206,6 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .label("Settings and Local MCP")
         .help("Open Settings & Local MCP Server controls (⌘,)")
         .focusable(true)
-        .focus_ring(
-            border::FOCUS_RING,
-            border::FOCUS_OFFSET_TIGHT,
-            k.c.border_focus,
-        )
-        .cursor(Cursor::Pointer)
         .h(size::ACTION_PILL_H)
         .px(space::LG)
         .items_center()
@@ -324,7 +316,6 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
             .role("menuitemcheckbox")
             .label(label)
             .checked(active)
-            .cursor(Cursor::Pointer)
             .w_full()
             .h(size::ACTION_PILL_H)
             .px(space::MD)
@@ -384,11 +375,17 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
             .key("overlays-popover-card")
             .role("menu")
             .label("Overlays and diagnostics")
-            .pin(
-                None,
-                Some(size::TITLEBAR_H + space::SM),
-                Some(space::XXL + 188.0),
-                None,
+            .anchored_fit(
+                "btn-overlays-popover",
+                Side::Bottom,
+                Align::End,
+                (size::TITLEBAR_H - size::ACTION_PILL_H) * 0.5 + space::SM,
+            )
+            .anchored_round()
+            .transition(Transition::scale_anchor(0.96, Vec2::new(1.0, 0.0)))
+            .transition_motion(
+                Curve::tween(POPOVER_OPEN_SECS, Easing::EASE_OUT),
+                Curve::tween(0.08, Easing::EASE_IN),
             )
             .w(size::OVERLAYS_POPOVER_W)
             .padding(space::CARD_PAD)
@@ -502,7 +499,6 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                     .h(size::PILL_H)
                     .radius(k.radius.md)
                     .hover(k.c.layer_02)
-                    .cursor(Cursor::Pointer)
                     .child(
                         text("Proof Margin")
                             .font(ty::control_label(k))

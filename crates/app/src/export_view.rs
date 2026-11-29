@@ -7,7 +7,7 @@ use rune::{Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_editor_decode::{ExportColorSpace, ExportFormat, WatermarkPosition};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Checkbox, ControlSize, Divider, Kit,
-    SegmentedControl, Switch, TextInput,
+    ScrollBar as _, ScrollBarStyle, SegmentedControl, Switch, TextInput,
 };
 use rune_theme_opencode::icons;
 
@@ -54,6 +54,9 @@ pub fn export_view(s: &AppState, k: &Kit) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .scroll_edge_fade(size::SCROLL_FADE)
+        .scroll_margin(size::SCROLL_FADE)
+        .on_layout_tx(|_: &mut AppState, _, tx| tx.live_only())
         .child(
             col()
                 .w_full()
@@ -72,7 +75,7 @@ pub fn export_view(s: &AppState, k: &Kit) -> El {
         .min_h(0.0)
         .fill(k.c.page)
         .child(sidebar)
-        .child(k.scroll_bar(scroll_viewport))
+        .child(scroll_viewport.scroll_bar_styled(ScrollBarStyle::scroll_view(k)))
 }
 
 fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h: u32) -> El {
@@ -118,7 +121,7 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
                     text(s.image.display_name.as_str())
                         .font(ty::control_label_medium(k))
                         .color(k.c.text_base)
-                        .truncate(),
+                        .truncate_fade(),
                 )
                 .child(
                     text(format!("Source Crop: {out_w}×{out_h} px"))
@@ -133,7 +136,7 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
                     ))
                     .font(ty::mono_compact(k))
                     .color(k.c.text_muted)
-                    .truncate(),
+                    .truncate_fade(),
                 )
                 .child(
                     Badge::new(format!("{enabled_count} Active Recipe(s)"))
@@ -285,11 +288,19 @@ fn recipes_card(s: &AppState, k: &Kit) -> El {
                 row()
                     .items_center()
                     .gap(space::MD)
-                    .child(text(preview).font(ty::mono_compact(k)).color(if enabled {
-                        k.c.text_accent
-                    } else {
-                        k.c.text_faint
-                    }))
+                    .min_w(0.0)
+                    .shrink()
+                    .child(
+                        text(preview)
+                            .font(ty::mono_compact(k))
+                            .color(if enabled {
+                                k.c.text_accent
+                            } else {
+                                k.c.text_faint
+                            })
+                            .shrink()
+                            .truncate_fade(),
+                    )
                     .child(
                         Button::new(format_chip_label(spec.options.format))
                             .variant(ButtonVariant::Neutral)
@@ -344,7 +355,7 @@ fn naming_card(s: &AppState, k: &Kit) -> El {
                 .key(format!("token-chip-{token}"))
                 .role("button")
                 .label(format!("Insert naming token {token}"))
-                .cursor(Cursor::Pointer)
+                .focusable(true)
                 .px(space::MD)
                 .h(size::PILL_COMPACT_H)
                 .center()
@@ -370,6 +381,7 @@ fn naming_card(s: &AppState, k: &Kit) -> El {
                 .w_full()
                 .items_center()
                 .justify_between()
+                .gap(space::MD)
                 .child(
                     text("Output Naming Template")
                         .font(ty::dialog_title(k))
@@ -378,7 +390,9 @@ fn naming_card(s: &AppState, k: &Kit) -> El {
                 .child(
                     text(format!("Preview: {preview_name}"))
                         .font(ty::mono_compact(k))
-                        .color(k.c.text_accent),
+                        .color(k.c.text_accent)
+                        .shrink()
+                        .truncate_fade(),
                 ),
         )
         .child(
@@ -447,7 +461,7 @@ fn watermark_card(s: &AppState, k: &Kit) -> El {
                 .role("radio")
                 .label(format!("Watermark position {}", pos.label()))
                 .checked(active)
-                .cursor(Cursor::Pointer)
+                .focusable(true)
                 .grow(1.0)
                 .min_w(0.0)
                 .h(size::PILL_H)
@@ -646,16 +660,22 @@ fn export_action_bar(s: &AppState, k: &Kit, enabled_count: usize) -> El {
                     text(dest_label)
                         .font(ty::mono_compact(k))
                         .color(k.c.text_muted)
-                        .truncate(),
+                        .truncate_fade(),
                 ),
         )
-        .child(
-            Button::new(format!("Export {enabled_count} Recipe(s)…"))
+        .child({
+            let export_disabled = enabled_count == 0;
+            let btn = Button::new(format!("Export {enabled_count} Recipe(s)…"))
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Regular)
                 .icon(&icons::SHARE)
-                .disabled(enabled_count == 0)
+                .disabled(export_disabled)
                 .on_press_tx(|_: &mut AppState, tx| trigger_multi_recipe_folder_export(tx))
-                .build(k),
-        )
+                .build(k);
+            if export_disabled {
+                btn.cursor(Cursor::NotAllowed)
+            } else {
+                btn
+            }
+        })
 }

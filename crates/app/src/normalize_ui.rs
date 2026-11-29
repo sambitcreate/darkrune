@@ -6,7 +6,7 @@
 //! saved target). Edits go through `commit_recipe_change` (undo history, dirty tracking, MCP
 //! sync) exactly like `rd normalize` and MCP `rune_edit_photo` `normalize`.
 
-use rune::{Cursor, El, Tx, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use rune_editor_core::normalize::{develop_display_linear, normalize_white_balance};
 use rune_kit::Kit;
 
@@ -171,7 +171,6 @@ fn pill(
         .label(label)
         .help(label)
         .focusable(true)
-        .cursor(Cursor::Pointer)
         .grow(1.0)
         .h(size::PILL_H)
         .px(space::MD)

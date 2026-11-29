@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rune::{Cursor, El, TextEdit, Tx, col, el, row, text};
+use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_editor_core::{
     EditActor, IPTC_FIELDS, IptcMeta, MetaCopyOptions, MetaPatch, MetaWriteOptions, PhotoMeta,
     apply_meta_patch, apply_meta_patch_to_file, copy_patch_from,
@@ -380,7 +380,7 @@ fn keyword_chip(k: &Kit, idx: usize, kw: &str) -> El {
                     text(leaf)
                         .font(ty::control_label(k))
                         .color(k.c.text_base)
-                        .truncate(),
+                        .truncate_fade(),
                 )
                 .child(
                     text(parent.unwrap_or_else(|| {
@@ -392,7 +392,7 @@ fn keyword_chip(k: &Kit, idx: usize, kw: &str) -> El {
                     }))
                     .font(ty::mono_micro(k))
                     .color(k.c.text_faint)
-                    .truncate(),
+                    .truncate_fade(),
                 ),
         )
         .child(
@@ -584,7 +584,7 @@ fn rename_card(s: &AppState, k: &Kit) -> El {
             text(line.as_str())
                 .font(ty::mono_micro(k))
                 .color(k.c.text_muted)
-                .truncate(),
+                .truncate_fade(),
         );
     }
     card.child(
@@ -726,11 +726,9 @@ pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
         );
     }
     body.child(
-        el().cursor(Cursor::Default).child(
-            text("CLI: rd meta  ·  MCP: rune_metadata")
-                .font(ty::mono_micro(k))
-                .color(k.c.text_faint),
-        ),
+        text("CLI: rd meta  ·  MCP: rune_metadata")
+            .font(ty::mono_micro(k))
+            .color(k.c.text_faint),
     )
 }
 

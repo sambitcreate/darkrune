@@ -5,14 +5,14 @@
 //! badges replacing walls of helper prose, and inline `▸` progressive disclosure drawers.
 
 use rune::file_dialog::FileDialogOptions;
-use rune::{Color, Cursor, El, ScrollSpec, col, el, icon, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, Shadow, col, el, icon, row, text};
 use rune_editor_core::{
     ModelId, ModelInstallState, ModelStatus, SegmentationEngine, models_root_dir,
 };
 use rune_editor_mcp::{MCP_PROTOCOL_LATEST, McpSettings};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, ControlSize, Divider, Kit,
-    SegmentedControl, Switch,
+    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, ControlSize, Divider, Keybind,
+    KeybindVariant, Kit, ScrollBar as _, ScrollBarStyle, SegmentedControl, Switch,
 };
 use rune_theme_opencode::icons;
 
@@ -57,6 +57,9 @@ pub fn settings_view(s: &AppState, k: &Kit) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .scroll_edge_fade(size::SCROLL_FADE)
+        .scroll_margin(size::SCROLL_FADE)
+        .on_layout_tx(|_: &mut AppState, _, tx| tx.live_only())
         .child(scroll_content);
 
     row()
@@ -66,7 +69,7 @@ pub fn settings_view(s: &AppState, k: &Kit) -> El {
         .min_h(0.0)
         .fill(k.c.page)
         .child(sidebar)
-        .child(k.scroll_bar(scroll_viewport))
+        .child(scroll_viewport.scroll_bar_styled(ScrollBarStyle::scroll_view(k)))
 }
 
 fn settings_sidebar(s: &AppState, k: &Kit) -> El {
@@ -108,7 +111,7 @@ fn settings_sidebar(s: &AppState, k: &Kit) -> El {
                     },
                 )
                 .hover(k.c.layer_02)
-                .cursor(Cursor::Pointer)
+                .focusable(true)
                 .on_press(move |s: &mut AppState| {
                     s.settings_section = sec;
                     s.hovered_info = None;
@@ -654,7 +657,7 @@ fn ai_models_section(s: &AppState, k: &Kit) -> El {
                 .key(format!("ai-engine-{}", engine.as_str()))
                 .role("radio")
                 .checked(active)
-                .cursor(Cursor::Pointer)
+                .focusable(true)
                 .grow(1.0)
                 .min_w(0.0)
                 .h(size::PILL_H)
@@ -683,7 +686,7 @@ fn ai_models_section(s: &AppState, k: &Kit) -> El {
                         } else {
                             k.c.text_muted
                         })
-                        .truncate(),
+                        .truncate_fade(),
                 )
                 .on_press_tx(move |s: &mut AppState, tx| s.set_ai_engine_tx(engine, tx)),
         );
@@ -849,7 +852,7 @@ fn ai_models_section(s: &AppState, k: &Kit) -> El {
                         text(models_dir_display)
                             .font(ty::mono_compact(k))
                             .color(k.c.text_muted)
-                            .truncate(),
+                            .truncate_fade(),
                     ),
             )
             .child(
@@ -1031,7 +1034,8 @@ fn downloadable_model_card(s: &AppState, k: &Kit, id: ModelId, status: &ModelSta
                     .child(
                         text(spec.hf_repo)
                             .font(ty::mono_micro(k))
-                            .color(k.c.text_faint),
+                            .color(k.c.text_faint)
+                            .truncate_fade(),
                     ),
             )
             .child(state_badge),
@@ -1088,7 +1092,7 @@ fn downloadable_model_card(s: &AppState, k: &Kit, id: ModelId, status: &ModelSta
                             ))
                             .font(ty::mono_micro(k))
                             .color(k.c.text_base)
-                            .truncate(),
+                            .truncate_fade(),
                         )
                         .child(
                             text(format!(
@@ -1105,7 +1109,7 @@ fn downloadable_model_card(s: &AppState, k: &Kit, id: ModelId, status: &ModelSta
                     text(file_name.as_str())
                         .font(ty::mono_micro(k))
                         .color(k.c.text_faint)
-                        .truncate(),
+                        .truncate_fade(),
                 ),
         );
     }
@@ -1185,19 +1189,18 @@ fn downloadable_model_card(s: &AppState, k: &Kit, id: ModelId, status: &ModelSta
         let cancelling = job
             .as_ref()
             .is_some_and(crate::state::ModelDownloadJob::is_cancel_requested);
-        left_actions = left_actions.child(
-            Button::new(if cancelling {
-                "Cancelling…"
-            } else {
-                "Cancel"
-            })
-            .variant(ButtonVariant::Danger)
-            .control_size(ControlSize::Small)
-            .icon(&icons::CLOSE)
-            .disabled(cancelling)
-            .on_press_tx(move |s: &mut AppState, tx| s.cancel_model_download_tx(id, tx))
-            .build(k),
-        );
+        let cancel_btn = Button::new(if cancelling {
+            "Cancelling…"
+        } else {
+            "Cancel"
+        })
+        .variant(ButtonVariant::Danger)
+        .control_size(ControlSize::Small)
+        .icon(&icons::CLOSE)
+        .disabled(cancelling)
+        .on_press_tx(move |s: &mut AppState, tx| s.cancel_model_download_tx(id, tx))
+        .build(k);
+        left_actions = left_actions.child(with_disabled_cursor(cancel_btn, cancelling));
     } else {
         if !is_installed {
             let dl_label = if is_partial {
@@ -1205,48 +1208,46 @@ fn downloadable_model_card(s: &AppState, k: &Kit, id: ModelId, status: &ModelSta
             } else {
                 "Download & Setup"
             };
-            left_actions = left_actions.child(
-                Button::new(dl_label)
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Small)
-                    .icon(&icons::DOWNLOAD)
-                    .disabled(!can_acquire)
-                    .help(if can_acquire {
-                        "Download ONNX weights directly from Hugging Face over HTTPS"
-                    } else {
-                        "Accept the Meta SAM License above before downloading"
-                    })
-                    .on_press_tx(move |s: &mut AppState, tx| s.start_model_download_tx(id, tx))
-                    .build(k),
-            );
+            let dl_btn = Button::new(dl_label)
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .icon(&icons::DOWNLOAD)
+                .disabled(!can_acquire)
+                .help(if can_acquire {
+                    "Download ONNX weights directly from Hugging Face over HTTPS"
+                } else {
+                    "Accept the Meta SAM License above before downloading"
+                })
+                .on_press_tx(move |s: &mut AppState, tx| s.start_model_download_tx(id, tx))
+                .build(k);
+            left_actions = left_actions.child(with_disabled_cursor(dl_btn, !can_acquire));
         }
 
         let import_title = format!(
             "Select local folder containing {} ONNX files",
             id.display_name()
         );
-        left_actions = left_actions.child(
-            Button::new("Import Local…")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .icon(&icons::FOLDER)
-                .disabled(!can_acquire)
-                .help("Install model offline from a local directory containing the ONNX files")
-                .on_press_tx(move |_: &mut AppState, tx| {
-                    let options = FileDialogOptions {
-                        title: import_title.clone(),
-                        ..Default::default()
-                    };
-                    tx.open_folder(options, move |s: &mut AppState, result, tx| match result {
-                        Ok(Some(dir)) => s.import_model_from_local_dir_tx(id, dir, tx),
-                        Ok(None) => {}
-                        Err(err) => {
-                            s.status_message = Some(format!("Folder picker error: {err}"));
-                        }
-                    });
-                })
-                .build(k),
-        );
+        let import_btn = Button::new("Import Local…")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .icon(&icons::FOLDER)
+            .disabled(!can_acquire)
+            .help("Install model offline from a local directory containing the ONNX files")
+            .on_press_tx(move |_: &mut AppState, tx| {
+                let options = FileDialogOptions {
+                    title: import_title.clone(),
+                    ..Default::default()
+                };
+                tx.open_folder(options, move |s: &mut AppState, result, tx| match result {
+                    Ok(Some(dir)) => s.import_model_from_local_dir_tx(id, dir, tx),
+                    Ok(None) => {}
+                    Err(err) => {
+                        s.status_message = Some(format!("Folder picker error: {err}"));
+                    }
+                });
+            })
+            .build(k);
+        left_actions = left_actions.child(with_disabled_cursor(import_btn, !can_acquire));
     }
 
     action_row = action_row.child(left_actions);
@@ -1371,7 +1372,7 @@ fn cli_and_skill_section(s: &AppState, k: &Kit) -> El {
                     text(rd_path)
                         .font(ty::mono_compact(k))
                         .color(k.c.text_base)
-                        .truncate(),
+                        .truncate_fade(),
                 ),
         );
 
@@ -1394,61 +1395,40 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
         .map(|d| d.display().to_string())
         .unwrap_or_else(|| "Idle — click Watch Folder… to auto-ingest arrivals".to_owned());
 
-    let mut style_pills = row().w_full().gap(space::PILL_GAP);
-    let none_active = s.hot_folder_style.is_none();
-    style_pills = style_pills.child(
+    let style_pill = |key: String, label: &'static str, active: bool, pid: Option<String>| {
         row()
-            .key("hot-style-none")
+            .key(key)
             .role("radio")
-            .checked(none_active)
-            .cursor(Cursor::Pointer)
+            .checked(active)
+            .focusable(true)
             .h(size::PILL_COMPACT_H)
             .px(space::LG)
             .center()
             .radius(k.radius.sm)
-            .fill(color::pill_fill(k, none_active))
+            .fill(color::pill_fill(k, active))
             .hover(k.c.hover)
-            .border(border::HAIRLINE, color::pill_border(k, none_active))
-            .child(
-                text("None")
-                    .font(ty::control_label(k))
-                    .color(if none_active {
-                        k.c.text_accent
-                    } else {
-                        k.c.text_muted
-                    }),
-            )
-            .on_press_tx(|s: &mut AppState, tx| s.set_hot_folder_style_tx(None, tx)),
-    );
+            .border(border::HAIRLINE, color::pill_border(k, active))
+            .child(text(label).font(ty::control_label(k)).color(if active {
+                k.c.text_accent
+            } else {
+                k.c.text_muted
+            }))
+            .on_press_tx(move |s: &mut AppState, tx| s.set_hot_folder_style_tx(pid.clone(), tx))
+    };
+    let mut style_pills = row().w_full().gap(space::PILL_GAP).child(style_pill(
+        "hot-style-none".to_owned(),
+        "None",
+        s.hot_folder_style.is_none(),
+        None,
+    ));
     for preset in s.presets.iter().take(4) {
-        let pid = preset.id.to_owned();
         let active = s.hot_folder_style.as_deref() == Some(preset.id);
-        style_pills = style_pills.child(
-            row()
-                .key(format!("hot-style-{}", preset.id))
-                .role("radio")
-                .checked(active)
-                .cursor(Cursor::Pointer)
-                .h(size::PILL_COMPACT_H)
-                .px(space::LG)
-                .center()
-                .radius(k.radius.sm)
-                .fill(color::pill_fill(k, active))
-                .hover(k.c.hover)
-                .border(border::HAIRLINE, color::pill_border(k, active))
-                .child(
-                    text(preset.name)
-                        .font(ty::control_label(k))
-                        .color(if active {
-                            k.c.text_accent
-                        } else {
-                            k.c.text_muted
-                        }),
-                )
-                .on_press_tx(move |s: &mut AppState, tx| {
-                    s.set_hot_folder_style_tx(Some(pid.clone()), tx);
-                }),
-        );
+        style_pills = style_pills.child(style_pill(
+            format!("hot-style-{}", preset.id),
+            preset.name,
+            active,
+            Some(preset.id.to_owned()),
+        ));
     }
 
     let mut margin_pills = row().w_full().gap(space::PILL_GAP);
@@ -1459,7 +1439,7 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                 .key(format!("settings-margin-{}", margin.slug()))
                 .role("radio")
                 .checked(active)
-                .cursor(Cursor::Pointer)
+                .focusable(true)
                 .grow(1.0)
                 .h(size::PILL_H)
                 .center()
@@ -1545,7 +1525,7 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                                     text(watch_label)
                                         .font(ty::mono_micro(k))
                                         .color(k.c.text_muted)
-                                        .truncate(),
+                                        .truncate_fade(),
                                 ),
                         ),
                 )
@@ -1614,15 +1594,30 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                                 )),
                         )
                         .child(
-                            text(format!("{} · ⌘⇧M", s.proof_margin.label()))
-                                .font(ty::mono_compact(k))
-                                .color(k.c.text_base),
+                            row()
+                                .items_center()
+                                .gap(space::SM)
+                                .child(
+                                    text(s.proof_margin.label())
+                                        .font(ty::mono_compact(k))
+                                        .color(k.c.text_base),
+                                )
+                                .child(
+                                    Keybind::new(&["⌘", "⇧", "M"])
+                                        .variant(KeybindVariant::Neutral)
+                                        .build(k),
+                                ),
                         ),
                 )
                 .child(margin_pills),
         );
 
-    // 2. Custom Keyboard Shortcuts Card (Studio Airy grouped rows)
+    // 2. Custom Keyboard Shortcuts Card (Studio Airy grouped rows + macOS keycaps)
+    let recording_err = s.status_message.as_deref().filter(|msg| {
+        msg.starts_with("Digits 0–5")
+            || msg.starts_with("Unsupported shortcut")
+            || msg.starts_with("Shortcut must")
+    });
     let mut shortcut_groups = col().w_full().gap(space::GROUP_GAP);
     for cat in ShortcutCategory::ALL {
         let mut group_col = col().w_full().gap(space::ROW_GAP).child(
@@ -1638,14 +1633,14 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
             .border(border::HAIRLINE, k.c.border_muted);
 
         if cat == ShortcutCategory::Workflow {
-            let items = [
-                ("Cycle Proof Margin", "⌘⇧M"),
-                ("Move Photo + Sidecar to Selects", "⌘J"),
-                ("Compare Variant Reference", "⌘⏎"),
-                ("Multi-Recipe Export", "⌘⇧E"),
-                ("Edit With External Editor (16-bit TIFF)", "⌘⇧W"),
+            let items: [(&str, &[&str]); 5] = [
+                ("Cycle Proof Margin", &["⌘", "⇧", "M"]),
+                ("Move Photo + Sidecar to Selects", &["⌘", "J"]),
+                ("Compare Variant Reference", &["⌘", "⏎"]),
+                ("Multi-Recipe Export", &["⌘", "⇧", "E"]),
+                ("Edit With External Editor (16-bit TIFF)", &["⌘", "⇧", "W"]),
             ];
-            for (idx, (label, chord)) in items.into_iter().enumerate() {
+            for (idx, (label, keys)) in items.into_iter().enumerate() {
                 if idx > 0 {
                     rows_box = rows_box.child(row_hairline(k));
                 }
@@ -1656,16 +1651,14 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                         .py(space::ROW_GAP)
                         .items_center()
                         .justify_between()
-                        .child(text(label).font(ty::control_label(k)).color(k.c.text_base))
+                        .gap(space::ROW_GAP)
                         .child(
-                            row()
-                                .px(space::MD)
-                                .py(space::XXS)
-                                .radius(k.radius.xs)
-                                .fill(k.c.bg_deep)
-                                .border(border::HAIRLINE, k.c.border_base)
-                                .child(text(chord).font(ty::mono_compact(k)).color(k.c.text_muted)),
-                        ),
+                            text(label)
+                                .font(ty::control_label(k))
+                                .color(k.c.text_base)
+                                .truncate_fade(),
+                        )
+                        .child(Keybind::new(keys).variant(KeybindVariant::Neutral).build(k)),
                 );
             }
         } else {
@@ -1679,32 +1672,45 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                 }
                 let recording = s.recording_shortcut == Some(action);
                 let customized = s.shortcuts.is_customized(action);
-                let key_label = if recording {
-                    "Press key…".to_owned()
-                } else {
-                    s.shortcuts.display_key(action)
-                };
-                let pill_border = if recording {
+                let key_str = s.shortcuts.display_key(action);
+                let conflict = ShortcutAction::ALL.into_iter().find(|&other| {
+                    other != action
+                        && s.shortcuts
+                            .key_for(other)
+                            .eq_ignore_ascii_case(s.shortcuts.key_for(action))
+                });
+                let row_err = if recording { recording_err } else { None };
+                let has_error = row_err.is_some() || conflict.is_some();
+                let pill_border = if has_error {
+                    k.c.danger.border
+                } else if recording {
                     k.c.border_focus
                 } else if customized {
                     color::film_negative_accent()
                 } else {
                     k.c.border_base
                 };
-                let key_color = if recording {
-                    k.c.text_accent
-                } else if customized {
-                    color::film_negative_accent()
-                } else {
-                    k.c.text_base
-                };
 
-                let mut left_row = row().items_center().gap(space::SM).child(
-                    text(action.label())
-                        .font(ty::control_label(k))
-                        .color(k.c.text_base),
-                );
-                if customized {
+                let mut left_row = row()
+                    .items_center()
+                    .gap(space::SM)
+                    .min_w(0.0)
+                    .shrink()
+                    .child(
+                        text(action.label())
+                            .font(ty::control_label(k))
+                            .color(k.c.text_base)
+                            .truncate_fade(),
+                    );
+                if let Some(other) = conflict {
+                    left_row = left_row.child(
+                        text(format!("Conflicts with {}", other.label()))
+                            .role("alert")
+                            .font(ty::mono_micro(k))
+                            .color(k.c.danger.fg)
+                            .truncate_fade(),
+                    );
+                } else if customized {
                     left_row = left_row.child(
                         text("Custom")
                             .font(ty::mono_micro(k))
@@ -1712,42 +1718,102 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                     );
                 }
 
-                rows_box = rows_box.child(
-                    row()
-                        .key(format!("shortcut-row-{}", action.id()))
-                        .w_full()
-                        .px(space::XL)
-                        .py(space::ROW_GAP)
-                        .items_center()
-                        .justify_between()
-                        .child(left_row)
+                let mut recorder = row()
+                    .key(format!("shortcut-btn-{}", action.id()))
+                    .role("button")
+                    .label(format!("Remap {}", action.label()))
+                    .a11y_value(if recording {
+                        "Press key or Esc…".to_owned()
+                    } else {
+                        key_str.clone()
+                    })
+                    .help(if recording {
+                        "Press a key to rebind, or Esc to cancel"
+                    } else {
+                        "Click then press a key to customize binding"
+                    })
+                    .focusable(true)
+                    .h(size::PILL_COMPACT_H)
+                    .px(space::MD)
+                    .center()
+                    .radius(k.radius.sm)
+                    .fill(if recording { k.c.layer_03 } else { k.c.bg_deep })
+                    .hover(k.c.hover)
+                    .border(
+                        if recording {
+                            border::ACTIVE
+                        } else {
+                            border::REGULAR
+                        },
+                        pill_border,
+                    );
+                if recording {
+                    recorder = recorder
+                        .description("Press a key to rebind. Escape cancels.")
+                        .box_shadow(Shadow {
+                            spread: border::FOCUS_RING,
+                            color: if has_error {
+                                k.c.danger.border.alpha(0.35)
+                            } else {
+                                k.c.border_focus.alpha(0.35)
+                            },
+                            ..Shadow::default()
+                        })
                         .child(
-                            row()
-                                .key(format!("shortcut-btn-{}", action.id()))
-                                .role("button")
-                                .label(format!("Remap {}", action.label()))
-                                .help("Click then press a key to customize binding")
-                                .cursor(Cursor::Pointer)
-                                .px(space::MD)
-                                .py(space::XXS)
-                                .radius(k.radius.xs)
-                                .fill(if recording { k.c.layer_03 } else { k.c.bg_deep })
-                                .hover(k.c.hover)
-                                .border(border::REGULAR, pill_border)
-                                .child(text(key_label).font(ty::mono_compact(k)).color(key_color))
-                                .on_press(move |s: &mut AppState| {
-                                    if s.recording_shortcut == Some(action) {
-                                        s.recording_shortcut = None;
-                                    } else {
-                                        s.recording_shortcut = Some(action);
-                                        s.status_message = Some(format!(
-                                            "Press any key to rebind '{}' (Esc to cancel)",
-                                            action.label()
-                                        ));
-                                    }
-                                }),
+                            text("Press key or Esc…")
+                                .font(ty::mono_compact(k))
+                                .color(if has_error {
+                                    k.c.danger.fg
+                                } else {
+                                    k.c.text_accent
+                                })
+                                .a11y_hidden(),
+                        );
+                } else {
+                    recorder = recorder.child(
+                        Keybind::new(&[key_str.as_str()])
+                            .variant(KeybindVariant::Neutral)
+                            .build(k)
+                            .a11y_hidden(),
+                    );
+                }
+                recorder = recorder.on_press(move |s: &mut AppState| {
+                    if s.recording_shortcut == Some(action) {
+                        s.recording_shortcut = None;
+                    } else {
+                        s.recording_shortcut = Some(action);
+                        s.status_message = Some(format!(
+                            "Press any key to rebind '{}' (Esc to cancel)",
+                            action.label()
+                        ));
+                    }
+                });
+
+                let mut entry = col()
+                    .key(format!("shortcut-row-{}", action.id()))
+                    .w_full()
+                    .child(
+                        row()
+                            .w_full()
+                            .px(space::XL)
+                            .py(space::ROW_GAP)
+                            .items_center()
+                            .justify_between()
+                            .gap(space::ROW_GAP)
+                            .child(left_row)
+                            .child(recorder),
+                    );
+                if let Some(err) = row_err {
+                    entry = entry.child(
+                        row().w_full().px(space::XL).pb(space::ROW_GAP).child(
+                            text(err)
+                                .role("alert")
+                                .font(ty::mono_micro(k))
+                                .color(k.c.danger.fg),
                         ),
-                );
+                    );
+                }
+                rows_box = rows_box.child(entry);
             }
         }
         group_col = group_col.child(rows_box);
@@ -1761,6 +1827,14 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
         cli_key: "~/.config/rune-darkroom/settings.json → shortcuts",
         tier: "Settings · Shortcuts",
     };
+
+    let reset_disabled = !s.shortcuts.is_any_customized();
+    let reset_btn = Button::new("Reset Defaults")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .disabled(reset_disabled)
+        .on_press_tx(|s: &mut AppState, tx| s.reset_shortcut_defaults_tx(tx))
+        .build(k);
 
     let shortcuts_card = settings_card(k, "settings-shortcuts-card")
         .child(
@@ -1789,22 +1863,14 @@ fn shortcuts_and_workflow_section(s: &AppState, k: &Kit) -> El {
                         .items_center()
                         .gap(space::SM)
                         .child(crate::shortcuts_export::export_shortcuts_button(k))
-                        .child(
-                            Button::new("Reset Defaults")
-                                .variant(ButtonVariant::Neutral)
-                                .control_size(ControlSize::Small)
-                                .disabled(!s.shortcuts.is_any_customized())
-                                .on_press_tx(|s: &mut AppState, tx| {
-                                    s.reset_shortcut_defaults_tx(tx)
-                                })
-                                .build(k),
-                        ),
+                        .child(with_disabled_cursor(reset_btn, reset_disabled)),
                 ),
         )
         .child(
             text(format!("Persisted to {settings_path_str}"))
                 .font(ty::mono_micro(k))
-                .color(k.c.text_faint),
+                .color(k.c.text_faint)
+                .truncate_fade(),
         )
         .child(shortcut_groups);
 
@@ -1933,7 +1999,7 @@ fn security_section(s: &AppState, k: &Kit) -> El {
                 text(config_path)
                     .font(ty::mono_compact(k))
                     .color(k.c.text_muted)
-                    .truncate(),
+                    .truncate_fade(),
             ),
     );
 
@@ -2073,11 +2139,19 @@ fn tool_list_summary(k: &Kit) -> El {
                     text(desc)
                         .font(ty::caption(k))
                         .color(k.c.text_muted)
-                        .truncate(),
+                        .truncate_fade(),
                 ),
         );
     }
     list
+}
+
+fn with_disabled_cursor(el: El, disabled: bool) -> El {
+    if disabled {
+        el.cursor(Cursor::NotAllowed)
+    } else {
+        el
+    }
 }
 
 fn status_dot(k: &Kit, running: bool) -> El {

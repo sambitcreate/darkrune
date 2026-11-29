@@ -375,7 +375,7 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
                     text(summary)
                         .font(ty::mono_compact(k))
                         .color(k.c.text_accent)
-                        .truncate(),
+                        .truncate_fade(),
                 ),
         )
         .child(Divider::horizontal().build(k))
@@ -588,7 +588,7 @@ pub fn logo_card(s: &AppState, k: &Kit) -> El {
                 .role("radio")
                 .label(format!("Logo position {}", pos.label()))
                 .checked(active)
-                .cursor(Cursor::Pointer)
+                .focusable(true)
                 .grow(1.0)
                 .min_w(0.0)
                 .h(size::PILL_H)
@@ -627,14 +627,14 @@ pub fn logo_card(s: &AppState, k: &Kit) -> El {
         text(path_label)
             .font(ty::mono_compact(k))
             .color(k.c.text_muted)
-            .truncate(),
+            .truncate_fade(),
     );
     if let Some(err) = logo_error {
         path_col = path_col.child(
             text(err)
                 .font(ty::caption(k))
                 .color(k.c.text_faint)
-                .truncate(),
+                .truncate_fade(),
         );
     }
     card = card
@@ -886,18 +886,24 @@ pub fn contact_sheet_card(s: &AppState, k: &Kit) -> El {
                             .color(k.c.text_muted),
                         ),
                 )
-                .child(
-                    Button::new(if ui.sheet_busy {
+                .child({
+                    let disabled = ui.sheet_busy || count == 0;
+                    let btn = Button::new(if ui.sheet_busy {
                         "Rendering…"
                     } else {
                         "Export Contact Sheet…"
                     })
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
-                    .disabled(ui.sheet_busy || count == 0)
+                    .disabled(disabled)
                     .on_press_tx(|_: &mut AppState, tx| choose_contact_sheet_dest(tx))
-                    .build(k),
-                ),
+                    .build(k);
+                    if disabled {
+                        btn.cursor(Cursor::NotAllowed)
+                    } else {
+                        btn
+                    }
+                }),
         )
         .child(Divider::horizontal().build(k))
         .child(setting_row(k, "Columns", "Grid columns", cols_seg))
