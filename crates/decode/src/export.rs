@@ -20,7 +20,7 @@ use image::{ExtendedColorType, ImageBuffer, ImageFormat, Rgb};
 use rayon::prelude::*;
 use rune_editor_core::creative::{CreativeLayer, CreativeStage, MAX_CREATIVE_LAYERS};
 use rune_editor_core::creative_math::{
-    evaluate_creative_post_tonemap_cpu, evaluate_creative_pre_tonemap_cpu,
+    PreparedPostCreativeStack, PreparedPreCreativeLayer, evaluate_creative_pre_tonemap_rows,
 };
 use rune_editor_core::{
     AdjustmentLayer, ClarityMethod, CompiledRecipe, DevelopRecipe, GrainType, HealMode, HealSpot,
@@ -2334,7 +2334,11 @@ fn render_rows_par<T: Send>(
     let sy = detail_scale[1].max(0.05);
 
     if has_active_creative_layers(recipe) {
+        const CREATIVE_ROW_CHUNK: usize = 32;
+
         // Phase A: parallel scene-referred linear develop buffer stopping right before filmic tonemap.
+        // Out-of-source straightened/lens corners stay zeroed (matching GPU Pass 1 `develop.wgsl`)
+        // so blacks/fade/negative inversion never turn empty corners bright before halation/bloom.
         let mut linear_buf = vec![[0.0f32; 3]; w * h];
         linear_buf
             .par_chunks_exact_mut(w)
@@ -2345,6 +2349,28 @@ fn render_rows_par<T: Send>(
                 let yf = y as f32;
                 for (x, dst_px) in dst_row.iter_mut().enumerate() {
                     let u = (x as f32 + 0.5) / wf;
+                    if frame_meta.geo_or_lens_active {
+                        let [su, sv] = if frame_meta.respect_crop {
+                            recipe.geometry.cropped_to_source_uv_unclamped(
+                                u,
+                                v,
+                                frame_meta.src_size[0],
+                                frame_meta.src_size[1],
+                            )
+                        } else {
+                            [u, v]
+                        };
+                        let [lu, lv] = frame_meta.lens.distort_source_uv_with_zoom(
+                            [su, sv],
+                            frame_meta.hide_zoom,
+                            frame_meta.src_size[0],
+                            frame_meta.src_size[1],
+                        );
+                        if !((0.0..=1.0).contains(&lu) && (0.0..=1.0).contains(&lv)) {
+                            *dst_px = [0.0; 3];
+                            continue;
+                        }
+                    }
                     let raw_px = src.get_rgb(row_base + x);
                     let base_rgb = if spatial.active {
                         let ori_uv = [
@@ -2401,73 +2427,89 @@ fn render_rows_par<T: Send>(
             .map(CreativeLayer::sanitized)
             .collect();
 
-        // Phase B: Pre-tonemap scene-linear optical layers (Halation, Bloom, LensBlur, Dispersion).
-        evaluate_creative_pre_tonemap_cpu(
-            &mut linear_buf,
-            width,
-            height,
-            &sanitized_creative,
-            recipe.look_seed,
-        );
+        let srgb_chunk_elems = w.saturating_mul(CREATIVE_ROW_CHUNK).max(w.max(1));
+        let out_chunk_elems = row_stride
+            .saturating_mul(CREATIVE_ROW_CHUNK)
+            .max(row_stride.max(1));
 
-        // Filmic tonemap + display sRGB encode.
-        let mut srgb_buf: Vec<[f32; 3]> = linear_buf
-            .par_iter()
-            .map(|&px| {
-                let mapped = filmic_tonemap_with_curve(px, compiled.film_curve);
-                [
-                    linear_to_srgb(mapped[0]),
-                    linear_to_srgb(mapped[1]),
-                    linear_to_srgb(mapped[2]),
-                ]
-            })
-            .collect();
-        drop(linear_buf);
+        // Phase B: Row-parallel Pre-tonemap scene-linear optical layers (Halation, Bloom,
+        // LensBlur, Dispersion) using reference-anchored pyramids and pre-decoded masks.
+        for layer in &sanitized_creative {
+            if let Some(prepared) =
+                PreparedPreCreativeLayer::prepare(layer, &linear_buf, width, height)
+            {
+                linear_buf
+                    .par_chunks_mut(srgb_chunk_elems)
+                    .enumerate()
+                    .for_each(|(chunk_idx, rows)| {
+                        let y_start = (chunk_idx * CREATIVE_ROW_CHUNK) as u32;
+                        evaluate_creative_pre_tonemap_rows(&prepared, rows, width, height, y_start);
+                    });
+            }
+        }
 
-        // Phase C: Ordered Post-Tonemap display-referred analog layers.
-        evaluate_creative_post_tonemap_cpu(
-            &mut srgb_buf,
-            width,
-            height,
+        // In-place Filmic tonemap + display sRGB encode (avoids a second full-res f32 buffer).
+        linear_buf.par_iter_mut().for_each(|px| {
+            let mapped = filmic_tonemap_with_curve(*px, compiled.film_curve);
+            *px = [
+                linear_to_srgb(mapped[0]),
+                linear_to_srgb(mapped[1]),
+                linear_to_srgb(mapped[2]),
+            ];
+        });
+        let mut srgb_buf = linear_buf;
+
+        // Phase C + D: Prepare Post-Tonemap display-referred stack once (pre-resolving textures,
+        // 3D LUTs, UV transforms & raster masks), then evaluate & write output rows in parallel strips.
+        let post_stack = PreparedPostCreativeStack::prepare(
             &sanitized_creative,
             recipe.look_seed,
             TextureBank::global(),
             profiles_dir,
         );
+        let has_post = !post_stack.is_empty();
 
-        // Phase D: Output gamut transform & write into target rows.
-        out.par_chunks_exact_mut(row_stride)
+        srgb_buf
+            .par_chunks_mut(srgb_chunk_elems)
+            .zip(out.par_chunks_mut(out_chunk_elems))
             .enumerate()
-            .for_each(|(y, dst_row)| {
-                let row_base = y * w;
-                for x in 0..w {
-                    let s = srgb_buf[row_base + x];
-                    let out_px = match color_space {
-                        ExportColorSpace::Srgb => s,
-                        ExportColorSpace::DisplayP3 => {
-                            let lin = [
-                                srgb_to_linear(s[0]),
-                                srgb_to_linear(s[1]),
-                                srgb_to_linear(s[2]),
-                            ];
-                            let p3 = linear_srgb_to_display_p3(lin);
-                            [
-                                linear_to_srgb(p3[0]),
-                                linear_to_srgb(p3[1]),
-                                linear_to_srgb(p3[2]),
-                            ]
-                        }
-                        ExportColorSpace::AdobeRgb => {
-                            let lin = [
-                                srgb_to_linear(s[0]),
-                                srgb_to_linear(s[1]),
-                                srgb_to_linear(s[2]),
-                            ];
-                            let a = crate::icc_embed::linear_srgb_to_adobe_rgb(lin);
-                            a.map(crate::icc_embed::adobe_rgb_encode)
-                        }
-                    };
-                    write_px(dst_row, x, out_px);
+            .for_each(|(chunk_idx, (srgb_rows, out_rows))| {
+                let y_start = (chunk_idx * CREATIVE_ROW_CHUNK) as u32;
+                if has_post {
+                    post_stack.evaluate_rows(srgb_rows, width, height, y_start);
+                }
+                let local_rows = srgb_rows.len() / w;
+                for local_y in 0..local_rows {
+                    let src_row = &srgb_rows[local_y * w..(local_y + 1) * w];
+                    let dst_row = &mut out_rows[local_y * row_stride..(local_y + 1) * row_stride];
+                    for (x, &s) in src_row.iter().enumerate() {
+                        let out_px = match color_space {
+                            ExportColorSpace::Srgb => s,
+                            ExportColorSpace::DisplayP3 => {
+                                let lin = [
+                                    srgb_to_linear(s[0]),
+                                    srgb_to_linear(s[1]),
+                                    srgb_to_linear(s[2]),
+                                ];
+                                let p3 = linear_srgb_to_display_p3(lin);
+                                [
+                                    linear_to_srgb(p3[0]),
+                                    linear_to_srgb(p3[1]),
+                                    linear_to_srgb(p3[2]),
+                                ]
+                            }
+                            ExportColorSpace::AdobeRgb => {
+                                let lin = [
+                                    srgb_to_linear(s[0]),
+                                    srgb_to_linear(s[1]),
+                                    srgb_to_linear(s[2]),
+                                ];
+                                let a = crate::icc_embed::linear_srgb_to_adobe_rgb(lin);
+                                a.map(crate::icc_embed::adobe_rgb_encode)
+                            }
+                        };
+                        write_px(dst_row, x, out_px);
+                    }
                 }
             });
         return;
@@ -3131,4 +3173,185 @@ fn hash12(px: f32, py: f32) -> f32 {
     p3y += d;
     p3z += d;
     fract((p3x + p3y) * p3z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune_editor_core::creative::{BorderStyle, CreativeLayer, CreativeLayerKind};
+    use rune_editor_core::creative_math::{
+        evaluate_creative_post_tonemap_cpu, evaluate_creative_pre_tonemap_cpu,
+    };
+    use rune_editor_core::{LayerMaskItem, MaskShape};
+
+    fn synthetic_rect_image(w: u32, h: u32) -> LinearImage {
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let v = (y as f32 + 0.5) / h as f32;
+            for x in 0..w {
+                let u = (x as f32 + 0.5) / w as f32;
+                let mut r = 0.08 + 0.35 * u;
+                let mut g = 0.06 + 0.30 * v;
+                let mut b = 0.10 + 0.25 * (1.0 - u);
+                let dx = u - 0.5;
+                let dy = v - 0.5;
+                if dx * dx + dy * dy < 0.02 {
+                    r += 2.2;
+                    g += 1.8;
+                    b += 1.2;
+                }
+                rgba.push(f16::from_f32(r));
+                rgba.push(f16::from_f32(g));
+                rgba.push(f16::from_f32(b));
+                rgba.push(f16::ONE);
+            }
+        }
+        LinearImage {
+            width: w,
+            height: h,
+            rgba16f: rgba,
+            histogram_proxy: vec![[0.2; 3]],
+            display_name: "export_creative_test".to_owned(),
+            source_path: None,
+            format_label: "TEST".to_owned(),
+            exif: None,
+            camera_calibration: None,
+        }
+    }
+
+    #[test]
+    fn creative_export_parallel_rows_zeroes_straightened_corners_and_matches_serial_reference() {
+        // Non-multiple-of-32 height (73 = 32 + 32 + 9) exercises chunk boundaries and tail strip!
+        let img = synthetic_rect_image(96, 73);
+        let mut raster = vec![0u8; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                raster[y * 32 + x] = ((x * 8).min(255)) as u8;
+            }
+        }
+        let mut lut_layer = CreativeLayer::new(
+            "flut",
+            "Film LUT",
+            CreativeLayerKind::FilmLut {
+                profile_id: "warm_portra".to_owned(),
+                strength: 0.85,
+                shadow_toe_crush: 0.06,
+                matte_white_cap: 0.94,
+                dither: 0.006,
+            },
+        );
+        lut_layer.masks = vec![LayerMaskItem::new(MaskShape::from_raster_u8(
+            32, 32, &raster,
+        ))];
+
+        let hal_layer = CreativeLayer::new(
+            "hal",
+            "Halation",
+            CreativeLayerKind::Halation {
+                amount: 0.85,
+                threshold: 0.75,
+                radius: 0.8,
+                scatter: 0.6,
+                red_shift: 0.7,
+                tint: [1.0, 0.28, 0.10],
+            },
+        );
+
+        // 1. Parallel row-chunk export must match serial reference bit-for-bit on unwarped frame.
+        let recipe = DevelopRecipe {
+            look_seed: 2026,
+            creative_layers: vec![hal_layer.clone(), lut_layer.clone()],
+            ..DevelopRecipe::default()
+        };
+        let (ow, oh, par_srgb) =
+            render_developed_srgb_f32(&img, &recipe, &ExportOptions::default()).unwrap();
+        assert_eq!((ow, oh), (96, 73));
+
+        let mut serial_lin: Vec<[f32; 3]> = (0..(96 * 73))
+            .map(|i| {
+                [
+                    img.rgba16f[i * 4].to_f32(),
+                    img.rgba16f[i * 4 + 1].to_f32(),
+                    img.rgba16f[i * 4 + 2].to_f32(),
+                ]
+            })
+            .collect();
+        let sanitized: Vec<CreativeLayer> = recipe
+            .creative_layers
+            .iter()
+            .map(CreativeLayer::sanitized)
+            .collect();
+        evaluate_creative_pre_tonemap_cpu(&mut serial_lin, 96, 73, &sanitized, recipe.look_seed);
+        let mut serial_srgb: Vec<[f32; 3]> = serial_lin
+            .into_iter()
+            .map(|px| {
+                let m = filmic_tonemap_with_curve(px, recipe.film_curve);
+                [
+                    linear_to_srgb(m[0]),
+                    linear_to_srgb(m[1]),
+                    linear_to_srgb(m[2]),
+                ]
+            })
+            .collect();
+        evaluate_creative_post_tonemap_cpu(
+            &mut serial_srgb,
+            96,
+            73,
+            &sanitized,
+            recipe.look_seed,
+            TextureBank::global(),
+            None,
+        );
+        let max_diff = par_srgb
+            .iter()
+            .zip(serial_srgb.iter())
+            .map(|(a, b)| {
+                (a[0] - b[0])
+                    .abs()
+                    .max((a[1] - b[1]).abs())
+                    .max((a[2] - b[2]).abs())
+            })
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_diff < 1e-6,
+            "rayon creative export diverged from serial reference: max_diff={max_diff:.2e}"
+        );
+
+        // 2. Straightened out-of-source corners must stay zeroed before halation (no corner bleed
+        // even when blacks/fade are heavily lifted), while BorderFrame still renders cleanly in corners.
+        let mut straightened = DevelopRecipe {
+            blacks: 0.75,
+            creative_layers: vec![hal_layer.clone()],
+            ..DevelopRecipe::default()
+        };
+        straightened.geometry.straighten_deg = 12.0;
+        let (_, _, straight_no_border) =
+            render_developed_srgb_f32(&img, &straightened, &ExportOptions::default()).unwrap();
+        let corner = straight_no_border[0];
+        assert!(
+            corner[0] < 0.02 && corner[1] < 0.02 && corner[2] < 0.02,
+            "out-of-source straightened corner should stay dark (no blacks/halation bleed), got {corner:?}"
+        );
+
+        straightened.creative_layers.push(CreativeLayer::new(
+            "brd",
+            "Frame",
+            CreativeLayerKind::BorderFrame {
+                style: BorderStyle::CleanFrame,
+                width: 0.12,
+                aspect_inner: 0.0,
+                roughness: 0.0,
+                corner_radius: 0.0,
+                color: [0.95, 0.93, 0.89],
+                inner_shadow: 0.0,
+            },
+        ));
+        let (_, _, straight_with_border) =
+            render_developed_srgb_f32(&img, &straightened, &ExportOptions::default()).unwrap();
+        let b_corner = straight_with_border[0];
+        assert!(
+            (b_corner[0] - 0.95).abs() < 0.02 && (b_corner[1] - 0.93).abs() < 0.02,
+            "BorderFrame should still render in straightened corners, got {b_corner:?}"
+        );
+    }
 }
