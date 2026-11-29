@@ -1,9 +1,10 @@
 //! `rd fx` — Non-destructive Creative Layer Stack CLI (`CreativeLayer` & `Blend-If` & Special-8 Fill).
 //!
 //! Subcommands:
+//! - `rd fx schema`
 //! - `rd fx list <photo>`
 //! - `rd fx add <photo> --type <kind> [--name ...] [--blend <mode>] [--opacity <0..1>] [--fill <0..1>] [--blend-if <b0,b1,w0,w1>] [--texture <id>] [--seed <u64>] [--param key=val]...`
-//! - `rd fx update <photo> --index <i> [--blend ...] [--opacity ...] [--fill ...] [--enabled true|false] [--param key=val]...`
+//! - `rd fx update <photo> --index <i> [--blend ...] [--opacity ...] [--fill ...] [--blend-if <b0,b1,w0,w1>|none|clear] [--enabled true|false] [--param key=val]...`
 //! - `rd fx reorder <photo> --from <i> --to <j>`
 //! - `rd fx mask-add <photo> --index <i> --kind filled|linear|radial|luma [--op add|subtract|intersect]`
 //! - `rd fx reroll <photo> [--index <i>] [--seed <u64>]`
@@ -17,15 +18,19 @@ use rune_editor_core::{
     BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind, CreativeLayerOp,
     EditActor, GradientStop, HalftonePattern, LayerMaskItem, LightLeakStyle, MAX_CREATIVE_LAYERS,
     MAX_GRADIENT_MAP_STOPS, MAX_MASKS_PER_LAYER, MaskCombineOp, MaskShape, PhotoMeta,
-    TextureStackMode, apply_creative_ops, is_valid_camera_profile_id, is_valid_texture_id,
-    recipe_field_diffs,
+    TextureStackMode, apply_creative_ops, creative_kind_param_schema, is_valid_camera_profile_id,
+    is_valid_texture_id, recipe_field_diffs,
 };
 use serde_json::{Value, json};
 
 use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
 
+const BLEND_MODE_HELP_LIST: &str = "normal, multiply, screen, overlay, soft_light, hard_light, linear_dodge, color_dodge, color_burn, linear_burn, vivid_light, linear_light, hard_mix, difference, exclusion, color, luminosity (hyphens also accepted, e.g. vivid-light, linear-light, hard-mix)";
+
 #[derive(Subcommand, Debug)]
 pub enum FxCmd {
+    /// Print the authoritative single-source schema for all creative layer kinds, parameters, and 17 blend modes (including Special-8).
+    Schema,
     /// List ordered creative layers, blend modes, fill/opacity, masks, and active look seed on a photo.
     List {
         /// Photo file path.
@@ -44,7 +49,7 @@ pub enum FxCmd {
         /// Optional explicit layer ID (auto-generated when omitted).
         #[arg(long)]
         id: Option<String>,
-        /// Blend mode (`normal`, `multiply`, `screen`, `overlay`, `soft_light`, `hard_light`, `linear_dodge`, `color_dodge`, `color_burn`, `linear_burn`, `difference`, `exclusion`, `color`, `luminosity`).
+        /// Blend mode (`normal`, `multiply`, `screen`, `overlay`, `soft_light`, `hard_light`, `linear_dodge`, `color_dodge`, `color_burn`, `linear_burn`, `vivid_light`, `linear_light`, `hard_mix`, `difference`, `exclusion`, `color`, `luminosity`; hyphenated aliases accepted).
         #[arg(long)]
         blend: Option<String>,
         /// Linear compositing opacity (`0.0..=1.0`).
@@ -79,7 +84,7 @@ pub enum FxCmd {
         /// Optional new display name.
         #[arg(long)]
         name: Option<String>,
-        /// Optional new blend mode.
+        /// Optional new blend mode (supports all 17 modes including Special-8 `vivid-light`, `linear-light`, `hard-mix`).
         #[arg(long)]
         blend: Option<String>,
         /// Optional linear opacity (`0.0..=1.0`).
@@ -88,8 +93,8 @@ pub enum FxCmd {
         /// Optional Adobe Special-8 fill opacity (`0.0..=1.0`).
         #[arg(long)]
         fill: Option<f32>,
-        /// Optional underlying-luminance Blend-If range `b0,b1,w0,w1`, or `none` to clear.
-        #[arg(long = "blend-if", value_name = "B0,B1,W0,W1|none")]
+        /// Optional underlying-luminance Blend-If range `b0,b1,w0,w1`, or `none`/`clear` to clear.
+        #[arg(long = "blend-if", value_name = "B0,B1,W0,W1|none|clear")]
         blend_if: Option<String>,
         /// Optional primary texture ID (for `texture_stack` or `base_substrate`).
         #[arg(long)]
@@ -798,10 +803,12 @@ fn creative_stack_json(layers: &[CreativeLayer]) -> Vec<Value> {
                 "stage": l.stage(),
                 "enabled": l.enabled,
                 "blend_mode": l.blend_mode.cli_slug(),
+                "is_special_eight": l.blend_mode.is_special_eight(),
                 "opacity": l.opacity,
                 "fill_opacity": l.fill_opacity,
                 "blend_if_underlying": l.blend_if_underlying,
                 "seed": l.seed,
+                "seed_str": l.seed.to_string(),
                 "mask_count": l.masks.len(),
                 "mask_inverted": l.mask_inverted,
                 "kind": l.kind,
@@ -812,6 +819,12 @@ fn creative_stack_json(layers: &[CreativeLayer]) -> Vec<Value> {
 
 pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
     match sub {
+        FxCmd::Schema => {
+            let schema = creative_kind_param_schema();
+            let human = serde_json::to_string_pretty(&schema).unwrap_or_default();
+            emit_ok(opts, "fx.schema", schema, &human);
+            Ok(exit_code::OK)
+        }
         FxCmd::List { photo } => {
             ensure_photo_exists(&photo)?;
             let meta = PhotoMeta::load_sidecar(&photo)?.unwrap_or_default();
@@ -840,6 +853,9 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 json!({
                     "path": photo,
                     "look_seed": meta.recipe.look_seed,
+                    "look_seed_str": meta.recipe.look_seed.to_string(),
+                    "seed": meta.recipe.look_seed,
+                    "seed_str": meta.recipe.look_seed.to_string(),
                     "active_look": meta.recipe.active_look,
                     "layer_count": items.len(),
                     "layers": items,
@@ -883,7 +899,7 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
             if let Some(b) = blend {
                 layer.blend_mode = BlendMode::from_cli_str(&b).ok_or_else(|| {
                     CliError::validation(format!(
-                        "Unknown blend mode '{b}'. Valid: normal, multiply, screen, overlay, soft_light, hard_light, linear_dodge, color_dodge, color_burn, linear_burn, difference, exclusion, color, luminosity"
+                        "Unknown blend mode '{b}'. Valid: {BLEND_MODE_HELP_LIST}"
                     ))
                 })?;
             }
@@ -936,6 +952,8 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                     "path": photo,
                     "index": insert_idx,
                     "layer": added,
+                    "seed": added.seed,
+                    "seed_str": added.seed.to_string(),
                     "layer_count": meta.recipe.creative_layers.len(),
                     "changed_count": changed,
                     "revision": meta.revision,
@@ -971,8 +989,11 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 layer.name = n;
             }
             if let Some(b) = blend {
-                layer.blend_mode = BlendMode::from_cli_str(&b)
-                    .ok_or_else(|| CliError::validation(format!("Unknown blend mode '{b}'")))?;
+                layer.blend_mode = BlendMode::from_cli_str(&b).ok_or_else(|| {
+                    CliError::validation(format!(
+                        "Unknown blend mode '{b}'. Valid: {BLEND_MODE_HELP_LIST}"
+                    ))
+                })?;
             }
             if let Some(op) = opacity {
                 layer.opacity = parse_unit_f32(op, "opacity")?;
@@ -981,7 +1002,10 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 layer.fill_opacity = parse_unit_f32(fl, "fill")?;
             }
             if let Some(ref bi) = blend_if {
-                if bi.trim().eq_ignore_ascii_case("none") || bi.trim().eq_ignore_ascii_case("clear")
+                let norm = bi.trim();
+                if norm.eq_ignore_ascii_case("none")
+                    || norm.eq_ignore_ascii_case("clear")
+                    || norm.eq_ignore_ascii_case("null")
                 {
                     layer.blend_if_underlying = None;
                 } else {
@@ -1014,6 +1038,8 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                     "path": photo,
                     "index": index,
                     "layer": updated,
+                    "seed": updated.seed,
+                    "seed_str": updated.seed.to_string(),
                     "changed_count": changed,
                     "revision": meta.revision,
                 }),
@@ -1255,7 +1281,9 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                     "index": index,
                     "layer_id": layer_id,
                     "seed": new_seed,
+                    "seed_str": new_seed.to_string(),
                     "look_seed": meta.recipe.look_seed,
+                    "look_seed_str": meta.recipe.look_seed.to_string(),
                     "changed_count": changed,
                     "revision": meta.revision,
                 }),

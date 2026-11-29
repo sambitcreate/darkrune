@@ -186,8 +186,8 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         { "command": "rd heal copy-dust --from <photo> <targets...>", "summary": "Copy `dust-*` heal stamps to other photos shot with the same sensor dust" },
         { "command": "rd creative kb list|search|show|suggest", "summary": "Query the Analog Creative Knowledge Base (20 film stocks, 12 paper substrates, 12 analog processes, 15 coupled recipe rules) and get photo-tailored Look suggestions" },
         { "command": "rd creative textures list|show|import", "summary": "Inspect the 14 seamless built-in analog textures + 6 procedural tiles and import custom PNG textures as `user:<slug>`" },
-        { "command": "rd fx list|add|update|reorder|mask-add|reroll|remove|clear <photo>", "summary": "Compose non-destructive Creative Layer Stacks (halation, bloom, lens_blur, chromatic_dispersion, tonal_headroom, base_substrate, texture_stack, analog_grain, dust_and_scratches, light_leak, film_lut, gradient_map, halftone, border_frame) with Blend-If, Special-8 fill, and composable masks" },
-        { "command": "rd look list|show|save|apply|remix|randomize|export|import|delete", "summary": "Manage repeatable `.rlook.json` Creative Looks: apply with per-photo deterministic seeding, remix two looks, randomize (`seed`/`subtle`/`wild`), and share portable `.rlook.json` files" }
+        { "command": "rd fx schema|list|add|update|reorder|mask-add|reroll|remove|clear <photo>", "summary": "Inspect creative parameter schema and compose non-destructive Creative Layer Stacks (halation, bloom, lens_blur, chromatic_dispersion, tonal_headroom, base_substrate, texture_stack, analog_grain, dust_and_scratches, light_leak, film_lut, gradient_map, halftone, border_frame) with Blend-If, Special-8 fill (incl. vivid-light, linear-light, hard-mix), and composable masks" },
+        { "command": "rd look list|show|save|apply|macro|remix|randomize|export|import|delete", "summary": "Manage repeatable `.rlook.json` Creative Looks: apply with canonical per-photo deterministic seeding (`--seed` locked vs `--per-photo-seed [--salt]`, `--dry-run`), adjust macros (`rd look macro`), remix two looks, randomize (`seed`/`subtle`/`wild`), and share portable `.rlook.json` files" }
     ]);
 
     let patch_meta = json!({
@@ -224,11 +224,13 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         "recipe" => recipe_schema_json(),
         "patch" => patch_meta,
         "batch" => batch_meta,
+        "creative" => rune_editor_core::creative_kind_param_schema(),
         "commands" => commands_meta,
         "all" => json!({
             "recipe": recipe_schema_json(),
             "patch": patch_meta,
             "batch": batch_meta,
+            "creative": rune_editor_core::creative_kind_param_schema(),
             "commands": commands_meta,
             "exit_codes": {
                 "0": "ok",
@@ -242,7 +244,7 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         }),
         other => {
             return Err(CliError::validation(format!(
-                "Unknown schema target '{other}'. Valid: recipe, patch, batch, commands, all"
+                "Unknown schema target '{other}'. Valid: recipe, patch, batch, creative, commands, all"
             )));
         }
     };
@@ -483,12 +485,12 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
             "Seamless analog paper, fiber, grain, grit, and procedural textures (import user PNG textures)",
         ),
         (
-            "rd fx list|add|update|reorder|mask-add|reroll|remove|clear <photo>",
-            "Creative Layer Stack: halation, bloom, lens_blur, chromatic_dispersion, tonal_headroom, base_substrate, texture_stack, analog_grain, dust_and_scratches, light_leak, film_lut, gradient_map, halftone, border_frame (Blend-If & Special-8 fill)",
+            "rd fx schema|list|add|update|reorder|mask-add|reroll|remove|clear <photo>",
+            "Creative Layer Stack schema & composer: halation, bloom, lens_blur, chromatic_dispersion, tonal_headroom, base_substrate, texture_stack, analog_grain, dust_and_scratches, light_leak, film_lut, gradient_map, halftone, border_frame (Blend-If & Special-8 fill incl. vivid-light, linear-light, hard-mix)",
         ),
         (
-            "rd look list|show|save|apply|remix|randomize|export|import|delete",
-            "Repeatable .rlook.json Creative Looks: save, apply with deterministic per-photo seed, remix two looks, randomize (seed/subtle/wild), export/import",
+            "rd look list|show|save|apply|macro|remix|randomize|export|import|delete",
+            "Repeatable .rlook.json Creative Looks: save, apply with canonical per-photo seed (--seed locked vs --per-photo-seed [--salt], --dry-run), adjust macros (look-intensity, texture, grain, matte, halation, border, color), remix two looks, randomize (seed/subtle/wild), export/import",
         ),
     ];
     let commands: Vec<Value> = all_cmds
@@ -890,6 +892,38 @@ fn analyze_single_photo(
     Ok(obj)
 }
 
+/// Recursively converts decimal-string `u64` values on `"seed"`, `"look_seed"`, and `"salt"`
+/// JSON fields into exact JSON integer numbers so JS/TS agents (limited to `2^53 - 1` safe
+/// floats) can pass full 64-bit unsigned seeds as strings without losing precision.
+pub(crate) fn normalize_u64_seed_fields(val: &mut Value) -> Result<(), CliError> {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if matches!(k.as_str(), "seed" | "look_seed" | "salt")
+                    && let Value::String(s) = v
+                {
+                    let trimmed = s.trim();
+                    let parsed = trimmed.parse::<u64>().map_err(|_| {
+                        CliError::validation(format!(
+                            "Field '{k}' must be an unsigned 64-bit integer (or decimal string), got '{s}'"
+                        ))
+                    })?;
+                    *v = Value::Number(serde_json::Number::from(parsed));
+                    continue;
+                }
+                normalize_u64_seed_fields(v)?;
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                normalize_u64_seed_fields(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn cmd_edit(args: EditArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     let mut files = expand_input_paths(&args.paths, args.recursive, &[])?;
     if files.is_empty() {
@@ -913,7 +947,10 @@ fn cmd_edit(args: EditArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     let parsed_patch: Option<RecipePatch> = match &args.patch {
         Some(raw) => {
             let text = read_arg_or_stdin(raw)?;
-            let patch: RecipePatch = serde_json::from_str(&text)
+            let mut raw_val: Value = serde_json::from_str(&text)
+                .map_err(|e| CliError::validation(format!("Invalid RecipePatch JSON: {e}")))?;
+            normalize_u64_seed_fields(&mut raw_val)?;
+            let patch: RecipePatch = serde_json::from_value(raw_val)
                 .map_err(|e| CliError::validation(format!("Invalid RecipePatch JSON: {e}")))?;
             Some(patch)
         }
@@ -3004,7 +3041,10 @@ fn cmd_batch_run(manifest_arg: &str, jobs: usize, opts: &RuntimeOpts) -> Result<
         })?
     };
 
-    let job: BatchJob = serde_json::from_str(&text)
+    let mut raw_job: Value = serde_json::from_str(&text)
+        .map_err(|e| CliError::validation(format!("Invalid BatchJob JSON: {e}")))?;
+    normalize_u64_seed_fields(&mut raw_job)?;
+    let job: BatchJob = serde_json::from_value(raw_job)
         .map_err(|e| CliError::validation(format!("Invalid BatchJob JSON: {e}")))?;
 
     let mut files = expand_input_paths(&job.inputs.paths, job.inputs.recursive, &[])?;
@@ -3364,22 +3404,19 @@ fn apply_edit_op(
             seed,
         } => {
             let look = crate::cmd_look::resolve_look_or_file(id)?;
-            let photo_key = src.to_string_lossy();
-            rune_editor_core::apply_look_to_recipe(
+            let photo_key = rune_editor_core::photo_seed_key(src);
+            let seed_override = match seed {
+                Some(explicit_seed) => rune_editor_core::SeedOverride::Locked(*explicit_seed),
+                None => rune_editor_core::SeedOverride::UsePolicy,
+            };
+            rune_editor_core::apply_look_with_seed(
                 &mut meta.recipe,
                 &look,
                 *intensity,
                 Some(&photo_key),
                 *preserve_wb,
+                seed_override,
             )?;
-            if let Some(explicit_seed) = seed {
-                meta.recipe.look_seed = match look.seed_policy {
-                    rune_editor_core::SeedPolicy::PerPhotoDeterministic { .. } => {
-                        rune_editor_core::compute_photo_seed(Some(&photo_key), *explicit_seed)
-                    }
-                    rune_editor_core::SeedPolicy::Locked { .. } => *explicit_seed,
-                };
-            }
         }
         EditOp::RemixLook {
             look_a,
@@ -3393,18 +3430,19 @@ fn apply_edit_op(
             let a = crate::cmd_look::resolve_look_or_file(look_a)?;
             let b = crate::cmd_look::resolve_look_or_file(look_b)?;
             let mixed = rune_editor_core::remix_looks(&a, &b, *mix, None, None);
-            let photo_key = src.to_string_lossy();
-            rune_editor_core::apply_look_to_recipe(
+            let photo_key = rune_editor_core::photo_seed_key(src);
+            let seed_override = match seed {
+                Some(explicit_seed) => rune_editor_core::SeedOverride::Locked(*explicit_seed),
+                None => rune_editor_core::SeedOverride::UsePolicy,
+            };
+            rune_editor_core::apply_look_with_seed(
                 &mut meta.recipe,
                 &mixed,
                 *intensity,
                 Some(&photo_key),
                 *preserve_wb,
+                seed_override,
             )?;
-            if let Some(explicit_seed) = seed {
-                meta.recipe.look_seed =
-                    rune_editor_core::compute_photo_seed(Some(&photo_key), *explicit_seed);
-            }
         }
         EditOp::Patch(patch) => {
             let dims = if patch.geometry.is_some() {

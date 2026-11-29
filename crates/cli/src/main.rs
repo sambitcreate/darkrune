@@ -311,7 +311,7 @@ pub struct Cli {
 pub enum Command {
     /// Print machine-readable JSON schemas, slider bounds, and valid enums.
     Schema {
-        /// Target schema: `recipe`, `patch`, `batch`, `commands`, or `all`.
+        /// Target schema: `recipe`, `patch`, `batch`, `creative`, `commands`, or `all`.
         #[arg(default_value = "all")]
         target: String,
     },
@@ -345,12 +345,12 @@ pub enum Command {
         #[command(subcommand)]
         sub: cmd_creative::CreativeCmd,
     },
-    /// Compose and edit non-destructive Creative Layer Stacks (`list`, `add`, `update`, `reorder`, `mask-add`, `reroll`, `remove`, `clear`).
+    /// Compose and edit non-destructive Creative Layer Stacks (`schema`, `list`, `add`, `update`, `reorder`, `mask-add`, `reroll`, `remove`, `clear`).
     Fx {
         #[command(subcommand)]
         sub: cmd_fx::FxCmd,
     },
-    /// Manage repeatable `.rlook.json` Creative Looks (`list`, `show`, `save`, `apply`, `remix`, `randomize`, `export`, `import`, `delete`).
+    /// Manage repeatable `.rlook.json` Creative Looks (`list`, `show`, `save`, `apply`, `macro`, `remix`, `randomize`, `export`, `import`, `delete`).
     Look {
         #[command(subcommand)]
         sub: cmd_look::LookCmd,

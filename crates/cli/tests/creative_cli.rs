@@ -479,3 +479,297 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
+    let tmp = unique_temp_dir("p1p2");
+    let xdg = tmp.join("xdg");
+    let dir_a = tmp.join("dir_a");
+    let dir_b = tmp.join("dir_b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let photo_a = dir_a.join("IMG_0042.png");
+    let photo_b = dir_b.join("IMG_0042.png");
+    let custom_tex = tmp.join("paper_custom.png");
+    write_tiny_png(&photo_a);
+    write_tiny_png(&photo_b);
+    write_tiny_png(&custom_tex);
+
+    // 1. `rd fx schema` returns 14 kinds and 17 blend modes (incl. Special-8 vivid_light/linear_light/hard_mix)
+    let (ok, schema) = rd_cmd(&xdg, &["fx", "schema"]);
+    assert!(ok, "{schema}");
+    assert_eq!(schema["data"]["kinds"].as_array().unwrap().len(), 14);
+    let blend_slugs: Vec<&str> = schema["data"]["blend_modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["slug"].as_str())
+        .collect();
+    assert_eq!(blend_slugs.len(), 17);
+    assert!(blend_slugs.contains(&"vivid_light"));
+    assert!(blend_slugs.contains(&"linear_light"));
+    assert!(blend_slugs.contains(&"hard_mix"));
+
+    // 2. Canonical per-photo seed consistency across relative vs absolute paths and moved folders
+    let abs_a = photo_a.to_str().unwrap();
+    let abs_b = photo_b.to_str().unwrap();
+    let rel_out = Command::new(env!("CARGO_BIN_EXE_rd"))
+        .current_dir(&dir_a)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .args([
+            "--format",
+            "json",
+            "look",
+            "apply",
+            "portra_400_cotton",
+            "IMG_0042.png",
+            "--per-photo-seed",
+            "--salt",
+            "90071992547409931",
+            "--dry-run",
+        ])
+        .output()
+        .expect("run relative rd look apply");
+    assert!(rel_out.status.success());
+    let rel_json: Value = serde_json::from_slice(&rel_out.stdout).unwrap();
+    assert_eq!(rel_json["dry_run"], true);
+    assert!(
+        PhotoMeta::load_sidecar(&photo_a).unwrap().is_none(),
+        "--dry-run must not write sidecar"
+    );
+    let rel_item = &rel_json["data"]["items"][0];
+    assert!(rel_item["creative_layers"].as_array().unwrap().len() >= 3);
+    let rel_seed_str = rel_item["seed_str"].as_str().unwrap().to_owned();
+    assert_eq!(rel_seed_str, rel_item["look_seed_str"].as_str().unwrap());
+
+    let (ok, abs_json) = rd_cmd(
+        &xdg,
+        &[
+            "look",
+            "apply",
+            "portra_400_cotton",
+            abs_b,
+            "--per-photo-seed",
+            "--salt",
+            "90071992547409931",
+            "--dry-run",
+        ],
+    );
+    assert!(ok, "{abs_json}");
+    assert_eq!(
+        abs_json["data"]["items"][0]["seed_str"].as_str().unwrap(),
+        rel_seed_str,
+        "identical filenames in different dirs / relative vs absolute paths must resolve identical seeds"
+    );
+
+    // 3. Apply look, run `rd look macro`, and inspect active macros with `rd look show <photo>`
+    let (ok, applied) = rd_cmd(
+        &xdg,
+        &["look", "apply", "portra_400_cotton", abs_a, "--seed", "777"],
+    );
+    assert!(ok, "{applied}");
+    assert_eq!(applied["data"]["items"][0]["seed_str"], "777");
+
+    let (ok, macro_res) = rd_cmd(
+        &xdg,
+        &[
+            "look", "macro", abs_a, "--target", "grain", "--value", "1.4",
+        ],
+    );
+    assert!(ok, "{macro_res}");
+    assert_eq!(macro_res["data"]["target"], "grain_amount");
+
+    let (ok, int_res) = rd_cmd(
+        &xdg,
+        &[
+            "look",
+            "macro",
+            abs_a,
+            "--target",
+            "look-intensity",
+            "--value",
+            "0.6",
+        ],
+    );
+    assert!(ok, "{int_res}");
+    assert_eq!(int_res["data"]["target"], "look_intensity");
+    assert_eq!(
+        PhotoMeta::load_sidecar(&photo_a)
+            .unwrap()
+            .unwrap()
+            .recipe
+            .active_look
+            .unwrap()
+            .intensity,
+        0.6
+    );
+
+    let (ok, show_photo) = rd_cmd(&xdg, &["look", "show", abs_a]);
+    assert!(ok, "{show_photo}");
+    assert!(!show_photo["data"]["macros"].as_array().unwrap().is_empty());
+
+    let (ok, show_look) = rd_cmd(&xdg, &["look", "show", "cinestill_800t_halation"]);
+    assert!(ok, "{show_look}");
+    assert!(!show_look["data"]["macros"].as_array().unwrap().is_empty());
+
+    // 4. Built-in ID collision rejection + `--auto-suffix` + `user_texture_dependencies` in export
+    let (ok_coll, _) = rd_cmd(
+        &xdg,
+        &[
+            "look",
+            "save",
+            abs_a,
+            "--name",
+            "Portra 400 Cotton",
+            "--id",
+            "portra_400_cotton",
+        ],
+    );
+    assert!(!ok_coll, "saving under built-in ID must fail by default");
+
+    let (ok, tex_imp) = rd_cmd(
+        &xdg,
+        &[
+            "creative",
+            "textures",
+            "import",
+            custom_tex.to_str().unwrap(),
+            "--name",
+            "custom_rag",
+        ],
+    );
+    assert!(ok, "{tex_imp}");
+
+    // Add Special-8 layer (`hard-mix`) with Blend-If and user:* texture
+    let (ok, add_fx) = rd_cmd(
+        &xdg,
+        &[
+            "fx",
+            "add",
+            abs_a,
+            "--type",
+            "texture_stack",
+            "--id",
+            "s8_layer",
+            "--texture",
+            "user:custom_rag",
+            "--blend",
+            "hard-mix",
+            "--fill",
+            "0.3",
+            "--blend-if",
+            "0.05,0.20,0.85,0.95",
+        ],
+    );
+    assert!(ok, "{add_fx}");
+    assert_eq!(add_fx["data"]["layer"]["blend_mode"], "hard_mix");
+
+    let (ok, saved_suffix) = rd_cmd(
+        &xdg,
+        &[
+            "look",
+            "save",
+            abs_a,
+            "--name",
+            "Portra 400 Cotton",
+            "--id",
+            "portra_400_cotton",
+            "--auto-suffix",
+        ],
+    );
+    assert!(ok, "{saved_suffix}");
+    let saved_id = saved_suffix["data"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(saved_id, "portra_400_cotton");
+
+    let export_path = tmp.join("deps.rlook.json");
+    let (ok, exp) = rd_cmd(
+        &xdg,
+        &[
+            "look",
+            "export",
+            &saved_id,
+            "-o",
+            export_path.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{exp}");
+    assert_eq!(
+        exp["data"]["user_texture_dependencies"],
+        json!(["user:custom_rag"])
+    );
+
+    // 5. Clear Blend-If via `rd edit --patch` with `null` AND parse u64 string seed > 2^53
+    let big_seed = "18446744073709551615";
+    let patch_json = json!({
+        "look_seed": big_seed,
+        "creative_ops": [
+            { "op": "update", "id": "s8_layer", "blend_if_underlying": null, "blend_mode": "vivid_light" }
+        ]
+    })
+    .to_string();
+    let (ok, ed) = rd_cmd(&xdg, &["edit", abs_a, "--patch", &patch_json]);
+    assert!(ok, "{ed}");
+    let after_meta = PhotoMeta::load_sidecar(&photo_a).unwrap().unwrap();
+    assert_eq!(after_meta.recipe.look_seed, u64::MAX);
+    let s8 = after_meta
+        .recipe
+        .creative_layers
+        .iter()
+        .find(|l| l.id == "s8_layer")
+        .unwrap();
+    assert!(
+        s8.blend_if_underlying.is_none(),
+        "blend_if_underlying: null patch must clear Blend-If"
+    );
+    assert_eq!(s8.blend_mode, rune_editor_core::BlendMode::VividLight);
+
+    // 6. Unknown key in creative_ops update patch must be rejected strictly
+    let bad_patch = json!({
+        "creative_ops": [
+            { "op": "update", "id": "s8_layer", "bogus_key": 123 }
+        ]
+    })
+    .to_string();
+    let (ok_bad, _) = rd_cmd(&xdg, &["edit", abs_a, "--patch", &bad_patch]);
+    assert!(!ok_bad, "unknown key in creative_ops patch must fail");
+
+    // 7. Clear Blend-If via `rd fx update --blend-if clear`
+    let idx = after_meta
+        .recipe
+        .creative_layers
+        .iter()
+        .position(|l| l.id == "s8_layer")
+        .unwrap()
+        .to_string();
+    let (ok, _) = rd_cmd(
+        &xdg,
+        &[
+            "fx",
+            "update",
+            abs_a,
+            "--index",
+            &idx,
+            "--blend",
+            "linear-light",
+            "--blend-if",
+            "0.1,0.2,0.8,0.9",
+        ],
+    );
+    assert!(ok);
+    let (ok, cleared) = rd_cmd(
+        &xdg,
+        &[
+            "fx",
+            "update",
+            abs_a,
+            "--index",
+            &idx,
+            "--blend-if",
+            "clear",
+        ],
+    );
+    assert!(ok, "{cleared}");
+    assert!(cleared["data"]["layer"]["blend_if_underlying"].is_null());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
