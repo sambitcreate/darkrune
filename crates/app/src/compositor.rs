@@ -363,6 +363,15 @@ impl Compositor<AppState> for DarkroomCompositor {
             srgb_blend,
             profile_lut_present,
         );
+        gpu.prepare_creative_passes(
+            f.device,
+            f.queue,
+            f.encoder,
+            generation,
+            &f.rt.state.recipe,
+            &base_uniforms,
+            None,
+        );
 
         let lighting_mode = f.rt.state.appearance.ambient_lighting;
         let want_lighting = lighting_mode.is_enabled()
@@ -657,6 +666,7 @@ impl Compositor<AppState> for DarkroomCompositor {
                 layer.inverted.hash(&mut h);
                 layer.masks.len().hash(&mut h);
             }
+            rune_editor_engine::hash_creative_state(&f.rt.state.recipe, &mut h);
             h.finish()
         };
         if light_gpu.last_emission_key != Some(emit_key) {

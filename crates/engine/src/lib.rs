@@ -16,6 +16,9 @@ use rune_editor_core::{
 };
 use rune_editor_decode::LinearImage;
 
+mod creative_gpu;
+pub use creative_gpu::{has_active_creative_layers, hash_creative_state};
+
 const DEVELOP_WGSL: &str = include_str!("../../../shaders/develop.wgsl");
 
 /// Strictly 16-byte aligned uniform block matching `DevelopUniforms` in `shaders/develop.wgsl`.
@@ -489,9 +492,12 @@ pub struct DevelopGpuResources {
     uploaded_profile_lut: Option<(String, Option<Arc<ProfileLut3D>>)>,
     uploaded_profile_fast: Option<(String, u64, bool)>,
     photo_texture: Option<wgpu::Texture>,
+    photo_view: Option<wgpu::TextureView>,
     bind_group: Option<wgpu::BindGroup>,
     uploaded_generation: u64,
     uploaded_size: [u32; 2],
+    creative: Option<creative_gpu::CreativeGpuState>,
+    creative_active: bool,
 }
 
 impl DevelopGpuResources {
@@ -655,9 +661,12 @@ impl DevelopGpuResources {
             uploaded_profile_lut: None,
             uploaded_profile_fast: None,
             photo_texture: None,
+            photo_view: None,
             bind_group: None,
             uploaded_generation: 0,
             uploaded_size: [1, 1],
+            creative: None,
+            creative_active: false,
         }
     }
 
@@ -927,6 +936,7 @@ impl DevelopGpuResources {
         });
 
         self.photo_texture = Some(texture);
+        self.photo_view = Some(view);
         self.bind_group = Some(bind_group);
         self.uploaded_generation = generation;
         self.uploaded_size = [image.width, image.height];
@@ -936,6 +946,53 @@ impl DevelopGpuResources {
         self.uploaded_size
     }
 
+    /// Prepares the multi-pass Creative Layer GPU pipeline (Pass 1 cached base HDR develop +
+    /// conditional Pass 2 5-level Karis spatial pyramid & linear optics + Pass 3 storage buffer).
+    ///
+    /// Zero-cost bypass: when `recipe.creative_layers` has zero enabled layers, disables the
+    /// multi-pass path immediately so [`Self::draw`] stays on the single-pass `develop.wgsl` path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_creative_passes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        generation: u64,
+        recipe: &DevelopRecipe,
+        base_uniforms: &DevelopUniforms,
+        profiles_dir: Option<&Path>,
+    ) {
+        if !has_active_creative_layers(recipe) {
+            self.creative_active = false;
+            return;
+        }
+        let Some(photo_view) = self.photo_view.as_ref() else {
+            self.creative_active = false;
+            return;
+        };
+        let creative = self.creative.get_or_insert_with(|| {
+            creative_gpu::CreativeGpuState::new(device, queue, &self.shader, &self.pipeline_layout)
+        });
+        creative.prepare_passes(
+            device,
+            queue,
+            encoder,
+            generation,
+            self.uploaded_size,
+            recipe,
+            base_uniforms,
+            profiles_dir,
+            &self.bind_group_layout,
+            photo_view,
+            &self.sampler,
+            &self.curve_lut_view,
+            &self.layer_mask_atlas_view,
+            &self.profile_lut_view,
+            &self.uniform_buffer,
+        );
+        self.creative_active = true;
+    }
+
     /// Ensures a render pipeline exists for `target_format` and draws into `pass`.
     pub fn draw(
         &mut self,
@@ -943,6 +1000,12 @@ impl DevelopGpuResources {
         target_format: wgpu::TextureFormat,
         pass: &mut wgpu::RenderPass<'_>,
     ) {
+        if self.creative_active
+            && let Some(creative) = self.creative.as_mut()
+        {
+            creative.draw_compose(device, target_format, pass);
+            return;
+        }
         let Some(bind_group) = self.bind_group.as_ref() else {
             return;
         };
@@ -1211,6 +1274,15 @@ mod tests {
         });
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        gpu.prepare_creative_passes(
+            device,
+            queue,
+            &mut encoder,
+            gpu.uploaded_generation,
+            recipe,
+            &uniforms,
+            profiles_dir,
+        );
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("parity pass"),

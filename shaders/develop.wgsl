@@ -142,6 +142,15 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     return out;
 }
 
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> VsOut {
+    let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+    out.slot_uv = p;
+    return out;
+}
+
 fn luma709(rgb: vec3<f32>) -> f32 {
     return dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
@@ -1513,7 +1522,7 @@ fn invert_film_negative(rgb: vec3<f32>) -> vec3<f32> {
     return max(pow(norm, vec3<f32>(gamma)) * density_gain, vec3<f32>(0.0));
 }
 
-fn apply_develop(
+fn apply_develop_hdr(
     src_rgb: vec3<f32>,
     img_uv: vec2<f32>,
     vig_uv: vec2<f32>,
@@ -1726,8 +1735,71 @@ fn apply_develop(
         rgb = mix(vec3<f32>(mono_y), rgb, range_mask);
     }
 
+    return max(rgb, vec3<f32>(0.0));
+}
+
+fn apply_develop(
+    src_rgb: vec3<f32>,
+    img_uv: vec2<f32>,
+    vig_uv: vec2<f32>,
+    ori_uv: vec2<f32>,
+    ori_size: vec2<f32>,
+    crop_size: vec2<f32>,
+) -> vec3<f32> {
+    let rgb = apply_develop_hdr(src_rgb, img_uv, vig_uv, ori_uv, ori_size, crop_size);
     let curve_mode = u32(round(u.levels_b_out_curve.z));
     return filmic_tonemap_curve(rgb, curve_mode);
+}
+
+// Pass 1 (Cached Base Develop HDR): evaluates Stages 0..12 stopping right before filmic
+// tonemapping, writing scene-referred HDR linear RGB into an offscreen Rgba16Float texture
+// in active-frame UV space (`alpha = 1.0` inside source bounds, `0.0` outside).
+@fragment
+fn fs_develop_hdr(in: VsOut) -> @location(0) vec4<f32> {
+    let img_w = max(u.dims.z, 1.0);
+    let img_h = max(u.dims.w, 1.0);
+
+    let rot_q = u32(round(u.geo_xform.y)) % 4u;
+    let swap_axes = (rot_q % 2u) == 1u;
+    let ori_w = select(img_w, img_h, swap_axes);
+    let ori_h = select(img_h, img_w, swap_axes);
+
+    let cx = clamp(u.geo_crop.x, 0.0, 0.99);
+    let cy = clamp(u.geo_crop.y, 0.0, 0.99);
+    let crop = vec4<f32>(
+        cx,
+        cy,
+        clamp(u.geo_crop.z, 0.01, max(1.0 - cx, 0.01)),
+        clamp(u.geo_crop.w, 0.01, max(1.0 - cy, 0.01)),
+    );
+    let crop_mode = u.overlay_flags.z > 0.5;
+    let frame_uv = in.slot_uv;
+    let ori_uv = select(crop.xy + frame_uv * crop.zw, frame_uv, crop_mode);
+    let raw_img_uv = oriented_to_source_uv(ori_uv, ori_w, ori_h);
+    let hide_zoom = clamp(u.optics_ext.z, 0.25, 1.0);
+    let img_uv = apply_lens_distortion_uv(
+        vec2<f32>(0.5) + (raw_img_uv - vec2<f32>(0.5)) * hide_zoom,
+        u.lens.x,
+        img_w,
+        img_h,
+    );
+    let in_source = img_uv.x >= 0.0 && img_uv.x <= 1.0 && img_uv.y >= 0.0 && img_uv.y <= 1.0;
+    if !in_source {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+
+    let vig_uv = (ori_uv - crop.xy) / crop.zw;
+    var src = sample_photo_lens(img_uv);
+    src = apply_heal_spots(src, img_uv);
+    let hdr = apply_develop_hdr(
+        src,
+        img_uv,
+        vig_uv,
+        ori_uv,
+        vec2<f32>(ori_w, ori_h),
+        vec2<f32>(max(ori_w * crop.z, 1.0), max(ori_h * crop.w, 1.0)),
+    );
+    return vec4<f32>(hdr, 1.0);
 }
 
 // Approximate pixel distance from `q` (pixel offset from the circle centre) to an ellipse with

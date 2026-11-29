@@ -1,0 +1,2652 @@
+//! Multi-pass GPU Creative Pipeline:
+//! - Pass 1: Cached Base Develop HDR (`fs_develop_hdr` in `shaders/develop.wgsl`)
+//! - Pass 2: Conditional 5-Level Karis Spatial Pyramid & Pre-Tonemap Linear Optics (`shaders/creative_spatial.wgsl`)
+//! - Pass 3: Ordered Post-Tonemap Creative Stack & Viewer Compositor (`shaders/creative_compose.wgsl`)
+
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable};
+use rune_editor_core::creative::{
+    CreativeLayer, CreativeLayerKind, CreativeStage, MAX_CREATIVE_LAYERS, MAX_GRADIENT_MAP_STOPS,
+    MAX_TEXTURE_PASSES, TextureStackMode,
+};
+use rune_editor_core::creative_math::{
+    PassUvTransform, derive_pass_uv_transform, derive_seed_u32, resolve_texture_stack_passes,
+};
+use rune_editor_core::{
+    BUILTIN_TEXTURE_SIZE, BUILTIN_TEXTURE_SPECS, DevelopRecipe, LAYER_MASK_ATLAS_HEIGHT,
+    LAYER_MASK_ATLAS_WIDTH, LAYER_MASK_TILE_SIZE, LayerLumaRangeSpec, LayerMaskItem, MaskCombineOp,
+    MaskShape, PROCEDURAL_TEXTURE_SPECS, PROFILE_LUT_SIZE, ProfileLut3D, TextureBank, TextureTile,
+    canonical_profile_id, evaluate_spatial_mask_shape, resolve_profile_lut,
+    sample_tile_repeat_bilinear,
+};
+
+use crate::DevelopUniforms;
+
+const CREATIVE_SPATIAL_WGSL: &str = include_str!("../../../shaders/creative_spatial.wgsl");
+const CREATIVE_COMPOSE_WGSL: &str = include_str!("../../../shaders/creative_compose.wgsl");
+
+const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const MAX_CREATIVE_LUT_SLOTS: usize = 4;
+const BUILTIN_TEX_COUNT: usize = 14;
+const PROC_TEX_COUNT: usize = 6;
+const USER_TEX_SLOTS: usize = 4;
+const TOTAL_TEX_ARRAY_LAYERS: u32 = (BUILTIN_TEX_COUNT + PROC_TEX_COUNT + USER_TEX_SLOTS) as u32;
+const MAX_SPATIAL_STEPS: usize = MAX_CREATIVE_LAYERS * 6;
+const NO_TEX_SLOT: u32 = 0xFFFF_FFFF;
+
+/// Returns `true` if `recipe` contains at least one enabled creative layer that can affect output.
+pub fn has_active_creative_layers(recipe: &DevelopRecipe) -> bool {
+    recipe
+        .creative_layers
+        .iter()
+        .take(MAX_CREATIVE_LAYERS)
+        .any(|l| {
+            l.enabled
+                && l.opacity.is_finite()
+                && l.opacity > 1e-5
+                && (l.stage() == CreativeStage::PreTonemapLinear
+                    || (l.fill_opacity.is_finite() && l.fill_opacity > 1e-5))
+        })
+}
+
+fn hash_f32<H: Hasher>(v: f32, h: &mut H) {
+    v.to_bits().hash(h);
+}
+
+fn hash_f32_slice<H: Hasher>(vals: &[f32], h: &mut H) {
+    for &v in vals {
+        v.to_bits().hash(h);
+    }
+}
+
+fn hash_mask_items<H: Hasher>(masks: &[LayerMaskItem], h: &mut H) {
+    masks.len().hash(h);
+    for m in masks {
+        m.enabled.hash(h);
+        m.op.hash(h);
+        m.inverted.hash(h);
+        hash_f32(m.feather, h);
+        match &m.shape {
+            MaskShape::Filled => 0u8.hash(h),
+            MaskShape::LinearGradient {
+                start,
+                end,
+                feather,
+            } => {
+                1u8.hash(h);
+                hash_f32_slice(start, h);
+                hash_f32_slice(end, h);
+                hash_f32(*feather, h);
+            }
+            MaskShape::RadialGradient {
+                center,
+                radius,
+                angle_deg,
+                feather,
+            } => {
+                2u8.hash(h);
+                hash_f32_slice(center, h);
+                hash_f32_slice(radius, h);
+                hash_f32(*angle_deg, h);
+                hash_f32(*feather, h);
+            }
+            MaskShape::LumaRange {
+                low,
+                high,
+                low_falloff,
+                high_falloff,
+            } => {
+                3u8.hash(h);
+                hash_f32(*low, h);
+                hash_f32(*high, h);
+                hash_f32(*low_falloff, h);
+                hash_f32(*high_falloff, h);
+            }
+            MaskShape::BrushStrokes { strokes } => {
+                4u8.hash(h);
+                strokes.len().hash(h);
+                for d in strokes {
+                    hash_f32(d.x, h);
+                    hash_f32(d.y, h);
+                    hash_f32(d.radius, h);
+                    hash_f32(d.hardness, h);
+                    hash_f32(d.opacity, h);
+                    d.erase.hash(h);
+                }
+            }
+            MaskShape::RasterMask {
+                width,
+                height,
+                data_b64,
+            } => {
+                5u8.hash(h);
+                width.hash(h);
+                height.hash(h);
+                data_b64.hash(h);
+            }
+        }
+    }
+}
+
+fn hash_creative_layer<H: Hasher>(layer: &CreativeLayer, h: &mut H) {
+    layer.enabled.hash(h);
+    hash_f32(layer.opacity, h);
+    hash_f32(layer.fill_opacity, h);
+    layer.blend_mode.hash(h);
+    if let Some(bif) = layer.blend_if_underlying {
+        1u8.hash(h);
+        hash_f32(bif.black_lo, h);
+        hash_f32(bif.black_hi, h);
+        hash_f32(bif.white_lo, h);
+        hash_f32(bif.white_hi, h);
+    } else {
+        0u8.hash(h);
+    }
+    layer.seed.hash(h);
+    layer.mask_inverted.hash(h);
+    hash_mask_items(&layer.masks, h);
+
+    match &layer.kind {
+        CreativeLayerKind::Halation {
+            amount,
+            threshold,
+            radius,
+            scatter,
+            red_shift,
+            tint,
+        } => {
+            0u8.hash(h);
+            hash_f32_slice(&[*amount, *threshold, *radius, *scatter, *red_shift], h);
+            hash_f32_slice(tint, h);
+        }
+        CreativeLayerKind::Bloom {
+            amount,
+            threshold,
+            radius,
+            warmth,
+            contrast_preserve,
+        } => {
+            1u8.hash(h);
+            hash_f32_slice(
+                &[*amount, *threshold, *radius, *warmth, *contrast_preserve],
+                h,
+            );
+        }
+        CreativeLayerKind::LensBlur {
+            amount,
+            focus_center,
+            focus_radius,
+            feather,
+            tilt_deg,
+            linear_band,
+        } => {
+            2u8.hash(h);
+            hash_f32_slice(
+                &[
+                    *amount,
+                    focus_center[0],
+                    focus_center[1],
+                    *focus_radius,
+                    *feather,
+                    *tilt_deg,
+                ],
+                h,
+            );
+            linear_band.hash(h);
+        }
+        CreativeLayerKind::ChromaticDispersion {
+            amount,
+            radial_falloff,
+            angle_deg,
+            cyan_red_balance,
+        } => {
+            3u8.hash(h);
+            hash_f32_slice(
+                &[*amount, *radial_falloff, *angle_deg, *cyan_red_balance],
+                h,
+            );
+        }
+        CreativeLayerKind::TonalHeadroom {
+            shadow_lift,
+            shadow_range_lo,
+            shadow_range_hi,
+            highlight_pull,
+            highlight_range_lo,
+            highlight_range_hi,
+        } => {
+            10u8.hash(h);
+            hash_f32_slice(
+                &[
+                    *shadow_lift,
+                    *shadow_range_lo,
+                    *shadow_range_hi,
+                    *highlight_pull,
+                    *highlight_range_lo,
+                    *highlight_range_hi,
+                ],
+                h,
+            );
+        }
+        CreativeLayerKind::BaseSubstrate {
+            grain_texture_id,
+            grain_opacity,
+            halftone_texture_id,
+            halftone_opacity,
+            paper_texture_id,
+            paper_opacity,
+            scale,
+            orthogonal_weave,
+        } => {
+            11u8.hash(h);
+            grain_texture_id.hash(h);
+            halftone_texture_id.hash(h);
+            paper_texture_id.hash(h);
+            hash_f32_slice(
+                &[*grain_opacity, *halftone_opacity, *paper_opacity, *scale],
+                h,
+            );
+            orthogonal_weave.hash(h);
+        }
+        CreativeLayerKind::TextureStack {
+            texture_id,
+            secondary_texture_id,
+            mode,
+            pass_count,
+            scale,
+            contrast,
+            randomize_passes,
+            tint,
+            tint_strength,
+        } => {
+            12u8.hash(h);
+            texture_id.hash(h);
+            secondary_texture_id.hash(h);
+            match mode {
+                TextureStackMode::ScreenDiff => 0u8.hash(h),
+                TextureStackMode::PaperBurn => 1u8.hash(h),
+                TextureStackMode::SoftWeave => 2u8.hash(h),
+                TextureStackMode::Single => 3u8.hash(h),
+                TextureStackMode::Custom { passes } => {
+                    4u8.hash(h);
+                    passes.len().hash(h);
+                    for p in passes {
+                        p.texture_id.hash(h);
+                        p.blend_mode.hash(h);
+                        hash_f32_slice(
+                            &[
+                                p.opacity,
+                                p.fill_opacity,
+                                p.scale,
+                                p.rotation_deg,
+                                p.contrast,
+                                p.exposure_bias,
+                            ],
+                            h,
+                        );
+                        p.flip_x.hash(h);
+                        p.flip_y.hash(h);
+                        p.invert.hash(h);
+                    }
+                }
+            }
+            pass_count.hash(h);
+            hash_f32_slice(&[*scale, *contrast, *tint_strength], h);
+            hash_f32_slice(tint, h);
+            randomize_passes.hash(h);
+        }
+        CreativeLayerKind::AnalogGrain {
+            amount,
+            size,
+            roughness,
+            color_chroma,
+            shadow_weight,
+            highlight_rolloff,
+        } => {
+            13u8.hash(h);
+            hash_f32_slice(
+                &[
+                    *amount,
+                    *size,
+                    *roughness,
+                    *color_chroma,
+                    *shadow_weight,
+                    *highlight_rolloff,
+                ],
+                h,
+            );
+        }
+        CreativeLayerKind::DustAndScratches {
+            dust_density,
+            hair_density,
+            scratch_density,
+            brightness,
+            size,
+            contrast,
+        } => {
+            14u8.hash(h);
+            hash_f32_slice(
+                &[
+                    *dust_density,
+                    *hair_density,
+                    *scratch_density,
+                    *brightness,
+                    *size,
+                    *contrast,
+                ],
+                h,
+            );
+        }
+        CreativeLayerKind::LightLeak {
+            style,
+            amount,
+            position,
+            angle_deg,
+            spread,
+            color_a,
+            color_b,
+        } => {
+            15u8.hash(h);
+            style.hash(h);
+            hash_f32_slice(&[*amount, position[0], position[1], *angle_deg, *spread], h);
+            hash_f32_slice(color_a, h);
+            hash_f32_slice(color_b, h);
+        }
+        CreativeLayerKind::FilmLut {
+            profile_id,
+            strength,
+            shadow_toe_crush,
+            matte_white_cap,
+            dither,
+        } => {
+            16u8.hash(h);
+            profile_id.hash(h);
+            hash_f32_slice(
+                &[*strength, *shadow_toe_crush, *matte_white_cap, *dither],
+                h,
+            );
+        }
+        CreativeLayerKind::GradientMap {
+            stops,
+            preserve_luma,
+        } => {
+            17u8.hash(h);
+            stops.len().hash(h);
+            for st in stops {
+                hash_f32(st.pos, h);
+                hash_f32_slice(&st.color, h);
+            }
+            hash_f32(*preserve_luma, h);
+        }
+        CreativeLayerKind::Halftone {
+            pattern,
+            frequency,
+            angle_deg,
+            contrast,
+            dot_gain,
+            ink_color,
+            paper_color,
+            color_mix,
+        } => {
+            18u8.hash(h);
+            pattern.hash(h);
+            hash_f32_slice(
+                &[*frequency, *angle_deg, *contrast, *dot_gain, *color_mix],
+                h,
+            );
+            hash_f32_slice(ink_color, h);
+            hash_f32_slice(paper_color, h);
+        }
+        CreativeLayerKind::BorderFrame {
+            style,
+            width,
+            aspect_inner,
+            roughness,
+            corner_radius,
+            color,
+            inner_shadow,
+        } => {
+            19u8.hash(h);
+            style.hash(h);
+            hash_f32_slice(
+                &[
+                    *width,
+                    *aspect_inner,
+                    *roughness,
+                    *corner_radius,
+                    *inner_shadow,
+                ],
+                h,
+            );
+            hash_f32_slice(color, h);
+        }
+    }
+}
+
+/// Zero-allocation deterministic hash of `recipe.look_seed` and `recipe.creative_layers`
+/// (shared by Pass 2/3 caches and `DarkroomCompositor`'s `rune-light` emission key).
+pub fn hash_creative_state<H: Hasher>(recipe: &DevelopRecipe, h: &mut H) {
+    recipe.look_seed.hash(h);
+    let slice = &recipe.creative_layers[..recipe.creative_layers.len().min(MAX_CREATIVE_LAYERS)];
+    slice.len().hash(h);
+    for layer in slice {
+        hash_creative_layer(layer, h);
+    }
+}
+
+// ── GPU Storage & Uniform Structs (Strict 16-Byte Alignment) ────────────────
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct SpatialPassUniform {
+    pub header: [u32; 4],
+    pub dims: [u32; 4],
+    pub pyr_dims_a: [f32; 4],
+    pub pyr_dims_b: [f32; 4],
+    pub luma_mask: [f32; 4],
+    pub p0: [f32; 4],
+    pub p1: [f32; 4],
+    pub _pad: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct CreativeLayerGpu {
+    pub header: [u32; 4],
+    pub extra: [u32; 4],
+    pub weights: [f32; 4],
+    pub blend_if: [f32; 4],
+    pub luma_mask: [f32; 4],
+    pub p0: [f32; 4],
+    pub p1: [f32; 4],
+    pub p2: [f32; 4],
+    pub p3: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct CreativeTexPassGpu {
+    pub xf_a: [f32; 4],
+    pub xf_b: [u32; 4],
+    pub meta: [u32; 4],
+    pub params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct CreativeStackBuffer {
+    pub header: [u32; 4],
+    pub layers: [CreativeLayerGpu; MAX_CREATIVE_LAYERS],
+    pub tex_passes: [CreativeTexPassGpu; MAX_CREATIVE_LAYERS * MAX_TEXTURE_PASSES],
+    pub grad_stops: [[f32; 4]; MAX_CREATIVE_LAYERS * MAX_GRADIENT_MAP_STOPS],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveHdrSource {
+    DevelopedHdr,
+    OpticsA,
+    OpticsB,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CreativeMaskMeta {
+    has_any_mask: bool,
+    has_spatial: bool,
+    luma: LayerLumaRangeSpec,
+    luma_first: bool,
+    combine_op: MaskCombineOp,
+}
+
+struct HdrTarget {
+    _tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
+impl HdrTarget {
+    fn new(device: &wgpu::Device, label: &str, width: u32, height: u32) -> Self {
+        let w = width.max(1);
+        let h = height.max(1);
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        Self {
+            _tex: tex,
+            view,
+            width: w,
+            height: h,
+        }
+    }
+}
+
+struct SpatialPyramidGpu {
+    levels: [HdrTarget; 5],
+}
+
+impl SpatialPyramidGpu {
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
+        let w0 = width.max(1);
+        let h0 = height.max(1);
+        let w1 = w0.div_ceil(2).max(1);
+        let h1 = h0.div_ceil(2).max(1);
+        let w2 = w1.div_ceil(2).max(1);
+        let h2 = h1.div_ceil(2).max(1);
+        let w3 = w2.div_ceil(2).max(1);
+        let h3 = h2.div_ceil(2).max(1);
+        let w4 = w3.div_ceil(2).max(1);
+        let h4 = h3.div_ceil(2).max(1);
+        Self {
+            levels: [
+                HdrTarget::new(device, "creative pyr0", w0, h0),
+                HdrTarget::new(device, "creative pyr1", w1, h1),
+                HdrTarget::new(device, "creative pyr2", w2, h2),
+                HdrTarget::new(device, "creative pyr3", w3, h3),
+                HdrTarget::new(device, "creative pyr4", w4, h4),
+            ],
+        }
+    }
+
+    fn dims_a(&self) -> [f32; 4] {
+        [
+            self.levels[1].width as f32,
+            self.levels[1].height as f32,
+            self.levels[2].width as f32,
+            self.levels[2].height as f32,
+        ]
+    }
+
+    fn dims_b(&self) -> [f32; 4] {
+        [
+            self.levels[3].width as f32,
+            self.levels[3].height as f32,
+            self.levels[4].width as f32,
+            self.levels[4].height as f32,
+        ]
+    }
+}
+
+/// Lazily initialized multi-pass creative GPU state owned by [`crate::DevelopGpuResources`].
+pub(crate) struct CreativeGpuState {
+    // Pass 1 (Cached Base Develop HDR)
+    hdr_pipeline: wgpu::RenderPipeline,
+    hdr_uniform_buffer: wgpu::Buffer,
+    hdr_bind_group: Option<wgpu::BindGroup>,
+    hdr_bind_group_photo_gen: u64,
+    developed_hdr: Option<HdrTarget>,
+    hdr_alloc_gen: u64,
+    hdr_cache_key: Option<u64>,
+
+    // Pass 2 (Spatial Pyramid + Pre-Tonemap Optics)
+    spatial_bgl_a: wgpu::BindGroupLayout,
+    spatial_bgl_b: wgpu::BindGroupLayout,
+    extract_pipeline: wgpu::RenderPipeline,
+    downsample_pipeline: wgpu::RenderPipeline,
+    apply_optics_pipeline: wgpu::RenderPipeline,
+    spatial_uniform_buffer: wgpu::Buffer,
+    spatial_stride: u32,
+    optics_a: Option<HdrTarget>,
+    optics_b: Option<HdrTarget>,
+    pyramid: Option<SpatialPyramidGpu>,
+    optics_cache_key: Option<u64>,
+    active_hdr_source: ActiveHdrSource,
+
+    // Pass 3 (Creative Stack Compositor)
+    compose_shader: wgpu::ShaderModule,
+    compose_bgl: wgpu::BindGroupLayout,
+    compose_pipeline_layout: wgpu::PipelineLayout,
+    compose_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    compose_bind_group: Option<wgpu::BindGroup>,
+    compose_bg_key: Option<(u64, u64, ActiveHdrSource)>,
+    creative_stack_buffer: wgpu::Buffer,
+    post_cache_key: Option<u64>,
+
+    // Shared Creative Textures & Atlases
+    repeat_sampler: wgpu::Sampler,
+    creative_tex_array: wgpu::Texture,
+    creative_tex_array_view: wgpu::TextureView,
+    user_tex_slots: [Option<String>; USER_TEX_SLOTS],
+    user_tex_next_slot: usize,
+    creative_mask_atlas_tex: wgpu::Texture,
+    creative_mask_atlas_view: wgpu::TextureView,
+    uploaded_creative_masks: Option<Vec<Vec<LayerMaskItem>>>,
+    creative_mask_meta: [CreativeMaskMeta; MAX_CREATIVE_LAYERS],
+    creative_lut_tex: wgpu::Texture,
+    creative_lut_view: wgpu::TextureView,
+    uploaded_lut_slots: [Option<(String, Option<Arc<ProfileLut3D>>)>; MAX_CREATIVE_LUT_SLOTS],
+}
+
+impl CreativeGpuState {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        develop_shader: &wgpu::ShaderModule,
+        develop_pipeline_layout: &wgpu::PipelineLayout,
+    ) -> Self {
+        // Pass 1 pipeline (`vs_fullscreen` + `fs_develop_hdr` in `develop.wgsl`)
+        let hdr_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rune-editor develop hdr pipeline"),
+            layout: Some(develop_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: develop_shader,
+                entry_point: Some("vs_fullscreen"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: develop_shader,
+                entry_point: Some("fs_develop_hdr"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let hdr_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rune-editor develop hdr uniforms"),
+            size: std::mem::size_of::<DevelopUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Pass 2 (`shaders/creative_spatial.wgsl`)
+        let spatial_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rune-editor creative_spatial.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(CREATIVE_SPATIAL_WGSL.into()),
+        });
+        let align = device.limits().min_uniform_buffer_offset_alignment.max(256);
+        let u_size = std::mem::size_of::<SpatialPassUniform>() as u32;
+        let spatial_stride = u_size.div_ceil(align) * align;
+
+        let spatial_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rune-editor creative spatial uniforms"),
+            size: u64::from(spatial_stride) * (MAX_SPATIAL_STEPS as u64),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let tex2d_entry = |binding: u32, filterable: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+
+        let spatial_bgl_a = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("creative spatial bgl a"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(u64::from(u_size)),
+                    },
+                    count: None,
+                },
+                tex2d_entry(1, false),
+            ],
+        });
+
+        let spatial_bgl_b = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("creative spatial bgl b"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(u64::from(u_size)),
+                    },
+                    count: None,
+                },
+                tex2d_entry(1, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                tex2d_entry(3, true),
+                tex2d_entry(4, true),
+                tex2d_entry(5, true),
+                tex2d_entry(6, true),
+                tex2d_entry(7, true),
+            ],
+        });
+
+        let spatial_layout_a = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("creative spatial layout a"),
+            bind_group_layouts: &[Some(&spatial_bgl_a)],
+            immediate_size: 0,
+        });
+        let spatial_layout_b = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("creative spatial layout b"),
+            bind_group_layouts: &[Some(&spatial_bgl_b)],
+            immediate_size: 0,
+        });
+
+        let make_spatial_pipe = |label: &str, layout: &wgpu::PipelineLayout, fs_entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &spatial_shader,
+                    entry_point: Some("vs_fullscreen"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &spatial_shader,
+                    entry_point: Some(fs_entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let extract_pipeline = make_spatial_pipe(
+            "creative extract bright",
+            &spatial_layout_a,
+            "fs_extract_bright",
+        );
+        let downsample_pipeline =
+            make_spatial_pipe("creative downsample", &spatial_layout_a, "fs_downsample");
+        let apply_optics_pipeline = make_spatial_pipe(
+            "creative apply optics",
+            &spatial_layout_b,
+            "fs_apply_optics",
+        );
+
+        // Pass 3 (`shaders/creative_compose.wgsl`)
+        let compose_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rune-editor creative_compose.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(CREATIVE_COMPOSE_WGSL.into()),
+        });
+
+        let compose_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("creative compose bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                tex2d_entry(1, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                tex2d_entry(4, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                tex2d_entry(6, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                tex2d_entry(8, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let compose_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("creative compose layout"),
+                bind_group_layouts: &[Some(&compose_bgl)],
+                immediate_size: 0,
+            });
+
+        let creative_stack_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rune-editor creative stack storage"),
+            size: std::mem::size_of::<CreativeStackBuffer>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let repeat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rune-editor creative repeat sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+
+        // 512x512 R8Unorm texture_2d_array for 14 built-in + 6 proc:* + 4 user:* seamless tiles
+        let creative_tex_array = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rune-editor creative textures 512x512x24 r8unorm"),
+            size: wgpu::Extent3d {
+                width: BUILTIN_TEXTURE_SIZE,
+                height: BUILTIN_TEXTURE_SIZE,
+                depth_or_array_layers: TOTAL_TEX_ARRAY_LAYERS,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let creative_tex_array_view =
+            creative_tex_array.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+
+        // Populate all 14 built-in + 6 procedural seamless tiles lazily once on creation
+        let bank = TextureBank::global();
+        for (idx, spec) in BUILTIN_TEXTURE_SPECS
+            .iter()
+            .chain(PROCEDURAL_TEXTURE_SPECS.iter())
+            .enumerate()
+        {
+            if let Some(tile) = bank.resolve(spec.id) {
+                upload_r8_tile_to_array(queue, &creative_tex_array, idx as u32, &tile);
+            }
+        }
+
+        // Creative layer mask atlas (2048x2048 R8Unorm, 4x4 grid of 512x512 tiles)
+        let creative_mask_atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rune-editor creative mask atlas 2048x2048 r8unorm"),
+            size: wgpu::Extent3d {
+                width: LAYER_MASK_ATLAS_WIDTH,
+                height: LAYER_MASK_ATLAS_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let creative_mask_atlas_view =
+            creative_mask_atlas_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Stacked 33x33x(33*4) Rgba16Float 3D LUT texture for up to 4 simultaneous FilmLut layers
+        let lut_sz = PROFILE_LUT_SIZE as u32;
+        let creative_lut_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rune-editor creative film lut 33x33x132 rgba16f"),
+            size: wgpu::Extent3d {
+                width: lut_sz,
+                height: lut_sz,
+                depth_or_array_layers: lut_sz * (MAX_CREATIVE_LUT_SLOTS as u32),
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let creative_lut_view =
+            creative_lut_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let identity_lut = ProfileLut3D::identity(PROFILE_LUT_SIZE);
+        for slot in 0..MAX_CREATIVE_LUT_SLOTS {
+            write_creative_lut_slot(queue, &creative_lut_tex, slot as u32, &identity_lut);
+        }
+
+        Self {
+            hdr_pipeline,
+            hdr_uniform_buffer,
+            hdr_bind_group: None,
+            hdr_bind_group_photo_gen: 0,
+            developed_hdr: None,
+            hdr_alloc_gen: 0,
+            hdr_cache_key: None,
+            spatial_bgl_a,
+            spatial_bgl_b,
+            extract_pipeline,
+            downsample_pipeline,
+            apply_optics_pipeline,
+            spatial_uniform_buffer,
+            spatial_stride,
+            optics_a: None,
+            optics_b: None,
+            pyramid: None,
+            optics_cache_key: None,
+            active_hdr_source: ActiveHdrSource::DevelopedHdr,
+            compose_shader,
+            compose_bgl,
+            compose_pipeline_layout,
+            compose_pipelines: HashMap::new(),
+            compose_bind_group: None,
+            compose_bg_key: None,
+            creative_stack_buffer,
+            post_cache_key: None,
+            repeat_sampler,
+            creative_tex_array,
+            creative_tex_array_view,
+            user_tex_slots: std::array::from_fn(|_| None),
+            user_tex_next_slot: 0,
+            creative_mask_atlas_tex,
+            creative_mask_atlas_view,
+            uploaded_creative_masks: None,
+            creative_mask_meta: [CreativeMaskMeta::default(); MAX_CREATIVE_LAYERS],
+            creative_lut_tex,
+            creative_lut_view,
+            uploaded_lut_slots: std::array::from_fn(|_| None),
+        }
+    }
+
+    fn resolve_tex_slot(&mut self, queue: &wgpu::Queue, id: &str) -> u32 {
+        let key = id.trim();
+        if key.is_empty() {
+            return NO_TEX_SLOT;
+        }
+        if let Some(pos) = BUILTIN_TEXTURE_SPECS.iter().position(|s| s.id == key) {
+            return pos as u32;
+        }
+        if let Some(pos) = PROCEDURAL_TEXTURE_SPECS.iter().position(|s| s.id == key) {
+            return (BUILTIN_TEX_COUNT + pos) as u32;
+        }
+        // Check already-uploaded user texture slots
+        for (i, slot) in self.user_tex_slots.iter().enumerate() {
+            if slot.as_deref() == Some(key) {
+                return (BUILTIN_TEX_COUNT + PROC_TEX_COUNT + i) as u32;
+            }
+        }
+        // Resolve user texture from TextureBank::global() and upload into a dynamic slot
+        let Some(tile) = TextureBank::global().resolve(key) else {
+            return NO_TEX_SLOT;
+        };
+        let slot_idx = self.user_tex_next_slot % USER_TEX_SLOTS;
+        self.user_tex_next_slot = (slot_idx + 1) % USER_TEX_SLOTS;
+        let array_layer = (BUILTIN_TEX_COUNT + PROC_TEX_COUNT + slot_idx) as u32;
+        upload_r8_tile_to_array(queue, &self.creative_tex_array, array_layer, &tile);
+        self.user_tex_slots[slot_idx] = Some(key.to_owned());
+        array_layer
+    }
+
+    fn ensure_creative_masks_uploaded(
+        &mut self,
+        queue: &wgpu::Queue,
+        sanitized_layers: &[CreativeLayer],
+    ) {
+        let unchanged = self.uploaded_creative_masks.as_ref().is_some_and(|cached| {
+            cached.len() == sanitized_layers.len()
+                && cached
+                    .iter()
+                    .zip(sanitized_layers.iter())
+                    .all(|(c, l)| c.as_slice() == l.masks.as_slice())
+        });
+        if unchanged {
+            return;
+        }
+
+        let (data, meta) = bake_creative_mask_atlas(sanitized_layers);
+        self.creative_mask_meta = meta;
+        if meta.iter().any(|m| m.has_spatial) {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.creative_mask_atlas_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(LAYER_MASK_ATLAS_WIDTH),
+                    rows_per_image: Some(LAYER_MASK_ATLAS_HEIGHT),
+                },
+                wgpu::Extent3d {
+                    width: LAYER_MASK_ATLAS_WIDTH,
+                    height: LAYER_MASK_ATLAS_HEIGHT,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.uploaded_creative_masks =
+            Some(sanitized_layers.iter().map(|l| l.masks.clone()).collect());
+    }
+
+    fn ensure_film_lut_slot(
+        &mut self,
+        queue: &wgpu::Queue,
+        slot: usize,
+        profile_id: &str,
+        profiles_dir: Option<&Path>,
+    ) -> bool {
+        let slot = slot.min(MAX_CREATIVE_LUT_SLOTS - 1);
+        let canonical = canonical_profile_id(profile_id);
+        let lut = resolve_profile_lut(&canonical, profiles_dir);
+        let active = lut.is_some();
+        let unchanged =
+            self.uploaded_lut_slots[slot]
+                .as_ref()
+                .is_some_and(|(cached_id, cached_lut)| {
+                    cached_id == &canonical
+                        && match (cached_lut, &lut) {
+                            (None, None) => true,
+                            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                            _ => false,
+                        }
+                });
+        if !unchanged {
+            if let Some(lut_ref) = lut.as_deref() {
+                write_creative_lut_slot(queue, &self.creative_lut_tex, slot as u32, lut_ref);
+            } else {
+                let identity = ProfileLut3D::identity(PROFILE_LUT_SIZE);
+                write_creative_lut_slot(queue, &self.creative_lut_tex, slot as u32, &identity);
+            }
+            self.uploaded_lut_slots[slot] = Some((canonical, lut));
+        }
+        active
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_passes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        photo_generation: u64,
+        image_size: [u32; 2],
+        recipe: &DevelopRecipe,
+        base_uniforms: &DevelopUniforms,
+        profiles_dir: Option<&Path>,
+        develop_bgl: &wgpu::BindGroupLayout,
+        photo_view: &wgpu::TextureView,
+        linear_sampler: &wgpu::Sampler,
+        curve_lut_view: &wgpu::TextureView,
+        adj_mask_atlas_view: &wgpu::TextureView,
+        profile_lut_view: &wgpu::TextureView,
+        viewport_uniform_buffer: &wgpu::Buffer,
+    ) {
+        let sanitized: Vec<CreativeLayer> = recipe
+            .creative_layers
+            .iter()
+            .take(MAX_CREATIVE_LAYERS)
+            .map(CreativeLayer::sanitized)
+            .collect();
+
+        // Ensure creative layer mask atlas is up to date before Pass 2 & Pass 3
+        self.ensure_creative_masks_uploaded(queue, &sanitized);
+
+        // Compute target HDR frame dimensions (1:1 up to 4096px)
+        let max_dim = device.limits().max_texture_dimension_2d;
+        let (hdr_w, hdr_h) = compute_hdr_size(image_size, base_uniforms, max_dim);
+
+        // Reallocate offscreen HDR texture only when dimensions change
+        let need_hdr_alloc = self
+            .developed_hdr
+            .as_ref()
+            .is_none_or(|t| t.width != hdr_w || t.height != hdr_h);
+        if need_hdr_alloc {
+            self.developed_hdr = Some(HdrTarget::new(
+                device,
+                "creative developed_hdr",
+                hdr_w,
+                hdr_h,
+            ));
+            self.optics_a = None;
+            self.optics_b = None;
+            self.pyramid = None;
+            self.hdr_cache_key = None;
+            self.optics_cache_key = None;
+            self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
+        }
+
+        // Rebuild Pass 1 bind group when photo generation changes
+        if self.hdr_bind_group.is_none() || self.hdr_bind_group_photo_gen != photo_generation {
+            self.hdr_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rune-editor develop hdr bg"),
+                layout: develop_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.hdr_uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(photo_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(curve_lut_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(adj_mask_atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(profile_lut_view),
+                    },
+                ],
+            }));
+            self.hdr_bind_group_photo_gen = photo_generation;
+            self.hdr_cache_key = None;
+        }
+
+        // ── Pass 1: Cached Base Develop HDR (Stages 0..12 pre-tonemap) ──────
+        let hdr_key = compute_hdr_cache_key(photo_generation, hdr_w, hdr_h, recipe, base_uniforms);
+        if self.hdr_cache_key != Some(hdr_key) {
+            queue.write_buffer(
+                &self.hdr_uniform_buffer,
+                0,
+                bytemuck::bytes_of(base_uniforms),
+            );
+            let dev_hdr = self.developed_hdr.as_ref().unwrap();
+            let hdr_bg = self.hdr_bind_group.as_ref().unwrap();
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("creative pass 1 develop_hdr"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &dev_hdr.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.hdr_pipeline);
+            pass.set_bind_group(0, hdr_bg, &[]);
+            pass.draw(0..3, 0..1);
+            self.hdr_cache_key = Some(hdr_key);
+            self.optics_cache_key = None;
+        }
+
+        // ── Pass 2: Conditional Pre-Tonemap Optics & 5-Level Spatial Pyramid ──
+        let pre_indices: Vec<usize> = sanitized
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                if !l.enabled || l.opacity <= 1e-5 || l.stage() != CreativeStage::PreTonemapLinear {
+                    return None;
+                }
+                let active_amt = match &l.kind {
+                    CreativeLayerKind::Halation { amount, .. }
+                    | CreativeLayerKind::Bloom { amount, .. }
+                    | CreativeLayerKind::LensBlur { amount, .. }
+                    | CreativeLayerKind::ChromaticDispersion { amount, .. } => *amount > 1e-5,
+                    _ => false,
+                };
+                active_amt.then_some(i)
+            })
+            .collect();
+
+        if pre_indices.is_empty() {
+            self.active_hdr_source = ActiveHdrSource::DevelopedHdr;
+            self.optics_cache_key = None;
+        } else {
+            let optics_key = {
+                let mut h = DefaultHasher::new();
+                hdr_key.hash(&mut h);
+                pre_indices.len().hash(&mut h);
+                for &idx in &pre_indices {
+                    hash_creative_layer(&sanitized[idx], &mut h);
+                }
+                h.finish()
+            };
+
+            if self.optics_cache_key != Some(optics_key) {
+                let need_pyramid = pre_indices.iter().any(|&idx| {
+                    matches!(
+                        sanitized[idx].kind,
+                        CreativeLayerKind::Halation { .. }
+                            | CreativeLayerKind::Bloom { .. }
+                            | CreativeLayerKind::LensBlur { .. }
+                    )
+                });
+                if self.optics_a.is_none() {
+                    self.optics_a = Some(HdrTarget::new(device, "creative optics_a", hdr_w, hdr_h));
+                }
+                if pre_indices.len() > 1 && self.optics_b.is_none() {
+                    self.optics_b = Some(HdrTarget::new(device, "creative optics_b", hdr_w, hdr_h));
+                }
+                if need_pyramid && self.pyramid.is_none() {
+                    self.pyramid = Some(SpatialPyramidGpu::new(device, hdr_w, hdr_h));
+                }
+
+                // Collect all SpatialPassUniforms into one dynamic-offset upload buffer!
+                let mut uniform_steps: Vec<SpatialPassUniform> = Vec::new();
+                let mut encoded_ops: Vec<SpatialOp> = Vec::new();
+                let mut cur_src = ActiveHdrSource::DevelopedHdr;
+
+                let (pyr_dims_a, pyr_dims_b) = self
+                    .pyramid
+                    .as_ref()
+                    .map(|p| (p.dims_a(), p.dims_b()))
+                    .unwrap_or(([1.0; 4], [1.0; 4]));
+
+                for &layer_idx in &pre_indices {
+                    let layer = &sanitized[layer_idx];
+                    let dst = match cur_src {
+                        ActiveHdrSource::DevelopedHdr | ActiveHdrSource::OpticsB => {
+                            ActiveHdrSource::OpticsA
+                        }
+                        ActiveHdrSource::OpticsA => ActiveHdrSource::OpticsB,
+                    };
+                    let mask_meta = self.creative_mask_meta[layer_idx];
+                    let base_mask_flags = pack_spatial_mask_flags(layer.mask_inverted, &mask_meta);
+                    let luma_mask_vec = [
+                        mask_meta.luma.low,
+                        mask_meta.luma.high,
+                        mask_meta.luma.low_falloff,
+                        mask_meta.luma.high_falloff,
+                    ];
+                    let luma_op_u32 = mask_meta.combine_op.to_uniform_f32() as u32;
+
+                    match &layer.kind {
+                        CreativeLayerKind::Halation {
+                            amount,
+                            threshold,
+                            radius,
+                            scatter,
+                            red_shift,
+                            tint,
+                        } => {
+                            // 1. Extract bright -> pyr[0]
+                            let step = uniform_steps.len() as u32;
+                            uniform_steps.push(SpatialPassUniform {
+                                header: [0, 0, 0, 0],
+                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_a,
+                                pyr_dims_b,
+                                luma_mask: [0.0; 4],
+                                p0: [*threshold, *red_shift, 0.0, 0.0],
+                                p1: [0.0; 4],
+                                _pad: [0.0; 4],
+                            });
+                            encoded_ops.push(SpatialOp::Extract { src: cur_src, step });
+
+                            // 2. Downsample pyr[0] -> pyr[1..=4] (Karis on mip 1)
+                            for mip in 1..5usize {
+                                let step = uniform_steps.len() as u32;
+                                uniform_steps.push(SpatialPassUniform {
+                                    header: [2, if mip == 1 { 1 } else { 0 }, 0, 0],
+                                    dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                    pyr_dims_a,
+                                    pyr_dims_b,
+                                    luma_mask: [0.0; 4],
+                                    p0: [0.0; 4],
+                                    p1: [0.0; 4],
+                                    _pad: [0.0; 4],
+                                });
+                                encoded_ops.push(SpatialOp::Downsample {
+                                    from_hdr: None,
+                                    dst_mip: mip,
+                                    step,
+                                });
+                            }
+
+                            // 3. Apply Halation
+                            let step = uniform_steps.len() as u32;
+                            uniform_steps.push(SpatialPassUniform {
+                                header: [3, base_mask_flags, layer_idx as u32, luma_op_u32],
+                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_a,
+                                pyr_dims_b,
+                                luma_mask: luma_mask_vec,
+                                p0: [*amount, layer.opacity, *radius, *scatter],
+                                p1: [tint[0], tint[1], tint[2], 0.0],
+                                _pad: [0.0; 4],
+                            });
+                            encoded_ops.push(SpatialOp::Apply {
+                                src: cur_src,
+                                dst,
+                                step,
+                            });
+                        }
+                        CreativeLayerKind::Bloom {
+                            amount,
+                            threshold,
+                            radius,
+                            warmth,
+                            contrast_preserve,
+                        } => {
+                            let step = uniform_steps.len() as u32;
+                            uniform_steps.push(SpatialPassUniform {
+                                header: [1, 0, 0, 0],
+                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_a,
+                                pyr_dims_b,
+                                luma_mask: [0.0; 4],
+                                p0: [*threshold, 0.0, 0.0, 0.0],
+                                p1: [0.0; 4],
+                                _pad: [0.0; 4],
+                            });
+                            encoded_ops.push(SpatialOp::Extract { src: cur_src, step });
+
+                            for mip in 1..5usize {
+                                let step = uniform_steps.len() as u32;
+                                uniform_steps.push(SpatialPassUniform {
+                                    header: [2, if mip == 1 { 1 } else { 0 }, 0, 0],
+                                    dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                    pyr_dims_a,
+                                    pyr_dims_b,
+                                    luma_mask: [0.0; 4],
+                                    p0: [0.0; 4],
+                                    p1: [0.0; 4],
+                                    _pad: [0.0; 4],
+                                });
+                                encoded_ops.push(SpatialOp::Downsample {
+                                    from_hdr: None,
+                                    dst_mip: mip,
+                                    step,
+                                });
+                            }
+
+                            let step = uniform_steps.len() as u32;
+                            uniform_steps.push(SpatialPassUniform {
+                                header: [4, base_mask_flags, layer_idx as u32, luma_op_u32],
+                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_a,
+                                pyr_dims_b,
+                                luma_mask: luma_mask_vec,
+                                p0: [*amount, layer.opacity, *radius, *warmth],
+                                p1: [*contrast_preserve, 0.0, 0.0, 0.0],
+                                _pad: [0.0; 4],
+                            });
+                            encoded_ops.push(SpatialOp::Apply {
+                                src: cur_src,
+                                dst,
+                                step,
+                            });
+                        }
+                        CreativeLayerKind::LensBlur {
+                            amount,
+                            focus_center,
+                            focus_radius,
+                            feather,
+                            tilt_deg,
+                            linear_band,
+                        } => {
+                            // Downsample cur_src directly into pyr[1..=4] (no Karis)
+                            for mip in 1..5usize {
+                                let step = uniform_steps.len() as u32;
+                                uniform_steps.push(SpatialPassUniform {
+                                    header: [2, 0, 0, 0],
+                                    dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                    pyr_dims_a,
+                                    pyr_dims_b,
+                                    luma_mask: [0.0; 4],
+                                    p0: [0.0; 4],
+                                    p1: [0.0; 4],
+                                    _pad: [0.0; 4],
+                                });
+                                encoded_ops.push(SpatialOp::Downsample {
+                                    from_hdr: if mip == 1 { Some(cur_src) } else { None },
+                                    dst_mip: mip,
+                                    step,
+                                });
+                            }
+
+                            let (sa, ca) = tilt_deg.to_radians().sin_cos();
+                            let flags = base_mask_flags | u32::from(*linear_band);
+                            let step = uniform_steps.len() as u32;
+                            uniform_steps.push(SpatialPassUniform {
+                                header: [5, flags, layer_idx as u32, luma_op_u32],
+                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_a,
+                                pyr_dims_b,
+                                luma_mask: luma_mask_vec,
+                                p0: [*amount, layer.opacity, focus_center[0], focus_center[1]],
+                                p1: [*focus_radius, *feather, sa, ca],
+                                _pad: [0.0; 4],
+                            });
+                            encoded_ops.push(SpatialOp::Apply {
+                                src: cur_src,
+                                dst,
+                                step,
+                            });
+                        }
+                        CreativeLayerKind::ChromaticDispersion {
+                            amount,
+                            radial_falloff,
+                            angle_deg,
+                            cyan_red_balance,
+                        } => {
+                            let (sa, ca) = angle_deg.to_radians().sin_cos();
+                            let use_angle = if angle_deg.abs() > 1e-4 { 1.0 } else { 0.0 };
+                            let step = uniform_steps.len() as u32;
+                            uniform_steps.push(SpatialPassUniform {
+                                header: [6, base_mask_flags, layer_idx as u32, luma_op_u32],
+                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_a,
+                                pyr_dims_b,
+                                luma_mask: luma_mask_vec,
+                                p0: [*amount, layer.opacity, *radial_falloff, use_angle],
+                                p1: [sa, ca, *cyan_red_balance, 0.0],
+                                _pad: [0.0; 4],
+                            });
+                            encoded_ops.push(SpatialOp::Apply {
+                                src: cur_src,
+                                dst,
+                                step,
+                            });
+                        }
+                        _ => continue,
+                    }
+
+                    cur_src = dst;
+                }
+
+                // Upload all spatial step uniforms in a single queue.write_buffer call
+                if !uniform_steps.is_empty() {
+                    let stride = self.spatial_stride as usize;
+                    let mut packed = vec![0u8; uniform_steps.len() * stride];
+                    for (i, u_step) in uniform_steps.iter().enumerate() {
+                        let bytes = bytemuck::bytes_of(u_step);
+                        packed[i * stride..i * stride + bytes.len()].copy_from_slice(bytes);
+                    }
+                    queue.write_buffer(&self.spatial_uniform_buffer, 0, &packed);
+                }
+
+                // Encode all spatial passes on `encoder`
+                let dev_view = &self.developed_hdr.as_ref().unwrap().view;
+                let opt_a_view = &self.optics_a.as_ref().unwrap().view;
+                let opt_b_view = self.optics_b.as_ref().map(|t| &t.view);
+                let get_hdr_view = |src: ActiveHdrSource| -> &wgpu::TextureView {
+                    match src {
+                        ActiveHdrSource::DevelopedHdr => dev_view,
+                        ActiveHdrSource::OpticsA => opt_a_view,
+                        ActiveHdrSource::OpticsB => opt_b_view.unwrap_or(opt_a_view),
+                    }
+                };
+                // Fallback dummy view for pyr1..4 when ChromaticDispersion runs without a pyramid
+                let (p1_v, p2_v, p3_v, p4_v) = if let Some(ref pyr) = self.pyramid {
+                    (
+                        &pyr.levels[1].view,
+                        &pyr.levels[2].view,
+                        &pyr.levels[3].view,
+                        &pyr.levels[4].view,
+                    )
+                } else {
+                    (dev_view, dev_view, dev_view, dev_view)
+                };
+
+                let u_size = std::mem::size_of::<SpatialPassUniform>() as u64;
+                for op in encoded_ops {
+                    match op {
+                        SpatialOp::Extract { src, step } => {
+                            let pyr = self.pyramid.as_ref().unwrap();
+                            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("creative extract bg"),
+                                layout: &self.spatial_bgl_a,
+                                entries: &[
+                                    wgpu::BindGroupEntry {
+                                        binding: 0,
+                                        resource: wgpu::BindingResource::Buffer(
+                                            wgpu::BufferBinding {
+                                                buffer: &self.spatial_uniform_buffer,
+                                                offset: 0,
+                                                size: wgpu::BufferSize::new(u_size),
+                                            },
+                                        ),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 1,
+                                        resource: wgpu::BindingResource::TextureView(get_hdr_view(
+                                            src,
+                                        )),
+                                    },
+                                ],
+                            });
+                            let mut pass = begin_hdr_pass(
+                                encoder,
+                                "creative extract bright",
+                                &pyr.levels[0].view,
+                            );
+                            pass.set_pipeline(&self.extract_pipeline);
+                            pass.set_bind_group(0, &bg, &[step * self.spatial_stride]);
+                            pass.draw(0..3, 0..1);
+                        }
+                        SpatialOp::Downsample {
+                            from_hdr,
+                            dst_mip,
+                            step,
+                        } => {
+                            let pyr = self.pyramid.as_ref().unwrap();
+                            let src_view = match from_hdr {
+                                Some(hsrc) => get_hdr_view(hsrc),
+                                None => &pyr.levels[dst_mip - 1].view,
+                            };
+                            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("creative downsample bg"),
+                                layout: &self.spatial_bgl_a,
+                                entries: &[
+                                    wgpu::BindGroupEntry {
+                                        binding: 0,
+                                        resource: wgpu::BindingResource::Buffer(
+                                            wgpu::BufferBinding {
+                                                buffer: &self.spatial_uniform_buffer,
+                                                offset: 0,
+                                                size: wgpu::BufferSize::new(u_size),
+                                            },
+                                        ),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 1,
+                                        resource: wgpu::BindingResource::TextureView(src_view),
+                                    },
+                                ],
+                            });
+                            let mut pass = begin_hdr_pass(
+                                encoder,
+                                "creative downsample",
+                                &pyr.levels[dst_mip].view,
+                            );
+                            pass.set_pipeline(&self.downsample_pipeline);
+                            pass.set_bind_group(0, &bg, &[step * self.spatial_stride]);
+                            pass.draw(0..3, 0..1);
+                        }
+                        SpatialOp::Apply { src, dst, step } => {
+                            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("creative apply optics bg"),
+                                layout: &self.spatial_bgl_b,
+                                entries: &[
+                                    wgpu::BindGroupEntry {
+                                        binding: 0,
+                                        resource: wgpu::BindingResource::Buffer(
+                                            wgpu::BufferBinding {
+                                                buffer: &self.spatial_uniform_buffer,
+                                                offset: 0,
+                                                size: wgpu::BufferSize::new(u_size),
+                                            },
+                                        ),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 1,
+                                        resource: wgpu::BindingResource::TextureView(get_hdr_view(
+                                            src,
+                                        )),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 2,
+                                        resource: wgpu::BindingResource::Sampler(linear_sampler),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 3,
+                                        resource: wgpu::BindingResource::TextureView(p1_v),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 4,
+                                        resource: wgpu::BindingResource::TextureView(p2_v),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 5,
+                                        resource: wgpu::BindingResource::TextureView(p3_v),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 6,
+                                        resource: wgpu::BindingResource::TextureView(p4_v),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 7,
+                                        resource: wgpu::BindingResource::TextureView(
+                                            &self.creative_mask_atlas_view,
+                                        ),
+                                    },
+                                ],
+                            });
+                            let mut pass =
+                                begin_hdr_pass(encoder, "creative apply optics", get_hdr_view(dst));
+                            pass.set_pipeline(&self.apply_optics_pipeline);
+                            pass.set_bind_group(0, &bg, &[step * self.spatial_stride]);
+                            pass.draw(0..3, 0..1);
+                        }
+                    }
+                }
+
+                self.active_hdr_source = cur_src;
+                self.optics_cache_key = Some(optics_key);
+            }
+        }
+
+        // ── Pack & Upload Pass 3 CreativeStackBuffer (only when changed) ────
+        let post_key = {
+            let mut h = DefaultHasher::new();
+            hdr_w.hash(&mut h);
+            hdr_h.hash(&mut h);
+            recipe.look_seed.hash(&mut h);
+            if let Some(dir) = profiles_dir {
+                dir.hash(&mut h);
+            }
+            sanitized.len().hash(&mut h);
+            for layer in &sanitized {
+                if layer.stage() == CreativeStage::PostTonemapDisplay {
+                    hash_creative_layer(layer, &mut h);
+                }
+            }
+            h.finish()
+        };
+
+        if self.post_cache_key != Some(post_key) {
+            let stack_buf = self.build_creative_stack_buffer(
+                queue,
+                hdr_w,
+                hdr_h,
+                recipe.look_seed,
+                &sanitized,
+                profiles_dir,
+            );
+            queue.write_buffer(
+                &self.creative_stack_buffer,
+                0,
+                bytemuck::bytes_of(&stack_buf),
+            );
+            self.post_cache_key = Some(post_key);
+        }
+
+        // ── Ensure Pass 3 Compose BindGroup Matches Current HDR View ────────
+        let want_bg_key = (photo_generation, self.hdr_alloc_gen, self.active_hdr_source);
+        if self.compose_bg_key != Some(want_bg_key) || self.compose_bind_group.is_none() {
+            let hdr_view = match self.active_hdr_source {
+                ActiveHdrSource::DevelopedHdr => &self.developed_hdr.as_ref().unwrap().view,
+                ActiveHdrSource::OpticsA => &self.optics_a.as_ref().unwrap().view,
+                ActiveHdrSource::OpticsB => &self.optics_b.as_ref().unwrap().view,
+            };
+            self.compose_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rune-editor creative compose bg"),
+                layout: &self.compose_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: viewport_uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(photo_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.repeat_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(hdr_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&self.creative_tex_array_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(
+                            &self.creative_mask_atlas_view,
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&self.creative_lut_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(adj_mask_atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: self.creative_stack_buffer.as_entire_binding(),
+                    },
+                ],
+            }));
+            self.compose_bg_key = Some(want_bg_key);
+        }
+    }
+
+    pub(crate) fn draw_compose(
+        &mut self,
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) {
+        let Some(bg) = self.compose_bind_group.as_ref() else {
+            return;
+        };
+        let pipeline = self
+            .compose_pipelines
+            .entry(target_format)
+            .or_insert_with(|| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("rune-editor creative compose pipeline"),
+                    layout: Some(&self.compose_pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.compose_shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.compose_shader,
+                        entry_point: Some("fs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: target_format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        ..Default::default()
+                    },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            });
+
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bg, &[]);
+        pass.draw(0..6, 0..1);
+    }
+
+    fn build_creative_stack_buffer(
+        &mut self,
+        queue: &wgpu::Queue,
+        hdr_w: u32,
+        hdr_h: u32,
+        look_seed: u64,
+        sanitized: &[CreativeLayer],
+        profiles_dir: Option<&Path>,
+    ) -> CreativeStackBuffer {
+        let mut buf = CreativeStackBuffer::zeroed();
+        let mut out_idx = 0usize;
+        let mut next_lut_slot = 0usize;
+
+        for (orig_idx, layer) in sanitized.iter().enumerate() {
+            if !layer.enabled
+                || layer.opacity <= 1e-5
+                || layer.fill_opacity <= 1e-5
+                || layer.stage() != CreativeStage::PostTonemapDisplay
+                || out_idx >= MAX_CREATIVE_LAYERS
+            {
+                continue;
+            }
+
+            let mask_meta = self.creative_mask_meta[orig_idx];
+            let mut flags = 0u32;
+            if layer.mask_inverted {
+                flags |= 1 << 0;
+            }
+            if mask_meta.has_any_mask {
+                flags |= 1 << 1;
+            }
+            if mask_meta.has_spatial {
+                flags |= 1 << 2;
+            }
+            if mask_meta.luma.enabled {
+                flags |= 1 << 3;
+            }
+            if mask_meta.luma.inverted {
+                flags |= 1 << 4;
+            }
+            if layer.blend_if_underlying.is_some() {
+                flags |= 1 << 5;
+            }
+            if mask_meta.luma_first {
+                flags |= 1 << 8;
+            }
+
+            let bif = layer.blend_if_underlying.unwrap_or_default();
+            let layer_seed_u32 = derive_seed_u32(look_seed, layer.seed, 0);
+            let mut gpu_layer = CreativeLayerGpu {
+                header: [0, layer.blend_mode.to_uniform_u32(), layer_seed_u32, flags],
+                extra: [
+                    orig_idx as u32,
+                    mask_meta.combine_op.to_uniform_f32() as u32,
+                    0,
+                    0,
+                ],
+                weights: [layer.opacity, layer.fill_opacity, 0.0, 0.0],
+                blend_if: [bif.black_lo, bif.black_hi, bif.white_lo, bif.white_hi],
+                luma_mask: [
+                    mask_meta.luma.low,
+                    mask_meta.luma.high,
+                    mask_meta.luma.low_falloff,
+                    mask_meta.luma.high_falloff,
+                ],
+                p0: [0.0; 4],
+                p1: [0.0; 4],
+                p2: [0.0; 4],
+                p3: [0.0; 4],
+            };
+
+            match &layer.kind {
+                CreativeLayerKind::TonalHeadroom {
+                    shadow_lift,
+                    shadow_range_lo,
+                    shadow_range_hi,
+                    highlight_pull,
+                    highlight_range_lo,
+                    highlight_range_hi,
+                } => {
+                    gpu_layer.header[0] = 10;
+                    gpu_layer.p0 = [
+                        *shadow_lift,
+                        *shadow_range_lo,
+                        *shadow_range_hi,
+                        *highlight_pull,
+                    ];
+                    gpu_layer.p1 = [*highlight_range_lo, *highlight_range_hi, 0.0, 0.0];
+                }
+                CreativeLayerKind::BaseSubstrate {
+                    grain_texture_id,
+                    grain_opacity,
+                    halftone_texture_id,
+                    halftone_opacity,
+                    paper_texture_id,
+                    paper_opacity,
+                    scale,
+                    orthogonal_weave,
+                } => {
+                    gpu_layer.header[0] = 11;
+                    if *orthogonal_weave {
+                        gpu_layer.header[3] |= 1 << 6;
+                    }
+                    let g_slot = if *grain_opacity > 1e-4 {
+                        self.resolve_tex_slot(queue, grain_texture_id)
+                    } else {
+                        NO_TEX_SLOT
+                    };
+                    let h_slot = if *halftone_opacity > 1e-4 {
+                        self.resolve_tex_slot(queue, halftone_texture_id)
+                    } else {
+                        NO_TEX_SLOT
+                    };
+                    let p_slot = if *paper_opacity > 1e-4 {
+                        self.resolve_tex_slot(queue, paper_texture_id)
+                    } else {
+                        NO_TEX_SLOT
+                    };
+                    let p_mean = if *paper_opacity > 1e-4 {
+                        TextureBank::global()
+                            .resolve(paper_texture_id)
+                            .map(|t| t.mean_u8() * (1.0 / 255.0))
+                            .unwrap_or(0.5)
+                    } else {
+                        0.5
+                    };
+                    gpu_layer.p0 = [*grain_opacity, *halftone_opacity, *paper_opacity, p_mean];
+
+                    let pass_base = out_idx * MAX_TEXTURE_PASSES;
+                    let g_xf = derive_pass_uv_transform(
+                        look_seed,
+                        layer.seed,
+                        0,
+                        *scale * 1.6,
+                        0.0,
+                        true,
+                        false,
+                    );
+                    let h_xf = derive_pass_uv_transform(
+                        look_seed,
+                        layer.seed,
+                        1,
+                        *scale * 1.25,
+                        0.0,
+                        true,
+                        false,
+                    );
+                    let p_xf_a = derive_pass_uv_transform(
+                        look_seed,
+                        layer.seed,
+                        2,
+                        *scale,
+                        0.0,
+                        true,
+                        *orthogonal_weave,
+                    );
+                    let p_xf_b = derive_pass_uv_transform(
+                        look_seed,
+                        layer.seed,
+                        3,
+                        *scale * 1.12,
+                        0.0,
+                        true,
+                        *orthogonal_weave,
+                    );
+                    buf.tex_passes[pass_base] = pack_tex_pass(
+                        g_xf,
+                        g_slot,
+                        4,
+                        false,
+                        false,
+                        false,
+                        *grain_opacity,
+                        1.0,
+                        0.0,
+                        0.0,
+                    );
+                    buf.tex_passes[pass_base + 1] = pack_tex_pass(
+                        h_xf,
+                        h_slot,
+                        4,
+                        false,
+                        false,
+                        false,
+                        *halftone_opacity,
+                        1.0,
+                        0.0,
+                        0.0,
+                    );
+                    buf.tex_passes[pass_base + 2] = pack_tex_pass(
+                        p_xf_a,
+                        p_slot,
+                        4,
+                        false,
+                        false,
+                        false,
+                        *paper_opacity,
+                        1.0,
+                        0.0,
+                        0.0,
+                    );
+                    buf.tex_passes[pass_base + 3] = pack_tex_pass(
+                        p_xf_b,
+                        p_slot,
+                        4,
+                        false,
+                        false,
+                        false,
+                        *paper_opacity,
+                        1.0,
+                        0.0,
+                        0.0,
+                    );
+                }
+                CreativeLayerKind::TextureStack {
+                    texture_id,
+                    secondary_texture_id,
+                    mode,
+                    pass_count,
+                    scale,
+                    contrast,
+                    randomize_passes,
+                    tint,
+                    tint_strength,
+                } => {
+                    gpu_layer.header[0] = 12;
+                    gpu_layer.p0 = [tint[0], tint[1], tint[2], *tint_strength];
+                    let passes = resolve_texture_stack_passes(
+                        texture_id,
+                        secondary_texture_id.as_deref(),
+                        mode,
+                        *pass_count,
+                        *scale,
+                        *contrast,
+                        layer.fill_opacity,
+                    );
+                    let pass_base = out_idx * MAX_TEXTURE_PASSES;
+                    let mut valid_passes = 0usize;
+                    for (pi, spec) in passes.into_iter().take(MAX_TEXTURE_PASSES).enumerate() {
+                        let slot = self.resolve_tex_slot(queue, &spec.texture_id);
+                        if slot == NO_TEX_SLOT {
+                            continue;
+                        }
+                        let xf = derive_pass_uv_transform(
+                            look_seed,
+                            layer.seed,
+                            pi as u32,
+                            spec.scale,
+                            spec.rotation_deg,
+                            *randomize_passes,
+                            true,
+                        );
+                        buf.tex_passes[pass_base + valid_passes] = pack_tex_pass(
+                            xf,
+                            slot,
+                            spec.blend_mode.to_uniform_u32(),
+                            spec.flip_x,
+                            spec.flip_y,
+                            spec.invert,
+                            spec.opacity,
+                            spec.fill_opacity,
+                            spec.contrast,
+                            spec.exposure_bias,
+                        );
+                        valid_passes += 1;
+                    }
+                    if valid_passes == 0 {
+                        continue;
+                    }
+                    gpu_layer.extra[2] = valid_passes as u32;
+                }
+                CreativeLayerKind::AnalogGrain {
+                    amount,
+                    size,
+                    roughness,
+                    color_chroma,
+                    shadow_weight,
+                    highlight_rolloff,
+                } => {
+                    gpu_layer.header[0] = 13;
+                    gpu_layer.p0 = [*amount, *size, *roughness, *color_chroma];
+                    gpu_layer.p1 = [*shadow_weight, *highlight_rolloff, 0.0, 0.0];
+                }
+                CreativeLayerKind::DustAndScratches {
+                    dust_density,
+                    hair_density,
+                    scratch_density,
+                    brightness,
+                    size,
+                    contrast,
+                } => {
+                    gpu_layer.header[0] = 14;
+                    gpu_layer.p0 = [*dust_density, *hair_density, *scratch_density, *brightness];
+                    gpu_layer.p1 = [*size, *contrast, 0.0, 0.0];
+                }
+                CreativeLayerKind::LightLeak {
+                    style,
+                    amount,
+                    position,
+                    angle_deg,
+                    spread,
+                    color_a,
+                    color_b,
+                } => {
+                    gpu_layer.header[0] = 15;
+                    gpu_layer.extra[2] = style.to_uniform_u32();
+                    gpu_layer.p0 = [*amount, position[0], position[1], angle_deg.to_radians()];
+                    gpu_layer.p1 = [*spread, color_a[0], color_a[1], color_a[2]];
+                    gpu_layer.p2 = [color_b[0], color_b[1], color_b[2], 0.0];
+                }
+                CreativeLayerKind::FilmLut {
+                    profile_id,
+                    strength,
+                    shadow_toe_crush,
+                    matte_white_cap,
+                    dither,
+                } => {
+                    gpu_layer.header[0] = 16;
+                    let slot = next_lut_slot.min(MAX_CREATIVE_LUT_SLOTS - 1);
+                    if next_lut_slot < MAX_CREATIVE_LUT_SLOTS {
+                        next_lut_slot += 1;
+                    }
+                    let has_lut = self.ensure_film_lut_slot(queue, slot, profile_id, profiles_dir);
+                    if has_lut {
+                        gpu_layer.header[3] |= 1 << 7;
+                    }
+                    gpu_layer.extra[2] = slot as u32;
+                    gpu_layer.p0 = [*strength, *shadow_toe_crush, *matte_white_cap, *dither];
+                }
+                CreativeLayerKind::GradientMap {
+                    stops,
+                    preserve_luma,
+                } => {
+                    gpu_layer.header[0] = 17;
+                    let count = stops.len().min(MAX_GRADIENT_MAP_STOPS);
+                    gpu_layer.extra[2] = count as u32;
+                    gpu_layer.p0 = [*preserve_luma, 0.0, 0.0, 0.0];
+                    let base = out_idx * MAX_GRADIENT_MAP_STOPS;
+                    for (si, st) in stops.iter().take(count).enumerate() {
+                        buf.grad_stops[base + si] = [st.pos, st.color[0], st.color[1], st.color[2]];
+                    }
+                }
+                CreativeLayerKind::Halftone {
+                    pattern,
+                    frequency,
+                    angle_deg,
+                    contrast,
+                    dot_gain,
+                    ink_color,
+                    paper_color,
+                    color_mix,
+                } => {
+                    gpu_layer.header[0] = 18;
+                    gpu_layer.extra[2] = pattern.to_uniform_u32();
+                    gpu_layer.p0 = [*frequency, angle_deg.to_radians(), *contrast, *dot_gain];
+                    gpu_layer.p1 = [ink_color[0], ink_color[1], ink_color[2], *color_mix];
+                    gpu_layer.p2 = [paper_color[0], paper_color[1], paper_color[2], 0.0];
+                }
+                CreativeLayerKind::BorderFrame {
+                    style,
+                    width,
+                    aspect_inner,
+                    roughness,
+                    corner_radius,
+                    color,
+                    inner_shadow,
+                } => {
+                    gpu_layer.header[0] = 19;
+                    gpu_layer.extra[2] = style.to_uniform_u32();
+                    gpu_layer.p0 = [*width, *aspect_inner, *roughness, *corner_radius];
+                    gpu_layer.p1 = [color[0], color[1], color[2], *inner_shadow];
+                }
+                _ => continue,
+            }
+
+            buf.layers[out_idx] = gpu_layer;
+            out_idx += 1;
+        }
+
+        buf.header = [out_idx as u32, hdr_w, hdr_h, MAX_CREATIVE_LUT_SLOTS as u32];
+        buf
+    }
+}
+
+enum SpatialOp {
+    Extract {
+        src: ActiveHdrSource,
+        step: u32,
+    },
+    Downsample {
+        from_hdr: Option<ActiveHdrSource>,
+        dst_mip: usize,
+        step: u32,
+    },
+    Apply {
+        src: ActiveHdrSource,
+        dst: ActiveHdrSource,
+        step: u32,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_tex_pass(
+    xf: PassUvTransform,
+    tex_slot: u32,
+    blend_mode: u32,
+    spec_flip_x: bool,
+    spec_flip_y: bool,
+    invert: bool,
+    opacity: f32,
+    fill_opacity: f32,
+    contrast: f32,
+    exposure_bias: f32,
+) -> CreativeTexPassGpu {
+    CreativeTexPassGpu {
+        xf_a: [xf.offset[0], xf.offset[1], xf.scale, xf.angle_rad],
+        xf_b: [
+            u32::from(xf.rot_90),
+            u32::from(xf.flip_x),
+            u32::from(xf.flip_y),
+            u32::from(spec_flip_x),
+        ],
+        meta: [
+            u32::from(spec_flip_y),
+            tex_slot,
+            blend_mode,
+            u32::from(invert),
+        ],
+        params: [opacity, fill_opacity, contrast, exposure_bias],
+    }
+}
+
+fn pack_spatial_mask_flags(mask_inverted: bool, meta: &CreativeMaskMeta) -> u32 {
+    let mut f = 0u32;
+    if mask_inverted {
+        f |= 1 << 1;
+    }
+    if meta.has_any_mask {
+        f |= 1 << 2;
+    }
+    if meta.has_spatial {
+        f |= 1 << 3;
+    }
+    if meta.luma.enabled {
+        f |= 1 << 4;
+    }
+    if meta.luma.inverted {
+        f |= 1 << 5;
+    }
+    if meta.luma_first {
+        f |= 1 << 6;
+    }
+    f
+}
+
+fn begin_hdr_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &'static str,
+    view: &'e wgpu::TextureView,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        occlusion_query_set: None,
+        timestamp_writes: None,
+        multiview_mask: None,
+    })
+}
+
+fn compute_hdr_size(image_size: [u32; 2], uniforms: &DevelopUniforms, max_dim: u32) -> (u32, u32) {
+    let img_w = image_size[0].max(1) as f32;
+    let img_h = image_size[1].max(1) as f32;
+    let rot_q = (uniforms.geo_xform[1].round() as u32) % 4;
+    let (ori_w, ori_h) = if rot_q % 2 == 1 {
+        (img_h, img_w)
+    } else {
+        (img_w, img_h)
+    };
+    let crop_mode = uniforms.overlay_flags[2] > 0.5;
+    let (fw, fh) = if crop_mode {
+        (ori_w, ori_h)
+    } else {
+        let cx = uniforms.geo_crop[0].clamp(0.0, 0.99);
+        let cy = uniforms.geo_crop[1].clamp(0.0, 0.99);
+        let cw = uniforms.geo_crop[2].clamp(0.01, (1.0 - cx).max(0.01));
+        let ch = uniforms.geo_crop[3].clamp(0.01, (1.0 - cy).max(0.01));
+        ((ori_w * cw).round().max(1.0), (ori_h * ch).round().max(1.0))
+    };
+    let cap = max_dim.clamp(1, 4096) as f32;
+    let long_edge = fw.max(fh);
+    if long_edge > cap {
+        let s = cap / long_edge;
+        (
+            (fw * s).round().max(1.0) as u32,
+            (fh * s).round().max(1.0) as u32,
+        )
+    } else {
+        (fw.round().max(1.0) as u32, fh.round().max(1.0) as u32)
+    }
+}
+
+/// Computes a cache key covering ONLY Pass 1 inputs (`image_generation`, HDR size, base develop
+/// uniforms excluding camera/overlays/soft-proof, tone curves, camera profile, and adjustment layers).
+/// Deliberately excludes `recipe.creative_layers` and `recipe.look_seed` so creative tweaks skip Pass 1!
+fn compute_hdr_cache_key(
+    generation: u64,
+    hdr_w: u32,
+    hdr_h: u32,
+    recipe: &DevelopRecipe,
+    u: &DevelopUniforms,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    generation.hash(&mut h);
+    hdr_w.hash(&mut h);
+    hdr_h.hash(&mut h);
+    (u.overlay_flags[2] > 0.5).hash(&mut h); // crop_mode
+    hash_f32(u.viewport_extra[0], &mut h); // view_color_range
+    hash_f32_slice(&u.dims[2..4], &mut h);
+    hash_f32_slice(&u.tone_a, &mut h);
+    hash_f32_slice(&u.tone_b, &mut h);
+    hash_f32_slice(&u.color_fx, &mut h);
+    hash_f32_slice(&u.shadows_wheel, &mut h);
+    hash_f32_slice(&u.midtones_wheel, &mut h);
+    hash_f32_slice(&u.highlights_wheel, &mut h);
+    hash_f32_slice(&u.master_wheel, &mut h);
+    for b in &u.hsl {
+        hash_f32_slice(b, &mut h);
+    }
+    hash_f32_slice(&u.detail, &mut h);
+    hash_f32_slice(&u.atmosphere, &mut h);
+    hash_f32_slice(&u.levels, &mut h);
+    hash_f32_slice(&u.bw_channels[0], &mut h);
+    hash_f32_slice(&u.bw_channels[1], &mut h);
+    hash_f32_slice(&u.bw_split, &mut h);
+    hash_f32_slice(&u.geo_crop, &mut h);
+    hash_f32_slice(&u.geo_xform, &mut h);
+    hash_f32_slice(&u.levels_r_in, &mut h);
+    hash_f32_slice(&u.levels_g_in, &mut h);
+    hash_f32_slice(&u.levels_b_in, &mut h);
+    hash_f32_slice(&u.levels_rgb_out, &mut h);
+    hash_f32_slice(&u.levels_b_out_curve[0..2], &mut h);
+    hash_f32(u.levels_b_out_curve[3], &mut h); // exclude film_curve (applied in Pass 3!)
+    hash_f32_slice(&u.detail_ext, &mut h);
+    hash_f32_slice(&u.style_modes, &mut h);
+    for v in &u.advanced_color {
+        hash_f32_slice(v, &mut h);
+    }
+    for v in &u.skin_tone {
+        hash_f32_slice(v, &mut h);
+    }
+    hash_f32_slice(&u.lens, &mut h);
+    hash_f32_slice(&u.geo_keystone, &mut h);
+    hash_f32_slice(&u.viewport_extra[2..4], &mut h);
+    hash_f32_slice(&u.mask_overlay[2..4], &mut h);
+    for v in &u.layer_meta {
+        hash_f32_slice(v, &mut h);
+    }
+    for v in &u.layer_adj {
+        hash_f32_slice(v, &mut h);
+    }
+    for v in &u.layer_luma_a {
+        hash_f32_slice(v, &mut h);
+    }
+    for v in &u.layer_luma_b {
+        hash_f32_slice(v, &mut h);
+    }
+    for v in &u.heal_spots {
+        hash_f32_slice(v, &mut h);
+    }
+    hash_f32_slice(&u.film_neg_a, &mut h);
+    hash_f32_slice(&u.film_neg_b, &mut h);
+    hash_f32_slice(&u.profile_params, &mut h);
+    hash_f32_slice(&u.detail_nr, &mut h);
+    hash_f32_slice(&u.optics_ext, &mut h);
+    hash_f32_slice(&u.recon_ext, &mut h);
+    recipe.camera_profile.hash(&mut h);
+    for pts in [
+        &recipe.curves.rgb,
+        &recipe.curves.luma,
+        &recipe.curves.red,
+        &recipe.curves.green,
+        &recipe.curves.blue,
+    ] {
+        pts.len().hash(&mut h);
+        for &[x, y] in pts {
+            hash_f32(x, &mut h);
+            hash_f32(y, &mut h);
+        }
+    }
+    for l in &recipe.layers {
+        hash_mask_items(&l.masks, &mut h);
+    }
+    h.finish()
+}
+
+fn upload_r8_tile_to_array(
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    array_layer: u32,
+    tile: &TextureTile,
+) {
+    let sz = BUILTIN_TEXTURE_SIZE as usize;
+    let owned;
+    let bytes: &[u8] = if tile.width == BUILTIN_TEXTURE_SIZE
+        && tile.height == BUILTIN_TEXTURE_SIZE
+        && tile.data.len() >= sz * sz
+    {
+        &tile.data[..sz * sz]
+    } else {
+        let mut resampled = vec![128u8; sz * sz];
+        for y in 0..sz {
+            let v = (y as f32 + 0.5) / sz as f32;
+            for x in 0..sz {
+                let u = (x as f32 + 0.5) / sz as f32;
+                let s = sample_tile_repeat_bilinear(tile, u, v);
+                resampled[y * sz + x] = (s * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        owned = resampled;
+        &owned
+    };
+
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: array_layer,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(BUILTIN_TEXTURE_SIZE),
+            rows_per_image: Some(BUILTIN_TEXTURE_SIZE),
+        },
+        wgpu::Extent3d {
+            width: BUILTIN_TEXTURE_SIZE,
+            height: BUILTIN_TEXTURE_SIZE,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn write_creative_lut_slot(
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    slot: u32,
+    lut: &ProfileLut3D,
+) {
+    let size = PROFILE_LUT_SIZE as u32;
+    let rgba16f = lut.to_rgba16f();
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: slot * size,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&rgba16f),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size * 8),
+            rows_per_image: Some(size),
+        },
+        wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: size,
+        },
+    );
+}
+
+/// Bakes creative layer spatial masks into a `2048x2048` `R8Unorm` atlas (matching `LayerMaskAtlas`
+/// tile layout `0..12`) with exact parity to `creative_math::evaluate_creative_layer_mask`.
+fn bake_creative_mask_atlas(
+    layers: &[CreativeLayer],
+) -> (Vec<u8>, [CreativeMaskMeta; MAX_CREATIVE_LAYERS]) {
+    type DecodedRaster = (u32, u32, Vec<u8>);
+    let mut meta = [CreativeMaskMeta::default(); MAX_CREATIVE_LAYERS];
+    let atlas_w = LAYER_MASK_ATLAS_WIDTH as usize;
+    let atlas_h = LAYER_MASK_ATLAS_HEIGHT as usize;
+    let mut data = Vec::new();
+
+    for (layer_idx, layer) in layers.iter().take(MAX_CREATIVE_LAYERS).enumerate() {
+        let mut spatial_items: Vec<(&LayerMaskItem, Option<DecodedRaster>)> = Vec::new();
+        let mut luma = LayerLumaRangeSpec::default();
+        let mut has_any_enabled = false;
+        let mut luma_first = false;
+        let mut combine_op = MaskCombineOp::Add;
+
+        for item in &layer.masks {
+            if !item.enabled {
+                continue;
+            }
+            if let MaskShape::LumaRange {
+                low,
+                high,
+                low_falloff,
+                high_falloff,
+            } = item.shape
+            {
+                if !luma.enabled {
+                    luma = LayerLumaRangeSpec {
+                        enabled: true,
+                        low,
+                        high,
+                        low_falloff,
+                        high_falloff,
+                        op: item.op,
+                        inverted: item.inverted,
+                    };
+                    if !has_any_enabled {
+                        luma_first = true;
+                    } else {
+                        combine_op = item.op;
+                    }
+                }
+            } else {
+                if luma_first && spatial_items.is_empty() {
+                    combine_op = item.op;
+                }
+                let decoded = item.shape.decode_raster_u8();
+                spatial_items.push((item, decoded));
+            }
+            has_any_enabled = true;
+        }
+
+        meta[layer_idx] = CreativeMaskMeta {
+            has_any_mask: has_any_enabled,
+            has_spatial: !spatial_items.is_empty(),
+            luma,
+            luma_first,
+            combine_op,
+        };
+
+        if spatial_items.is_empty() {
+            continue;
+        }
+        if data.is_empty() {
+            data = vec![0u8; atlas_w * atlas_h];
+        }
+
+        let tile_col = layer_idx % 4;
+        let tile_row = layer_idx / 4;
+        let base_x = tile_col * LAYER_MASK_TILE_SIZE;
+        let base_y = tile_row * LAYER_MASK_TILE_SIZE;
+        let denom = (LAYER_MASK_TILE_SIZE - 1) as f32;
+
+        for ly in 0..LAYER_MASK_TILE_SIZE {
+            let v = ly as f32 / denom;
+            let row_off = (base_y + ly) * atlas_w + base_x;
+            for lx in 0..LAYER_MASK_TILE_SIZE {
+                let u = lx as f32 / denom;
+                let mut acc = 0.0_f32;
+                let mut has_any = false;
+                for (item, raster_opt) in &spatial_items {
+                    let mut val = if let Some((rw, rh, bytes)) = raster_opt {
+                        sample_raster_u8_local(bytes, *rw, *rh, u, v)
+                    } else if matches!(item.shape, MaskShape::RasterMask { .. }) {
+                        0.0
+                    } else {
+                        evaluate_spatial_mask_shape(&item.shape, u, v)
+                    };
+                    if item.inverted {
+                        val = 1.0 - val;
+                    }
+                    if !has_any {
+                        acc = val;
+                        has_any = true;
+                    } else {
+                        acc = item.op.combine(acc, val);
+                    }
+                }
+                data[row_off + lx] = (acc.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+
+    (data, meta)
+}
+
+#[inline]
+fn sample_raster_u8_local(bytes: &[u8], width: u32, height: u32, u: f32, v: f32) -> f32 {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || bytes.len() < w * h {
+        return 0.0;
+    }
+    let fx = u.clamp(0.0, 1.0) * (w.saturating_sub(1)) as f32;
+    let fy = v.clamp(0.0, 1.0) * (h.saturating_sub(1)) as f32;
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let get = |x: usize, y: usize| bytes[y * w + x] as f32 * (1.0 / 255.0);
+    let a = get(x0, y0) + (get(x1, y0) - get(x0, y0)) * tx;
+    let b = get(x0, y1) + (get(x1, y1) - get(x0, y1)) * tx;
+    (a + (b - a) * ty).clamp(0.0, 1.0)
+}

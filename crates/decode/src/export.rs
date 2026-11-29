@@ -18,11 +18,15 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{ExtendedColorType, ImageBuffer, ImageFormat, Rgb};
 use rayon::prelude::*;
+use rune_editor_core::creative::{CreativeLayer, CreativeStage, MAX_CREATIVE_LAYERS};
+use rune_editor_core::creative_math::{
+    evaluate_creative_post_tonemap_cpu, evaluate_creative_pre_tonemap_cpu,
+};
 use rune_editor_core::{
     AdjustmentLayer, ClarityMethod, CompiledRecipe, DevelopRecipe, GrainType, HealMode, HealSpot,
-    LayerMaskAtlas, MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, VignetteMethod,
+    LayerMaskAtlas, MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, TextureBank, VignetteMethod,
     apply_local_adjustments_linear, bake_layer_mask_atlas, filmic_tonemap_with_curve,
-    linear_to_srgb,
+    linear_to_srgb, srgb_to_linear,
 };
 use serde::{Deserialize, Serialize};
 
@@ -2275,6 +2279,21 @@ fn render_export_quantized<T: Copy + Default + Send + Sync>(
     out
 }
 
+#[inline]
+fn has_active_creative_layers(recipe: &DevelopRecipe) -> bool {
+    recipe
+        .creative_layers
+        .iter()
+        .take(MAX_CREATIVE_LAYERS)
+        .any(|l| {
+            l.enabled
+                && l.opacity.is_finite()
+                && l.opacity > 1e-5
+                && (l.stage() == CreativeStage::PreTonemapLinear
+                    || (l.fill_opacity.is_finite() && l.fill_opacity > 1e-5))
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_rows_par<T: Send>(
     out: &mut [T],
@@ -2313,6 +2332,146 @@ fn render_rows_par<T: Send>(
     let hf = height.max(1) as f32;
     let sx = detail_scale[0].max(0.05);
     let sy = detail_scale[1].max(0.05);
+
+    if has_active_creative_layers(recipe) {
+        // Phase A: parallel scene-referred linear develop buffer stopping right before filmic tonemap.
+        let mut linear_buf = vec![[0.0f32; 3]; w * h];
+        linear_buf
+            .par_chunks_exact_mut(w)
+            .enumerate()
+            .for_each(|(y, dst_row)| {
+                let row_base = y * w;
+                let v = (y as f32 + 0.5) / hf;
+                let yf = y as f32;
+                for (x, dst_px) in dst_row.iter_mut().enumerate() {
+                    let u = (x as f32 + 0.5) / wf;
+                    let raw_px = src.get_rgb(row_base + x);
+                    let base_rgb = if spatial.active {
+                        let ori_uv = [
+                            frame_meta.crop[0] + u * frame_meta.crop[2],
+                            frame_meta.crop[1] + v * frame_meta.crop[3],
+                        ];
+                        apply_spatial_detail_pixel(src, w, h, x, y, spatial, detail_scale, ori_uv)
+                    } else {
+                        raw_px
+                    };
+                    let (local_mid_ratio, local_hp_rel) = if need_local_detail {
+                        let xf = x as f32;
+                        let y_src = luma709(raw_px).max(1e-5);
+                        let y_tight = 0.25
+                            * (luma709(src.sample_bilinear_px(w, h, xf, yf - sy))
+                                + luma709(src.sample_bilinear_px(w, h, xf, yf + sy))
+                                + luma709(src.sample_bilinear_px(w, h, xf - sx, yf))
+                                + luma709(src.sample_bilinear_px(w, h, xf + sx, yf)));
+                        let d2x = sx * 2.5;
+                        let d2y = sy * 2.5;
+                        let y_mid = 0.25
+                            * (luma709(src.sample_bilinear_px(w, h, xf - d2x, yf - d2y))
+                                + luma709(src.sample_bilinear_px(w, h, xf + d2x, yf - d2y))
+                                + luma709(src.sample_bilinear_px(w, h, xf - d2x, yf + d2y))
+                                + luma709(src.sample_bilinear_px(w, h, xf + d2x, yf + d2y)));
+                        (
+                            (y_src + 0.02) / (y_mid + 0.02),
+                            (y_src - y_tight) / y_src.max(0.02),
+                        )
+                    } else {
+                        (1.0, 0.0)
+                    };
+                    *dst_px = evaluate_export_pixel_scene_linear(
+                        base_rgb,
+                        u,
+                        v,
+                        x as f32,
+                        y as f32,
+                        frame_meta,
+                        recipe,
+                        &compiled,
+                        &sanitized_layers,
+                        layer_atlas.as_ref(),
+                        local_mid_ratio,
+                        local_hp_rel,
+                    );
+                }
+            });
+
+        let sanitized_creative: Vec<CreativeLayer> = recipe
+            .creative_layers
+            .iter()
+            .take(MAX_CREATIVE_LAYERS)
+            .map(CreativeLayer::sanitized)
+            .collect();
+
+        // Phase B: Pre-tonemap scene-linear optical layers (Halation, Bloom, LensBlur, Dispersion).
+        evaluate_creative_pre_tonemap_cpu(
+            &mut linear_buf,
+            width,
+            height,
+            &sanitized_creative,
+            recipe.look_seed,
+        );
+
+        // Filmic tonemap + display sRGB encode.
+        let mut srgb_buf: Vec<[f32; 3]> = linear_buf
+            .par_iter()
+            .map(|&px| {
+                let mapped = filmic_tonemap_with_curve(px, compiled.film_curve);
+                [
+                    linear_to_srgb(mapped[0]),
+                    linear_to_srgb(mapped[1]),
+                    linear_to_srgb(mapped[2]),
+                ]
+            })
+            .collect();
+        drop(linear_buf);
+
+        // Phase C: Ordered Post-Tonemap display-referred analog layers.
+        evaluate_creative_post_tonemap_cpu(
+            &mut srgb_buf,
+            width,
+            height,
+            &sanitized_creative,
+            recipe.look_seed,
+            TextureBank::global(),
+            profiles_dir,
+        );
+
+        // Phase D: Output gamut transform & write into target rows.
+        out.par_chunks_exact_mut(row_stride)
+            .enumerate()
+            .for_each(|(y, dst_row)| {
+                let row_base = y * w;
+                for x in 0..w {
+                    let s = srgb_buf[row_base + x];
+                    let out_px = match color_space {
+                        ExportColorSpace::Srgb => s,
+                        ExportColorSpace::DisplayP3 => {
+                            let lin = [
+                                srgb_to_linear(s[0]),
+                                srgb_to_linear(s[1]),
+                                srgb_to_linear(s[2]),
+                            ];
+                            let p3 = linear_srgb_to_display_p3(lin);
+                            [
+                                linear_to_srgb(p3[0]),
+                                linear_to_srgb(p3[1]),
+                                linear_to_srgb(p3[2]),
+                            ]
+                        }
+                        ExportColorSpace::AdobeRgb => {
+                            let lin = [
+                                srgb_to_linear(s[0]),
+                                srgb_to_linear(s[1]),
+                                srgb_to_linear(s[2]),
+                            ];
+                            let a = crate::icc_embed::linear_srgb_to_adobe_rgb(lin);
+                            a.map(crate::icc_embed::adobe_rgb_encode)
+                        }
+                    };
+                    write_px(dst_row, x, out_px);
+                }
+            });
+        return;
+    }
 
     out.par_chunks_exact_mut(row_stride)
         .enumerate()
@@ -2658,13 +2817,11 @@ fn sharpen_and_quantize<T: Copy + Default + Send + Sync>(
     out
 }
 
-/// Evaluates a single linear RGB pixel using a precompiled [`CompiledRecipe`] in
-/// scene-referred linear light, applies optical radial vignette and subtle
-/// midtone-weighted film grain pre-tonemap (matching `shaders/develop.wgsl`),
-/// then applies [`filmic_tonemap`] and encodes into `[0.0, 1.0]` sRGB.
+/// Evaluates a single linear RGB pixel through Stages 0..12 (stopping right before filmic tonemap),
+/// matching `apply_develop_hdr` in `shaders/develop.wgsl` 1:1.
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn evaluate_export_pixel_srgb(
+fn evaluate_export_pixel_scene_linear(
     src_rgb: [f32; 3],
     u: f32,
     v: f32,
@@ -2673,7 +2830,6 @@ fn evaluate_export_pixel_srgb(
     frame_meta: ExportFrameMeta,
     recipe: &DevelopRecipe,
     compiled: &CompiledRecipe,
-    color_space: ExportColorSpace,
     layers: &[AdjustmentLayer],
     layer_atlas: Option<&LayerMaskAtlas>,
     local_mid_ratio: f32,
@@ -2797,6 +2953,44 @@ fn evaluate_export_pixel_srgb(
         );
     }
 
+    [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0)]
+}
+
+/// Evaluates a single linear RGB pixel using a precompiled [`CompiledRecipe`] in
+/// scene-referred linear light, applies optical radial vignette and subtle
+/// midtone-weighted film grain pre-tonemap (matching `shaders/develop.wgsl`),
+/// then applies [`filmic_tonemap`] and encodes into `[0.0, 1.0]` sRGB.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn evaluate_export_pixel_srgb(
+    src_rgb: [f32; 3],
+    u: f32,
+    v: f32,
+    px_x: f32,
+    px_y: f32,
+    frame_meta: ExportFrameMeta,
+    recipe: &DevelopRecipe,
+    compiled: &CompiledRecipe,
+    color_space: ExportColorSpace,
+    layers: &[AdjustmentLayer],
+    layer_atlas: Option<&LayerMaskAtlas>,
+    local_mid_ratio: f32,
+    local_hp_rel: f32,
+) -> [f32; 3] {
+    let rgb = evaluate_export_pixel_scene_linear(
+        src_rgb,
+        u,
+        v,
+        px_x,
+        px_y,
+        frame_meta,
+        recipe,
+        compiled,
+        layers,
+        layer_atlas,
+        local_mid_ratio,
+        local_hp_rel,
+    );
     let mapped = filmic_tonemap_with_curve(rgb, compiled.film_curve);
     let gamut = match color_space {
         ExportColorSpace::Srgb => mapped,
