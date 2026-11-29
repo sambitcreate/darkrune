@@ -134,6 +134,7 @@ pub mod size {
     pub const FILMSTRIP_HEADER_H: f32 = 36.0;
     pub const THUMB_CARD_W: f32 = 150.0;
     pub const THUMB_PREVIEW_W: f32 = 140.0;
+    #[allow(dead_code)]
     pub const THUMB_PREVIEW_H: f32 = 74.0;
     pub const THUMB_EMPTY_H: f32 = 92.0;
     pub const FLAG_BADGE: f32 = 16.0;

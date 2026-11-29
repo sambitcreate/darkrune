@@ -2644,6 +2644,7 @@ impl AppState {
         }
         self.bump_all_ui_revs();
         self.sync_window_state(tx);
+        crate::browser::reveal_active_photo_tx(self, tx);
     }
 
     pub fn is_mcp_running(&self) -> bool {
@@ -6847,6 +6848,7 @@ impl AppState {
             tx.set_represented_file(None);
             tx.set_title(format!("{name} — Rune Darkroom"));
             self.sync_window_state(tx);
+            crate::browser::reveal_active_photo_tx(self, tx);
             return;
         }
 
@@ -6889,6 +6891,7 @@ impl AppState {
                 tx.set_represented_file(Some(path));
                 tx.set_title(format!("{name} — Rune Darkroom"));
                 self.sync_window_state(tx);
+                crate::browser::reveal_active_photo_tx(self, tx);
                 self.spawn_prefetch_neighbors();
             }
             Err(err) => {

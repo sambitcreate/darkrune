@@ -1483,6 +1483,22 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.select_next_photo_tx(tx);
             true
         }
+        Key::Up if !cmd && s.show_grid_browser => {
+            if s.browser_list_view {
+                s.select_prev_photo_tx(tx);
+            } else {
+                browser::step_grid_browser_row_tx(s, -1, tx);
+            }
+            true
+        }
+        Key::Down if !cmd && s.show_grid_browser => {
+            if s.browser_list_view {
+                s.select_next_photo_tx(tx);
+            } else {
+                browser::step_grid_browser_row_tx(s, 1, tx);
+            }
+            true
+        }
         Key::Text(ch)
             if !cmd && !ev.mods.alt && s.shortcuts.matches(ShortcutAction::CompareSplit, ch) =>
         {
