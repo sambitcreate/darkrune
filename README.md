@@ -9,11 +9,18 @@
 Inspired by **Capture One** and **Lightroom**, Rune Darkroom runs a single-pass scene-referred linear `Rgba16Float` WGSL develop pipeline directly on Rune's native `objc2-metal` backend (with portable `wgpu` for DX12/Vulkan) inside an Anomaly OpenCode-styled, Apple macOS HIG-compliant darkroom interface.
 
 <p align="center">
-  <img src="docs/assets/darkroom-default.png" alt="Rune Darkroom main workspace" width="100%" />
+  <img src="docs/assets/darkroom-default.png" alt="Rune Darkroom — Dark Mode workspace with real-time image-emitting ambient lighting, Spectral White Balance, Vertical Icon Rail, and Filmstrip" width="100%" />
 </p>
 <p align="center">
-  <img src="docs/assets/darkroom-color.png" alt="3-Way Color Balance Wheels and 8-Band HSL Editor" width="49%" />
-  <img src="docs/assets/darkroom-filmstrip.png" alt="Collapsible Culling Filmstrip and Presets" width="49%" />
+  <img src="docs/assets/darkroom-light.png" alt="Rune Darkroom — Light Mode Studio UI with neutral dark proofing canvas mat" width="49%" />
+  <img src="docs/assets/darkroom-color.png" alt="3-Way Color Balance Wheels, Normalize, and Presence" width="49%" />
+</p>
+<p align="center">
+  <img src="docs/assets/darkroom-filmstrip.png" alt="Collapsible Session Culling Filmstrip, Styles & Presets, and Auto-Advance" width="49%" />
+  <img src="docs/assets/darkroom-settings-dark.png" alt="Settings — Appearance & Style Lab (Dark Mode)" width="49%" />
+</p>
+<p align="center">
+  <img src="docs/assets/darkroom-settings-light.png" alt="Settings — Appearance & Style Lab (Light Mode)" width="100%" />
 </p>
 
 ---
@@ -35,8 +42,10 @@ Inspired by **Capture One** and **Lightroom**, Rune Darkroom runs a single-pass 
   - **`rayon`-parallel Full-Res Export** to 8-bit JPEG/PNG and 16-bit PNG/TIFF with verified GPU-to-CPU color-science parity.
 - **Folder Session Culling & Non-Destructive Sidecars**
   - Open any folder directly (`⌘⇧O`) with zero import ceremony, collapsible Filmstrip (`F`), star ratings (`1`–`5`), Pick (`P`) / Reject (`X`) flags, `All | Picks | ★3+` filters, background neighbor prefetching on `←`/`→`, Copy/Paste Look (`⌘⇧C`/`⌘⇧V`), and `.rune-edit.json` sidecar persistence (`⌘S`).
-- **Native macOS Craft + Anomaly OpenCode Design Language**
-  - Styled with `rune-theme-opencode` (`#080808` / `#121212` / `#161616` / `#242424` neutral darkroom ladder + Inter & IBM Plex Mono `'tnum' 1`), unified macOS `Titlebar` with `ChromeInsets` traffic-light clearance, native `NSMenu` menu bar, 120Hz ProMotion trackpad pinch-to-zoom / two-finger rotate / drag pan, and Before/After split compare (`\`).
+- **Dual Light/Dark Studio UI & Real-Time Image-Emitting Ambient Lighting**
+  - Switch seamlessly between **System**, **Light**, and **Dark** appearance (`⌘⇧L`) with a live **Settings → Appearance & Style Lab** (`Accent`, `Corners`, `Cards`, `Sliders` — `Capsule | Paddle | Thin Ring`, `Photo Canvas Mat`, and `Vertical Icon Rail | Top Tabs`).
+  - **Ambient Image Lighting (`rune-light`)**: the live graded 16-bit photograph emits real-time 2D Global Illumination and specular bevel reflections onto surrounding darkroom cards, toolbar pills, and filmstrip frames — adapting automatically as you flip, edit, or switch photos (`Off | Subtle | Balanced | Studio`).
+  - Unified macOS `Titlebar` with `ChromeInsets` traffic-light clearance, native `NSMenu` menu bar & context menus, `⌘K` Command Palette, 120Hz ProMotion trackpad pinch-to-zoom / two-finger rotate / drag pan, and Before/After split compare (`\`).
 
 ---
 
@@ -57,13 +66,14 @@ cargo run -p rune-editor --release
 
 ### Run Tests & Headless Visual Verification
 ```bash
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+./scripts/guardrails.sh
+cargo test --workspace --release
+cargo clippy --workspace --all-targets --release -- -D warnings
 
 # Render a full-window GPU snapshot headlessly (no window required)
-cargo run -p rune-editor --release -- --chrome --snap preview.png --scene editorial
+cargo run -p rune-editor --release -- --chrome --snap preview.png --scene ambient-studio
 ```
-Available headless scenes: `editorial`, `color`, `tone-curve`, `split`, `filmstrip`.
+Key headless scenes: `editorial`, `editorial-light`, `ambient-studio`, `ambient-light-mode`, `color`, `tone-curve`, `split`, `filmstrip`, `settings-appearance-dark`, `settings-appearance-light`, `settings-shortcuts`, `layers`.
 
 ---
 
@@ -71,6 +81,8 @@ Available headless scenes: `editorial`, `color`, `tone-curve`, `split`, `filmstr
 
 | Shortcut | Action |
 | :--- | :--- |
+| `⌘K` | Open Darkroom Command Palette |
+| `⌘⇧L` | Toggle Light / Dark Studio Appearance |
 | `⌘O` / `⌘⇧O` | Open Photo / Open Folder |
 | `⌘⇧E` | Export Full-Resolution Image (JPEG / PNG-16 / TIFF-16) |
 | `⌘S` | Save `.rune-edit.json` Sidecar |
