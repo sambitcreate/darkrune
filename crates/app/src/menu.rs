@@ -499,7 +499,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
             if typing(s) {
                 return;
             }
-            s.show_inspector = !s.show_inspector;
+            s.toggle_inspector();
             s.sync_window_state(tx);
         })
         .id("view-inspector")

@@ -2,6 +2,7 @@
 //! MCP `rune_albums`).
 
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use rune::{El, TextEdit, Tx, col, row, text};
@@ -33,6 +34,33 @@ impl Default for AlbumsState {
             facets: None,
             status: None,
         }
+    }
+}
+
+impl AlbumsState {
+    pub fn hash_ui_state(&self, h: &mut impl Hasher) {
+        self.loaded_for.hash(h);
+        self.albums.len().hash(h);
+        for a in &self.albums {
+            a.name.hash(h);
+            std::mem::discriminant(&a.match_mode).hash(h);
+            a.rules.len().hash(h);
+        }
+        crate::state::hash_text_edit(&self.name_edit, h);
+        self.facets.is_some().hash(h);
+        if let Some(f) = &self.facets {
+            f.total.hash(h);
+            f.camera.hash(h);
+            f.lens.hash(h);
+            f.iso.hash(h);
+            f.date.hash(h);
+            f.orientation.hash(h);
+            f.rating.hash(h);
+            f.flag.hash(h);
+            f.color_tag.hash(h);
+            f.keyword.hash(h);
+        }
+        self.status.hash(h);
     }
 }
 

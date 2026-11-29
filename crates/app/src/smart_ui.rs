@@ -301,16 +301,11 @@ impl AppState {
     /// Arms the Levels Shadow (`white = false`) or Highlight (`white = true`) eyedropper.
     pub fn toggle_levels_picker_tx(&mut self, white: bool, tx: &mut Tx) {
         if self.smart.levels_picker == Some(white) {
-            self.smart.levels_picker = None;
+            self.clear_all_pickers();
             self.status_message = Some("Cancelled Levels eyedropper".to_owned());
         } else {
+            self.clear_all_pickers();
             self.smart.levels_picker = Some(white);
-            self.pickers.armed = None;
-            self.wb_eyedropper_active = false;
-            self.film_base_picker_active = false;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
-            self.readout_picker_active = false;
             self.camera.crop_mode = false;
             self.crop_drag = None;
             self.status_message = Some(format!(
@@ -318,6 +313,7 @@ impl AppState {
                 if white { "Highlight" } else { "Shadow" }
             ));
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 

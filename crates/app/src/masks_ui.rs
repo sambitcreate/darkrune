@@ -51,6 +51,19 @@ impl Default for MasksUiState {
     }
 }
 
+impl MasksUiState {
+    pub fn hash_ui_state(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.magic_tolerance.to_bits().hash(h);
+        self.magic_contiguous.hash(h);
+        self.magic_subtract.hash(h);
+        self.refine.radius.to_bits().hash(h);
+        self.refine.epsilon.to_bits().hash(h);
+        self.copy_invert.hash(h);
+        self.auto_mask.hash(h);
+    }
+}
+
 impl AppState {
     /// Lazily builds (and caches per decoded image) the deterministic 512² Lab mask guide.
     fn mask_guide(&mut self) -> Arc<MaskGuide> {

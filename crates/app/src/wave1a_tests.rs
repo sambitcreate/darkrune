@@ -490,7 +490,7 @@ fn active_picker_kind_and_clear_all_pickers_are_mutually_exclusive() {
 }
 
 #[test]
-fn on_rest_reclaim_keeps_only_active_plus_minus_two_neighbors() {
+fn on_rest_reclaim_keeps_only_active_plus_minus_one_neighbors() {
     let mut s = AppState::default();
     // Ensure at least 7 catalog entries so indices 0..=6 exist
     while s.catalog.entries.len() < 7 {
@@ -499,7 +499,7 @@ fn on_rest_reclaim_keeps_only_active_plus_minus_two_neighbors() {
         dup.path = PathBuf::from(format!("demo/Rest_{n:02}.dng"));
         s.catalog.entries.push(dup);
     }
-    s.catalog.active_index = Some(3); // neighbors kept: 1, 2, 3, 4, 5; evicted: 0, 6, foreign
+    s.catalog.active_index = Some(3); // active ± 1 neighbors kept: 2, 4 (bounded by MAX_PREFETCH_CACHE_ENTRIES = 2)
     let img = Arc::new(rune_editor_decode::generate_demo_hdr_scene(16, 16));
     {
         let mut cache = s.prefetch_cache.lock().unwrap();
@@ -513,13 +513,13 @@ fn on_rest_reclaim_keeps_only_active_plus_minus_two_neighbors() {
     let ui_changed = s.on_rest_reclaim();
     assert!(!ui_changed);
     let cache = s.prefetch_cache.lock().unwrap();
-    assert_eq!(cache.len(), 5);
-    assert!(!cache.contains_key(&s.catalog.entries[0].path));
-    assert!(!cache.contains_key(&s.catalog.entries[6].path));
-    assert!(!cache.contains_key(&PathBuf::from("demo/Foreign.dng")));
-    for entry in &s.catalog.entries[1..=5] {
-        assert!(cache.contains_key(&entry.path));
+    assert_eq!(cache.len(), crate::state::MAX_PREFETCH_CACHE_ENTRIES);
+    for evicted in [0, 1, 3, 5, 6] {
+        assert!(!cache.contains_key(&s.catalog.entries[evicted].path));
     }
+    assert!(!cache.contains_key(&PathBuf::from("demo/Foreign.dng")));
+    assert!(cache.contains_key(&s.catalog.entries[2].path));
+    assert!(cache.contains_key(&s.catalog.entries[4].path));
 }
 
 #[test]
@@ -594,4 +594,202 @@ fn context_menus_and_modal_dialogs_are_well_formed() {
     let rt_close = make_runtime(s_close, size::WINDOW_MIN);
     let close = find_rect(&rt_close, "close-confirm-card");
     assert!((close[2] - DialogSize::Normal.width(size::WINDOW_MIN.0)).abs() < 1.0);
+}
+
+#[test]
+fn region_keys_track_metadata_albums_masks_normalize_clipboard_curve_hover_and_pins() {
+    let mut s = AppState {
+        active_tab: InspectorTab::Metadata,
+        ..AppState::default()
+    };
+
+    // 1. Metadata typing, cursor/anchor movement, keywords, xmp & status
+    let k0 = s.inspector_controls_region_key();
+    s.meta_editor.fields[0].text = "Portrait".to_owned();
+    let k1 = s.inspector_controls_region_key();
+    assert_ne!(k0, k1, "typing in IPTC field must invalidate controls key");
+    s.meta_editor.fields[0].anchor = 2;
+    s.meta_editor.fields[0].focus = 5;
+    let k2 = s.inspector_controls_region_key();
+    assert_ne!(k1, k2, "caret/selection move must invalidate controls key");
+    s.meta_editor.keywords.push("studio".to_owned());
+    let k3 = s.inspector_controls_region_key();
+    assert_ne!(k2, k3);
+    s.meta_editor.write_xmp = true;
+    assert_ne!(k3, s.inspector_controls_region_key());
+
+    // 2. Smart Albums, facets & album_filter (both inspector and filmstrip)
+    let a0 = s.inspector_controls_region_key();
+    s.albums.albums.push(rune_editor_core::albums::SmartAlbum {
+        name: "Selects".to_owned(),
+        match_mode: rune_editor_core::albums::MatchMode::All,
+        rules: Vec::new(),
+    });
+    let a1 = s.inspector_controls_region_key();
+    assert_ne!(a0, a1);
+    s.albums.facets = Some(rune_editor_core::albums::Facets {
+        total: 3,
+        ..Default::default()
+    });
+    assert_ne!(a1, s.inspector_controls_region_key());
+    let f0 = s.filmstrip_region_key();
+    let mut set = std::collections::HashSet::new();
+    set.insert(PathBuf::from("a.dng"));
+    s.catalog.set_album_filter(Some(("A".to_owned(), set)));
+    let f1 = s.filmstrip_region_key();
+    assert_ne!(f0, f1);
+    let mut set2 = std::collections::HashSet::new();
+    set2.insert(PathBuf::from("b.dng"));
+    s.catalog.set_album_filter(Some(("B".to_owned(), set2)));
+    assert_ne!(
+        f1,
+        s.filmstrip_region_key(),
+        "switching album_filter label must invalidate filmstrip key"
+    );
+    s.similar.expanded.insert(0);
+    let s1 = s.filmstrip_region_key();
+    s.similar.expanded.remove(&0);
+    s.similar.expanded.insert(1);
+    assert_ne!(
+        s1,
+        s.filmstrip_region_key(),
+        "swapping expanded stack indices must invalidate filmstrip key"
+    );
+
+    // 3. Magic Brush / Masks UI & Normalize target set/clear
+    let m0 = s.inspector_controls_region_key();
+    s.masks_ui.magic_contiguous = !s.masks_ui.magic_contiguous;
+    let m1 = s.inspector_controls_region_key();
+    assert_ne!(m0, m1);
+    s.masks_ui.auto_mask = true;
+    assert_ne!(m1, s.inspector_controls_region_key());
+    let n0 = s.inspector_controls_region_key();
+    s.normalize.target = Some([0.4, 0.5, 0.6]);
+    let n1 = s.inspector_controls_region_key();
+    assert_ne!(n0, n1);
+    s.normalize.target = None;
+    assert_ne!(n1, s.inspector_controls_region_key());
+
+    // 4. Clipboard copy & clipboard_groups member swap (same len)
+    let c0 = s.inspector_controls_region_key();
+    s.catalog.copy_adjustments(&s.recipe);
+    let c1 = s.inspector_controls_region_key();
+    assert_ne!(c0, c1, "copy_adjustments must invalidate controls key");
+    s.clipboard_groups.clear();
+    s.clipboard_groups.insert("wb".to_owned());
+    let g1 = s.inspector_controls_region_key();
+    s.clipboard_groups.clear();
+    s.clipboard_groups.insert("tone".to_owned());
+    assert_ne!(g1, s.inspector_controls_region_key());
+
+    // 5. Tone Curve live hover & hovered_info badge highlight
+    s.active_tab = InspectorTab::Light;
+    s.curve_open = true;
+    let h0 = s.inspector_controls_region_key();
+    s.cursor_readout = Some(CursorColorReadout {
+        rgb8: [120, 140, 160],
+        hsl: [210.0, 20.0, 55.0],
+        lab: [58.0, -3.0, -12.0],
+    });
+    assert_ne!(
+        h0,
+        s.inspector_controls_region_key(),
+        "open Tone Curve must react to cursor_readout hover"
+    );
+    let tip = crate::state::InfoTip {
+        title: "Tone Curve",
+        shortcut: None,
+        description: "Parametric curve.",
+        cli_key: "curves",
+        tier: "Tier 0",
+    };
+    let i0 = s.inspector_controls_region_key();
+    let r0 = s.inspector_region_key();
+    s.begin_hover_intent(tip, Instant::now());
+    assert_ne!(i0, s.inspector_controls_region_key());
+    assert_ne!(r0, s.inspector_region_key());
+
+    // 6. Pinned readout cap-4 eviction refreshes inspector_region_key
+    s.pinned_readouts = (0..crate::state::MAX_PINNED_READOUTS)
+        .map(|i| PinnedReadout {
+            source_uv: [0.1 * i as f32, 0.2],
+            slot_uv: [0.1 * i as f32, 0.2],
+        })
+        .collect();
+    let p0 = s.inspector_region_key();
+    s.pinned_readouts.remove(0);
+    s.pinned_readouts.push(PinnedReadout {
+        source_uv: [0.85, 0.75],
+        slot_uv: [0.85, 0.75],
+    });
+    assert_ne!(p0, s.inspector_region_key());
+}
+
+#[test]
+fn toast_expiry_delay_picker_exclusion_hover_dismiss_and_resize_cancel() {
+    // 1. next_toast_expiry_delay reports shortest remaining TTL and ZERO when expired
+    let mut s = AppState::default();
+    let t0 = Instant::now();
+    assert_eq!(s.next_toast_expiry_delay(t0), None);
+    s.push_toast("Err", None, ToastTone::Error, None);
+    s.push_toast("Ok", None, ToastTone::Success, None);
+    let d0 = s.next_toast_expiry_delay(t0).unwrap();
+    assert!(d0 <= Duration::from_millis(5500) && d0 > Duration::from_secs(4));
+    assert_eq!(
+        s.next_toast_expiry_delay(t0 + Duration::from_secs(6)),
+        Some(Duration::ZERO)
+    );
+    assert!(s.prune_expired_toasts_at(t0 + Duration::from_secs(6)));
+    let d1 = s
+        .next_toast_expiry_delay(t0 + Duration::from_secs(6))
+        .unwrap();
+    assert!(d1 > Duration::from_secs(1) && d1 <= Duration::from_millis(2600));
+
+    // 2. toggle_levels_picker_tx clears normalize.picker and set_active_tab clears all pickers
+    let mut rt = make_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    rt.update(|st, tx| {
+        st.normalize.picker = Some(crate::normalize_ui::NormalizePick::Source);
+        st.toggle_levels_picker_tx(true, tx);
+        assert!(st.normalize.picker.is_none());
+        assert_eq!(st.smart.levels_picker, Some(true));
+        st.toggle_normalize_picker_tx(crate::normalize_ui::NormalizePick::Target, tx);
+        assert!(st.smart.levels_picker.is_none());
+        assert_eq!(
+            st.normalize.picker,
+            Some(crate::normalize_ui::NormalizePick::Target)
+        );
+        st.set_active_tab(InspectorTab::Detail);
+        assert_eq!(st.active_picker_kind(), None);
+    });
+
+    // 3. dismiss_hovered_info clears hovered_info + hover_intent and bumps ui_inspector_rev
+    let tip = crate::state::InfoTip {
+        title: "Levels",
+        shortcut: None,
+        description: "Black/white point.",
+        cli_key: "levels",
+        tier: "Tier 0",
+    };
+    let mut s2 = AppState::default();
+    let rev0 = s2.ui_inspector_rev;
+    s2.begin_hover_intent(tip, Instant::now());
+    s2.set_active_tab(InspectorTab::Color);
+    assert!(s2.hovered_info.is_none());
+    assert!(s2.hover_intent.hovered_info_since.is_none());
+    assert!(!s2.hover_intent.hover_info_ready);
+    assert!(s2.ui_inspector_rev > rev0);
+
+    // 4. clear_transient_interactions cancels active rail resize and restores start dimension
+    s2.start_inspector_resize();
+    s2.drag_inspector_resize(-120.0);
+    assert_ne!(s2.inspector_w, size::INSPECTOR_W);
+    s2.clear_transient_interactions();
+    assert_eq!(s2.inspector_w, size::INSPECTOR_W);
+    assert_eq!(s2.rail_resize, RailResizeState::Idle);
+    s2.start_filmstrip_resize();
+    s2.drag_filmstrip_resize(-80.0);
+    assert_ne!(s2.filmstrip_h, size::FILMSTRIP_H);
+    s2.clear_transient_interactions();
+    assert_eq!(s2.filmstrip_h, size::FILMSTRIP_H);
+    assert_eq!(s2.rail_resize, RailResizeState::Idle);
 }

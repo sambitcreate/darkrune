@@ -114,7 +114,7 @@ fn settings_sidebar(s: &AppState, k: &Kit) -> El {
                 .focusable(true)
                 .on_press(move |s: &mut AppState| {
                     s.settings_section = sec;
-                    s.hovered_info = None;
+                    s.dismiss_hovered_info();
                 })
                 .child(
                     row()

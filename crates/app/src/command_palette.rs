@@ -838,7 +838,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
             "toggle_inspector" => {
                 s.show_settings = false;
                 s.show_export = false;
-                s.show_inspector = !s.show_inspector;
+                s.toggle_inspector();
                 if let Some(t) = tx {
                     s.sync_window_state(t);
                 }
