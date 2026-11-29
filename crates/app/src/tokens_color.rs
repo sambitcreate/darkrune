@@ -44,69 +44,19 @@ pub fn pill_border(k: &Kit, active: bool) -> Color {
     }
 }
 
-// Scrubbable Capsule slider tokens (dual Light/Dark aware)
 #[inline]
-pub fn capsule_bg(k: &Kit) -> Color {
-    k.c.bg_base
+pub fn curve_bg_hist(_k: &Kit) -> Color {
+    active_theme().curve_bg_hist
 }
 
 #[inline]
-pub fn capsule_hover(k: &Kit) -> Color {
-    k.c.layer_02
+pub fn levels_hist_fill(_k: &Kit) -> Color {
+    active_theme().levels_hist_fill
 }
 
 #[inline]
-pub fn capsule_fill(k: &Kit) -> Color {
-    if k.dark {
-        k.c.white.alpha(0.13)
-    } else {
-        srgb(0.086, 0.094, 0.114).alpha(0.12)
-    }
-}
-
-#[inline]
-pub fn capsule_edge(k: &Kit) -> Color {
-    if k.dark {
-        k.c.white.alpha(0.24)
-    } else {
-        srgb(0.086, 0.094, 0.114).alpha(0.28)
-    }
-}
-
-#[inline]
-pub fn capsule_zero_tick(k: &Kit) -> Color {
-    if k.dark {
-        k.c.white.alpha(0.12)
-    } else {
-        srgb(0.086, 0.094, 0.114).alpha(0.16)
-    }
-}
-
-#[inline]
-pub fn curve_bg_hist(k: &Kit) -> Color {
-    if k.dark {
-        k.c.white.alpha(0.06)
-    } else {
-        srgb(0.118, 0.141, 0.188).alpha(0.08)
-    }
-}
-
-#[inline]
-pub fn levels_hist_fill(k: &Kit) -> Color {
-    if k.dark {
-        k.c.white.alpha(0.16)
-    } else {
-        srgb(0.118, 0.141, 0.188).alpha(0.18)
-    }
-}
-
-#[inline]
-pub fn levels_hist_stroke(k: &Kit) -> Color {
-    if k.dark {
-        k.c.white.alpha(0.38)
-    } else {
-        srgb(0.118, 0.141, 0.188).alpha(0.42)
-    }
+pub fn levels_hist_stroke(_k: &Kit) -> Color {
+    active_theme().levels_hist_stroke
 }
 
 /// Capture One-style active tool modified indicator dot.
@@ -212,18 +162,6 @@ pub fn heal_connector_line() -> Color {
     srgb(0.94, 0.95, 0.97).alpha(0.60)
 }
 
-/// Phase 5 Studio Proof Margin neutral gallery mat (adapts to Light/Dark StudioTheme).
-#[inline]
-pub fn proof_margin_studio() -> Color {
-    active_theme().proof_margin_studio
-}
-
-/// Phase 5 Exhibition Proof Margin gallery mat (adapts to Light/Dark StudioTheme).
-#[inline]
-pub fn proof_margin_exhibition() -> Color {
-    active_theme().proof_margin_exhibition
-}
-
 /// Phase 5 Film Negative C-41 amber HUD & badge accent.
 #[inline]
 pub fn film_negative_accent() -> Color {
@@ -247,50 +185,26 @@ pub fn channel_rgb() -> Color {
 }
 
 #[inline]
-pub fn wheel_crosshair(k: &Kit) -> Color {
-    if k.dark {
-        k.c.white.alpha(0.28)
-    } else {
-        srgb(0.086, 0.094, 0.114).alpha(0.24)
-    }
+pub fn wheel_crosshair(_k: &Kit) -> Color {
+    active_theme().wheel_crosshair
 }
 
 #[inline]
-pub fn wheel_tether(k: &Kit) -> Color {
-    if k.dark {
-        k.c.white.alpha(0.65)
-    } else {
-        srgb(0.086, 0.094, 0.114).alpha(0.55)
-    }
+pub fn wheel_tether(_k: &Kit) -> Color {
+    active_theme().wheel_tether
 }
 
 #[inline]
-pub fn swatch_rim(k: &Kit) -> Color {
-    if k.dark {
-        k.c.white.alpha(0.25)
-    } else {
-        srgb(0.086, 0.094, 0.114).alpha(0.18)
-    }
+pub fn swatch_rim(_k: &Kit) -> Color {
+    active_theme().swatch_rim
 }
 
 #[inline]
-pub fn puck_shadow(k: &Kit) -> Color {
-    if k.dark {
-        k.c.black.alpha(0.60)
-    } else {
-        srgb(0.059, 0.090, 0.165).alpha(0.30)
-    }
+pub fn puck_shadow(_k: &Kit) -> Color {
+    active_theme().puck_shadow
 }
 
 // Calibrated scope / histogram channel palette (dual Light/Dark aware)
-#[inline]
-pub fn hist_luma_fill() -> Color {
-    active_theme().hist_luma_fill
-}
-#[inline]
-pub fn hist_luma_stroke() -> Color {
-    active_theme().hist_luma_stroke
-}
 #[inline]
 pub fn hist_r_fill() -> Color {
     if active_theme().dark {
@@ -398,36 +312,6 @@ pub fn mcp_running_bg() -> Color {
     active_theme().green_bg
 }
 
-/// Stopped / offline muted status indicator.
-#[inline]
-pub fn mcp_stopped(k: &Kit) -> Color {
-    k.c.text_muted
-}
-
-/// Code block background surface inside Settings connect snippets.
-#[inline]
-pub fn code_surface(k: &Kit) -> Color {
-    k.c.bg_deep
-}
-
-/// Subtle circular outline for Tier 2 `ⓘ` hover info badges.
-#[inline]
-pub fn info_badge_border() -> Color {
-    active_theme().info_badge_border
-}
-
-/// Subtle neutral surface fill for Tier 2 `ⓘ` hover info badges at rest.
-#[inline]
-pub fn info_badge_bg() -> Color {
-    active_theme().info_badge_bg
-}
-
-/// Frosted floating popover surface (`Overlays ▾` & hover `ⓘ` info cards).
-#[inline]
-pub fn popover_bg() -> Color {
-    active_theme().popover_bg
-}
-
 /// Interactive AI Select positive (`+ Include`) prompt marker fill (`#47D67A`).
 #[inline]
 pub fn ai_point_positive() -> Color {
@@ -450,21 +334,4 @@ pub fn ai_bbox_stroke() -> Color {
 #[inline]
 pub fn ai_badge_warning() -> Color {
     active_theme().amber
-}
-
-#[inline]
-pub fn ai_badge_warning_bg() -> Color {
-    active_theme().amber_bg
-}
-
-/// Danger / download error badge tint.
-#[inline]
-pub fn ai_badge_error_bg() -> Color {
-    active_theme().danger_bg
-}
-
-/// Accent / downloading progress bar tint.
-#[inline]
-pub fn ai_progress_bg() -> Color {
-    active_theme().accent_soft
 }

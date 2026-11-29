@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use rune::{El, GrowthSpec, SurfaceFit, col, el, row, text};
-use rune_editor_core::registry::modified_recipe_groups;
+use rune_editor_core::registry::modified_recipe_group_count;
 use rune_editor_core::{ColorTag, CullFlag};
 use rune_kit::Kit;
 
@@ -211,7 +211,7 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
     } else {
         &entry.meta.recipe
     };
-    let edits = modified_recipe_groups(recipe).len();
+    let edits = modified_recipe_group_count(recipe);
     let variants = entry.meta.variant_count();
 
     let mut thumb = el()
@@ -397,8 +397,7 @@ pub fn list_body(_s: &AppState, _k: &Kit, visible: &[usize], layout: ListViewCol
             LIST_ROW_ESTIMATE_H,
             move |s: &AppState, i: usize| Cow::Owned(list_row_key(s, vis_for_key[i])),
             move |s: &AppState, i: usize| {
-                let theme = crate::tokens::studio_theme(s.appearance, s.resolved_dark);
-                crate::tokens::set_active_theme(theme);
+                let theme = crate::tokens::active_theme();
                 let k = &theme.kit;
                 let idx = vis_for_build[i];
                 if idx < s.catalog.entries.len() {

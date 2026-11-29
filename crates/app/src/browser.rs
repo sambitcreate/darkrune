@@ -169,7 +169,13 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
         .role("radiogroup")
         .label("Filter by color tag")
         .items_center()
-        .gap(space::XS);
+        .gap(space::XS)
+        .child(
+            text("Filter")
+                .font(ty::caption(k))
+                .color(k.c.text_faint)
+                .a11y_hidden(),
+        );
     for &tag in &ColorTag::ALL {
         let active = match tag {
             ColorTag::None => s.catalog.color_tag_filter.is_none(),
@@ -433,8 +439,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                     Cow::Owned(grid_row_key(s, cols, row_idx, &vis_for_key[start..end]))
                 },
                 move |s: &AppState, row_idx: usize| {
-                    let theme = crate::tokens::studio_theme(s.appearance, s.resolved_dark);
-                    crate::tokens::set_active_theme(theme);
+                    let theme = crate::tokens::active_theme();
                     let k = &theme.kit;
                     let start = row_idx * cols;
                     let end = (start + cols).min(vis_for_build.len());
@@ -593,13 +598,14 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
         );
     }
 
-    let tag_badge = if color_tag != ColorTag::None {
-        text(color_tag.label())
-            .font(ty::mono_micro(k))
-            .color(k.c.text_faint)
-    } else {
-        text("").font(ty::mono_micro(k)).color(k.c.text_faint)
-    };
+    let mut footer_row = row().w_full().items_center().justify_between().child(stars);
+    if color_tag != ColorTag::None {
+        footer_row = footer_row.child(
+            text(color_tag.label())
+                .font(ty::mono_micro(k))
+                .color(k.c.text_faint),
+        );
+    }
 
     let press_path = entry_path.clone();
     let menu_path = entry_path;
@@ -641,14 +647,7 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                 .color(theme.ink_faint)
                 .truncate_fade(),
         )
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(stars)
-                .child(tag_badge),
-        )
+        .child(footer_row)
         .on_press_tx(move |s: &mut AppState, tx| {
             if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
                 s.switch_catalog_index_tx(target, tx);

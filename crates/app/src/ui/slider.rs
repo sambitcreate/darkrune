@@ -249,7 +249,6 @@ pub struct StudioSlider {
     value_fmt: String,
     width: f32,
     capsule_height: f32,
-    style_override: Option<SliderStyle>,
     coalesce_recipe_undo: bool,
     on_change: Option<SliderCallback>,
 }
@@ -277,7 +276,6 @@ impl StudioSlider {
             value_fmt: value_fmt.into(),
             width: size::CARD_INNER_W,
             capsule_height: size::CAPSULE_SLIDER_H,
-            style_override: None,
             coalesce_recipe_undo: false,
             on_change: None,
         }
@@ -303,11 +301,6 @@ impl StudioSlider {
         self
     }
 
-    pub fn style_override(mut self, style: SliderStyle) -> Self {
-        self.style_override = Some(style);
-        self
-    }
-
     pub fn coalesce_recipe_undo(mut self, enabled: bool) -> Self {
         self.coalesce_recipe_undo = enabled;
         self
@@ -324,7 +317,7 @@ impl StudioSlider {
     }
 
     pub fn build(mut self, theme: &StudioTheme) -> El {
-        let style = self.style_override.unwrap_or(theme.cfg.slider_style);
+        let style = theme.cfg.slider_style;
         let cb: SliderCallback = self
             .on_change
             .take()

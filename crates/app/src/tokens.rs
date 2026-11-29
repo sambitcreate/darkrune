@@ -4,8 +4,6 @@
 //! `color_wheel_tex.rs`, `settings_view.rs`, `ui/*`) pull surfaces, hairlines, radii,
 //! typography, spacing, and semantic scope/diagnostic colors exclusively from this module.
 
-#![allow(dead_code)]
-
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,15 +27,12 @@ pub(crate) fn with_disabled_cursor(el: El, disabled: bool) -> El {
 
 /// Standardized modal dialog footprints clamped to the active window (`opencode-rune` parity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum DialogSize {
     /// 480 × 368 — confirmations, about sheets, and compact forms.
     #[default]
     Normal,
     /// 680 × 600 — command palette, pickers, and searchable lists.
     Large,
-    /// 880 × 680 — long documents and settings-style modal panels.
-    XLarge,
 }
 
 impl DialogSize {
@@ -47,7 +42,6 @@ impl DialogSize {
         let nominal = match self {
             Self::Normal => 480.0,
             Self::Large => 680.0,
-            Self::XLarge => 880.0,
         };
         (win_w - 32.0).min(nominal).max(0.0)
     }
@@ -58,7 +52,6 @@ impl DialogSize {
         match self {
             Self::Normal => (win_h - 32.0).min(368.0),
             Self::Large => (win_h - 96.0).min(600.0),
-            Self::XLarge => (win_h - 96.0).min(680.0),
         }
         .max(0.0)
     }
@@ -98,30 +91,6 @@ pub fn set_active_theme(theme: &'static StudioTheme) {
     LAST_RESOLVED_DARK.store(theme.dark, Ordering::Relaxed);
 }
 
-/// RAII drop guard restoring the previous thread-local `StudioTheme` when leaving a scoped block.
-struct StudioThemeGuard {
-    prev_theme: Option<&'static StudioTheme>,
-    prev_dark: bool,
-}
-
-impl Drop for StudioThemeGuard {
-    fn drop(&mut self) {
-        ACTIVE_THEME.set(self.prev_theme);
-        LAST_RESOLVED_DARK.store(self.prev_dark, Ordering::Relaxed);
-    }
-}
-
-/// Runs `f` with `theme` installed as the thread-local active `StudioTheme`,
-/// restoring the prior theme cleanly on return or unwind.
-#[inline]
-pub fn with_studio_theme<R>(theme: &'static StudioTheme, f: impl FnOnce() -> R) -> R {
-    let _guard = StudioThemeGuard {
-        prev_theme: ACTIVE_THEME.replace(Some(theme)),
-        prev_dark: LAST_RESOLVED_DARK.swap(theme.dark, Ordering::Relaxed),
-    };
-    f()
-}
-
 /// Returns the active thread-local `&'static StudioTheme` (falling back to the default
 /// dark `StudioTheme` outside `view()` so unit tests remain deterministic).
 #[inline]
@@ -138,19 +107,6 @@ pub fn last_resolved_dark() -> bool {
     ACTIVE_THEME
         .get()
         .map_or_else(|| LAST_RESOLVED_DARK.load(Ordering::Relaxed), |t| t.dark)
-}
-
-/// Returns the cached customized `&'static Kit` for `(appearance, system_dark)`.
-#[inline]
-pub fn kit_for(appearance: UiAppearanceConfig, system_dark: bool) -> &'static Kit {
-    &studio_theme(appearance, system_dark).kit
-}
-
-/// Returns the active frame's customized `&'static Kit` (dual Light/Dark aware; falls back
-/// to the default dark `StudioTheme` kit in headless unit tests).
-#[inline]
-pub fn kit() -> &'static Kit {
-    &active_theme().kit
 }
 
 /// Converts sRGB `(r, g, b)` components (`0.0..=1.0`) to a linear `rune::Color`.
@@ -203,7 +159,6 @@ pub mod size {
     pub const INSPECTOR_MAX_W: f32 = 540.0;
     pub const CARD_INNER_W: f32 = 332.0;
 
-    pub const HISTOGRAM_W: f32 = 332.0;
     pub const HISTOGRAM_H: f32 = 72.0;
     pub const PROBE_FOOTER_H: f32 = 20.0;
     pub const LEVELS_STRIP_H: f32 = 42.0;
@@ -219,8 +174,6 @@ pub mod size {
     pub const THUMB_EMPTY_H: f32 = 92.0;
     pub const FLAG_BADGE: f32 = 16.0;
 
-    #[allow(dead_code)]
-    pub const WHEEL_DIAMETER: f32 = 96.0;
     pub const MASTER_WHEEL_DIAMETER: f32 = 152.0;
     pub const WHEEL_PUCK: f32 = 11.0;
     pub const WHEEL_CROSSHAIR_ARM: f32 = 5.0;
@@ -266,7 +219,8 @@ pub mod size {
     pub const DIVIDER_TOOLBAR_H: f32 = 16.0;
     pub const DIVIDER_STATUS_H: f32 = 12.0;
 
-    pub const SETTINGS_SIDEBAR_W: f32 = 224.0;
+    pub const EXPORT_SIDEBAR_W: f32 = 224.0;
+    pub const SETTINGS_SIDEBAR_W: f32 = 246.0;
     pub const SETTINGS_CONTENT_MAX_W: f32 = 700.0;
     pub const STATUS_DOT: f32 = 7.0;
 
@@ -291,7 +245,6 @@ pub mod border {
     pub const DROP_TARGET: f32 = 2.0;
 
     pub const FOCUS_RING: f32 = 2.0;
-    pub const FOCUS_OFFSET_TIGHT: f32 = 1.0;
     pub const FOCUS_OFFSET: f32 = 2.0;
 
     pub const PUCK_SHADOW_Y: f32 = 1.0;

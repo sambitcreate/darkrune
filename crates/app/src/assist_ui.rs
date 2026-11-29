@@ -18,10 +18,11 @@ use rune_editor_core::CullFlag;
 use rune_editor_core::cull_score::{CullScore, DEFAULT_REJECT_THRESHOLD, SharpnessVerdict};
 use rune_editor_core::dust::{DustOptions, dust_stamps, merge_dust_into_heal_spots};
 use rune_editor_decode::cull_assist::{detect_dust_in_image, score_photos};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::state::AppState;
-use crate::tokens::{border, color, space, ty};
+use crate::tokens::{self, border, color, space, ty};
+use crate::ui::StudioSwitch;
 
 /// GUI state for AI Review (one field on `AppState`).
 pub struct AssistUi {
@@ -90,11 +91,13 @@ pub fn assist_header(s: &AppState, k: &Kit) -> El {
         .gap(space::SM)
         .child(text(label).font(ty::caption(k)).color(k.c.text_muted))
         .child(
-            Switch::new(s.assist.enabled)
-                .label("AI Review: score focus, blur and closed eyes")
-                .hide_label()
-                .on_toggle_tx(|s: &mut AppState, tx| s.toggle_ai_review_tx(tx))
-                .build(k),
+            StudioSwitch::new(
+                "grid-ai-review-switch",
+                "AI Review: score focus, blur and closed eyes",
+                s.assist.enabled,
+            )
+            .on_toggle(|s: &mut AppState, tx| s.toggle_ai_review_tx(tx))
+            .build(tokens::active_theme()),
         )
 }
 
@@ -424,6 +427,16 @@ impl AppState {
             .into_iter()
             .filter(|&i| Some(i) != active)
             .collect()
+    }
+
+    /// Count of "Copy Dust" targets without allocating a second filtered `Vec`.
+    pub fn dust_copy_targets_count(&self) -> usize {
+        let active = self.catalog.active_index;
+        self.catalog
+            .filtered_indices()
+            .into_iter()
+            .filter(|&i| Some(i) != active)
+            .count()
     }
 
     /// Copies the active photo's `dust-*` stamps to every other visible photo's sidecar.

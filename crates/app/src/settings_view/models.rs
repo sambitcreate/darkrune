@@ -5,14 +5,13 @@ use rune::{El, col, el, row, text};
 use rune_editor_core::{
     ModelId, ModelInstallState, ModelStatus, SegmentationEngine, models_root_dir,
 };
-use rune_kit::Checkbox;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, ModelDownloadPhase};
 use crate::tokens::{border, radius, space, ty};
 use crate::ui::{
     StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
-    StudioSegmented, StudioTheme, studio_card, studio_card_padded, studio_hairline,
+    StudioSegmented, StudioSwitch, StudioTheme, studio_card, studio_card_padded, studio_hairline,
 };
 use crate::widgets::info_badge;
 
@@ -513,15 +512,28 @@ fn downloadable_model_row(
                     },
                 )
                 .child(
-                    Checkbox::new(license_ok)
-                        .label(format!(
-                            "Accept {} to enable download or local import",
-                            spec.license
-                        ))
-                        .on_toggle(move |s: &mut AppState| {
-                            s.toggle_ai_license_acceptance(id);
-                        })
-                        .build(k),
+                    row()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(
+                            StudioSwitch::new(
+                                format!("ai-license-{}", id.id()),
+                                format!("Accept {}", spec.license),
+                                license_ok,
+                            )
+                            .on_toggle(move |s: &mut AppState, _tx| {
+                                s.toggle_ai_license_acceptance(id);
+                            })
+                            .build(theme),
+                        )
+                        .child(
+                            text(format!(
+                                "Accept {} to enable download or local import",
+                                spec.license
+                            ))
+                            .font(ty::caption(k))
+                            .color(theme.ink),
+                        ),
                 )
                 .child(
                     text("facebookresearch/sam3")

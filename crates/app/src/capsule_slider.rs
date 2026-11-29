@@ -19,18 +19,6 @@ use rune_kit::Kit;
 use crate::state::AppState;
 use crate::tokens::{self, border, size, space};
 
-/// Fill visual mode for a Scrubbable Capsule slider.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub(crate) enum CapsuleFillMode {
-    /// Bipolar sliders grow from `reset_val` with a center detent tick; unipolar sliders hide
-    /// the fill bar when neutral (`value == reset_val`). Used by develop recipe sliders.
-    BipolarFromReset,
-    /// Always fills from the left edge (`0.0`) whenever `fill_w >= 0.75`. Used by tool
-    /// parameters (`Brush Size`, `Heal Radius`, `Style Strength`, etc.).
-    UnipolarAlways,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct CapsuleDragState {
     pub(crate) anchor_val: f32,
@@ -299,7 +287,6 @@ pub(crate) fn capsule_slider_core(
     value_fmt: String,
     reset_val: f32,
     content_row: El,
-    fill_mode: CapsuleFillMode,
     coalesce_recipe_undo: bool,
     apply: impl Fn(&mut AppState, &mut Tx, f32, bool) + Copy + 'static,
 ) -> El {
@@ -314,8 +301,7 @@ pub(crate) fn capsule_slider_core(
     let span = (max - min).max(1e-6);
     let norm = ((value - min) / span).clamp(0.0, 1.0);
     let reset_norm = ((reset_val - min) / span).clamp(0.0, 1.0);
-    let bipolar =
-        fill_mode == CapsuleFillMode::BipolarFromReset && reset_norm > 0.02 && reset_norm < 0.98;
+    let bipolar = reset_norm > 0.02 && reset_norm < 0.98;
     let modified = (value - reset_val).abs() > (span * 0.0025);
 
     // Bipolar sliders grow strictly from center `reset_norm` (clean empty capsule at 0);
@@ -361,11 +347,7 @@ pub(crate) fn capsule_slider_core(
     }
 
     // Internal monochrome fill bar + crisp leading edge highlight when non-empty.
-    let show_fill = match fill_mode {
-        CapsuleFillMode::BipolarFromReset => fill_w >= 0.75 && (bipolar || modified),
-        CapsuleFillMode::UnipolarAlways => fill_w >= 0.75,
-    };
-    if show_fill {
+    if fill_w >= 0.75 && (bipolar || modified) {
         capsule = capsule
             .child(
                 el().absolute(fill_left, 0.0)
@@ -489,7 +471,6 @@ pub(crate) fn capsule_slider_el(
         value_fmt,
         reset_val,
         content_row,
-        CapsuleFillMode::BipolarFromReset,
         true,
         move |s: &mut AppState, tx: &mut Tx, v: f32, done: bool| {
             if refresh_histogram {

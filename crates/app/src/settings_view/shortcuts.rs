@@ -14,7 +14,10 @@ use crate::widgets::info_badge;
 
 use super::{section_header, with_disabled_cursor};
 
-const WORKFLOW_FIXED_SHORTCUTS: [(&str, &str); 5] = [
+const WORKFLOW_FIXED_SHORTCUTS: [(&str, &str); 8] = [
+    ("Command Palette", "⌘K"),
+    ("Settings & Style Lab", "⌘,"),
+    ("Toggle Light / Dark Mode", "⌘⇧L"),
     ("Cycle Proof Margin", "⌘⇧M"),
     ("Move Photo + Sidecar to Selects", "⌘J"),
     ("Compare Variant Reference", "⌘⏎"),
@@ -73,7 +76,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
     let header_actions = row()
         .items_center()
         .gap(space::SM)
-        .child(crate::shortcuts_export::export_shortcuts_button(k))
+        .child(crate::shortcuts_export::export_shortcuts_button())
         .child(with_disabled_cursor(reset_btn, reset_disabled));
 
     let header = section_header(

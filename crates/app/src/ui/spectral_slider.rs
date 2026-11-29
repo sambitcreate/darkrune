@@ -4,6 +4,7 @@
 use std::f32::consts::FRAC_PI_2;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use rune::{Color, Cursor, El, Haptic, Shadow, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons;
@@ -22,8 +23,7 @@ pub struct SpectralSlider {
     reset_val: f32,
     value_fmt: String,
     width: f32,
-    stops: Vec<(f32, Color)>,
-    coalesce_recipe_undo: bool,
+    stops: &'static [(f32, Color)],
     on_change: Option<SliderCallback>,
 }
 
@@ -34,7 +34,7 @@ impl SpectralSlider {
         value: f32,
         range: RangeInclusive<f32>,
         value_fmt: impl Into<String>,
-        stops: Vec<(f32, Color)>,
+        stops: &'static [(f32, Color)],
     ) -> Self {
         let reset_val = if *range.start() <= 0.0 && *range.end() >= 0.0 {
             0.0
@@ -50,7 +50,6 @@ impl SpectralSlider {
             value_fmt: value_fmt.into(),
             width: size::CARD_INNER_W,
             stops,
-            coalesce_recipe_undo: true,
             on_change: None,
         }
     }
@@ -65,49 +64,53 @@ impl SpectralSlider {
         self
     }
 
-    pub fn coalesce_recipe_undo(mut self, enabled: bool) -> Self {
-        self.coalesce_recipe_undo = enabled;
-        self
-    }
-
     pub fn on_change(mut self, f: impl Fn(&mut AppState, f32, bool, &mut Tx) + 'static) -> Self {
         self.on_change = Some(Rc::new(f));
         self
     }
 
-    /// Cool Kelvin blue -> neutral daylight -> warm amber tungsten gradient stops.
-    pub fn temperature_stops() -> Vec<(f32, Color)> {
-        vec![
-            (0.00, srgb(0.26, 0.56, 0.96)),
-            (0.28, srgb(0.58, 0.78, 0.96)),
-            (0.50, srgb(0.88, 0.89, 0.91)),
-            (0.72, srgb(0.96, 0.80, 0.46)),
-            (1.00, srgb(0.95, 0.56, 0.18)),
-        ]
+    /// Cool Kelvin blue -> neutral daylight -> warm amber tungsten gradient stops (cached).
+    pub fn temperature_stops() -> &'static [(f32, Color)] {
+        static STOPS: OnceLock<[(f32, Color); 5]> = OnceLock::new();
+        STOPS.get_or_init(|| {
+            [
+                (0.00, srgb(0.26, 0.56, 0.96)),
+                (0.28, srgb(0.58, 0.78, 0.96)),
+                (0.50, srgb(0.88, 0.89, 0.91)),
+                (0.72, srgb(0.96, 0.80, 0.46)),
+                (1.00, srgb(0.95, 0.56, 0.18)),
+            ]
+        })
     }
 
-    /// Cool fluorescent green -> neutral -> warm magenta tint gradient stops.
-    pub fn tint_stops() -> Vec<(f32, Color)> {
-        vec![
-            (0.00, srgb(0.22, 0.78, 0.46)),
-            (0.28, srgb(0.60, 0.86, 0.70)),
-            (0.50, srgb(0.88, 0.88, 0.90)),
-            (0.72, srgb(0.88, 0.62, 0.84)),
-            (1.00, srgb(0.88, 0.28, 0.76)),
-        ]
+    /// Cool fluorescent green -> neutral -> warm magenta tint gradient stops (cached).
+    pub fn tint_stops() -> &'static [(f32, Color)] {
+        static STOPS: OnceLock<[(f32, Color); 5]> = OnceLock::new();
+        STOPS.get_or_init(|| {
+            [
+                (0.00, srgb(0.22, 0.78, 0.46)),
+                (0.28, srgb(0.60, 0.86, 0.70)),
+                (0.50, srgb(0.88, 0.88, 0.90)),
+                (0.72, srgb(0.88, 0.62, 0.84)),
+                (1.00, srgb(0.88, 0.28, 0.76)),
+            ]
+        })
     }
 
-    /// Full 360° perceptual hue spectrum gradient stops.
-    pub fn hue_stops() -> Vec<(f32, Color)> {
-        vec![
-            (0.00, srgb(0.94, 0.28, 0.28)),
-            (0.17, srgb(0.95, 0.78, 0.22)),
-            (0.33, srgb(0.26, 0.82, 0.40)),
-            (0.50, srgb(0.20, 0.80, 0.88)),
-            (0.67, srgb(0.30, 0.50, 0.96)),
-            (0.83, srgb(0.82, 0.30, 0.88)),
-            (1.00, srgb(0.94, 0.28, 0.28)),
-        ]
+    /// Full 360° perceptual hue spectrum gradient stops (cached).
+    pub fn hue_stops() -> &'static [(f32, Color)] {
+        static STOPS: OnceLock<[(f32, Color); 7]> = OnceLock::new();
+        STOPS.get_or_init(|| {
+            [
+                (0.00, srgb(0.94, 0.28, 0.28)),
+                (0.17, srgb(0.95, 0.78, 0.22)),
+                (0.33, srgb(0.26, 0.82, 0.40)),
+                (0.50, srgb(0.20, 0.80, 0.88)),
+                (0.67, srgb(0.30, 0.50, 0.96)),
+                (0.83, srgb(0.82, 0.30, 0.88)),
+                (1.00, srgb(0.94, 0.28, 0.28)),
+            ]
+        })
     }
 
     pub fn build(self, theme: &StudioTheme) -> El {
@@ -131,7 +134,7 @@ impl SpectralSlider {
             .absolute(0.0, bar_y)
             .size(self.width, bar_h)
             .radius(radius::circle(bar_h))
-            .linear_gradient(FRAC_PI_2, &self.stops)
+            .linear_gradient(FRAC_PI_2, self.stops)
             .border(0.5, Color::BLACK.alpha(0.18))
             .a11y_hidden();
 
@@ -174,7 +177,7 @@ impl SpectralSlider {
             max,
             self.reset_val,
             false,
-            self.coalesce_recipe_undo,
+            true,
             cb,
         );
 

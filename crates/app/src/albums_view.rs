@@ -379,9 +379,5 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
                 .truncate_fade(),
         );
     }
-    card.child(
-        text("CLI: rd facets · rd album  ·  MCP: rune_albums")
-            .font(ty::mono_micro(k))
-            .color(k.c.text_faint),
-    )
+    card
 }

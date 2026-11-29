@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use rune::file_dialog::FileDialogOptions;
-use rune::{Cursor, Drag, El, Phase, TextEdit, col, el, row, text};
+use rune::{El, TextEdit, col, el, row, text};
 use rune_editor_core::export_output::{
     ImageWatermark, OutputScale, OutputSharpenMode, PRINT_DISTANCE_RANGE_CM, PRINT_PPI_RANGE,
     WatermarkPosition,
@@ -15,11 +15,11 @@ use rune_editor_decode::contact_sheet::{
 };
 use rune_editor_decode::export_output::validate_logo_path;
 use rune_editor_decode::{ExportFormat, ExportOptions};
-use rune_kit::{Button, ButtonVariant, ControlSize, Divider, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::state::AppState;
 use crate::tokens::{self, border, color, size, space, ty, with_disabled_cursor};
-use crate::ui::{StudioSegment, StudioSegmented};
+use crate::ui::{StudioSegment, StudioSegmented, StudioSlider, StudioSwitch, studio_hairline};
 
 /// Scaling segments: index `0` keeps each recipe's own size.
 const SCALE_SEGMENTS: [&str; 7] = [
@@ -261,49 +261,20 @@ fn value_input(
     )
 }
 
-/// Capsule drag slider (`0..=1`) matching the watermark opacity control.
+/// Studio slider (`0..=1`) sharing Style Lab styling, keyboard stepping, and double-click reset.
 pub fn capsule_slider(
-    k: &Kit,
+    _k: &Kit,
     key: &str,
     label: &str,
     value01: f32,
     display: String,
     set: fn(&mut AppState, f32),
 ) -> El {
-    let bar_w = 220.0_f32;
-    let fill_w = (value01.clamp(0.0, 1.0) * bar_w).max(0.0);
-    el().key(key)
-        .role("slider")
-        .label(label)
-        .cursor(Cursor::ResizeColumn)
-        .w(bar_w)
-        .h(size::CAPSULE_SLIDER_H)
-        .radius(k.radius.lg)
-        .fill(color::capsule_bg(k))
-        .hover(color::capsule_hover(k))
-        .border(border::HAIRLINE, k.c.border_base)
-        .clip_rounded(k.radius.lg)
-        .child(
-            el().absolute(0.0, 0.0)
-                .size(fill_w, size::CAPSULE_SLIDER_H)
-                .fill(color::capsule_fill(k))
-                .a11y_hidden(),
-        )
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(space::LG)
-                .items_center()
-                .justify_between()
-                .child(text(label).font(ty::control_label(k)).color(k.c.text_muted))
-                .child(text(display).font(ty::mono_value(k)).color(k.c.text_base)),
-        )
-        .on_drag(move |s: &mut AppState, d: &mut Drag, _| {
-            if matches!(d.phase, Phase::Down | Phase::Move | Phase::Up) {
-                set(s, (d.x / d.w.max(1.0)).clamp(0.0, 1.0));
-            }
-        })
+    StudioSlider::new(key, label, value01.clamp(0.0, 1.0), 0.0..=1.0, display)
+        .width(220.0)
+        .coalesce_recipe_undo(false)
+        .on_change(move |s, v, _, _| set(s, v.clamp(0.0, 1.0)))
+        .build(tokens::active_theme())
 }
 
 fn scale_value_placeholder(mode: usize) -> (&'static str, &'static str) {
@@ -400,7 +371,7 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
                         .truncate_fade(),
                 ),
         )
-        .child(Divider::horizontal().build(k))
+        .child(studio_hairline(theme))
         .child(
             col()
                 .w_full()
@@ -411,12 +382,12 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
                         .child(
                             text("Scale")
                                 .font(ty::control_label_medium(k))
-                                .color(k.c.text_base),
+                                .color(theme.ink),
                         )
                         .child(
                             text("Capture One scaling; never upscales unless allowed")
                                 .font(ty::caption(k))
-                                .color(k.c.text_muted),
+                                .color(theme.ink_muted),
                         ),
                 )
                 .child(scale_seg),
@@ -433,7 +404,7 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
         ));
         if ui.scale_mode == 6 {
             inputs = inputs
-                .child(text("×").font(ty::control_label(k)).color(k.c.text_muted))
+                .child(text("×").font(ty::control_label(k)).color(theme.ink_muted))
                 .child(value_input(k, &ui.scale_b, "Box height px", "1080", |s| {
                     &mut s.export_output.scale_b
                 }));
@@ -452,29 +423,29 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
                         .child(
                             text("Allow upscaling")
                                 .font(ty::control_label(k))
-                                .color(k.c.text_muted),
+                                .color(theme.ink_muted),
                         )
                         .child(
-                            Switch::new(ui.allow_upscale)
-                                .label("Allow upscaling")
-                                .hide_label()
-                                .on_toggle(|s: &mut AppState| {
-                                    s.export_output.allow_upscale = !s.export_output.allow_upscale;
-                                })
-                                .build(k),
+                            StudioSwitch::new(
+                                "export-allow-upscale",
+                                "Allow upscaling",
+                                ui.allow_upscale,
+                            )
+                            .on_toggle(|s: &mut AppState, _tx| {
+                                s.export_output.allow_upscale = !s.export_output.allow_upscale;
+                            })
+                            .build(theme),
                         ),
                 ),
         );
     }
 
-    card = card
-        .child(Divider::horizontal().build(k))
-        .child(setting_row(
-            k,
-            "Output Sharpening",
-            "Applied after scaling; Print follows viewing distance",
-            sharpen_seg,
-        ));
+    card = card.child(studio_hairline(theme)).child(setting_row(
+        k,
+        "Output Sharpening",
+        "Applied after scaling; Print follows viewing distance",
+        sharpen_seg,
+    ));
     if ui.sharpen_mode >= 2 {
         let amount = capsule_slider(
             k,
@@ -502,7 +473,7 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
                         "50",
                         |s| &mut s.export_output.print_distance,
                     ))
-                    .child(text("cm").font(ty::caption(k)).color(k.c.text_muted))
+                    .child(text("cm").font(ty::caption(k)).color(theme.ink_muted))
                     .child(value_input(
                         k,
                         &ui.print_ppi,
@@ -510,25 +481,22 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
                         "300",
                         |s| &mut s.export_output.print_ppi,
                     ))
-                    .child(text("ppi").font(ty::caption(k)).color(k.c.text_muted)),
+                    .child(text("ppi").font(ty::caption(k)).color(theme.ink_muted)),
             );
         }
         card = card.child(r);
     }
 
-    card.child(Divider::horizontal().build(k))
-        .child(setting_row(
-            k,
-            "Embed ICC Profile",
-            "Tags files with their color space (kept even when stripping metadata)",
-            Switch::new(ui.embed_icc)
-                .label("Embed ICC profile")
-                .hide_label()
-                .on_toggle(|s: &mut AppState| {
-                    s.export_output.embed_icc = !s.export_output.embed_icc;
-                })
-                .build(k),
-        ))
+    card.child(studio_hairline(theme)).child(setting_row(
+        k,
+        "Embed ICC Profile",
+        "Tags files with their color space (kept even when stripping metadata)",
+        StudioSwitch::new("export-embed-icc", "Embed ICC profile", ui.embed_icc)
+            .on_toggle(|s: &mut AppState, _tx| {
+                s.export_output.embed_icc = !s.export_output.embed_icc;
+            })
+            .build(theme),
+    ))
 }
 
 fn choose_logo(tx: &mut rune::Tx) {
@@ -552,6 +520,7 @@ fn choose_logo(tx: &mut rune::Tx) {
 
 /// Export view "Image Watermark" card (PNG/JPEG/WebP logo).
 pub fn logo_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let ui = &s.export_output;
     let mut card = export_card("export-logo-card").child(
         row()
@@ -564,22 +533,24 @@ pub fn logo_card(s: &AppState, k: &Kit) -> El {
                     .child(
                         text("Image Watermark")
                             .font(ty::dialog_title(k))
-                            .color(k.c.text_base),
+                            .color(theme.ink),
                     )
                     .child(
                         text("Composite a PNG/JPEG logo in premultiplied linear light")
                             .font(ty::caption(k))
-                            .color(k.c.text_muted),
+                            .color(theme.ink_muted),
                     ),
             )
             .child(
-                Switch::new(ui.logo_enabled)
-                    .label("Enable image watermark")
-                    .hide_label()
-                    .on_toggle(|s: &mut AppState| {
-                        s.export_output.logo_enabled = !s.export_output.logo_enabled;
-                    })
-                    .build(k),
+                StudioSwitch::new(
+                    "export-logo-enabled",
+                    "Enable image watermark",
+                    ui.logo_enabled,
+                )
+                .on_toggle(|s: &mut AppState, _tx| {
+                    s.export_output.logo_enabled = !s.export_output.logo_enabled;
+                })
+                .build(theme),
             ),
     );
     if !ui.logo_enabled {
@@ -650,7 +621,7 @@ pub fn logo_card(s: &AppState, k: &Kit) -> El {
         );
     }
     card = card
-        .child(Divider::horizontal().build(k))
+        .child(studio_hairline(theme))
         .child(
             row()
                 .w_full()
@@ -909,7 +880,7 @@ pub fn contact_sheet_card(s: &AppState, k: &Kit) -> El {
                     with_disabled_cursor(btn, disabled)
                 }),
         )
-        .child(Divider::horizontal().build(k))
+        .child(studio_hairline(tokens::active_theme()))
         .child(setting_row(k, "Columns", "Grid columns", cols_seg))
         .child(setting_row(
             k,

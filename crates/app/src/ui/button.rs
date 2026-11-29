@@ -53,7 +53,6 @@ pub struct StudioButton {
     label: String,
     variant: StudioButtonVariant,
     leading_icon: Option<&'static Icon>,
-    trailing_icon: Option<&'static Icon>,
     compact: bool,
     active: bool,
     disabled: bool,
@@ -69,7 +68,6 @@ impl StudioButton {
             label: label.into(),
             variant: StudioButtonVariant::Secondary,
             leading_icon: None,
-            trailing_icon: None,
             compact: false,
             active: false,
             disabled: false,
@@ -91,11 +89,6 @@ impl StudioButton {
 
     pub fn icon(mut self, ic: &'static Icon) -> Self {
         self.leading_icon = Some(ic);
-        self
-    }
-
-    pub fn trailing_icon(mut self, ic: &'static Icon) -> Self {
-        self.trailing_icon = Some(ic);
         self
     }
 
@@ -246,9 +239,6 @@ impl StudioButton {
         if !self.label.is_empty() {
             btn = btn.child(text(self.label).font(font).color(fg));
         }
-        if let Some(ic) = self.trailing_icon {
-            btn = btn.child(icon(ic, ic_size).color(fg).a11y_hidden());
-        }
 
         if self.disabled {
             btn = btn.opacity(0.42);
@@ -276,8 +266,6 @@ pub struct StudioIconButton {
     variant: StudioButtonVariant,
     size_pt: f32,
     icon_pt: f32,
-    active: bool,
-    disabled: bool,
     help: Option<String>,
     on_press: Option<PressCallback>,
 }
@@ -291,8 +279,6 @@ impl StudioIconButton {
             variant: StudioButtonVariant::Ghost,
             size_pt: 28.0,
             icon_pt: size::ICON_MD,
-            active: false,
-            disabled: false,
             help: None,
             on_press: None,
         }
@@ -320,16 +306,6 @@ impl StudioIconButton {
         self
     }
 
-    pub fn active(mut self, active: bool) -> Self {
-        self.active = active;
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
     pub fn help(mut self, help: impl Into<String>) -> Self {
         self.help = Some(help.into());
         self
@@ -350,44 +326,20 @@ impl StudioIconButton {
             StudioButtonVariant::PrimaryCta => {
                 (theme.cta_bg, theme.cta_fg, theme.cta_hover, None, true)
             }
-            StudioButtonVariant::Secondary => {
-                if self.active {
-                    (
-                        theme.accent_soft,
-                        theme.accent,
-                        theme.accent_soft,
-                        Some(theme.accent.alpha(0.4)),
-                        false,
-                    )
-                } else {
-                    (
-                        theme.elevated_bg,
-                        theme.ink,
-                        theme.recessed_hover,
-                        Some(theme.border),
-                        true,
-                    )
-                }
-            }
-            StudioButtonVariant::Ghost => {
-                if self.active {
-                    (
-                        theme.accent_soft,
-                        theme.accent,
-                        theme.accent_soft,
-                        None,
-                        false,
-                    )
-                } else {
-                    (
-                        rune::Color::TRANSPARENT,
-                        theme.ink_muted,
-                        theme.recessed_hover,
-                        None,
-                        false,
-                    )
-                }
-            }
+            StudioButtonVariant::Secondary => (
+                theme.elevated_bg,
+                theme.ink,
+                theme.recessed_hover,
+                Some(theme.border),
+                true,
+            ),
+            StudioButtonVariant::Ghost => (
+                rune::Color::TRANSPARENT,
+                theme.ink_muted,
+                theme.recessed_hover,
+                None,
+                false,
+            ),
             StudioButtonVariant::Danger => (
                 theme.danger_bg,
                 theme.danger,
@@ -400,7 +352,7 @@ impl StudioIconButton {
         let mut btn = row()
             .role("button")
             .label(self.label)
-            .focusable(!self.disabled)
+            .focusable(true)
             .size(self.size_pt, self.size_pt)
             .center()
             .radius(theme.pill_radius)
@@ -417,26 +369,18 @@ impl StudioIconButton {
         if shadow {
             btn = StudioTheme::apply_shadows(btn, &theme.pill_shadows);
         }
-        btn = btn.mark(if shadow || self.active {
-            MARK_PILL
-        } else {
-            MARK_FLAT
-        });
+        btn = btn.mark(if shadow { MARK_PILL } else { MARK_FLAT });
         if let Some(h) = self.help {
             btn = btn.help(h);
         }
-        if self.disabled {
-            btn = btn.opacity(0.4);
-        } else {
-            btn = btn.press_scale(0.95).hover(hover_bg);
-            if let Some(cb) = self.on_press {
-                btn = btn.on_press_tx(move |s: &mut AppState, tx| {
-                    if s.appearance.haptics {
-                        tx.haptic(Haptic::Selection);
-                    }
-                    cb(s, tx);
-                });
-            }
+        btn = btn.press_scale(0.95).hover(hover_bg);
+        if let Some(cb) = self.on_press {
+            btn = btn.on_press_tx(move |s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(Haptic::Selection);
+                }
+                cb(s, tx);
+            });
         }
         btn
     }

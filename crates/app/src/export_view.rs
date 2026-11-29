@@ -3,11 +3,10 @@
 //! Display P3 / sRGB color space selection, and EXIF metadata stripping.
 
 use rune::file_dialog::FileDialogOptions;
-use rune::{Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_editor_decode::{ExportColorSpace, ExportFormat, WatermarkPosition};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Divider, Kit, ScrollBar as _, ScrollBarStyle,
-    Switch, TextInput,
+    Button, ButtonVariant, Checkbox, ControlSize, Kit, ScrollBar as _, ScrollBarStyle, TextInput,
 };
 use rune_theme_opencode::icons;
 
@@ -16,7 +15,7 @@ use crate::state::AppState;
 use crate::tokens::{self, border, color, size, space, ty, with_disabled_cursor};
 use crate::ui::{
     StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
-    StudioSegmented, StudioSwitch, studio_hairline,
+    StudioSegmented, StudioSlider, StudioSwitch, studio_hairline,
 };
 
 const NAMING_TOKENS: [&str; 6] = [
@@ -99,7 +98,7 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
 
     col()
         .key("export-sidebar")
-        .w(size::SETTINGS_SIDEBAR_W)
+        .w(size::EXPORT_SIDEBAR_W)
         .h_full()
         .px(space::XL)
         .py(space::XL)
@@ -155,12 +154,12 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
             col()
                 .gap(space::XXS)
                 .child(
-                    text("Inviolable Originals")
+                    text("Originals Protected")
                         .font(ty::mono_micro(k))
                         .color(theme.ink_faint),
                 )
                 .child(
-                    text("Atomic write + guard_not_source")
+                    text("Atomic writes · source files never overwritten")
                         .font(ty::mono_micro(k))
                         .color(theme.ink_faint),
                 ),
@@ -329,7 +328,7 @@ fn recipes_card(s: &AppState, k: &Kit) -> El {
                         .color(k.c.text_muted),
                 ),
         )
-        .child(Divider::horizontal().build(k))
+        .child(studio_hairline(tokens::active_theme()))
         .child(rows)
 }
 
@@ -400,51 +399,22 @@ fn naming_card(s: &AppState, k: &Kit) -> El {
 }
 
 fn watermark_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let opacity_pct = (s.export_watermark_opacity * 100.0).round() as i32;
-    let bar_w = 240.0_f32;
-    let fill_w = (s.export_watermark_opacity.clamp(0.0, 1.0) * bar_w).max(0.0);
-
-    let opacity_capsule = el()
-        .key("sl-export-wm-opacity")
-        .role("slider")
-        .label("Watermark opacity")
-        .cursor(Cursor::ResizeColumn)
-        .w(bar_w)
-        .h(size::CAPSULE_SLIDER_H)
-        .radius(k.radius.lg)
-        .fill(color::capsule_bg(k))
-        .hover(color::capsule_hover(k))
-        .border(border::HAIRLINE, k.c.border_base)
-        .clip_rounded(k.radius.lg)
-        .child(
-            el().absolute(0.0, 0.0)
-                .size(fill_w, size::CAPSULE_SLIDER_H)
-                .fill(color::capsule_fill(k))
-                .a11y_hidden(),
-        )
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(space::LG)
-                .items_center()
-                .justify_between()
-                .child(
-                    text("Opacity")
-                        .font(ty::control_label(k))
-                        .color(k.c.text_muted),
-                )
-                .child(
-                    text(format!("{opacity_pct}%"))
-                        .font(ty::mono_value(k))
-                        .color(k.c.text_base),
-                ),
-        )
-        .on_drag(|s: &mut AppState, d: &mut Drag, _| {
-            if matches!(d.phase, Phase::Down | Phase::Move | Phase::Up) {
-                s.export_watermark_opacity = (d.x / d.w.max(1.0)).clamp(0.0, 1.0);
-            }
-        });
+    let opacity_capsule = StudioSlider::new(
+        "sl-export-wm-opacity",
+        "Opacity",
+        s.export_watermark_opacity,
+        0.0..=1.0,
+        format!("{opacity_pct}%"),
+    )
+    .reset_val(0.35)
+    .width(240.0)
+    .coalesce_recipe_undo(false)
+    .on_change(|s, v, _, _| {
+        s.export_watermark_opacity = v.clamp(0.0, 1.0);
+    })
+    .build(theme);
 
     let mut pos_row = row().w_full().gap(space::XS);
     for pos in WatermarkPosition::ALL {
@@ -497,28 +467,30 @@ fn watermark_card(s: &AppState, k: &Kit) -> El {
                     .child(
                         text("Text Watermark")
                             .font(ty::dialog_title(k))
-                            .color(k.c.text_base),
+                            .color(theme.ink),
                     )
                     .child(
                         text("Composite anti-aliased branding onto exported files")
                             .font(ty::caption(k))
-                            .color(k.c.text_muted),
+                            .color(theme.ink_muted),
                     ),
             )
             .child(
-                Switch::new(s.export_watermark_enabled)
-                    .label("Enable text watermark")
-                    .hide_label()
-                    .on_toggle(|s: &mut AppState| {
-                        s.export_watermark_enabled = !s.export_watermark_enabled;
-                    })
-                    .build(k),
+                StudioSwitch::new(
+                    "export-text-watermark",
+                    "Enable text watermark",
+                    s.export_watermark_enabled,
+                )
+                .on_toggle(|s: &mut AppState, _tx| {
+                    s.export_watermark_enabled = !s.export_watermark_enabled;
+                })
+                .build(theme),
             ),
     );
 
     if s.export_watermark_enabled {
         card = card
-            .child(Divider::horizontal().build(k))
+            .child(studio_hairline(theme))
             .child(
                 row()
                     .w_full()
@@ -574,9 +546,13 @@ fn color_and_metadata_card(s: &AppState, k: &Kit) -> El {
                                 .color(theme.ink),
                         )
                         .child(
-                            text("Convert to sRGB, Display P3, or Adobe RGB (1998) with an embedded ICC profile")
-                                .font(ty::caption(k))
-                                .color(theme.ink_muted),
+                            text(if s.export_output.embed_icc {
+                                "Convert to sRGB, Display P3, or Adobe RGB (1998) with embedded ICC profile"
+                            } else {
+                                "Convert to sRGB, Display P3, or Adobe RGB (1998) (ICC embedding off)"
+                            })
+                            .font(ty::caption(k))
+                            .color(theme.ink_muted),
                         ),
                 )
                 .child(cs_seg),

@@ -519,13 +519,23 @@ pub fn auto_adjust_menu(s: &AppState) -> rune::MenuItem<AppState> {
     ];
     let shortcut: rune::Shortcut = "cmd+l".parse().expect("valid menu shortcut");
     MenuItem::submenu(
-        "Configurable Auto Adjust",
+        "Auto Adjust",
         [
-            MenuItem::new("Auto Adjust", |s: &mut AppState, tx| {
+            MenuItem::new("Run Auto Adjust", |s: &mut AppState, tx| {
                 s.run_auto_adjust_tx(tx)
             })
             .id("image-auto-adjust")
             .key_equivalent(shortcut),
+            MenuItem::separator(),
+            MenuItem::new("Auto White Balance", |s: &mut AppState, tx| {
+                s.auto_white_balance_tx(tx)
+            })
+            .id("image-auto-wb"),
+            MenuItem::new("Auto Tone", |s: &mut AppState, tx| s.auto_tone_tx(tx))
+                .id("image-auto-tone"),
+            MenuItem::new("Auto Levels", |s: &mut AppState, tx| s.auto_levels_tx(tx))
+                .id("image-auto-levels"),
+            MenuItem::separator(),
             MenuItem::new("Auto Rotate (Straighten)", |s: &mut AppState, tx| {
                 s.run_single_auto_tool_tx(AutoTool::Rotate, tx)
             })

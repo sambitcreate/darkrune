@@ -3,16 +3,17 @@
 //! on grid / filmstrip cards. Collapsed stacks show only their first frame; clicking the badge
 //! expands or collapses the stack.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use rune::{El, Tx, row, text};
 use rune_editor_core::similarity::SimilarityOptions;
 use rune_editor_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
-use rune_kit::{Kit, Switch};
+use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{border, color, space, ty};
+use crate::tokens::{self, border, color, space, ty};
+use crate::ui::StudioSwitch;
 
 /// GUI state for Group Similar (one field on `AppState`).
 #[derive(Default)]
@@ -21,20 +22,38 @@ pub struct SimilarUi {
     pub computing: bool,
     /// Stacks of catalog paths (≥ 2 members; first = representative).
     pub stacks: Vec<Vec<PathBuf>>,
-    /// Indices into `stacks` that are expanded.
-    pub expanded: HashSet<usize>,
+    /// O(1) lookup index: `path -> (stack index, position within stack, stack length)`.
+    index_by_path: HashMap<PathBuf, (usize, usize, usize)>,
+    /// Indices into `stacks` that are expanded (ordered for zero-alloc region hashing).
+    pub expanded: BTreeSet<usize>,
     /// Bumped on every (re)compute so stale background results are dropped.
     pub generation: u64,
 }
 
 impl SimilarUi {
-    /// `(stack index, position within stack, stack length)` for `path`.
+    /// `(stack index, position within stack, stack length)` for `path` in O(1).
     pub fn stack_of(&self, path: &std::path::Path) -> Option<(usize, usize, usize)> {
-        self.stacks.iter().enumerate().find_map(|(si, st)| {
-            st.iter()
-                .position(|p| p == path)
-                .map(|pos| (si, pos, st.len()))
-        })
+        if let Some(&hit) = self.index_by_path.get(path) {
+            return Some(hit);
+        }
+        if self.index_by_path.is_empty() && !self.stacks.is_empty() {
+            return self.stacks.iter().enumerate().find_map(|(si, st)| {
+                st.iter()
+                    .position(|p| p == path)
+                    .map(|pos| (si, pos, st.len()))
+            });
+        }
+        None
+    }
+
+    pub fn rebuild_index(&mut self) {
+        self.index_by_path.clear();
+        for (si, st) in self.stacks.iter().enumerate() {
+            let len = st.len();
+            for (pos, p) in st.iter().enumerate() {
+                self.index_by_path.insert(p.clone(), (si, pos, len));
+            }
+        }
     }
 }
 
@@ -66,17 +85,20 @@ pub fn group_similar_toggle(s: &AppState, k: &Kit) -> El {
     } else {
         "Group Similar".to_owned()
     };
+    let theme = tokens::active_theme();
     row()
         .key("grid-group-similar")
         .items_center()
         .gap(space::SM)
-        .child(text(label).font(ty::caption(k)).color(k.c.text_muted))
+        .child(text(label).font(ty::caption(k)).color(theme.ink_muted))
         .child(
-            Switch::new(s.similar.enabled)
-                .label("Group similar frames into stacks")
-                .hide_label()
-                .on_toggle_tx(|s: &mut AppState, tx| s.toggle_group_similar_tx(tx))
-                .build(k),
+            StudioSwitch::new(
+                "sw-group-similar",
+                "Group similar frames into stacks",
+                s.similar.enabled,
+            )
+            .on_toggle(|s: &mut AppState, tx| s.toggle_group_similar_tx(tx))
+            .build(theme),
         )
 }
 
@@ -148,6 +170,7 @@ impl AppState {
             stacks.len()
         ));
         self.similar.stacks = stacks;
+        self.similar.rebuild_index();
     }
 
     /// Recomputes stacks for every on-disk photo in the session (background when possible).
@@ -191,6 +214,7 @@ impl AppState {
         } else {
             self.similar.computing = false;
             self.similar.stacks.clear();
+            self.similar.index_by_path.clear();
             self.similar.expanded.clear();
             self.sync_window_state(tx);
         }

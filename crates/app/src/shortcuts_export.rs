@@ -7,14 +7,13 @@ use std::path::{Path, PathBuf};
 use rune::file_dialog::FileDialogOptions;
 use rune::{El, Tx};
 use rune_editor_core::shortcut_sheet::{shortcut_rows, write_shortcuts_html};
-use rune_kit::Kit;
 
 use crate::state::{AppState, ShortcutAction};
 use crate::tokens;
 use crate::ui::{StudioButton, StudioButtonVariant};
 
 /// Small "Export HTML" button for the Keyboard Shortcuts header.
-pub fn export_shortcuts_button(_k: &Kit) -> El {
+pub fn export_shortcuts_button() -> El {
     let theme = tokens::active_theme();
     StudioButton::new("Export HTML")
         .key("settings-shortcuts-export-html")

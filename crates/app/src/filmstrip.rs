@@ -276,7 +276,13 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
         .role("radiogroup")
         .label("Assign color tag")
         .items_center()
-        .gap(space::XXS);
+        .gap(space::XXS)
+        .child(
+            text("Tag")
+                .font(ty::caption(k))
+                .color(k.c.text_faint)
+                .a11y_hidden(),
+        );
     for &tag in &ColorTag::ALL {
         let selected = active_tag == tag;
         let fill_col = if tag == ColorTag::None {

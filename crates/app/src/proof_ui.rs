@@ -141,6 +141,7 @@ pub fn proof_profile_menu(s: &AppState) -> MenuItem<AppState> {
 
 /// "Proof Space" picker row for the Overlays popover (cycles sRGB → P3 → Adobe RGB → CMYK).
 pub fn proof_space_row(s: &AppState, k: &Kit) -> El {
+    let theme = crate::tokens::active_theme();
     let p = s.camera.soft_proof.profile;
     let value = if p == ProofProfile::Off {
         format!(
@@ -159,14 +160,15 @@ pub fn proof_space_row(s: &AppState, k: &Kit) -> El {
         .justify_between()
         .px(space::MD)
         .h(size::PILL_H)
-        .radius(k.radius.md)
-        .hover(k.c.layer_02)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .hover(theme.recessed_hover)
         .child(
             text("Proof Space")
                 .font(ty::control_label(k))
-                .color(k.c.text_muted),
+                .color(theme.ink_muted),
         )
-        .child(text(value).font(ty::mono_probe(k)).color(k.c.text_base))
+        .child(text(value).font(ty::mono_probe(k)).color(theme.ink))
         .on_press_tx(|s: &mut AppState, tx| s.cycle_proof_profile_tx(tx))
 }
 

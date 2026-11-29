@@ -21,8 +21,6 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
-
     pub const fn slug(self) -> &'static str {
         match self {
             Self::System => "system",
@@ -115,6 +113,7 @@ pub enum CornerRoundness {
 }
 
 impl CornerRoundness {
+    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::Sharp, Self::Slight, Self::Round];
 
     pub const fn slug(self) -> &'static str {
@@ -153,6 +152,7 @@ pub enum CardSurface {
 }
 
 impl CardSurface {
+    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::Filled, Self::Outline, Self::Shadow];
 
     pub const fn slug(self) -> &'static str {
@@ -191,6 +191,7 @@ pub enum SliderStyle {
 }
 
 impl SliderStyle {
+    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::Paddle, Self::ThinRing, Self::Capsule];
 
     pub const fn slug(self) -> &'static str {
@@ -229,8 +230,6 @@ pub enum CanvasMat {
 }
 
 impl CanvasMat {
-    pub const ALL: [Self; 3] = [Self::Dark, Self::Neutral18, Self::MatchUi];
-
     pub const fn slug(self) -> &'static str {
         match self {
             Self::Dark => "dark",
@@ -245,14 +244,6 @@ impl CanvasMat {
             "neutral_18" | "neutral18" | "mid" | "18" => Some(Self::Neutral18),
             "match_ui" | "matchui" | "match" => Some(Self::MatchUi),
             _ => None,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Dark => "Dark #141619",
-            Self::Neutral18 => "18% Gray",
-            Self::MatchUi => "Match UI",
         }
     }
 
@@ -274,8 +265,6 @@ pub enum InspectorNavStyle {
 }
 
 impl InspectorNavStyle {
-    pub const ALL: [Self; 2] = [Self::Rail, Self::Tabs];
-
     pub const fn slug(self) -> &'static str {
         match self {
             Self::Rail => "rail",
@@ -315,8 +304,6 @@ pub enum AmbientLightingMode {
 }
 
 impl AmbientLightingMode {
-    pub const ALL: [Self; 4] = [Self::Off, Self::Subtle, Self::Balanced, Self::Studio];
-
     pub const fn slug(self) -> &'static str {
         match self {
             Self::Off => "off",
@@ -520,16 +507,8 @@ impl UiAppearanceConfig {
         cfg
     }
 
-    /// Loads persisted appearance from `~/.config/rune-darkroom/settings.json`,
-    /// falling back to defaults when missing or invalid.
-    pub fn load() -> Self {
-        let Some(path) = Self::config_path() else {
-            return Self::default();
-        };
-        Self::load_from(&path)
-    }
-
     /// Loads persisted appearance from an explicit settings JSON path.
+    #[cfg(test)]
     pub fn load_from(path: &Path) -> Self {
         let Ok(text) = std::fs::read_to_string(path) else {
             return Self::default();
@@ -726,7 +705,7 @@ fn find_root_object_bounds(src: &str) -> Option<(usize, usize)> {
 
 /// Finds the `(value_start, value_end)` byte span of a direct top-level member named `target_key`.
 /// Nested keys inside child objects/arrays are strictly ignored.
-fn find_top_level_key_value_span(src: &str, target_key: &str) -> Option<(usize, usize)> {
+pub(crate) fn find_top_level_key_value_span(src: &str, target_key: &str) -> Option<(usize, usize)> {
     let bytes = src.as_bytes();
     let (open, close) = find_root_object_bounds(src)?;
     let mut i = skip_ws(bytes, open + 1);
@@ -757,7 +736,7 @@ fn find_top_level_key_value_span(src: &str, target_key: &str) -> Option<(usize, 
     None
 }
 
-fn extract_top_level_string(obj: &str, key: &str) -> Option<String> {
+pub(crate) fn extract_top_level_string(obj: &str, key: &str) -> Option<String> {
     let (start, _end) = find_top_level_key_value_span(obj, key)?;
     scan_json_string(obj, start).map(|(s, _)| s)
 }

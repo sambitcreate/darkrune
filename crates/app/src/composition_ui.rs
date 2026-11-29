@@ -26,6 +26,7 @@ const GOLDEN: [CompositionGrid; 2] = [
 ];
 
 fn set_grid(s: &mut AppState, tx: &mut Tx, grid: CompositionGrid) {
+    s.camera.grid_overlay_always = grid != CompositionGrid::None;
     s.update_geometry_slider_tx(true, tx, |r| r.geometry.grid = grid);
 }
 

@@ -141,10 +141,11 @@ fn corrupt_missing_and_partial_json_fallback_gracefully() {
 #[test]
 fn appearance_and_resolved_dark_invalidate_all_five_region_keys() {
     use crate::state::AppState;
-    use crate::tokens::size;
+    use crate::tokens::studio_theme;
+    use crate::tokens::{self, size};
     use crate::ui::{
-        AccentPreset, CanvasMat, CardSurface, CornerRoundness, InspectorNavStyle, SliderStyle,
-        ThemeMode,
+        AccentPreset, AmbientLightingMode, CanvasMat, CardSurface, CornerRoundness,
+        InspectorNavStyle, SliderStyle, ThemeMode,
     };
     use rune::ChromeInsets;
 
@@ -169,6 +170,7 @@ fn appearance_and_resolved_dark_invalidate_all_five_region_keys() {
         ]
     };
 
+    tokens::set_active_theme(studio_theme(UiAppearanceConfig::default(), true));
     let base = AppState::default();
     let base_keys = snapshot_keys(&base);
 
@@ -195,11 +197,11 @@ fn appearance_and_resolved_dark_invalidate_all_five_region_keys() {
         ("inspector_nav -> Tabs", |s| {
             s.appearance.inspector_nav = InspectorNavStyle::Tabs;
         }),
+        ("ambient_lighting -> Studio", |s| {
+            s.appearance.ambient_lighting = AmbientLightingMode::Studio;
+        }),
         ("haptics -> false", |s| {
             s.appearance.haptics = false;
-        }),
-        ("resolved_dark flipped", |s| {
-            s.resolved_dark = !s.resolved_dark;
         }),
     ];
 
@@ -213,5 +215,16 @@ fn appearance_and_resolved_dark_invalidate_all_five_region_keys() {
                 "{name} failed to invalidate on appearance mutation: {label}"
             );
         }
+    }
+
+    // Flipping active OS dark/light state via `tokens::set_active_theme` must invalidate all 5 keys.
+    tokens::set_active_theme(studio_theme(UiAppearanceConfig::default(), false));
+    let light_keys = snapshot_keys(&base);
+    tokens::set_active_theme(studio_theme(UiAppearanceConfig::default(), true));
+    for ((name, before), (_, after)) in base_keys.iter().zip(light_keys.iter()) {
+        assert_ne!(
+            before, after,
+            "{name} failed to invalidate on resolved system dark -> light flip"
+        );
     }
 }

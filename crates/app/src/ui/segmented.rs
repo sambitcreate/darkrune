@@ -3,10 +3,10 @@
 
 use std::rc::Rc;
 
-use rune::{El, Haptic, Icon, Spring, Tx, el, icon, row, text};
+use rune::{El, Haptic, Spring, Tx, el, row, text};
 
 use crate::state::AppState;
-use crate::tokens::{size, space, ty};
+use crate::tokens::{space, ty};
 use crate::ui::appearance::CardSurface;
 use crate::ui::lighting::{MARK_FLAT, MARK_PILL};
 use crate::ui::theme::StudioTheme;
@@ -16,32 +16,11 @@ use crate::ui::theme::StudioTheme;
 pub struct StudioSegment<T> {
     pub value: T,
     pub label: &'static str,
-    pub icon: Option<&'static Icon>,
 }
 
 impl<T> StudioSegment<T> {
     pub const fn new(value: T, label: &'static str) -> Self {
-        Self {
-            value,
-            label,
-            icon: None,
-        }
-    }
-
-    pub const fn with_icon(value: T, label: &'static str, icon: &'static Icon) -> Self {
-        Self {
-            value,
-            label,
-            icon: Some(icon),
-        }
-    }
-
-    pub const fn icon_only(value: T, icon: &'static Icon) -> Self {
-        Self {
-            value,
-            label: "",
-            icon: Some(icon),
-        }
+        Self { value, label }
     }
 }
 
@@ -173,14 +152,6 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
                 .justify_center()
                 .gap(space::XS)
                 .px(px_seg);
-            if let Some(ic) = seg.icon {
-                let ic_size = if self.compact {
-                    size::ICON_XS
-                } else {
-                    size::ICON_SM
-                };
-                label_row = label_row.child(icon(ic, ic_size).color(fg).a11y_hidden());
-            }
             if !seg.label.is_empty() {
                 label_row = label_row.child(text(seg.label).font(label_font).color(fg));
             }

@@ -20,7 +20,6 @@ pub struct StudioSwitch {
     key: String,
     aria_label: String,
     on: bool,
-    disabled: bool,
     help: Option<String>,
     on_toggle: Option<SwitchToggleCallback>,
 }
@@ -31,15 +30,9 @@ impl StudioSwitch {
             key: key.into(),
             aria_label: aria_label.into(),
             on,
-            disabled: false,
             help: None,
             on_toggle: None,
         }
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
     }
 
     pub fn help(mut self, help: impl Into<String>) -> Self {
@@ -92,7 +85,7 @@ impl StudioSwitch {
                 .role("switch")
                 .label(self.aria_label)
                 .checked(self.on)
-                .focusable(!self.disabled)
+                .focusable(true)
                 .size(track_w, track_h)
                 .radius(radius::circle(track_h))
                 .fill(track_bg)
@@ -105,18 +98,14 @@ impl StudioSwitch {
             sw = sw.help(h);
         }
 
-        if self.disabled {
-            sw = sw.opacity(0.45);
-        } else {
-            sw = sw.press_scale(0.95);
-            if let Some(cb) = self.on_toggle {
-                sw = sw.on_press_tx(move |s: &mut AppState, tx| {
-                    if s.appearance.haptics {
-                        tx.haptic(Haptic::Selection);
-                    }
-                    cb(s, tx);
-                });
-            }
+        sw = sw.press_scale(0.95);
+        if let Some(cb) = self.on_toggle {
+            sw = sw.on_press_tx(move |s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(Haptic::Selection);
+                }
+                cb(s, tx);
+            });
         }
 
         sw

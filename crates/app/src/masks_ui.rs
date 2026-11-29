@@ -306,7 +306,7 @@ pub fn auto_mask_brush_controls(s: &AppState, k: &Kit) -> Option<El> {
     Some(c)
 }
 
-/// Per-mask Feather slider + Refine button (appended to each COMBINE MASKS item).
+/// Per-mask Post-Blur slider (omitted for gradient shapes with native Feather) + Refine button.
 pub fn mask_item_tools(
     s: &AppState,
     k: &Kit,
@@ -315,25 +315,32 @@ pub fn mask_item_tools(
     item: &LayerMaskItem,
     width: f32,
 ) -> El {
-    let mut c = col().w_full().gap(space::XS).child(develop_slider_sized(
-        k,
-        format!("sl-mask-feather-{layer_idx}-{mask_idx}"),
-        "Mask Feather",
-        None,
-        width,
-        item.feather,
-        0.0..=MAX_MASK_FEATHER,
-        format!("{:.1}%", item.feather * 100.0),
-        0.0,
-        true,
-        move |rec: &mut DevelopRecipe, v: f32| {
-            if let Some(l) = rec.layers.get_mut(layer_idx)
-                && let Some(m) = l.masks.get_mut(mask_idx)
-            {
-                m.feather = v.clamp(0.0, MAX_MASK_FEATHER);
-            }
-        },
-    ));
+    let mut c = col().w_full().gap(space::XS);
+    let has_native_feather = matches!(
+        item.shape,
+        MaskShape::LinearGradient { .. } | MaskShape::RadialGradient { .. }
+    );
+    if !has_native_feather {
+        c = c.child(develop_slider_sized(
+            k,
+            format!("sl-mask-feather-{layer_idx}-{mask_idx}"),
+            "Post-Blur",
+            None,
+            width,
+            item.feather,
+            0.0..=MAX_MASK_FEATHER,
+            format!("{:.1}%", item.feather * 100.0),
+            0.0,
+            true,
+            move |rec: &mut DevelopRecipe, v: f32| {
+                if let Some(l) = rec.layers.get_mut(layer_idx)
+                    && let Some(m) = l.masks.get_mut(mask_idx)
+                {
+                    m.feather = v.clamp(0.0, MAX_MASK_FEATHER);
+                }
+            },
+        ));
+    }
     if !matches!(item.shape, MaskShape::LumaRange { .. }) {
         let refined = item.source.as_ref().is_some_and(|p| p.refine.is_some());
         let params = s.masks_ui.refine;
