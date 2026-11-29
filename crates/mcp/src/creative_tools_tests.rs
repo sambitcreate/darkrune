@@ -101,7 +101,7 @@ fn mcp_creative_resources_and_kb_tools() {
         .with_looks_dir(looks_dir)
         .with_textures_dir(textures_dir);
 
-    // 1. resources/list includes all 3 new creative resources
+    // 1. resources/list includes all 4 creative resources (incl. rune://creative/schema)
     let res_list = call_rpc(&svc, 1, "resources/list", json!({}));
     let uris: Vec<&str> = res_list["result"]["resources"]
         .as_array()
@@ -113,6 +113,7 @@ fn mcp_creative_resources_and_kb_tools() {
         "rune://creative/knowledge",
         "rune://creative/textures",
         "rune://creative/looks",
+        "rune://creative/schema",
     ] {
         assert!(uris.contains(&uri), "missing resource {uri}: {uris:?}");
         let read = call_rpc(&svc, 2, "resources/read", json!({ "uri": uri }));
@@ -121,6 +122,10 @@ fn mcp_creative_resources_and_kb_tools() {
             .expect("resource text");
         let parsed: Value = serde_json::from_str(text).expect("valid resource JSON");
         assert!(parsed.is_object(), "resource {uri} should be JSON object");
+        if uri == "rune://creative/schema" {
+            assert_eq!(parsed["kinds"].as_array().unwrap().len(), 14);
+            assert_eq!(parsed["blend_modes"].as_array().unwrap().len(), 17);
+        }
     }
 
     // 2. tools/list includes all 3 new creative tools
@@ -213,11 +218,14 @@ fn mcp_creative_resources_and_kb_tools() {
         suggest["result"]["structuredContent"]["active_gui_canvas"],
         true
     );
+    let suggestions = suggest["result"]["structuredContent"]["suggestions"]
+        .as_array()
+        .unwrap();
+    assert!(!suggestions.is_empty());
     assert!(
-        !suggest["result"]["structuredContent"]["suggestions"]
-            .as_array()
-            .unwrap()
-            .is_empty()
+        suggestions[0]["suggested_look_id"].is_string(),
+        "actionable suggest_for_photo must expose suggested_look_id: {}",
+        suggestions[0]
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -627,6 +635,281 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
         json!({ "action": "delete", "id": "imported_studio" }),
     );
     assert_eq!(del["result"]["isError"], false, "{del}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
+    let tmp = unique_temp_dir("p1p2");
+    let dir_a = tmp.join("a");
+    let dir_b = tmp.join("b");
+    let looks_dir = tmp.join("looks");
+    let textures_dir = tmp.join("textures");
+    let export_dir = tmp.join("exports");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::create_dir_all(&export_dir).unwrap();
+
+    // Create two photos with the exact same filename in different folders
+    let photo_a = dir_a.join("DSC_0100.png");
+    let photo_b = dir_b.join("DSC_0100.png");
+    let mut png = Vec::new();
+    let img_buf = image::RgbImage::from_pixel(4, 4, image::Rgb([120, 120, 120]));
+    img_buf
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(&photo_a, &png).unwrap();
+    std::fs::write(&photo_b, &png).unwrap();
+
+    // Pre-seed sidecar on photo_a with revision 3 + history
+    let mut seed_meta = PhotoMeta {
+        revision: 3,
+        ..PhotoMeta::default()
+    };
+    seed_meta.push_history(
+        EditActor::Human,
+        "Human baseline".to_owned(),
+        Vec::new(),
+        None,
+    );
+    seed_meta.save_sidecar_in_place(&photo_a).unwrap();
+    let prev_rev = seed_meta.revision;
+
+    let host = Arc::new(MockLiveHost {
+        snap: Mutex::new(ActiveCanvasSnapshot {
+            display_name: "DSC_0100.png".to_owned(),
+            source_path: Some(photo_a.clone()),
+            image: Arc::new(generate_demo_hdr_scene(96, 64)),
+            recipe: seed_meta.recipe.clone(),
+            rating: 0,
+            flag: CullFlag::None,
+            color_tag: rune_editor_core::ColorTag::None,
+            demo_mode: false,
+            folder: Some(dir_a.clone()),
+            catalog_len: 1,
+        }),
+        allow_live: true,
+        summaries: Mutex::new(Vec::new()),
+    });
+    let svc = McpService::new(host.clone())
+        .with_looks_dir(looks_dir.clone())
+        .with_textures_dir(textures_dir.clone());
+
+    // 1. Canonical per-photo seed matches across live GUI canvas (omitted path) and different folder!
+    let live_apply = call_tool(
+        &svc,
+        1,
+        "rune_looks",
+        json!({
+            "action": "apply",
+            "id": "portra_400_cotton",
+            "per_photo_seed": true,
+            "salt": "90071992547409931"
+        }),
+    );
+    assert_eq!(live_apply["result"]["isError"], false, "{live_apply}");
+    let live_seed_str = live_apply["result"]["structuredContent"]["seed_str"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        live_apply["result"]["structuredContent"]["photo_seed_key"],
+        "dsc_0100.png"
+    );
+
+    let disk_apply = call_tool(
+        &svc,
+        2,
+        "rune_looks",
+        json!({
+            "action": "apply",
+            "id": "portra_400_cotton",
+            "path": photo_b,
+            "per_photo_seed": true,
+            "salt": "90071992547409931"
+        }),
+    );
+    assert_eq!(disk_apply["result"]["isError"], false, "{disk_apply}");
+    assert_eq!(
+        disk_apply["result"]["structuredContent"]["seed_str"]
+            .as_str()
+            .unwrap(),
+        live_seed_str,
+        "live GUI canvas and photo in another folder with same filename must produce identical seed"
+    );
+
+    // 2. rune_looks { action: "macro" } syncs live GUI, pushes undo summary, preserves sidecar rev/history
+    let macro_grain = call_tool(
+        &svc,
+        3,
+        "rune_looks",
+        json!({ "action": "macro", "target": "grain", "value": 1.5 }),
+    );
+    assert_eq!(macro_grain["result"]["isError"], false, "{macro_grain}");
+    assert_eq!(
+        macro_grain["result"]["structuredContent"]["live_gui_updated"],
+        true
+    );
+    assert_eq!(
+        macro_grain["result"]["structuredContent"]["target"],
+        "grain_amount"
+    );
+
+    let macro_intensity = call_tool(
+        &svc,
+        4,
+        "rune_looks",
+        json!({ "action": "macro", "target": "look-intensity", "value": 0.65 }),
+    );
+    assert_eq!(
+        macro_intensity["result"]["isError"], false,
+        "{macro_intensity}"
+    );
+    assert_eq!(
+        host.snap
+            .lock()
+            .unwrap()
+            .recipe
+            .active_look
+            .as_ref()
+            .unwrap()
+            .intensity,
+        0.65
+    );
+    let saved_a = PhotoMeta::load_sidecar(&photo_a).unwrap().unwrap();
+    assert!(saved_a.revision > prev_rev);
+    assert_eq!(saved_a.history[0].summary, "Human baseline");
+    assert!(
+        host.summaries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("macro"))
+    );
+
+    // 3. Built-in ID collision rejection in rune_looks { action: "save" }
+    let builtin_coll = call_tool(
+        &svc,
+        5,
+        "rune_looks",
+        json!({
+            "action": "save",
+            "name": "Portra 400 Cotton",
+            "id": "portra_400_cotton"
+        }),
+    );
+    assert_eq!(builtin_coll["result"]["isError"], true, "{builtin_coll}");
+    assert_eq!(
+        builtin_coll["result"]["structuredContent"]["code"],
+        "BUILTIN_ID_COLLISION"
+    );
+
+    // 4. Add a Special-8 `hard_mix` layer with Blend-If, string u64 seed > 2^53, and user:* texture
+    let big_seed = "18446744073709551615";
+    let add_s8 = call_tool(
+        &svc,
+        6,
+        "rune_creative_stack",
+        json!({
+            "action": "add",
+            "id": "s8_custom",
+            "blend_mode": "hard_mix",
+            "fill_opacity": 0.30,
+            "seed": big_seed,
+            "blend_if_underlying": { "black_lo": 0.05, "black_hi": 0.25, "white_lo": 0.80, "white_hi": 0.95 },
+            "kind": { "type": "texture_stack", "texture_id": "user:studio_rag" }
+        }),
+    );
+    assert_eq!(add_s8["result"]["isError"], false, "{add_s8}");
+    {
+        let rec = &host.snap.lock().unwrap().recipe;
+        let l = rec
+            .creative_layers
+            .iter()
+            .find(|l| l.id == "s8_custom")
+            .unwrap();
+        assert_eq!(l.seed, u64::MAX);
+        assert_eq!(l.blend_mode, rune_editor_core::BlendMode::HardMix);
+        assert!(l.blend_if_underlying.is_some());
+    }
+
+    // 5. Save custom look and export_look -> verify `user_texture_dependencies` exposed!
+    let save_custom = call_tool(
+        &svc,
+        7,
+        "rune_looks",
+        json!({ "action": "save", "name": "Studio Rag Special" }),
+    );
+    assert_eq!(save_custom["result"]["isError"], false, "{save_custom}");
+    let out_rlook = export_dir.join("studio_rag.rlook.json");
+    let exp = call_tool(
+        &svc,
+        8,
+        "rune_looks",
+        json!({
+            "action": "export_look",
+            "id": "studio_rag_special",
+            "out": out_rlook
+        }),
+    );
+    assert_eq!(exp["result"]["isError"], false, "{exp}");
+    assert_eq!(
+        exp["result"]["structuredContent"]["user_texture_dependencies"],
+        json!(["user:studio_rag"])
+    );
+
+    // 6. rune_edit_photo: clear `blend_if_underlying: null` via patch.creative_ops + string u64 seed
+    let edit_clear = call_tool(
+        &svc,
+        9,
+        "rune_edit_photo",
+        json!({
+            "patch": {
+                "look_seed": big_seed,
+                "creative_ops": [
+                    { "op": "update", "id": "s8_custom", "blend_if_underlying": null, "blend_mode": "vivid_light" }
+                ]
+            }
+        }),
+    );
+    assert_eq!(edit_clear["result"]["isError"], false, "{edit_clear}");
+    assert_eq!(
+        edit_clear["result"]["structuredContent"]["seed_str"],
+        big_seed
+    );
+    {
+        let rec = &host.snap.lock().unwrap().recipe;
+        assert_eq!(rec.look_seed, u64::MAX);
+        let l = rec
+            .creative_layers
+            .iter()
+            .find(|l| l.id == "s8_custom")
+            .unwrap();
+        assert!(
+            l.blend_if_underlying.is_none(),
+            "patch.creative_ops blend_if_underlying: null must clear Blend-If"
+        );
+        assert_eq!(l.blend_mode, rune_editor_core::BlendMode::VividLight);
+    }
+
+    // 7. Strict raw-key guard on rune_edit_photo patch.creative_ops rejects unknown keys
+    let bad_op = call_tool(
+        &svc,
+        10,
+        "rune_edit_photo",
+        json!({
+            "patch": {
+                "creative_ops": [
+                    { "op": "update", "id": "s8_custom", "unknown_extra_key": true }
+                ]
+            }
+        }),
+    );
+    assert_eq!(
+        bad_op["result"]["isError"], true,
+        "unknown key in patch.creative_ops must be rejected strictly: {bad_op}"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

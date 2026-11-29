@@ -1110,31 +1110,33 @@ Rune Darkroom includes a first-class, GPU↔CPU-identical analog creative engine
 
 ### 1. Creativity-First AI Agent Workflow (6 Steps)
 
-1. **Analyze the Photo & Request Tailored Suggestions:**
+1. **Analyze the Photo & Request Actionable Suggestions:**
    ```bash
    rd creative kb suggest photo.ARW
    # Or over MCP (omit `path` to analyze the live GUI canvas):
    # rune_creative_kb { "action": "suggest_for_photo", "path": "photo.ARW" }
    ```
-   Inspect `analysis_summary` (tone key, dynamic range, clipping %, skin coverage %) and ranked `suggestions` (recommended film stock, paper substrate, suggested layers, and portrait/clipping guardrails).
+   Inspect `analysis_summary` (tone key, dynamic range, clipping %, skin coverage %) and ranked `suggestions` — each suggestion includes an actionable `suggested_look_id`, optional guardrail-driven `creative_ops`, and optional gentle `recipe_patch` delta (covering all 14 built-in looks) alongside recommended film stock, paper substrate, and guardrails.
 
-2. **Query the Analog Creative Knowledge Base (Zero Guesswork):**
-   Always follow the coupled analog signal-chain rules rather than stacking effects in arbitrary order:
-   - **Stage 1 — Pre-Tonemap Linear HDR Optics:** `halation`, `bloom`, `lens_blur`, `chromatic_dispersion` run in linear HDR light BEFORE filmic tonemapping so only real speculars halo.
+2. **Query the Analog Creative Knowledge Base & Single-Source Parameter Schema (Zero Guesswork):**
+   Inspect exact per-kind bounds and all 17 blend modes via `rd fx schema`, `rd schema creative`, or MCP resource `rune://creative/schema`, and follow the coupled analog signal-chain rules:
+   - **Stage 1 — Pre-Tonemap Linear HDR Optics:** `halation`, `bloom`, `lens_blur`, `chromatic_dispersion` run in linear HDR light BEFORE filmic tonemapping so only real speculars halo (and respect `blend_if_underlying`).
    - **Stage 2 — Underlying-Luminance `Blend-If` Tonal Headroom (`tonal_headroom`):** Lifts dead blacks (`0..71/255`) via Screen and pulls blown whites (`61..255/255`) via Linear Burn so downstream textures bite across the entire tonal range.
    - **Stage 3 — Dual-Scale Neutral-50% `Soft Light` Base (`base_substrate`):** Combines `base_organic_grain`, `base_halftone_screen`, and orthogonal paper tooth with zero exposure shift.
    - **Stage 4 — Multi-Angle Texture Interference & Special-8 Fill (`texture_stack`, `analog_grain`, `dust_and_scratches`, `light_leak`, `gradient_map`, `halftone`):**
      - Route `DarkBase` tiles (`grain_fine_35mm`, `grain_high_iso`, `grit_xerox_reticulation`, `fiber_brushed_horizontal`) to `screen_diff`; route `Midtone`/`BrightPaper` tiles (`paper_cotton_rag`, `paper_baryta_tooth`, `paper_mottled_pulp`) to `paper_burn` or `soft_weave`.
-     - Modulate harsh nonlinear **Special-8** modes (`color_burn`, `linear_burn`, `color_dodge`, `linear_dodge`, `difference`) via **`fill_opacity`** (scales the operand inside the nonlinear formula) instead of only `opacity`.
+     - Modulate all 8 Adobe **Special-8** modes (`color_burn`, `linear_burn`, `color_dodge`, `linear_dodge`, `vivid_light`, `linear_light`, `hard_mix`, `difference`) via **`fill_opacity`** (scales the operand inside the nonlinear formula) instead of only `opacity`.
    - **Stage 5 — Post-Texture Film LUT (`film_lut`):** Place `film_lut` AFTER `texture_stack` so `shadow_toe_crush` + `matte_white_cap` anchor and color-tint the lifted shadow texture fog inside the film curve.
-   - **Final Layer — Physical Border (`border_frame`):** Always last so film rebates, Polaroid mounts, and deckled paper edges stay crisp.
+   - **Final Layer — Physical Border (`border_frame`):** Always last so aspect-correct film rebates, Polaroid mounts, and deckled paper edges stay crisp.
 
 3. **Compose a Custom Creative Layer Stack (`rd fx` / `rune_creative_stack`):**
    ```bash
+   rd fx schema
    rd fx add photo.ARW --type halation --param amount=0.75 --param threshold=1.05
    rd fx add photo.ARW --type tonal_headroom --param shadow_lift=0.22 --param highlight_pull=0.16
-   rd fx add photo.ARW --type texture_stack --texture paper_cotton_rag --blend normal \
-     --opacity 0.45 --fill 0.65 --blend-if 0.0,0.28,0.85,1.0 --param mode=paper_burn --param tint_strength=0.18
+   rd fx add photo.ARW --type texture_stack --texture paper_cotton_rag --blend hard-mix \
+     --opacity 0.65 --fill 0.30 --blend-if 0.0,0.28,0.85,1.0 --param mode=paper_burn --param tint_strength=0.18
+   rd fx update photo.ARW --index 2 --blend vivid-light --blend-if clear
    rd fx add photo.ARW --type film_lut --param profile_id=warm_portra --param shadow_toe_crush=0.05 --param matte_white_cap=0.95
    rd fx mask-add photo.ARW --index 2 --kind radial --op subtract --center 0.5,0.42 --radius 0.25,0.28 --feather 0.5
    rd fx reroll photo.ARW
@@ -1146,21 +1148,31 @@ Rune Darkroom includes a first-class, GPU↔CPU-identical analog creative engine
    # Or MCP: rune_preview_photo { "max_edge": 1024 }
    ```
 
-5. **Save as a Repeatable `.rlook.json` Look:**
+5. **Save as a Repeatable `.rlook.json` Look (Built-In ID Collision Guard):**
    ```bash
    rd look save photo.ARW --name "Warm Cotton Editorial" \
      --description "Portra 400 with halation, cotton rag paper burn, and matte toe" \
      --tags editorial,portrait,warm --mood warm,soft --seed-policy per-photo
+   # Pass `--auto-suffix` (or MCP `auto_suffix: true`) to auto-allocate a unique slug on built-in or existing ID collision.
    ```
 
-6. **Batch Apply, Remix, or Randomize Across a Shoot (Deterministic Per-Photo Seeding):**
+6. **Batch Apply, Adjust Macros, Remix, or Randomize Across a Shoot (Canonical Filename Per-Photo Seeding):**
+   Per-photo seeds hash the canonical lowercase filename (`photo_seed_key`), so relative paths, absolute paths, moved folders, GUI Studio, CLI, and MCP produce identical deterministic seeds. JSON inputs accept `u64` seeds/salts as integers OR decimal strings (preventing JS `>2^53` precision loss), and JSON responses emit `seed_str` / `look_seed_str` alongside `seed` / `look_seed`.
    ```bash
+   # Preview resolved stack, canonical seed (+ seed_str), and user:* texture dependencies without writing sidecars:
+   rd look apply warm_cotton_editorial ./shoot --picks --intensity 0.85 --per-photo-seed --salt 90071992547409931 --dry-run --json
+   # Apply with locked seed OR deterministic per-photo seed (with optional --salt):
    rd look apply warm_cotton_editorial ./shoot --picks --intensity 0.85 --per-photo-seed
+   rd look apply warm_cotton_editorial ./shoot/hero.ARW --seed 4242
+   # Adjust Look macro sliders 1:1 with Studio UI (`look-intensity`, `texture`, `grain`, `matte`, `halation`, `border`, `color`):
+   rd look macro ./shoot/hero.ARW --target grain --value 1.35
+   rd look macro ./shoot/hero.ARW --target look-intensity --value 0.75
+   rd look show ./shoot/hero.ARW   # Inspect active Look & live computed macro values on a photo
    rd look remix portra_400_cotton cinestill_800t_halation ./shoot/night01.ARW --weight 0.35 --save-as "Golden Neon"
    rd look randomize ./shoot/night01.ARW --scope subtle
-   rd look export golden_neon -o ./deliverables/golden_neon.rlook.json
+   rd look export golden_neon -o ./deliverables/golden_neon.rlook.json   # Reports `user_texture_dependencies`
    ```
-   And inside declarative `rd batch run <job.json>` manifests, use `apply_look` and `remix_look` operations:
+   And inside declarative `rd batch run <job.json>` manifests, use `apply_look` and `remix_look` operations (string `u64` seeds also accepted in JSON patches and batch jobs):
    ```json
    {
      "name": "Editorial Analog Look",
@@ -1178,42 +1190,48 @@ Rune Darkroom includes a first-class, GPU↔CPU-identical analog creative engine
 | `rd creative kb list` | List Knowledge Base entries (`--category film\|paper\|process\|rule`, `--mood <tag>`) |
 | `rd creative kb search <query>` | Substring search across stocks, substrates, processes, and coupled rules (`--category`, `--mood`) |
 | `rd creative kb show <id>` | Full details for a single KB entry (e.g. `portra_400`, `cotton_rag_fine_art`, `special_eight_fill_vs_opacity`) |
-| `rd creative kb suggest <photo>` | Run `analyze_linear_proxy` + `suggest_looks_for_analysis` for photo-specific Looks & guardrails (`--proxy-edge`) |
+| `rd creative kb suggest <photo>` | Run `analyze_linear_proxy` + `suggest_looks_for_analysis` for actionable photo-specific Looks (`suggested_look_id`, `creative_ops`, `recipe_patch`) & guardrails (`--proxy-edge`) |
 | `rd creative textures list` | List 14 built-in seamless tiles, 6 `proc:*` tiles, and `user:*` PNGs (`--category paper\|fiber\|grain\|grit\|base\|procedural\|user`) |
 | `rd creative textures show <id>` | Show texture descriptor and measured tile mean/std/dimensions |
-| `rd creative textures import <file>` | Validate (max `8 MiB`, `2048×2048` PNG) and import into `~/.config/rune-darkroom/textures/` as `user:<slug>` (`--name <slug>`) |
-| `rd fx list <photo>` | List ordered creative layers, stages, blend modes, fill/opacity, masks, and `look_seed` |
-| `rd fx add <photo> --type <kind>` | Append/insert layer (`--name`, `--id`, `--blend`, `--opacity`, `--fill`, `--blend-if b0,b1,w0,w1`, `--texture <id>`, `--seed <u64>`, `--index <i>`, repeatable `--param key=val`) |
-| `rd fx update <photo> --index <i>` | Update layer properties (`--name`, `--blend`, `--opacity`, `--fill`, `--blend-if <range\|none>`, `--texture`, `--seed`, `--enabled true\|false`, `--param key=val`) |
+| `rd creative textures import <file>` | Validate (max `8 MiB`, `2048×2048` PNG, normalized to `512×512` R8) and import into `~/.config/rune-darkroom/textures/` as `user:<slug>` (`--name <slug>`) |
+| `rd fx schema` | Print authoritative single-source schema (`creative_kind_param_schema()`) for all 14 layer kinds, bounds/defaults, and all 17 blend modes (incl. Special-8 `vivid_light`, `linear_light`, `hard_mix`) |
+| `rd fx list <photo>` | List ordered creative layers, stages, blend modes, `is_special_eight`, fill/opacity, masks, `look_seed`, and `look_seed_str` |
+| `rd fx add <photo> --type <kind>` | Append/insert layer (`--name`, `--id`, `--blend` incl. `vivid-light`/`linear-light`/`hard-mix`, `--opacity`, `--fill`, `--blend-if b0,b1,w0,w1`, `--texture <id>`, `--seed <u64>`, `--index <i>`, repeatable `--param key=val`) |
+| `rd fx update <photo> --index <i>` | Update layer properties (`--name`, `--blend`, `--opacity`, `--fill`, `--blend-if <range\|none\|clear\|null>`, `--texture`, `--seed`, `--enabled true\|false`, `--param key=val`) |
 | `rd fx reorder <photo> --from <i> --to <j>` | Move a creative layer to a new stack position |
 | `rd fx mask-add <photo> --index <i> --kind <k>` | Add `filled\|linear\|radial\|luma` mask (`--op add\|subtract\|intersect`, `--invert`, geometry/luma flags) |
-| `rd fx reroll <photo>` | Deterministically reroll global `look_seed` (or layer seed with `--index <i>`, optional explicit `--seed <u64>`) |
+| `rd fx reroll <photo>` | Deterministically reroll global `look_seed` (or layer seed with `--index <i>`, optional explicit `--seed <u64>`); emits `seed` + `seed_str` |
 | `rd fx remove <photo> --index <i>` / `rd fx clear <photo>` | Remove one layer or clear the entire creative stack |
 | `rd look list` | List 14 curated built-in Looks + user `.rlook.json` Looks (`--family`, `--mood`, `--builtin-only`, `--user-only`) |
-| `rd look show <id>` | Show full Look DNA, pre-grade `recipe_patch`, `creative_layers`, and `macros` |
-| `rd look save <photo> --name <name>` | Extract recipe + creative stack (excluding crop/geometry) to `~/.config/rune-darkroom/looks/<slug>.rlook.json` (`--description`, `--tags`, `--mood`, `--seed-policy locked\|per-photo`, `--seed`, `--overwrite`) |
-| `rd look apply <look_id> <paths...>` | Apply Look non-destructively (`--intensity 0..1`, `--seed`, `--per-photo-seed`, `--preserve-wb`, `--recursive`, `--picks`, `--min-rating`) |
-| `rd look remix <look_a> <look_b> [paths...]` | Blend two Looks (`--weight 0..1`, `--intensity`, `--seed`, `--per-photo-seed`, `--preserve-wb`, `--save-as <name>`) |
-| `rd look randomize <photo>` | Deterministic variation (`--scope seed\|subtle\|wild`, `--seed <u64>`) |
-| `rd look export <id> -o <file.rlook.json>` | Export portable `.rlook.json` (`--overwrite`, refuses RAW/source paths) |
-| `rd look import <file.rlook.json>` | Validate (`.rlook.json`, `<= 1 MiB`) and import into user looks (`--name`, `--overwrite`) |
+| `rd look show <id_or_photo>` | Show full Look DNA, `recipe_patch`, `creative_layers`, `macros`, and `user_texture_dependencies` — or pass a photo path to inspect its active Look & live computed macro values |
+| `rd look save <photo> --name <name>` | Extract creative grade + creative stack (preserving base develop / excluding geometry) to `~/.config/rune-darkroom/looks/<slug>.rlook.json` (`--id`, `--description`, `--tags`, `--mood`, `--seed-policy locked\|per-photo`, `--seed`, `--auto-suffix`, `--overwrite`; rejects built-in ID collisions unless `--auto-suffix`) |
+| `rd look apply <look_id> <paths...>` | Apply Look non-destructively over base develop (`--intensity 0..1`, `--seed <u64>` locked OR `--per-photo-seed [--salt <u64>]`, `--preserve-wb`, `--dry-run` returning resolved stack + `seed_str` + `user_texture_dependencies`, `--recursive`, `--picks`, `--min-rating`, `--agent`) |
+| `rd look macro <photo>` | Adjust a Look macro 1:1 with Studio UI (`--target look-intensity\|texture\|grain\|matte\|halation\|border\|color`, `--value <f32>`, `--agent`, honors `--dry-run`) |
+| `rd look remix <look_a> <look_b> [paths...]` | Blend two Looks cleanly (`--weight 0..1`, `--intensity`, `--seed <u64>` OR `--per-photo-seed [--salt <u64>]`, `--preserve-wb`, `--save-as <name>`, `--auto-suffix`, `--recursive`, `--picks`, `--min-rating`, `--agent`) |
+| `rd look randomize <photo>` | Deterministic variation (`--scope seed\|subtle\|wild`, `--seed <u64>`, `--agent`); emits `seed` + `seed_str` |
+| `rd look export <id> -o <file.rlook.json>` | Export portable `.rlook.json` (`--overwrite`, refuses RAW/source paths) and reports `user_texture_dependencies` |
+| `rd look import <file.rlook.json>` | Validate (`.rlook.json`, `<= 1 MiB`) and import into user looks (`--name`, `--auto-suffix`, `--overwrite`; rejects built-in ID collisions unless `--auto-suffix`) |
 | `rd look delete <id>` | Delete a saved user Look (refuses deleting built-in Looks) |
 
 ### 3. Local MCP (`2025-11-25`) Creative Resources & Tools
 
-**3 New Read-Only MCP Resources (`resources/list` & `resources/read`):**
+**4 Read-Only Creative MCP Resources (`resources/list` & `resources/read`):**
 - `rune://creative/knowledge` — Complete Analog Creative Knowledge Base JSON (stocks, substrates, processes, coupled rules).
 - `rune://creative/textures` — All built-in seamless tiles, pure-procedural `proc:*` tiles, and user `user:*` textures.
 - `rune://creative/looks` — All 14 built-in Looks plus saved user `.rlook.json` Looks.
+- `rune://creative/schema` — Single-source parameter schema (`creative_kind_param_schema()`) for all 14 `CreativeLayerKind` variants, parameter bounds/defaults, `blend_if_underlying`, and all 17 blend modes (including all 8 Special-8 fill-opacity modes).
 
-**3 New MCP Tools + `rune_edit_photo` Integration:**
+**3 Creative MCP Tools + `rune_edit_photo` Integration:**
 - **`rune_creative_kb`** (`read_only_hint: true`):
-  - Actions: `search`, `list_stocks`, `list_papers`, `list_processes`, `list_rules`, `list_textures`, `get_entry`, `suggest_for_photo` (analyzes `path` or live GUI canvas when `path` is omitted).
+  - Actions: `search`, `list_stocks`, `list_papers`, `list_processes`, `list_rules`, `list_textures`, `get_entry`, `suggest_for_photo` (analyzes `path` or live GUI canvas when `path` is omitted and returns actionable `suggested_look_id`, `creative_ops`, and `recipe_patch`).
 - **`rune_creative_stack`** (live GUI canvas sync + `⌘Z` undo + atomic sidecar preserving prior `revision`/`history`):
   - Actions: `list`, `add`, `update`, `remove`, `reorder`, `toggle`, `set_mask`, `reroll_seed`, `clear`.
-  - Strict validation: max `12` layers (`MAX_CREATIVE_LAYERS`), finite/range-checked parameters, validated `texture_id` and `blend_mode`, unknown keys rejected.
+  - Accepts `seed` as either JSON integer or decimal string (for `>2^53` JS precision), emits `seed_str` / `look_seed_str` in responses, clears `blend_if_underlying` when `null` is passed, and supports all 17 blend modes (including `vivid_light`, `linear_light`, `hard_mix`).
+  - Strict validation: max `12` layers (`MAX_CREATIVE_LAYERS`), finite/range-checked parameters, validated `texture_id` and `blend_mode`, strict raw-key rejection on nested `layer` and `kind` objects.
 - **`rune_looks`** (live GUI canvas sync + `⌘Z` undo + pinned `~/.config/rune-darkroom/looks`):
-  - Actions: `list`, `show`, `save`, `apply`, `remix`, `randomize`, `delete`, `export_look`, `import_look`.
-  - Strict security: never accepts untrusted base directory overrides, traversal-safe slugs (`sanitize_look_slug`), `.rlook.json` extension enforcement on `export_look`/`import_look`, `1 MiB` (`MAX_LOOK_BYTES`) cap, `overwrite: false` default, and `guard_not_source`.
+  - Actions: `list`, `show` (by Look `id`, or omit `id` to inspect active Look & live macro values on target photo/live canvas), `save`, `apply`, `macro` (`target`: `look-intensity`/`texture`/`grain`/`matte`/`halation`/`border`/`color`, `value`), `remix`, `randomize`, `delete`, `export_look`, `import_look`.
+  - Canonical seeding: uses `photo_seed_key` (including the live GUI open photo's path/name!) with `seed` (locked, integer or string) vs `per_photo_seed` + optional `salt` (integer or string), and emits `seed_str` / `look_seed_str` and `photo_seed_key`.
+  - Strict security & portability: rejects built-in ID collisions on `save`/`remix`/`import_look` with `BUILTIN_ID_COLLISION` (unless `auto_suffix: true`), exposes `user_texture_dependencies` on `export_look` (and `show`/`save`/`apply`/`import_look`), never accepts untrusted base directory overrides, enforces traversal-safe slugs (`sanitize_look_slug`), `.rlook.json` extension, `1 MiB` (`MAX_LOOK_BYTES`) cap, `overwrite: false` default, and `guard_not_source`.
 - **`rune_edit_photo`:**
-  - Accepts optional `look: { "id": "portra_400_cotton", "intensity": 0.85, "seed": 42, "preserve_wb": false }` alongside `patch` (which also accepts `creative_layers`, `creative_ops`, and `look_seed`).
+  - Accepts optional `look: { "id": "portra_400_cotton", "intensity": 0.85, "seed": "42", "per_photo_seed": false, "salt": ..., "preserve_wb": false }` (canonical `photo_seed_key` including live GUI canvas path) alongside `patch` (which also accepts `creative_layers`, `creative_ops`, and `look_seed` as integer or string).
+  - Strictly rejects unknown keys inside `patch.creative_layers` and `patch.creative_ops`, clears `blend_if_underlying` cleanly when `{"op": "update", "id": "...", "blend_if_underlying": null}` is passed, and emits `look_seed` + `look_seed_str` / `seed_str`.

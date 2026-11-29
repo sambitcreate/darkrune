@@ -304,6 +304,12 @@ impl McpService {
                             "name": "Repeatable Creative Looks Catalog",
                             "description": "All curated built-in Looks and saved user .rlook.json repeatable Creative Looks with DNA, layers, and macro controls.",
                             "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "rune://creative/schema",
+                            "name": "Creative Layer Stack Parameter Schema",
+                            "description": "Single-source schema for all 14 CreativeLayerKind variants, exact parameter bounds/defaults, Blend-If semantics, and all 17 blend modes (including all 8 Adobe Special-8 fill-opacity modes).",
+                            "mimeType": "application/json"
                         }
                     ]
                 }),
@@ -401,6 +407,20 @@ impl McpService {
             }
             "rune://creative/looks" => {
                 let payload = self.resource_creative_looks();
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }),
+                )
+            }
+            "rune://creative/schema" => {
+                let payload = self.resource_creative_schema();
                 let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
                 jsonrpc_ok(
                     id,
@@ -996,7 +1016,7 @@ impl McpService {
         }
 
         if let Some(look_val) = args.get("look") {
-            let photo_key = path_opt.as_ref().map(|p| p.to_string_lossy().into_owned());
+            let photo_key = self.canonical_photo_seed_key(path_opt.as_deref(), is_active);
             if let Err(e) =
                 self.apply_edit_photo_look_arg(look_val, &mut meta.recipe, photo_key.as_deref())
             {
@@ -1077,7 +1097,14 @@ impl McpService {
         }
 
         if let Some(patch_val) = args.get("patch") {
-            let patch: RecipePatch = match serde_json::from_value(patch_val.clone()) {
+            if let Err(e) = creative_tools::validate_raw_creative_patch_json(patch_val) {
+                return e;
+            }
+            let mut normalized_patch = patch_val.clone();
+            if let Err(e) = creative_tools::normalize_u64_seed_fields_mcp(&mut normalized_patch) {
+                return e;
+            }
+            let patch: RecipePatch = match serde_json::from_value(normalized_patch) {
                 Ok(p) => p,
                 Err(e) => {
                     return tool_err(
@@ -1151,6 +1178,9 @@ impl McpService {
             "camera_profile": meta.recipe.camera_profile,
             "profile_strength": meta.recipe.profile_strength,
             "processing_mode": meta.recipe.processing_mode,
+            "look_seed": meta.recipe.look_seed,
+            "look_seed_str": meta.recipe.look_seed.to_string(),
+            "seed_str": meta.recipe.look_seed.to_string(),
             "changed": diffs,
             "auto": auto_outcome,
             "telemetry": {
@@ -4869,11 +4899,13 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                         "type": "object",
                         "additionalProperties": false,
                         "required": ["id"],
-                        "description": "Optional repeatable Creative Look (`{id, intensity?, seed?, preserve_wb?}`) applied before `patch`/`set` (preserves crop/geometry).",
+                        "description": "Optional repeatable Creative Look (`{id, intensity?, seed?, per_photo_seed?, salt?, preserve_wb?}`) applied before `patch`/`set` (preserves crop/geometry and base develop corrections).",
                         "properties": {
                             "id": { "type": "string", "description": "Built-in or user saved Look ID." },
                             "intensity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
-                            "seed": { "type": "integer", "minimum": 0 },
+                            "seed": { "type": ["integer", "string"], "description": "Locked u64 seed (integer or decimal string)." },
+                            "per_photo_seed": { "type": "boolean", "default": false },
+                            "salt": { "type": ["integer", "string"], "description": "Custom u64 salt for canonical per-photo seeding (integer or decimal string)." },
                             "preserve_wb": { "type": "boolean", "default": false }
                         }
                     },

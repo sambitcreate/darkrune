@@ -1,6 +1,7 @@
 //! MCP `2025-11-25` Creative Knowledge Base, Creative Layer Stack, and Repeatable Looks tools
 //! (`rune_creative_kb`, `rune_creative_stack`, `rune_looks`) plus MCP resources
-//! (`rune://creative/knowledge`, `rune://creative/textures`, `rune://creative/looks`).
+//! (`rune://creative/knowledge`, `rune://creative/textures`, `rune://creative/looks`,
+//! `rune://creative/schema`).
 //!
 //! Child module of `tools` so it shares live GUI canvas target resolution, atomic sidecar
 //! persistence preserving prior `revision`/`history`, `⌘Z` live undo, and strict security guards.
@@ -9,15 +10,18 @@ use std::path::{Path, PathBuf};
 
 use rune_editor_core::{
     BlendIfRange, BlendMode, CreativeLayer, CreativeLayerKind, CreativeLayerOp, CreativeLook,
-    EditActor, KnowledgeCategory, LOOK_FILE_EXTENSION, LayerMaskItem, MAX_CREATIVE_LAYERS,
-    MAX_LOOK_BYTES, MAX_MASKS_PER_LAYER, MaskCombineOp, MaskShape, SeedPolicy, TextureCategory,
-    TextureDescriptor, VariationMode, analyze_linear_proxy, apply_creative_ops,
-    apply_look_to_recipe, builtin_looks, compute_photo_seed, creative_knowledge_base,
-    delete_user_look_in_dir, export_look_to_path, extract_look_from_recipe,
-    find_builtin_texture_spec, import_look_from_path, is_valid_camera_profile_id,
-    is_valid_texture_id, list_builtin_textures, list_user_looks_in_dir, list_user_textures_in_dir,
+    EditActor, KnowledgeCategory, LOOK_FILE_EXTENSION, LayerMaskItem, LookMacroTarget,
+    MAX_CREATIVE_LAYERS, MAX_LOOK_BYTES, MAX_MASKS_PER_LAYER, MaskCombineOp, MaskShape,
+    SeedOverride, SeedPolicy, TextureCategory, TextureDescriptor, VariationMode,
+    analyze_linear_proxy, apply_creative_ops, apply_look_macro, apply_look_with_seed,
+    builtin_looks, compute_macro_value_from_layers, compute_photo_seed, creative_kind_param_schema,
+    creative_knowledge_base, delete_user_look_in_dir, export_look_to_path,
+    extract_look_from_recipe, find_builtin_texture_spec, import_look_from_path, is_builtin_look_id,
+    is_valid_camera_profile_id, is_valid_texture_id, list_builtin_textures, list_user_looks_in_dir,
+    list_user_textures_in_dir, look_user_texture_dependencies, photo_seed_key,
     randomize_look_variation, recipe_field_diffs, remix_looks, resolve_look, sanitize_look_slug,
     save_user_look_in_dir, search_knowledge, splitmix64_step, suggest_looks_for_analysis,
+    unique_user_look_id_in_dir,
 };
 use rune_editor_decode::{guard_not_source, is_raw_extension};
 use serde_json::{Value, json};
@@ -97,7 +101,10 @@ pub(crate) fn creative_tool_definitions() -> Vec<ToolDef> {
                             "white_hi": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
                         }
                     },
-                    "seed": { "type": "integer", "minimum": 0 },
+                    "seed": {
+                        "type": ["integer", "string"],
+                        "description": "Unsigned 64-bit seed (accepts integer or decimal string for >2^53 JS precision)."
+                    },
                     "kind": { "type": ["object", "string"], "description": "Tagged `CreativeLayerKind` object (`{\"type\": \"halation\", ...}`) or type slug string." },
                     "new_index": { "type": "integer", "minimum": 0, "maximum": MAX_CREATIVE_LAYERS },
                     "from": { "type": "integer", "minimum": 0, "maximum": MAX_CREATIVE_LAYERS },
@@ -121,7 +128,7 @@ pub(crate) fn creative_tool_definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "rune_looks",
             title: "Manage & Apply Repeatable Creative Looks (.rlook.json)",
-            description: "List, inspect, save, apply, remix, randomize (`seed`/`subtle`/`wild`), delete, export, and import first-class repeatable `.rlook.json` Creative Looks combining pre-grade conditioning, ordered Creative Layer stacks, and deterministic per-photo seeding. Always preserves crop/geometry, pins user looks to `~/.config/rune-darkroom/looks`, enforces `.rlook.json` extensions + `1 MiB` size cap + `overwrite: false` default, and syncs live with the Rune Darkroom GUI (`Cmd+Z` undo).",
+            description: "List, inspect, save, apply, adjust macros (`macro`), remix, randomize (`seed`/`subtle`/`wild`), delete, export, and import first-class repeatable `.rlook.json` Creative Looks combining pre-grade conditioning, ordered Creative Layer stacks, and canonical per-photo deterministic seeding. Always preserves crop/geometry, rejects built-in ID collisions, pins user looks to `~/.config/rune-darkroom/looks`, enforces `.rlook.json` extensions + `1 MiB` size cap + `overwrite: false` default, and syncs live with the Rune Darkroom GUI (`Cmd+Z` undo).",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
@@ -129,7 +136,7 @@ pub(crate) fn creative_tool_definitions() -> Vec<ToolDef> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "show", "save", "apply", "remix", "randomize", "delete", "export_look", "import_look"]
+                        "enum": ["list", "show", "save", "apply", "macro", "remix", "randomize", "delete", "export_look", "import_look"]
                     },
                     "id": { "type": "string", "description": "Look ID or name (`show`, `apply`, `delete`, `export_look`, or optional explicit ID on `save`)." },
                     "name": { "type": "string", "description": "Display name for `save` or optional rename on `import_look`." },
@@ -141,7 +148,24 @@ pub(crate) fn creative_tool_definitions() -> Vec<ToolDef> {
                     "user_only": { "type": "boolean", "default": false },
                     "path": { "type": "string", "description": "Target photo path (omit to target the live GUI canvas)." },
                     "intensity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
-                    "seed": { "type": "integer", "minimum": 0 },
+                    "target": {
+                        "type": "string",
+                        "description": "Macro target for `action: \"macro\"` (`look-intensity`, `texture`, `grain`, `matte`, `halation`, `border`, `color`)."
+                    },
+                    "value": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 2.0,
+                        "description": "Macro value for `action: \"macro\"` (`0.0..=1.0` for `look-intensity`; `0.0..=2.0` for stack macros)."
+                    },
+                    "seed": {
+                        "type": ["integer", "string"],
+                        "description": "Locked u64 seed (accepts integer or decimal string; conflicts with `per_photo_seed`/`salt`)."
+                    },
+                    "salt": {
+                        "type": ["integer", "string"],
+                        "description": "Custom u64 salt mixed with canonical photo filename key (integer or decimal string)."
+                    },
                     "per_photo_seed": { "type": "boolean", "default": false },
                     "preserve_wb": { "type": "boolean", "default": false },
                     "seed_policy": { "type": "string", "enum": ["per_photo", "locked"], "default": "per_photo" },
@@ -150,6 +174,7 @@ pub(crate) fn creative_tool_definitions() -> Vec<ToolDef> {
                     "weight": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.5, "description": "Remix blend weight (0.0 = all look_a, 1.0 = all look_b)." },
                     "mix": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Alias for `weight` on `remix`." },
                     "save_as": { "type": "string", "description": "Optional Look name to persist a `remix` result into user looks." },
+                    "auto_suffix": { "type": "boolean", "default": false, "description": "When true on `save`/`remix`/`import_look`, allocate a unique suffix on built-in or existing ID collision." },
                     "scope": { "type": "string", "enum": ["seed", "subtle", "wild"], "default": "seed", "description": "Variation intensity for `randomize`." },
                     "out": { "type": "string", "description": "Destination `.rlook.json` path for `export_look`." },
                     "file": { "type": "string", "description": "Source `.rlook.json` path for `import_look`." },
@@ -572,6 +597,167 @@ pub(crate) fn validate_creative_layer_strict(layer: &CreativeLayer) -> Result<()
     validate_creative_layer_kind_strict(&layer.kind)
 }
 
+const CREATIVE_LAYER_KEYS: &[&str] = &[
+    "id",
+    "name",
+    "enabled",
+    "opacity",
+    "fill_opacity",
+    "blend_mode",
+    "blend_if_underlying",
+    "seed",
+    "masks",
+    "mask_inverted",
+    "kind",
+];
+
+/// Recursively converts decimal-string `u64` values on `"seed"`, `"look_seed"`, and `"salt"`
+/// JSON fields into exact `u64` JSON numbers so JS/TS MCP clients (limited to `2^53 - 1`
+/// safe floats) can pass full 64-bit unsigned seeds as decimal strings without precision loss.
+pub(crate) fn normalize_u64_seed_fields_mcp(val: &mut Value) -> Result<(), Value> {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if matches!(k.as_str(), "seed" | "look_seed" | "salt")
+                    && let Value::String(s) = v
+                {
+                    let trimmed = s.trim();
+                    let parsed = trimmed.parse::<u64>().map_err(|_| {
+                        tool_err(
+                            "VALIDATION_ERROR",
+                            format!(
+                                "`{k}` string '{s}' must be a valid unsigned 64-bit decimal integer."
+                            ),
+                            None,
+                        )
+                    })?;
+                    *v = Value::Number(serde_json::Number::from(parsed));
+                    continue;
+                }
+                normalize_u64_seed_fields_mcp(v)?;
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                normalize_u64_seed_fields_mcp(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_raw_creative_layer_obj(obj: &serde_json::Map<String, Value>) -> Result<(), Value> {
+    for k in obj.keys() {
+        if !CREATIVE_LAYER_KEYS.contains(&k.as_str()) {
+            return Err(tool_err(
+                "VALIDATION_ERROR",
+                format!("Unknown key '{k}' inside creative `layer`."),
+                None,
+            ));
+        }
+    }
+    if let Some(bi_val) = obj.get("blend_if_underlying") {
+        let _ = parse_blend_if_value(bi_val)?;
+    }
+    if let Some(k_obj) = obj.get("kind").and_then(Value::as_object) {
+        validate_kind_object_keys(k_obj)?;
+    }
+    Ok(())
+}
+
+/// Strict raw-JSON key validator for `patch.creative_layers` and `patch.creative_ops` so unknown
+/// keys are ALWAYS rejected cleanly even inside nested objects, while `blend_if_underlying: null`
+/// is preserved for clearing Blend-If ranges.
+pub(crate) fn validate_raw_creative_patch_json(patch_val: &Value) -> Result<(), Value> {
+    let Some(patch_obj) = patch_val.as_object() else {
+        return Ok(());
+    };
+    if let Some(layers_val) = patch_obj.get("creative_layers")
+        && let Some(arr) = layers_val.as_array()
+    {
+        for item in arr {
+            if let Some(obj) = item.as_object() {
+                validate_raw_creative_layer_obj(obj)?;
+            }
+        }
+    }
+    if let Some(ops_val) = patch_obj.get("creative_ops")
+        && let Some(arr) = ops_val.as_array()
+    {
+        for (idx, op_val) in arr.iter().enumerate() {
+            let Some(op_obj) = op_val.as_object() else {
+                return Err(tool_err(
+                    "VALIDATION_ERROR",
+                    format!("`patch.creative_ops[{idx}]` must be an object."),
+                    None,
+                ));
+            };
+            let Some(op_name) = op_obj.get("op").and_then(Value::as_str) else {
+                return Err(tool_err(
+                    "VALIDATION_ERROR",
+                    format!("`patch.creative_ops[{idx}]` is missing string `op`."),
+                    None,
+                ));
+            };
+            let allowed: &[&str] = match op_name {
+                "add" => &["op", "layer", "index"],
+                "update" => &[
+                    "op",
+                    "id",
+                    "name",
+                    "enabled",
+                    "opacity",
+                    "fill_opacity",
+                    "blend_mode",
+                    "blend_if_underlying",
+                    "seed",
+                    "masks",
+                    "mask_inverted",
+                    "kind",
+                ],
+                "remove" => &["op", "id"],
+                "reorder" => &["op", "id", "new_index"],
+                "toggle" => &["op", "id", "enabled"],
+                "reroll_seed" => &["op", "id", "seed"],
+                "clear" => &["op"],
+                other => {
+                    return Err(tool_err(
+                        "VALIDATION_ERROR",
+                        format!("Unknown `patch.creative_ops[{idx}].op` '{other}'."),
+                        None,
+                    ));
+                }
+            };
+            for k in op_obj.keys() {
+                if !allowed.contains(&k.as_str()) {
+                    return Err(tool_err(
+                        "VALIDATION_ERROR",
+                        format!(
+                            "Unknown key '{k}' in `patch.creative_ops[{idx}]` (`op: \"{op_name}\"`)."
+                        ),
+                        None,
+                    ));
+                }
+            }
+            if op_name == "add"
+                && let Some(layer_obj) = op_obj.get("layer").and_then(Value::as_object)
+            {
+                validate_raw_creative_layer_obj(layer_obj)?;
+            }
+            if op_name == "update" {
+                if let Some(bi_val) = op_obj.get("blend_if_underlying") {
+                    let _ = parse_blend_if_value(bi_val)?;
+                }
+                if let Some(k_obj) = op_obj.get("kind").and_then(Value::as_object) {
+                    validate_kind_object_keys(k_obj)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_creative_patch_fields(patch: &RecipePatch) -> Result<(), Value> {
     if let Some(ref layers) = patch.creative_layers {
         if layers.len() > MAX_CREATIVE_LAYERS {
@@ -610,6 +796,24 @@ pub(crate) fn validate_creative_patch_fields(patch: &RecipePatch) -> Result<(), 
                             format!("`fill_opacity` must be within 0.0..=1.0 (got {fl_v})."),
                             None,
                         ));
+                    }
+                    if let Some(Some(bi)) = update.blend_if_underlying {
+                        for (name, v) in [
+                            ("black_lo", bi.black_lo),
+                            ("black_hi", bi.black_hi),
+                            ("white_lo", bi.white_lo),
+                            ("white_hi", bi.white_hi),
+                        ] {
+                            if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                                return Err(tool_err(
+                                    "VALIDATION_ERROR",
+                                    format!(
+                                        "`blend_if_underlying.{name}` must be within 0.0..=1.0 (got {v})."
+                                    ),
+                                    None,
+                                ));
+                            }
+                        }
                     }
                     if let Some(ref k) = update.kind {
                         validate_creative_layer_kind_strict(k)?;
@@ -903,14 +1107,132 @@ fn resolve_creative_layer_index(layers: &[CreativeLayer], args: &Value) -> Resul
 fn parse_optional_u64(val: Option<&Value>, field: &str) -> Result<Option<u64>, Value> {
     match val {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_u64().map(Some).ok_or_else(|| {
+        Some(Value::Number(n)) => n.as_u64().map(Some).ok_or_else(|| {
             tool_err(
                 "VALIDATION_ERROR",
-                format!("`{field}` must be a non-negative integer."),
+                format!("`{field}` must be a non-negative 64-bit integer (or decimal string)."),
                 None,
             )
         }),
+        Some(Value::String(s)) => s.trim().parse::<u64>().map(Some).map_err(|_| {
+            tool_err(
+                "VALIDATION_ERROR",
+                format!("`{field}` string '{s}' must be a valid unsigned 64-bit decimal integer."),
+                None,
+            )
+        }),
+        Some(_) => Err(tool_err(
+            "VALIDATION_ERROR",
+            format!("`{field}` must be a non-negative 64-bit integer (or decimal string)."),
+            None,
+        )),
     }
+}
+
+fn resolve_mcp_seed_override(
+    look: &CreativeLook,
+    seed: Option<u64>,
+    per_photo_seed: bool,
+    salt: Option<u64>,
+) -> Result<SeedOverride, Value> {
+    if seed.is_some() && (per_photo_seed || salt.is_some()) {
+        return Err(tool_err(
+            "VALIDATION_ERROR",
+            "`seed` (locked) cannot be combined with `per_photo_seed` or `salt`.",
+            Some(
+                "Pass `seed` for a fixed locked seed, or `per_photo_seed: true` with optional `salt` for deterministic per-photo seeding.",
+            ),
+        ));
+    }
+    if let Some(locked) = seed {
+        Ok(SeedOverride::Locked(locked))
+    } else if let Some(custom_salt) = salt {
+        Ok(SeedOverride::Salt(custom_salt))
+    } else if per_photo_seed {
+        let policy_salt = match look.seed_policy {
+            SeedPolicy::Locked { seed: s } => s,
+            SeedPolicy::PerPhotoDeterministic { salt: s } => s,
+        };
+        Ok(SeedOverride::Salt(policy_salt))
+    } else {
+        Ok(SeedOverride::UsePolicy)
+    }
+}
+
+fn seed_override_json(seed_override: SeedOverride) -> Value {
+    match seed_override {
+        SeedOverride::UsePolicy => json!({ "mode": "use_policy" }),
+        SeedOverride::Locked(s) => json!({
+            "mode": "locked",
+            "seed": s,
+            "seed_str": s.to_string(),
+        }),
+        SeedOverride::Salt(s) => json!({
+            "mode": "salt",
+            "salt": s,
+            "salt_str": s.to_string(),
+        }),
+    }
+}
+
+fn scaled_baseline_layers(look: &CreativeLook, intensity: f32) -> Vec<CreativeLayer> {
+    let s = if intensity.is_finite() {
+        intensity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    look.sanitized()
+        .creative_layers
+        .iter()
+        .take(MAX_CREATIVE_LAYERS)
+        .map(|l| {
+            let mut scaled = l.sanitized();
+            if !matches!(scaled.kind, CreativeLayerKind::BorderFrame { .. }) {
+                scaled.opacity = (scaled.opacity * s).clamp(0.0, 1.0);
+            } else if s <= 1e-4 {
+                scaled.opacity = 0.0;
+            }
+            scaled
+        })
+        .collect()
+}
+
+fn resolve_save_slug_mcp(
+    looks_dir: &Path,
+    raw_id: &str,
+    auto_suffix: bool,
+    overwrite: bool,
+) -> Result<String, Value> {
+    let slug = sanitize_look_slug(raw_id)
+        .map_err(|e| tool_err("VALIDATION_ERROR", e.to_string(), None))?;
+    if is_builtin_look_id(&slug) {
+        if auto_suffix {
+            return unique_user_look_id_in_dir(looks_dir, &slug)
+                .map_err(|e| tool_err("VALIDATION_ERROR", e.to_string(), None));
+        }
+        return Err(tool_err(
+            "BUILTIN_ID_COLLISION",
+            format!("Cannot save user Look under reserved built-in ID '{slug}'."),
+            Some(&format!(
+                "Choose a distinct `id`/`name` (e.g. '{slug}_custom') or pass `auto_suffix: true`."
+            )),
+        ));
+    }
+    let dest = looks_dir.join(format!("{slug}{LOOK_FILE_EXTENSION}"));
+    if dest.exists() && !overwrite {
+        if auto_suffix {
+            return unique_user_look_id_in_dir(looks_dir, &slug)
+                .map_err(|e| tool_err("VALIDATION_ERROR", e.to_string(), None));
+        }
+        return Err(tool_err(
+            "DESTINATION_EXISTS",
+            format!(
+                "User Look '{slug}' already exists. Pass `overwrite: true` to replace it or `auto_suffix: true` to allocate a unique ID."
+            ),
+            None,
+        ));
+    }
+    Ok(slug)
 }
 
 fn parse_blend_mode_arg(val: Option<&Value>) -> Result<Option<BlendMode>, Value> {
@@ -922,7 +1244,7 @@ fn parse_blend_mode_arg(val: Option<&Value>) -> Result<Option<BlendMode>, Value>
                 "VALIDATION_ERROR",
                 format!("Invalid `blend_mode`: {v}."),
                 Some(
-                    "Valid: normal, multiply, screen, overlay, soft_light, hard_light, linear_dodge, color_dodge, color_burn, linear_burn, difference, exclusion, color, luminosity",
+                    "Valid: normal, multiply, screen, overlay, soft_light, hard_light, linear_dodge, color_dodge, color_burn, linear_burn, vivid_light, linear_light, hard_mix, difference, exclusion, color, luminosity",
                 ),
             )),
         },
@@ -930,6 +1252,37 @@ fn parse_blend_mode_arg(val: Option<&Value>) -> Result<Option<BlendMode>, Value>
 }
 
 impl McpService {
+    /// Resolves the canonical filename-based seed key for a target photo or live GUI canvas.
+    pub(crate) fn canonical_photo_seed_key(
+        &self,
+        path_opt: Option<&Path>,
+        is_active: bool,
+    ) -> Option<String> {
+        if let Some(p) = path_opt {
+            return Some(photo_seed_key(p));
+        }
+        if is_active && let Some(snap) = self.host.active_canvas() {
+            if let Some(ref p) = snap.source_path {
+                return Some(photo_seed_key(p));
+            }
+            let dn = snap.display_name.trim();
+            if !dn.is_empty() {
+                return Some(photo_seed_key(Path::new(dn)));
+            }
+        }
+        None
+    }
+
+    fn active_baseline_layers(&self, recipe: &DevelopRecipe) -> Vec<CreativeLayer> {
+        let looks_dir = self.looks_dir();
+        if let Some(active) = &recipe.active_look
+            && let Ok(look_def) = resolve_look(&active.id, Some(&looks_dir))
+        {
+            return scaled_baseline_layers(&look_def, active.intensity);
+        }
+        recipe.creative_layers.clone()
+    }
+
     /// Serializes `rune://creative/knowledge` MCP resource.
     pub(crate) fn resource_creative_knowledge(&self) -> Value {
         json!(creative_knowledge_base())
@@ -963,7 +1316,13 @@ impl McpService {
         })
     }
 
-    /// Applies optional `look: { id, intensity?, seed?, preserve_wb? }` inside `rune_edit_photo`.
+    /// Serializes `rune://creative/schema` MCP resource (single-source per-kind params & 17 blend modes).
+    pub(crate) fn resource_creative_schema(&self) -> Value {
+        creative_kind_param_schema()
+    }
+
+    /// Applies optional `look: { id, intensity?, seed?, per_photo_seed?, salt?, preserve_wb? }`
+    /// inside `rune_edit_photo` using canonical `photo_seed_key` + `apply_look_with_seed`.
     pub(crate) fn apply_edit_photo_look_arg(
         &self,
         val: &Value,
@@ -978,11 +1337,16 @@ impl McpService {
             ));
         };
         for key in obj.keys() {
-            if !matches!(key.as_str(), "id" | "intensity" | "seed" | "preserve_wb") {
+            if !matches!(
+                key.as_str(),
+                "id" | "intensity" | "seed" | "per_photo_seed" | "salt" | "preserve_wb"
+            ) {
                 return Err(tool_err(
                     "VALIDATION_ERROR",
                     format!("Unknown key '{key}' in `look`."),
-                    Some("Allowed keys: `id`, `intensity` (0..=1), `seed`, `preserve_wb`."),
+                    Some(
+                        "Allowed keys: `id`, `intensity` (0..=1), `seed`, `per_photo_seed`, `salt`, `preserve_wb`.",
+                    ),
                 ));
             }
         }
@@ -1001,6 +1365,9 @@ impl McpService {
         let intensity =
             parse_opt_f32_range(obj.get("intensity"), "look.intensity", 0.0, 1.0)?.unwrap_or(1.0);
         let seed = parse_optional_u64(obj.get("seed"), "look.seed")?;
+        let salt = parse_optional_u64(obj.get("salt"), "look.salt")?;
+        let per_photo_seed =
+            parse_opt_bool(obj.get("per_photo_seed"), "look.per_photo_seed")?.unwrap_or(false);
         let preserve_wb =
             parse_opt_bool(obj.get("preserve_wb"), "look.preserve_wb")?.unwrap_or(false);
         let looks_dir = self.looks_dir();
@@ -1008,14 +1375,21 @@ impl McpService {
             tool_err(
                 "UNKNOWN_LOOK",
                 format!("Look '{id}' not found."),
-                Some("Call `rune_looks` with `action: \"list\"` to inspect built-in and saved looks."),
+                Some(
+                    "Call `rune_looks` with `action: \"list\"` to inspect built-in and saved looks.",
+                ),
             )
         })?;
-        apply_look_to_recipe(recipe, &look, intensity, photo_key, preserve_wb)
-            .map_err(|e| tool_err("VALIDATION_ERROR", e.to_string(), None))?;
-        if let Some(s) = seed {
-            recipe.look_seed = s;
-        }
+        let seed_override = resolve_mcp_seed_override(&look, seed, per_photo_seed, salt)?;
+        apply_look_with_seed(
+            recipe,
+            &look,
+            intensity,
+            photo_key,
+            preserve_wb,
+            seed_override,
+        )
+        .map_err(|e| tool_err("VALIDATION_ERROR", e.to_string(), None))?;
         Ok(())
     }
 
@@ -1314,13 +1688,17 @@ impl McpService {
         };
 
         if action == "list" {
+            let eff = meta.recipe.look_seed;
             return tool_ok(
                 json!({
                     "ok": true,
                     "action": action,
                     "path": path_opt,
                     "active_gui_canvas": is_active,
-                    "look_seed": meta.recipe.look_seed,
+                    "look_seed": eff,
+                    "look_seed_str": eff.to_string(),
+                    "seed": eff,
+                    "seed_str": eff.to_string(),
                     "active_look": meta.recipe.active_look,
                     "layer_count": meta.recipe.creative_layers.len(),
                     "creative_layers": meta.recipe.creative_layers,
@@ -1374,13 +1752,17 @@ impl McpService {
                     }
                 }
             }
+            let eff = meta.recipe.look_seed;
             let mut payload = json!({
                 "ok": true,
                 "action": action,
                 "dry_run": dry_run,
                 "path": path_opt,
                 "live_gui_updated": live_updated,
-                "look_seed": meta.recipe.look_seed,
+                "look_seed": eff,
+                "look_seed_str": eff.to_string(),
+                "seed": eff,
+                "seed_str": eff.to_string(),
                 "layer_count": meta.recipe.creative_layers.len(),
                 "creative_layers": meta.recipe.creative_layers,
                 "changed_count": diffs.len(),
@@ -1404,36 +1786,16 @@ impl McpService {
                     );
                 }
                 let mut layer = if let Some(layer_val) = args.get("layer") {
-                    if let Some(obj) = layer_val.as_object() {
-                        const LAYER_KEYS: &[&str] = &[
-                            "id",
-                            "name",
-                            "enabled",
-                            "opacity",
-                            "fill_opacity",
-                            "blend_mode",
-                            "blend_if_underlying",
-                            "seed",
-                            "masks",
-                            "mask_inverted",
-                            "kind",
-                        ];
-                        for k in obj.keys() {
-                            if !LAYER_KEYS.contains(&k.as_str()) {
-                                return tool_err(
-                                    "VALIDATION_ERROR",
-                                    format!("Unknown key '{k}' inside `layer`."),
-                                    None,
-                                );
-                            }
-                        }
-                        if let Some(k_obj) = obj.get("kind").and_then(Value::as_object)
-                            && let Err(e) = validate_kind_object_keys(k_obj)
-                        {
-                            return e;
-                        }
+                    if let Some(obj) = layer_val.as_object()
+                        && let Err(e) = validate_raw_creative_layer_obj(obj)
+                    {
+                        return e;
                     }
-                    match serde_json::from_value::<CreativeLayer>(layer_val.clone()) {
+                    let mut normalized_layer = layer_val.clone();
+                    if let Err(e) = normalize_u64_seed_fields_mcp(&mut normalized_layer) {
+                        return e;
+                    }
+                    match serde_json::from_value::<CreativeLayer>(normalized_layer) {
                         Ok(l) => l,
                         Err(e) => {
                             return tool_err(
@@ -1881,8 +2243,18 @@ impl McpService {
                     return tool_err("VALIDATION_ERROR", e.to_string(), None);
                 }
                 meta.recipe.preset_name = None;
-                let new_seed = meta.recipe.look_seed;
+                let new_seed = match target_id.as_deref() {
+                    Some(tid) => meta
+                        .recipe
+                        .creative_layers
+                        .iter()
+                        .find(|l| l.id == tid)
+                        .map_or(meta.recipe.look_seed, |l| l.seed),
+                    None => meta.recipe.look_seed,
+                };
                 extra.insert("layer_id".to_owned(), json!(target_id));
+                extra.insert("seed".to_owned(), json!(new_seed));
+                extra.insert("seed_str".to_owned(), json!(new_seed.to_string()));
                 commit(
                     &mut meta,
                     before,
@@ -1924,7 +2296,10 @@ impl McpService {
             "user_only",
             "path",
             "intensity",
+            "target",
+            "value",
             "seed",
+            "salt",
             "per_photo_seed",
             "preserve_wb",
             "seed_policy",
@@ -1933,6 +2308,7 @@ impl McpService {
             "weight",
             "mix",
             "save_as",
+            "auto_suffix",
             "scope",
             "out",
             "file",
@@ -1951,6 +2327,10 @@ impl McpService {
             Err(e) => return e,
         };
         let overwrite = match parse_opt_bool(args.get("overwrite"), "overwrite") {
+            Ok(v) => v.unwrap_or(false),
+            Err(e) => return e,
+        };
+        let auto_suffix = match parse_opt_bool(args.get("auto_suffix"), "auto_suffix") {
             Ok(v) => v.unwrap_or(false),
             Err(e) => return e,
         };
@@ -2037,30 +2417,113 @@ impl McpService {
                 )
             }
             "show" => {
-                let Some(id) = args
+                if let Some(id) = args
                     .get("id")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                else {
-                    return tool_err("VALIDATION_ERROR", "`show` requires `id`.", None);
-                };
-                if let Err(e) = sanitize_look_slug(id) {
-                    return tool_err("VALIDATION_ERROR", e.to_string(), None);
+                {
+                    if let Err(e) = sanitize_look_slug(id) {
+                        return tool_err("VALIDATION_ERROR", e.to_string(), None);
+                    }
+                    let look = match resolve_look(id, Some(&looks_dir)) {
+                        Ok(l) => l,
+                        Err(_) => {
+                            return tool_err(
+                                "UNKNOWN_LOOK",
+                                format!("Look '{id}' not found."),
+                                None,
+                            );
+                        }
+                    };
+                    let is_builtin = is_builtin_look_id(&look.id);
+                    let user_deps = look_user_texture_dependencies(&look);
+                    return tool_ok(
+                        json!({
+                            "ok": true,
+                            "action": action,
+                            "builtin": is_builtin,
+                            "look": look,
+                            "macros": look.macros,
+                            "user_texture_dependencies": user_deps,
+                        }),
+                        None,
+                        None,
+                    );
                 }
-                let look = match resolve_look(id, Some(&looks_dir)) {
-                    Ok(l) => l,
+                // When `id` is omitted, inspect the target photo (or live GUI canvas) active look & live macros.
+                let (path_opt, _img, meta, is_active) = match self.resolve_target(args, 320) {
+                    Ok(v) => v,
                     Err(_) => {
-                        return tool_err("UNKNOWN_LOOK", format!("Look '{id}' not found."), None);
+                        return tool_err(
+                            "VALIDATION_ERROR",
+                            "`show` requires `id` (or an active photo / `path`).",
+                            None,
+                        );
                     }
                 };
-                let is_builtin = builtin_looks().iter().any(|b| b.id == look.id);
+                let baseline = self.active_baseline_layers(&meta.recipe);
+                let resolved_look = meta
+                    .recipe
+                    .active_look
+                    .as_ref()
+                    .and_then(|a| resolve_look(&a.id, Some(&looks_dir)).ok());
+                let live_macros: Vec<Value> = if let Some(ref look_def) = resolved_look {
+                    look_def
+                        .macros
+                        .iter()
+                        .map(|m| {
+                            let cur = compute_macro_value_from_layers(
+                                &meta.recipe.creative_layers,
+                                &baseline,
+                                m.target,
+                            );
+                            json!({
+                                "id": m.id,
+                                "label": m.label,
+                                "target": m.target.cli_slug(),
+                                "value": cur,
+                                "default_value": m.default_value,
+                                "min": m.min,
+                                "max": m.max,
+                            })
+                        })
+                        .collect()
+                } else {
+                    LookMacroTarget::ALL
+                        .iter()
+                        .map(|&t| {
+                            let cur = compute_macro_value_from_layers(
+                                &meta.recipe.creative_layers,
+                                &baseline,
+                                t,
+                            );
+                            json!({
+                                "id": t.cli_slug(),
+                                "label": t.label(),
+                                "target": t.cli_slug(),
+                                "value": cur,
+                                "default_value": 1.0,
+                                "min": 0.0,
+                                "max": 2.0,
+                            })
+                        })
+                        .collect()
+                };
+                let eff = meta.recipe.look_seed;
                 tool_ok(
                     json!({
                         "ok": true,
                         "action": action,
-                        "builtin": is_builtin,
-                        "look": look,
+                        "path": path_opt,
+                        "active_gui_canvas": is_active,
+                        "active_look": meta.recipe.active_look,
+                        "look_seed": eff,
+                        "look_seed_str": eff.to_string(),
+                        "seed": eff,
+                        "seed_str": eff.to_string(),
+                        "macros": live_macros,
+                        "layer_count": meta.recipe.creative_layers.len(),
                     }),
                     None,
                     None,
@@ -2081,9 +2544,9 @@ impl McpService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(name);
-                let slug = match sanitize_look_slug(raw_id) {
+                let slug = match resolve_save_slug_mcp(&looks_dir, raw_id, auto_suffix, overwrite) {
                     Ok(s) => s,
-                    Err(e) => return tool_err("VALIDATION_ERROR", e.to_string(), None),
+                    Err(e) => return e,
                 };
                 let (_path_opt, _img, meta, _is_active) = match self.resolve_target(args, 320) {
                     Ok(v) => v,
@@ -2158,15 +2621,6 @@ impl McpService {
                     }
                 };
                 let dest = looks_dir.join(format!("{slug}{LOOK_FILE_EXTENSION}"));
-                if dest.exists() && !overwrite {
-                    return tool_err(
-                        "DESTINATION_EXISTS",
-                        format!(
-                            "User Look '{slug}' already exists. Pass `overwrite: true` to replace it."
-                        ),
-                        None,
-                    );
-                }
                 let saved_path = if dry_run {
                     dest
                 } else {
@@ -2174,6 +2628,11 @@ impl McpService {
                         Ok(p) => p,
                         Err(e) => return tool_err("IO_ERROR", e.to_string(), None),
                     }
+                };
+                let user_deps = look_user_texture_dependencies(&look);
+                let policy_seed = match look.seed_policy {
+                    SeedPolicy::Locked { seed: s } => s,
+                    SeedPolicy::PerPhotoDeterministic { salt: s } => s,
                 };
                 tool_ok(
                     json!({
@@ -2185,6 +2644,9 @@ impl McpService {
                         "path": saved_path,
                         "layer_count": look.creative_layers.len(),
                         "seed_policy": look.seed_policy,
+                        "seed": policy_seed,
+                        "seed_str": policy_seed.to_string(),
+                        "user_texture_dependencies": user_deps,
                     }),
                     None,
                     None,
@@ -2211,6 +2673,10 @@ impl McpService {
                     Ok(v) => v,
                     Err(e) => return e,
                 };
+                let salt = match parse_optional_u64(args.get("salt"), "salt") {
+                    Ok(v) => v,
+                    Err(e) => return e,
+                };
                 let per_photo_seed =
                     match parse_opt_bool(args.get("per_photo_seed"), "per_photo_seed") {
                         Ok(v) => v.unwrap_or(false),
@@ -2220,28 +2686,233 @@ impl McpService {
                     Ok(v) => v.unwrap_or(false),
                     Err(e) => return e,
                 };
-                let mut look = match resolve_look(id, Some(&looks_dir)) {
+                let look = match resolve_look(id, Some(&looks_dir)) {
                     Ok(l) => l,
                     Err(_) => {
                         return tool_err("UNKNOWN_LOOK", format!("Look '{id}' not found."), None);
                     }
                 };
-                if per_photo_seed {
-                    let salt = seed.unwrap_or(match look.seed_policy {
-                        SeedPolicy::Locked { seed: s } => s,
-                        SeedPolicy::PerPhotoDeterministic { salt } => salt,
-                    });
-                    look.seed_policy = SeedPolicy::PerPhotoDeterministic { salt };
-                }
+                let seed_override =
+                    match resolve_mcp_seed_override(&look, seed, per_photo_seed, salt) {
+                        Ok(o) => o,
+                        Err(e) => return e,
+                    };
                 self.apply_look_and_commit(
                     args,
                     &look,
                     intensity,
-                    if per_photo_seed { None } else { seed },
+                    seed_override,
                     preserve_wb,
                     dry_run,
                     agent_name,
                     action,
+                    None,
+                )
+            }
+            "macro" => {
+                let Some(raw_target) = args
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return tool_err(
+                        "VALIDATION_ERROR",
+                        "`macro` requires `target` (`look-intensity`, `texture`, `grain`, `matte`, `halation`, `border`, or `color`).",
+                        None,
+                    );
+                };
+                let Some(raw_value) = args.get("value") else {
+                    return tool_err("VALIDATION_ERROR", "`macro` requires `value`.", None);
+                };
+                let norm_target = raw_target.to_ascii_lowercase().replace('-', "_");
+                let (path_opt, _img, mut meta, is_active) = match self.resolve_target(args, 320) {
+                    Ok(v) => v,
+                    Err(e) => return e,
+                };
+                let before = meta.recipe.clone();
+                let canonical_target: String;
+                let applied_value: f32;
+
+                if matches!(norm_target.as_str(), "look_intensity" | "intensity") {
+                    applied_value = match parse_opt_f32_range(Some(raw_value), "value", 0.0, 1.0) {
+                        Ok(Some(v)) => v,
+                        Ok(None) => {
+                            return tool_err(
+                                "VALIDATION_ERROR",
+                                "`value` must be within 0.0..=1.0 for `look-intensity`.",
+                                None,
+                            );
+                        }
+                        Err(e) => return e,
+                    };
+                    canonical_target = "look_intensity".to_owned();
+                    if let Some(active) = meta.recipe.active_look.clone() {
+                        if let Ok(look_def) = resolve_look(&active.id, Some(&looks_dir)) {
+                            let scaled_base = scaled_baseline_layers(&look_def, applied_value);
+                            if meta.recipe.creative_layers.is_empty() {
+                                meta.recipe.creative_layers = scaled_base.clone();
+                            } else {
+                                for (idx, layer) in
+                                    meta.recipe.creative_layers.iter_mut().enumerate()
+                                {
+                                    if let Some(b) = scaled_base
+                                        .iter()
+                                        .find(|b| {
+                                            b.id == layer.id
+                                                && std::mem::discriminant(&b.kind)
+                                                    == std::mem::discriminant(&layer.kind)
+                                        })
+                                        .or_else(|| {
+                                            scaled_base.get(idx).filter(|b| {
+                                                std::mem::discriminant(&b.kind)
+                                                    == std::mem::discriminant(&layer.kind)
+                                            })
+                                        })
+                                    {
+                                        layer.opacity = b.opacity;
+                                    } else if !matches!(
+                                        layer.kind,
+                                        CreativeLayerKind::BorderFrame { .. }
+                                    ) {
+                                        let ratio = if active.intensity > 1e-4 {
+                                            applied_value / active.intensity
+                                        } else {
+                                            applied_value
+                                        };
+                                        layer.opacity = (layer.opacity * ratio).clamp(0.0, 1.0);
+                                    }
+                                }
+                            }
+                            for (mk, mv) in &active.macro_values {
+                                if let Some(t) = LookMacroTarget::from_cli_str(mk) {
+                                    apply_look_macro(&mut meta.recipe, &scaled_base, t, *mv);
+                                }
+                            }
+                        } else {
+                            let ratio = if active.intensity > 1e-4 {
+                                applied_value / active.intensity
+                            } else {
+                                applied_value
+                            };
+                            for layer in &mut meta.recipe.creative_layers {
+                                if !matches!(layer.kind, CreativeLayerKind::BorderFrame { .. }) {
+                                    layer.opacity = (layer.opacity * ratio).clamp(0.0, 1.0);
+                                } else if applied_value <= 1e-4 {
+                                    layer.opacity = 0.0;
+                                }
+                            }
+                        }
+                        if let Some(a) = meta.recipe.active_look.as_mut() {
+                            a.intensity = applied_value;
+                        }
+                    } else {
+                        for layer in &mut meta.recipe.creative_layers {
+                            if !matches!(layer.kind, CreativeLayerKind::BorderFrame { .. }) {
+                                layer.opacity = (layer.opacity * applied_value).clamp(0.0, 1.0);
+                            } else if applied_value <= 1e-4 {
+                                layer.opacity = 0.0;
+                            }
+                        }
+                    }
+                } else {
+                    let Some(macro_target) = LookMacroTarget::from_cli_str(raw_target) else {
+                        return tool_err(
+                            "VALIDATION_ERROR",
+                            format!(
+                                "Unknown macro `target` '{raw_target}'. Valid: look-intensity, texture, grain, matte, halation, border, color."
+                            ),
+                            None,
+                        );
+                    };
+                    applied_value = match parse_opt_f32_range(Some(raw_value), "value", 0.0, 2.0) {
+                        Ok(Some(v)) => v,
+                        Ok(None) => {
+                            return tool_err(
+                                "VALIDATION_ERROR",
+                                "`value` must be finite within 0.0..=2.0.",
+                                None,
+                            );
+                        }
+                        Err(e) => return e,
+                    };
+                    canonical_target = macro_target.cli_slug().to_owned();
+                    let baseline = self.active_baseline_layers(&meta.recipe);
+                    apply_look_macro(&mut meta.recipe, &baseline, macro_target, applied_value);
+                    if let Some(active) = meta.recipe.active_look.as_mut() {
+                        if let Some(slot) = active
+                            .macro_values
+                            .iter_mut()
+                            .find(|(k, _)| k == &canonical_target)
+                        {
+                            slot.1 = applied_value;
+                        } else {
+                            active
+                                .macro_values
+                                .push((canonical_target.clone(), applied_value));
+                        }
+                        active.edited = true;
+                    }
+                }
+
+                meta.recipe = meta.recipe.sanitized();
+                let diffs = recipe_field_diffs(&before, &meta.recipe);
+                let mut live_updated = false;
+                if !dry_run && !diffs.is_empty() {
+                    if is_active && !self.host.allows_live_edits() {
+                        return tool_err(
+                            "LIVE_CANVAS_DISABLED",
+                            "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                            None,
+                        );
+                    }
+                    let summary = format!("MCP looks macro {canonical_target}={applied_value:.2}");
+                    if let Some(p) = &path_opt {
+                        meta.push_history(
+                            EditActor::Agent {
+                                name: agent_name.to_owned(),
+                                job_id: None,
+                            },
+                            summary.clone(),
+                            diffs.clone(),
+                            Some(before),
+                        );
+                        if let Err(e) = meta.save_sidecar_in_place(p) {
+                            return tool_err("IO_ERROR", e.to_string(), None);
+                        }
+                    }
+                    if is_active {
+                        match self.host.apply_live_recipe(
+                            path_opt.as_deref(),
+                            meta.recipe.clone(),
+                            summary,
+                        ) {
+                            Ok(applied) => live_updated = applied,
+                            Err(e) => return tool_err("LIVE_CANVAS_DISABLED", e, None),
+                        }
+                    }
+                }
+                let eff = meta.recipe.look_seed;
+                tool_ok(
+                    json!({
+                        "ok": true,
+                        "action": action,
+                        "dry_run": dry_run,
+                        "path": path_opt,
+                        "live_gui_updated": live_updated,
+                        "target": canonical_target,
+                        "value": applied_value,
+                        "active_look": meta.recipe.active_look,
+                        "look_seed": eff,
+                        "look_seed_str": eff.to_string(),
+                        "seed": eff,
+                        "seed_str": eff.to_string(),
+                        "layer_count": meta.recipe.creative_layers.len(),
+                        "creative_layers": meta.recipe.creative_layers,
+                        "changed_count": diffs.len(),
+                        "revision": meta.revision,
+                    }),
+                    None,
                     None,
                 )
             }
@@ -2286,6 +2957,15 @@ impl McpService {
                     Ok(v) => v,
                     Err(e) => return e,
                 };
+                let salt = match parse_optional_u64(args.get("salt"), "salt") {
+                    Ok(v) => v,
+                    Err(e) => return e,
+                };
+                let per_photo_seed =
+                    match parse_opt_bool(args.get("per_photo_seed"), "per_photo_seed") {
+                        Ok(v) => v.unwrap_or(false),
+                        Err(e) => return e,
+                    };
                 let preserve_wb = match parse_opt_bool(args.get("preserve_wb"), "preserve_wb") {
                     Ok(v) => v.unwrap_or(false),
                     Err(e) => return e,
@@ -2308,25 +2988,21 @@ impl McpService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let new_slug = match save_as {
-                    Some(n) => match sanitize_look_slug(n) {
+                    Some(n) => match resolve_save_slug_mcp(&looks_dir, n, auto_suffix, overwrite) {
                         Ok(s) => Some(s),
-                        Err(e) => return tool_err("VALIDATION_ERROR", e.to_string(), None),
+                        Err(e) => return e,
                     },
                     None => None,
                 };
                 let mixed = remix_looks(&look_a, &look_b, weight, new_slug.as_deref(), save_as);
+                let seed_override =
+                    match resolve_mcp_seed_override(&mixed, seed, per_photo_seed, salt) {
+                        Ok(o) => o,
+                        Err(e) => return e,
+                    };
                 let mut saved_path: Option<PathBuf> = None;
                 if let Some(ref slug) = new_slug {
                     let dest = looks_dir.join(format!("{slug}{LOOK_FILE_EXTENSION}"));
-                    if dest.exists() && !overwrite {
-                        return tool_err(
-                            "DESTINATION_EXISTS",
-                            format!(
-                                "User Look '{slug}' already exists. Pass `overwrite: true` to replace it."
-                            ),
-                            None,
-                        );
-                    }
                     saved_path = Some(if dry_run {
                         dest
                     } else {
@@ -2346,7 +3022,7 @@ impl McpService {
                         args,
                         &mixed,
                         intensity,
-                        seed,
+                        seed_override,
                         preserve_wb,
                         dry_run,
                         agent_name,
@@ -2354,6 +3030,7 @@ impl McpService {
                         saved_path,
                     )
                 } else {
+                    let user_deps = look_user_texture_dependencies(&mixed);
                     tool_ok(
                         json!({
                             "ok": true,
@@ -2361,6 +3038,8 @@ impl McpService {
                             "dry_run": dry_run,
                             "saved_path": saved_path,
                             "weight": weight,
+                            "seed_override": seed_override_json(seed_override),
+                            "user_texture_dependencies": user_deps,
                             "look": mixed,
                         }),
                         None,
@@ -2441,6 +3120,7 @@ impl McpService {
                         }
                     }
                 }
+                let eff = meta.recipe.look_seed;
                 tool_ok(
                     json!({
                         "ok": true,
@@ -2449,7 +3129,10 @@ impl McpService {
                         "path": path_opt,
                         "live_gui_updated": live_updated,
                         "scope": mode,
-                        "look_seed": meta.recipe.look_seed,
+                        "look_seed": eff,
+                        "look_seed_str": eff.to_string(),
+                        "seed": eff,
+                        "seed_str": eff.to_string(),
                         "layer_count": meta.recipe.creative_layers.len(),
                         "changed_count": diffs.len(),
                         "revision": meta.revision,
@@ -2471,7 +3154,7 @@ impl McpService {
                     Ok(s) => s,
                     Err(e) => return tool_err("VALIDATION_ERROR", e.to_string(), None),
                 };
-                if builtin_looks().iter().any(|b| b.id == slug) {
+                if is_builtin_look_id(&slug) {
                     return tool_err(
                         "VALIDATION_ERROR",
                         format!("Cannot delete built-in Look '{slug}'."),
@@ -2552,6 +3235,7 @@ impl McpService {
                         return tool_err("UNKNOWN_LOOK", format!("Look '{id}' not found."), None);
                     }
                 };
+                let user_deps = look_user_texture_dependencies(&look);
                 if !dry_run && let Err(e) = export_look_to_path(&look, &out_path) {
                     return tool_err("IO_ERROR", e.to_string(), None);
                 }
@@ -2563,6 +3247,7 @@ impl McpService {
                         "id": look.id,
                         "name": look.name,
                         "out": out_path,
+                        "user_texture_dependencies": user_deps,
                     }),
                     None,
                     None,
@@ -2614,24 +3299,21 @@ impl McpService {
                     Ok(l) => l,
                     Err(e) => return tool_err("VALIDATION_ERROR", e.to_string(), None),
                 };
-                if let Some(name) = args
+                let requested_name = args
                     .get("name")
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty());
+                let raw_id = requested_name.unwrap_or(&look.id).to_owned();
+                let slug = match resolve_save_slug_mcp(&looks_dir, &raw_id, auto_suffix, overwrite)
                 {
-                    match sanitize_look_slug(name) {
-                        Ok(slug) => {
-                            look.id = slug;
-                            look.name = name.to_owned();
-                        }
-                        Err(e) => return tool_err("VALIDATION_ERROR", e.to_string(), None),
-                    }
-                }
-                let slug = match look.slug() {
                     Ok(s) => s,
-                    Err(e) => return tool_err("VALIDATION_ERROR", e.to_string(), None),
+                    Err(e) => return e,
                 };
+                look.id = slug.clone();
+                if let Some(name) = requested_name {
+                    look.name = name.to_owned();
+                }
                 if look.creative_layers.len() > MAX_CREATIVE_LAYERS {
                     return tool_err(
                         "VALIDATION_ERROR",
@@ -2647,15 +3329,6 @@ impl McpService {
                     }
                 }
                 let dest = looks_dir.join(format!("{slug}{LOOK_FILE_EXTENSION}"));
-                if dest.exists() && !overwrite {
-                    return tool_err(
-                        "DESTINATION_EXISTS",
-                        format!(
-                            "User Look '{slug}' already exists. Pass `overwrite: true` to replace it."
-                        ),
-                        None,
-                    );
-                }
                 let saved_path = if dry_run {
                     dest
                 } else {
@@ -2664,6 +3337,7 @@ impl McpService {
                         Err(e) => return tool_err("IO_ERROR", e.to_string(), None),
                     }
                 };
+                let user_deps = look_user_texture_dependencies(&look);
                 tool_ok(
                     json!({
                         "ok": true,
@@ -2673,6 +3347,7 @@ impl McpService {
                         "name": look.name,
                         "path": saved_path,
                         "layer_count": look.creative_layers.len(),
+                        "user_texture_dependencies": user_deps,
                     }),
                     None,
                     None,
@@ -2692,7 +3367,7 @@ impl McpService {
         args: &Value,
         look: &CreativeLook,
         intensity: f32,
-        explicit_seed: Option<u64>,
+        seed_override: SeedOverride,
         preserve_wb: bool,
         dry_run: bool,
         agent_name: &str,
@@ -2704,18 +3379,16 @@ impl McpService {
             Err(e) => return e,
         };
         let before = meta.recipe.clone();
-        let photo_key = path_opt.as_ref().map(|p| p.to_string_lossy().into_owned());
-        if let Err(e) = apply_look_to_recipe(
+        let photo_key = self.canonical_photo_seed_key(path_opt.as_deref(), is_active);
+        if let Err(e) = apply_look_with_seed(
             &mut meta.recipe,
             look,
             intensity,
             photo_key.as_deref(),
             preserve_wb,
+            seed_override,
         ) {
             return tool_err("VALIDATION_ERROR", e.to_string(), None);
-        }
-        if let Some(s) = explicit_seed {
-            meta.recipe.look_seed = s;
         }
         meta.recipe = meta.recipe.sanitized();
         let diffs = recipe_field_diffs(&before, &meta.recipe);
@@ -2757,18 +3430,28 @@ impl McpService {
                 }
             }
         }
+        let eff = meta.recipe.look_seed;
+        let user_deps = look_user_texture_dependencies(look);
         tool_ok(
             json!({
                 "ok": true,
                 "action": action,
                 "dry_run": dry_run,
                 "path": path_opt,
+                "photo_seed_key": photo_key,
                 "live_gui_updated": live_updated,
                 "look_id": look.id,
                 "look_name": look.name,
                 "intensity": intensity,
-                "look_seed": meta.recipe.look_seed,
+                "seed_override": seed_override_json(seed_override),
+                "look_seed": eff,
+                "look_seed_str": eff.to_string(),
+                "seed": eff,
+                "seed_str": eff.to_string(),
                 "layer_count": meta.recipe.creative_layers.len(),
+                "creative_layers": meta.recipe.creative_layers,
+                "active_look": meta.recipe.active_look,
+                "user_texture_dependencies": user_deps,
                 "saved_path": saved_path,
                 "changed_count": diffs.len(),
                 "revision": meta.revision,
