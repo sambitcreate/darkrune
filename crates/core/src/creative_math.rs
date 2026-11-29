@@ -1555,6 +1555,10 @@ pub fn evaluate_creative_post_tonemap_cpu(
                     true,
                     *orthogonal_weave,
                 );
+                let p_mean = p_tile
+                    .as_ref()
+                    .map(|t| t.mean_u8() * (1.0 / 255.0))
+                    .unwrap_or(0.5);
 
                 for y in 0..h {
                     let v = (y as f32 + 0.5) / h as f32;
@@ -1606,8 +1610,7 @@ pub fn evaluate_creative_post_tonemap_cpu(
                                 p = 0.5 * (p + pb);
                             }
                             // Center paper tooth around 0.5 so SoftLight adds tooth without shifting exposure.
-                            let centered =
-                                (0.5 + (p - tile.mean_u8() * (1.0 / 255.0))).clamp(0.0, 1.0);
+                            let centered = (0.5 + (p - p_mean)).clamp(0.0, 1.0);
                             cur = blend_rgb(
                                 cur,
                                 [centered, centered, centered],
@@ -2069,27 +2072,25 @@ pub fn evaluate_creative_post_tonemap_cpu(
                             *inner_shadow,
                             layer_seed_u32,
                         );
+                        if cov <= 1e-4 && (1.0 - shadow_mul) <= 1e-5 {
+                            continue;
+                        }
                         let shadowed = [
                             base[0] * shadow_mul,
                             base[1] * shadow_mul,
                             base[2] * shadow_mul,
                         ];
-                        if cov <= 1e-4 {
-                            srgb_buf[idx] = shadowed;
+                        let framed = if cov <= 1e-4 {
+                            shadowed
                         } else {
-                            let framed = [
+                            [
                                 shadowed[0] + (color[0] - shadowed[0]) * cov,
                                 shadowed[1] + (color[1] - shadowed[1]) * cov,
                                 shadowed[2] + (color[2] - shadowed[2]) * cov,
-                            ];
-                            srgb_buf[idx] = blend_rgb(
-                                base,
-                                framed,
-                                layer.blend_mode,
-                                layer_op * mask,
-                                layer_fill,
-                            );
-                        }
+                            ]
+                        };
+                        srgb_buf[idx] =
+                            blend_rgb(base, framed, layer.blend_mode, layer_op * mask, layer_fill);
                     }
                 }
             }
@@ -2342,5 +2343,84 @@ mod tests {
         }
         // Border corner pixel should reflect the bright Polaroid frame color.
         assert!(out[0][0] > 0.85);
+    }
+
+    #[test]
+    fn border_frame_inner_shadow_honors_layer_opacity_and_mask() {
+        let w = 256u32;
+        let h = 256u32;
+        let base_buf = vec![[0.6_f32, 0.6, 0.6]; (w * h) as usize];
+        let bank = TextureBank::new();
+
+        let make_border = |opacity: f32, mask_inverted: bool| {
+            let mut l = CreativeLayer::new(
+                "frame",
+                "Frame",
+                CreativeLayerKind::BorderFrame {
+                    style: BorderStyle::CleanFrame,
+                    width: 0.05,
+                    aspect_inner: 0.0,
+                    roughness: 0.0,
+                    corner_radius: 0.0,
+                    color: [1.0, 1.0, 1.0],
+                    inner_shadow: 1.0,
+                },
+            );
+            l.opacity = opacity;
+            l.mask_inverted = mask_inverted;
+            l
+        };
+
+        let mut full = base_buf.clone();
+        evaluate_creative_post_tonemap_cpu(
+            &mut full,
+            w,
+            h,
+            &[make_border(1.0, false)],
+            1,
+            &bank,
+            None,
+        );
+
+        let mut half = base_buf.clone();
+        evaluate_creative_post_tonemap_cpu(
+            &mut half,
+            w,
+            h,
+            &[make_border(0.5, false)],
+            1,
+            &bank,
+            None,
+        );
+
+        let mut masked_out = base_buf.clone();
+        evaluate_creative_post_tonemap_cpu(
+            &mut masked_out,
+            w,
+            h,
+            &[make_border(1.0, true)],
+            1,
+            &bank,
+            None,
+        );
+
+        // Pixel inside photo just past the 5% border (x=14 -> u=0.0566, cov==0.0, dist_in=0.0066 < 0.018).
+        let idx = (h as usize / 2) * (w as usize) + 14;
+        assert!(
+            full[idx][0] < 0.56,
+            "expected inner_shadow to darken pixel (got {})",
+            full[idx][0]
+        );
+        let expected_half = 0.6 + (full[idx][0] - 0.6) * 0.5;
+        assert!(
+            (half[idx][0] - expected_half).abs() < 1e-5,
+            "inner_shadow must scale with layer.opacity (got {}, expected {})",
+            half[idx][0],
+            expected_half
+        );
+        assert!(
+            (masked_out[idx][0] - 0.6).abs() < 1e-6,
+            "inner_shadow must respect layer mask"
+        );
     }
 }
