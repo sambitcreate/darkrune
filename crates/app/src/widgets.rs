@@ -3,9 +3,7 @@
 
 use std::cell::Cell;
 
-use rune::{
-    Color, Cursor, Drag, El, Key, KeyEvent, LineCap, Phase, Shape, Tx, col, el, icon, row, text,
-};
+use rune::{Color, Cursor, Drag, El, LineCap, Phase, Shape, Tx, col, el, icon, row, text};
 use rune_editor_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, BUILTIN_CAMERA_PROFILES, BlackAndWhiteParams,
     ClarityMethod, ColorEditorSlice, ColorWheel, CompositionGrid, CropAspect,
@@ -20,6 +18,8 @@ use rune_kit::{
 };
 use rune_theme_opencode::icons;
 
+use crate::capsule_slider::capsule_slider_el;
+pub(crate) use crate::capsule_slider::{CapsuleFillMode, capsule_slider_core};
 use crate::color_wheel_tex::{
     hsv_to_rgb, pointer_to_wheel_xy, wheel_pixels, wheel_puck_color, wheel_xy_to_point,
 };
@@ -35,9 +35,6 @@ thread_local! {
     /// so sliders, levels strip, and tone curve stretch smoothly with resizable inspector width
     /// without changing `pub(crate)` helper signatures.
     static ACTIVE_INSPECTOR_DELTA: Cell<f32> = const { Cell::new(0.0) };
-
-    /// Drag anchor for `⌥`-drag `0.2×` fine precision delta scrubbing: `(anchor_val, anchor_dx, alt_active)`.
-    static CAPSULE_DRAG_ANCHOR: Cell<(f32, f32, bool)> = const { Cell::new((0.0, 0.0, false)) };
 }
 
 struct InspectorDeltaGuard(f32);
@@ -55,9 +52,17 @@ impl Drop for InspectorDeltaGuard {
     }
 }
 
+/// Inner content width of a standard inspector card for the active `inspector_w`.
 #[inline]
-fn active_card_inner_w() -> f32 {
+pub(crate) fn active_card_inner_w() -> f32 {
     (size::CARD_INNER_W + ACTIVE_INSPECTOR_DELTA.get()).max(180.0)
+}
+
+/// Responsive 3-way color wheel diameter scaled to `active_card_inner_w()`:
+/// fits 3 wheels cleanly at `320pt` (`84pt`, clamped `>= 76pt`) and grows to `128pt` at `540pt`.
+#[inline]
+fn three_way_wheel_diameter() -> f32 {
+    ((active_card_inner_w() - space::SM * 2.0) / 3.0).clamp(76.0, 128.0)
 }
 
 #[inline]
@@ -235,8 +240,10 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
                         if c.lab[2].abs() < 0.5 { 0.0 } else { c.lab[2] }
                     )
                 })
+                .shrink()
                 .font(ty::mono_probe(k))
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .truncate_fade(),
             )
     } else {
         row()
@@ -245,11 +252,14 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             .h(size::PROBE_FOOTER_H)
             .items_center()
             .justify_between()
+            .gap(space::XS)
             .child(crate::color_probe::readout_mode_toggle(s, k))
             .child(
                 text("Hover photo to sample")
+                    .shrink()
                     .font(ty::caption(k))
-                    .color(k.c.text_faint),
+                    .color(k.c.text_faint)
+                    .truncate_fade(),
             )
     };
 
@@ -580,219 +590,6 @@ fn mini_auto_btn(
         .border(border::HAIRLINE, k.c.border_base)
         .child(text("A").font(ty::mono_compact(k)).color(k.c.text_muted))
         .on_press_tx(on_press)
-}
-
-/// Maps a normalized `[0, 1]` scrub position into `min..=max` with a subtle
-/// magnetic zero detent around `reset_val` for effortless neutral resets.
-#[inline]
-fn capsule_value_from_norm(norm: f32, min: f32, max: f32, reset_val: f32) -> f32 {
-    let span = max - min;
-    if !span.is_finite() || span <= 0.0 {
-        return min;
-    }
-    let n = norm.clamp(0.0, 1.0);
-    let reset_norm = ((reset_val - min) / span).clamp(0.0, 1.0);
-    if reset_norm > 0.02 && reset_norm < 0.98 && (n - reset_norm).abs() < 0.016 {
-        return reset_val;
-    }
-    (min + n * span).clamp(min, max)
-}
-
-/// Fine `⌥`-drag delta scrub (`0.2×` sensitivity around the drag anchor value,
-/// without magnetic zero snapping so `0.01` micro-adjustments near zero work cleanly).
-#[inline]
-fn capsule_fine_drag_value(anchor_val: f32, dx: f32, width: f32, min: f32, max: f32) -> f32 {
-    let span = max - min;
-    if !span.is_finite() || span <= 0.0 {
-        return anchor_val.clamp(min, max);
-    }
-    let w = width.max(1.0);
-    (anchor_val + (dx / w) * span * 0.2).clamp(min, max)
-}
-
-/// Keyboard nudge step for focused Scrubbable Capsules:
-/// `Shift+Arrow` = `5×` coarse, `Option+Arrow` = `0.2×` fine, plain `Arrow` = standard (`1/40` span).
-#[inline]
-fn capsule_kbd_step(span: f32, shift: bool, alt: bool) -> f32 {
-    let base = (span / 40.0).max(1e-4);
-    if shift {
-        base * 5.0
-    } else if alt {
-        base * 0.2
-    } else {
-        base
-    }
-}
-
-/// Core token-driven monochrome Scrubbable Capsule slider (no protruding knob;
-/// entire row is horizontally scrubbable, `⌥`-drag enables `0.2×` fine precision,
-/// double-click resets to `reset_val`).
-#[allow(clippy::too_many_arguments)]
-fn capsule_slider_el(
-    k: &Kit,
-    key: String,
-    a11y_label: String,
-    height: f32,
-    width: f32,
-    value: f32,
-    range: std::ops::RangeInclusive<f32>,
-    value_fmt: String,
-    reset_val: f32,
-    content_row: El,
-    refresh_histogram: bool,
-    setter: impl Fn(&mut DevelopRecipe, f32) + Copy + 'static,
-) -> El {
-    let min = *range.start();
-    let max = *range.end();
-    let span = (max - min).max(1e-6);
-    let norm = ((value - min) / span).clamp(0.0, 1.0);
-    let reset_norm = ((reset_val - min) / span).clamp(0.0, 1.0);
-    let bipolar = reset_norm > 0.02 && reset_norm < 0.98;
-    let modified = (value - reset_val).abs() > (span * 0.0025);
-
-    // Bipolar sliders grow strictly from center `reset_norm` (clean empty capsule at 0);
-    // unipolar sliders grow cleanly from the left edge (`0.0`).
-    let origin_norm = if bipolar { reset_norm } else { 0.0 };
-    let fill_left = norm.min(origin_norm) * width;
-    let fill_w = ((norm - origin_norm).abs() * width).max(0.0);
-    let edge_x = (norm * width - size::CAPSULE_EDGE_W * 0.5)
-        .clamp(0.0, (width - size::CAPSULE_EDGE_W).max(0.0));
-    let kbd_step = (f64::from(span) / 40.0).max(1e-4);
-
-    let mut capsule = el()
-        .key(key)
-        .role("slider")
-        .label(a11y_label)
-        .help(
-            "Drag horizontally to adjust • ⌥-drag for 0.2× fine precision • Double-click to reset",
-        )
-        .range_value(f64::from(value), f64::from(min), f64::from(max))
-        .range_step(kbd_step)
-        .a11y_value(value_fmt)
-        .focusable(true)
-        .cursor(Cursor::ResizeColumn)
-        .w(width)
-        .h(height)
-        .radius(k.radius.lg)
-        .fill(color::capsule_bg(k))
-        .hover(color::capsule_hover(k))
-        .border(border::HAIRLINE, k.c.border_base)
-        .clip_rounded(k.radius.lg);
-
-    // Subtle vertical center detent tick for bipolar sliders.
-    if bipolar {
-        let center_x = (reset_norm * width - size::CAPSULE_ZERO_TICK_W * 0.5).max(0.0);
-        capsule = capsule.child(
-            el().absolute(center_x, space::XS)
-                .size(size::CAPSULE_ZERO_TICK_W, (height - space::MD).max(2.0))
-                .fill(color::capsule_zero_tick(k))
-                .a11y_hidden(),
-        );
-    }
-
-    // Internal monochrome fill bar + crisp leading edge highlight when non-empty.
-    if fill_w >= 0.75 && (bipolar || modified) {
-        capsule = capsule
-            .child(
-                el().absolute(fill_left, 0.0)
-                    .size(fill_w, height)
-                    .fill(color::capsule_fill(k))
-                    .a11y_hidden(),
-            )
-            .child(
-                el().absolute(edge_x, 0.0)
-                    .size(size::CAPSULE_EDGE_W, height)
-                    .fill(color::capsule_edge(k))
-                    .a11y_hidden(),
-            );
-    }
-
-    let apply = move |s: &mut AppState, tx: &mut Tx, v: f32, done: bool| {
-        if refresh_histogram {
-            s.update_slider_tx(done, tx, |r| setter(r, v));
-        } else {
-            s.update_geometry_slider_tx(done, tx, |r| setter(r, v));
-        }
-    };
-
-    capsule
-        .child(content_row)
-        .on_drag(move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
-            // Native AppKit double-click resets cleanly to default value.
-            if d.clicks >= 2 {
-                if d.phase == Phase::Down {
-                    apply(s, tx, reset_val, true);
-                }
-                return;
-            }
-            let w = d.w.max(1.0);
-            let alt = s.current_mods.alt;
-            let next = match d.phase {
-                Phase::Down => {
-                    let initial = if alt {
-                        value.clamp(min, max)
-                    } else {
-                        capsule_value_from_norm(d.x / w, min, max, reset_val)
-                    };
-                    d.data = initial;
-                    CAPSULE_DRAG_ANCHOR.set((initial, d.dx, alt));
-                    initial
-                }
-                Phase::Move | Phase::Up => {
-                    let (mut anchor_val, mut anchor_dx, was_alt) = CAPSULE_DRAG_ANCHOR.get();
-                    if alt && !was_alt {
-                        anchor_val = d.data;
-                        anchor_dx = d.dx;
-                        CAPSULE_DRAG_ANCHOR.set((anchor_val, anchor_dx, true));
-                    }
-                    let v = if alt {
-                        capsule_fine_drag_value(anchor_val, d.dx - anchor_dx, w, min, max)
-                    } else {
-                        let abs_v = capsule_value_from_norm(d.x / w, min, max, reset_val);
-                        if was_alt {
-                            CAPSULE_DRAG_ANCHOR.set((abs_v, d.dx, false));
-                        }
-                        abs_v
-                    };
-                    d.data = v;
-                    v
-                }
-            };
-            match d.phase {
-                Phase::Down | Phase::Move => apply(s, tx, next, false),
-                Phase::Up => apply(s, tx, next, true),
-            }
-        })
-        .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
-            let step = capsule_kbd_step(
-                span,
-                ev.mods.shift || s.current_mods.shift,
-                ev.mods.alt || s.current_mods.alt,
-            );
-            match &ev.key {
-                Key::Left | Key::Down => {
-                    apply(s, tx, (value - step).clamp(min, max), true);
-                    true
-                }
-                Key::Right | Key::Up => {
-                    apply(s, tx, (value + step).clamp(min, max), true);
-                    true
-                }
-                Key::Backspace | Key::Delete => {
-                    apply(s, tx, reset_val, true);
-                    true
-                }
-                Key::Home => {
-                    apply(s, tx, min, true);
-                    true
-                }
-                Key::End => {
-                    apply(s, tx, max, true);
-                    true
-                }
-                _ => false,
-            }
-        })
 }
 
 /// Unified OpenCode Scrubbable Capsule photographic slider with tabular mono readout.
@@ -1693,7 +1490,7 @@ fn color_wheel_disc(k: &Kit, slot: WheelSlot, wheel: ColorWheel, diameter: f32) 
 }
 
 fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
-    let diameter = size::WHEEL_DIAMETER;
+    let diameter = three_way_wheel_diameter();
     let wheel = slot.get(&s.recipe);
     let modified = !wheel.is_neutral();
     let disc = color_wheel_disc(k, slot, wheel, diameter);
@@ -1712,7 +1509,8 @@ fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
                     k.c.text_base
                 } else {
                     k.c.text_muted
-                }),
+                })
+                .truncate_fade(),
         )
         .on_press_tx(move |s: &mut AppState, tx| {
             s.update_slider_tx(true, tx, |r| {
@@ -1872,11 +1670,16 @@ fn color_wheels_section(s: &AppState, k: &Kit) -> El {
                     k.c.border_muted
                 },
             )
-            .child(text(label).font(ty::section_header(k)).color(if active {
-                k.c.text_base
-            } else {
-                k.c.text_muted
-            }));
+            .child(
+                text(label)
+                    .font(ty::section_header(k))
+                    .color(if active {
+                        k.c.text_base
+                    } else {
+                        k.c.text_muted
+                    })
+                    .truncate_fade(),
+            );
         if modified {
             pill = pill.child(
                 el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
@@ -5369,120 +5172,39 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                 .build(k),
         );
 
-    let strength_w = active_card_inner_w();
     let strength_val = s.style_strength.clamp(0.0, 1.0);
-    let strength_fill = (strength_val * strength_w).max(0.0);
-    let strength_capsule = el()
-        .key("sl-style-strength")
-        .role("slider")
-        .label("Style strength")
-        .help(
-            "Drag horizontally to adjust • ⌥-drag for 0.2× fine precision • Double-click to reset",
-        )
-        .focusable(true)
-        .cursor(Cursor::ResizeColumn)
-        .w(strength_w)
-        .h(size::CAPSULE_SLIDER_H)
-        .radius(k.radius.lg)
-        .fill(color::capsule_bg(k))
-        .hover(color::capsule_hover(k))
-        .border(border::HAIRLINE, k.c.border_base)
-        .clip_rounded(k.radius.lg)
+    let strength_fmt = format!("{:.0}%", strength_val * 100.0);
+    let strength_content = row()
+        .w_full()
+        .h_full()
+        .px(space::XL)
+        .items_center()
+        .justify_between()
         .child(
-            el().absolute(0.0, 0.0)
-                .size(strength_fill, size::CAPSULE_SLIDER_H)
-                .fill(color::capsule_fill(k))
-                .a11y_hidden(),
+            text("Strength")
+                .font(ty::control_label(k))
+                .color(k.c.text_muted),
         )
         .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(space::LG)
-                .items_center()
-                .justify_between()
-                .child(
-                    text("Strength")
-                        .font(ty::control_label(k))
-                        .color(k.c.text_muted),
-                )
-                .child(
-                    text(format!("{:.0}%", strength_val * 100.0))
-                        .font(ty::mono_value(k))
-                        .color(k.c.text_base),
-                ),
-        )
-        .on_drag(move |s: &mut AppState, d: &mut Drag, _| {
-            if d.clicks >= 2 {
-                if d.phase == Phase::Down {
-                    s.style_strength = 1.0;
-                }
-                return;
-            }
-            let w = d.w.max(1.0);
-            let alt = s.current_mods.alt;
-            match d.phase {
-                Phase::Down => {
-                    let initial = if alt {
-                        strength_val
-                    } else {
-                        (d.x / w).clamp(0.0, 1.0)
-                    };
-                    d.data = initial;
-                    CAPSULE_DRAG_ANCHOR.set((initial, d.dx, alt));
-                    s.style_strength = initial;
-                }
-                Phase::Move | Phase::Up => {
-                    let (mut anchor_val, mut anchor_dx, was_alt) = CAPSULE_DRAG_ANCHOR.get();
-                    if alt && !was_alt {
-                        anchor_val = d.data;
-                        anchor_dx = d.dx;
-                        CAPSULE_DRAG_ANCHOR.set((anchor_val, anchor_dx, true));
-                    }
-                    let v = if alt {
-                        capsule_fine_drag_value(anchor_val, d.dx - anchor_dx, w, 0.0, 1.0)
-                    } else {
-                        let abs_v = (d.x / w).clamp(0.0, 1.0);
-                        if was_alt {
-                            CAPSULE_DRAG_ANCHOR.set((abs_v, d.dx, false));
-                        }
-                        abs_v
-                    };
-                    d.data = v;
-                    s.style_strength = v;
-                }
-            }
-        })
-        .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
-            let step = capsule_kbd_step(
-                1.0,
-                ev.mods.shift || s.current_mods.shift,
-                ev.mods.alt || s.current_mods.alt,
-            );
-            match &ev.key {
-                Key::Left | Key::Down => {
-                    s.style_strength = (strength_val - step).clamp(0.0, 1.0);
-                    true
-                }
-                Key::Right | Key::Up => {
-                    s.style_strength = (strength_val + step).clamp(0.0, 1.0);
-                    true
-                }
-                Key::Backspace | Key::Delete => {
-                    s.style_strength = 1.0;
-                    true
-                }
-                Key::Home => {
-                    s.style_strength = 0.0;
-                    true
-                }
-                Key::End => {
-                    s.style_strength = 1.0;
-                    true
-                }
-                _ => false,
-            }
-        });
+            text(&strength_fmt)
+                .font(ty::mono_value(k))
+                .color(k.c.text_base),
+        );
+    let strength_capsule = capsule_slider_core(
+        k,
+        "sl-style-strength".to_owned(),
+        "Style strength".to_owned(),
+        size::CAPSULE_SLIDER_H,
+        active_card_inner_w(),
+        strength_val,
+        0.0..=1.0,
+        strength_fmt,
+        1.0,
+        strength_content,
+        CapsuleFillMode::UnipolarAlways,
+        false,
+        |s, _tx, v, _done| s.style_strength = v,
+    );
 
     let styles_body = col().w_full().gap(space::SM).child(grid_rows);
 
@@ -5827,7 +5549,8 @@ pub fn right_inspector(s: &AppState, k: &Kit) -> El {
                             k.c.text_base
                         } else {
                             k.c.text_muted
-                        }),
+                        })
+                        .truncate_fade(),
                 )
                 .on_press(move |s: &mut AppState| {
                     s.set_active_tab(InspectorTab::from_index(idx));
@@ -5902,28 +5625,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capsule_fine_drag_and_keyboard_precision() {
-        // 0.2× fine delta scrub around anchor value without snapping near zero
-        let v = capsule_fine_drag_value(0.0, 16.6, 332.0, -5.0, 5.0);
-        assert!((v - 0.1).abs() < 1e-4, "expected +0.10 EV, got {v}");
-        let micro = capsule_fine_drag_value(0.0, 1.66, 332.0, -5.0, 5.0);
-        assert!(
-            (micro - 0.01).abs() < 1e-4,
-            "expected +0.01 EV micro step, got {micro}"
-        );
-        // Clamps cleanly to bounds
-        assert_eq!(capsule_fine_drag_value(4.95, 200.0, 332.0, -5.0, 5.0), 5.0);
-        assert_eq!(
-            capsule_fine_drag_value(-4.95, -200.0, 332.0, -5.0, 5.0),
-            -5.0
-        );
-
-        // Keyboard step ratios: Shift = 5×, Option = 0.2×, plain = 1×
-        let plain = capsule_kbd_step(10.0, false, false);
-        let coarse = capsule_kbd_step(10.0, true, false);
-        let fine = capsule_kbd_step(10.0, false, true);
-        assert!((plain - 0.25).abs() < 1e-6);
-        assert!((coarse - plain * 5.0).abs() < 1e-6);
-        assert!((fine - plain * 0.2).abs() < 1e-6);
+    fn three_way_wheel_diameter_fits_320pt_min_inspector_and_scales_at_540pt() {
+        {
+            let _g = InspectorDeltaGuard::enter(size::INSPECTOR_MIN_W);
+            let inner_w = active_card_inner_w();
+            let d = three_way_wheel_diameter();
+            assert!(
+                (76.0..=128.0).contains(&d),
+                "expected 3-way wheel diameter in [76, 128], got {d}"
+            );
+            assert!(
+                3.0 * d + 2.0 * space::SM <= inner_w + 1e-3,
+                "3 wheels ({d}) + 2 gaps ({}) must fit inside 320pt inner_w ({inner_w})",
+                2.0 * space::SM
+            );
+        }
+        {
+            let _g = InspectorDeltaGuard::enter(size::INSPECTOR_MAX_W);
+            let d = three_way_wheel_diameter();
+            assert_eq!(d, 128.0, "540pt inspector should cap 3-way wheels at 128pt");
+        }
     }
 }

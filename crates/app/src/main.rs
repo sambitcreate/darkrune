@@ -14,6 +14,7 @@
 mod albums_view;
 mod assist_ui;
 mod browser;
+mod capsule_slider;
 mod color_probe;
 mod color_wheel_tex;
 mod command_palette;

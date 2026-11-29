@@ -14,7 +14,7 @@ use rune_editor_decode::facets::photo_facts_with_meta;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::state::AppState;
-use crate::tokens::{border, size, space, ty};
+use crate::tokens::{border, space, ty};
 
 /// GUI Smart Album / facet state.
 pub struct AlbumsState {
@@ -190,7 +190,7 @@ fn chip(k: &Kit, key: String, label: String, active: bool) -> El {
         .label(label.clone())
         .focusable(true)
         .min_w(0.0)
-        .max_w(size::CARD_INNER_W)
+        .max_w(crate::widgets::active_card_inner_w())
         .px(space::MD)
         .py(space::XXS)
         .radius(k.radius.sm)

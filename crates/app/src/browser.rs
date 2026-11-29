@@ -17,7 +17,7 @@ use rune_kit::{
 };
 use rune_theme_opencode::icons;
 
-use crate::list_view::{open_photo_context_menu_by_path, resolve_catalog_index};
+use crate::context_menu::{open_photo_context_menu_by_path, resolve_catalog_index};
 use crate::menu::{trigger_open_folder, trigger_watch_hot_folder};
 use crate::state::AppState;
 use crate::tokens::{border, color, radius, size, space, ty};

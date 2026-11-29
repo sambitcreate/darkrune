@@ -560,7 +560,7 @@ fn context_menus_and_modal_dialogs_are_well_formed() {
 
     for menu in [
         context_menu::build_canvas_menu(&s),
-        context_menu::build_photo_card_menu(&s, 0),
+        context_menu::build_photo_context_menu(&s, 0),
         context_menu::build_layer_row_menu(&s, 0),
         context_menu::build_add_layer_menu(&s),
     ] {

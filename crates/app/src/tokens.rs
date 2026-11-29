@@ -139,6 +139,7 @@ pub mod size {
     pub const THUMB_EMPTY_H: f32 = 92.0;
     pub const FLAG_BADGE: f32 = 16.0;
 
+    #[allow(dead_code)]
     pub const WHEEL_DIAMETER: f32 = 96.0;
     pub const MASTER_WHEEL_DIAMETER: f32 = 152.0;
     pub const WHEEL_PUCK: f32 = 11.0;

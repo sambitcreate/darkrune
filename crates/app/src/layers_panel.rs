@@ -12,8 +12,9 @@ use rune_theme_opencode::icons;
 use crate::state::{AppState, CanvasTool, InfoTip};
 use crate::tokens::{border, color, radius, size, space, ty};
 use crate::widgets::{
-    advanced_disclosure_row, collapsible_section_card, crop_pill_btn, develop_slider_inner,
-    develop_slider_sized, info_badge, mini_reset_btn,
+    CapsuleFillMode, active_card_inner_w, advanced_disclosure_row, capsule_slider_core,
+    collapsible_section_card, crop_pill_btn, develop_slider_inner, develop_slider_sized,
+    info_badge, mini_reset_btn,
 };
 
 /// Compact local-state Scrubbable Capsule for transient brush/heal tool parameters
@@ -29,15 +30,6 @@ pub(crate) fn tool_param_capsule(
     reset_val: f32,
     setter: fn(&mut AppState, f32),
 ) -> El {
-    let min = *range.start();
-    let max = *range.end();
-    let span = (max - min).max(1e-6);
-    let norm = ((value - min) / span).clamp(0.0, 1.0);
-    let width = size::CARD_INNER_W;
-    let fill_w = (norm * width).max(0.0);
-    let edge_x = (norm * width - size::CAPSULE_EDGE_W * 0.5)
-        .clamp(0.0, (width - size::CAPSULE_EDGE_W).max(0.0));
-
     let content_row = row()
         .w_full()
         .h_full()
@@ -51,51 +43,21 @@ pub(crate) fn tool_param_capsule(
                 .color(k.c.text_base),
         );
 
-    let mut capsule = el()
-        .key(key)
-        .role("slider")
-        .label(label)
-        .range_value(f64::from(value), f64::from(min), f64::from(max))
-        .a11y_value(value_fmt)
-        .focusable(true)
-        .cursor(Cursor::ResizeColumn)
-        .w(width)
-        .h(size::CAPSULE_SLIDER_H)
-        .radius(k.radius.lg)
-        .fill(color::capsule_bg(k))
-        .hover(color::capsule_hover(k))
-        .border(border::HAIRLINE, k.c.border_base)
-        .clip_rounded(k.radius.lg);
-
-    if fill_w >= 0.75 {
-        capsule = capsule
-            .child(
-                el().absolute(0.0, 0.0)
-                    .size(fill_w, size::CAPSULE_SLIDER_H)
-                    .fill(color::capsule_fill(k))
-                    .a11y_hidden(),
-            )
-            .child(
-                el().absolute(edge_x, 0.0)
-                    .size(size::CAPSULE_EDGE_W, size::CAPSULE_SLIDER_H)
-                    .fill(color::capsule_edge(k))
-                    .a11y_hidden(),
-            );
-    }
-
-    capsule
-        .child(content_row)
-        .on_drag(move |s: &mut AppState, d: &mut rune::Drag, _| {
-            if d.clicks >= 2 {
-                if d.phase == rune::Phase::Down {
-                    setter(s, reset_val);
-                }
-                return;
-            }
-            let w = d.w.max(1.0);
-            let next = (min + (d.x / w).clamp(0.0, 1.0) * span).clamp(min, max);
-            setter(s, next);
-        })
+    capsule_slider_core(
+        k,
+        key.to_owned(),
+        label.to_owned(),
+        size::CAPSULE_SLIDER_H,
+        active_card_inner_w(),
+        value,
+        range,
+        value_fmt,
+        reset_val,
+        content_row,
+        CapsuleFillMode::UnipolarAlways,
+        false,
+        move |s, _tx, v, _done| setter(s, v),
+    )
 }
 
 /// Complete Capture One Pro 16.9 `Layers` inspector tab:
@@ -128,16 +90,12 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
         .role("button")
         .label("Add adjustment layer")
         .help(if at_cap {
-            "Maximum 8 adjustment layers reached"
+            "Maximum 8 adjustment layers reached — open menu for Interactive AI Select (W)"
         } else {
             "Add adjustment layer (Empty, Filled, Linear, Radial, Luma, AI)"
         })
-        .focusable(!at_cap)
-        .cursor(if at_cap {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Default
-        })
+        .focusable(true)
+        .cursor(Cursor::Default)
         .grow(1.25)
         .min_w(0.0)
         .h(size::PILL_COMPACT_H)
@@ -145,39 +103,22 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
         .center()
         .gap(space::XS)
         .radius(k.radius.sm)
-        .fill(if at_cap { k.c.bg_base } else { k.c.layer_02 })
-        .hover(if at_cap { k.c.bg_base } else { k.c.layer_03 })
-        .border(
-            border::HAIRLINE,
-            if at_cap {
-                k.c.border_muted
-            } else {
-                k.c.border_strong
-            },
-        )
+        .fill(k.c.layer_02)
+        .hover(k.c.layer_03)
+        .border(border::HAIRLINE, k.c.border_strong)
         .child(
             text("+ Add Layer")
                 .font(ty::control_label_medium(k))
-                .color(if at_cap {
-                    k.c.text_faint
-                } else {
-                    k.c.text_base
-                })
+                .color(k.c.text_base)
                 .truncate_fade(),
         )
         .child(
             icon(&icons::CHEVRON_DOWN, size::ICON_XS)
-                .color(if at_cap {
-                    k.c.text_faint
-                } else {
-                    k.c.icon_muted
-                })
+                .color(k.c.icon_muted)
                 .a11y_hidden(),
         )
         .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
-            if s.recipe.layers.len() < MAX_ADJUSTMENT_LAYERS {
-                crate::context_menu::show_add_layer_menu(s, "layer-add-menu", tx);
-            }
+            crate::context_menu::show_add_layer_menu(s, "layer-add-menu", tx);
         });
 
     let ai_add_btn = |key: &'static str,
