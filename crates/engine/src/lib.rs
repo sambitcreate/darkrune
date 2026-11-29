@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use rune_editor_core::{
-    ADVANCED_COLOR_SLICE_COUNT, CURVE_LUT_SIZE, DevelopRecipe, HSL_BAND_COUNT,
+    ADVANCED_COLOR_SLICE_COUNT, AdjustmentLayer, CURVE_LUT_SIZE, DevelopRecipe, HSL_BAND_COUNT,
     LAYER_MASK_ATLAS_HEIGHT, LAYER_MASK_ATLAS_WIDTH, LayerMaskAtlas, LayerMaskItem,
-    MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, PROFILE_LUT_SIZE, ProfileLut3D, ToneCurves,
+    MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, MaskShape, PROFILE_LUT_SIZE, ProfileLut3D, ToneCurves,
     ViewportCamera, bake_layer_mask_atlas, canonical_profile_id, resolve_profile_lut,
 };
 use rune_editor_decode::LinearImage;
@@ -475,6 +475,7 @@ impl DevelopUniforms {
 
 /// GPU resources owned by the develop viewport for a single `wgpu::Device`.
 pub struct DevelopGpuResources {
+    device: wgpu::Device,
     shader: wgpu::ShaderModule,
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -484,8 +485,13 @@ pub struct DevelopGpuResources {
     curve_lut_texture: wgpu::Texture,
     curve_lut_view: wgpu::TextureView,
     uploaded_curves: Option<ToneCurves>,
-    layer_mask_atlas_texture: wgpu::Texture,
-    layer_mask_atlas_view: wgpu::TextureView,
+    /// 1×1 R8Unorm dummy texture bound when no adjustment layer has spatial masks (0 B idle vs 4 MiB).
+    layer_mask_dummy_texture: wgpu::Texture,
+    layer_mask_dummy_view: wgpu::TextureView,
+    layer_mask_dummy_initialized: bool,
+    /// Lazily allocated 2048×2048 R8Unorm layer mask atlas (4 MiB), only present when spatial masks exist.
+    layer_mask_atlas: Option<(wgpu::Texture, wgpu::TextureView)>,
+    layer_mask_atlas_gen: u64,
     uploaded_layer_masks: Option<Vec<Vec<LayerMaskItem>>>,
     profile_lut_texture: wgpu::Texture,
     profile_lut_view: wgpu::TextureView,
@@ -609,11 +615,11 @@ impl DevelopGpuResources {
         });
         let curve_lut_view = curve_lut_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let layer_mask_atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor layer mask atlas 2048x2048 r8unorm"),
+        let layer_mask_dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rune-editor layer mask dummy 1x1 r8unorm"),
             size: wgpu::Extent3d {
-                width: LAYER_MASK_ATLAS_WIDTH,
-                height: LAYER_MASK_ATLAS_HEIGHT,
+                width: 1,
+                height: 1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -623,8 +629,8 @@ impl DevelopGpuResources {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let layer_mask_atlas_view =
-            layer_mask_atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let layer_mask_dummy_view =
+            layer_mask_dummy_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let profile_lut_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rune-editor profile lut 33x33x33 rgba16f"),
@@ -644,6 +650,7 @@ impl DevelopGpuResources {
             profile_lut_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         Self {
+            device: device.clone(),
             shader,
             bind_group_layout,
             pipeline_layout,
@@ -653,8 +660,11 @@ impl DevelopGpuResources {
             curve_lut_texture,
             curve_lut_view,
             uploaded_curves: None,
-            layer_mask_atlas_texture,
-            layer_mask_atlas_view,
+            layer_mask_dummy_texture,
+            layer_mask_dummy_view,
+            layer_mask_dummy_initialized: false,
+            layer_mask_atlas: None,
+            layer_mask_atlas_gen: 0,
             uploaded_layer_masks: None,
             profile_lut_texture,
             profile_lut_view,
@@ -707,10 +717,83 @@ impl DevelopGpuResources {
         self.uploaded_curves = Some(recipe.curves.clone());
     }
 
-    fn write_layer_mask_atlas(&self, queue: &wgpu::Queue, atlas: &LayerMaskAtlas) {
+    fn active_layer_mask_atlas_view(&self) -> &wgpu::TextureView {
+        self.layer_mask_atlas
+            .as_ref()
+            .map_or(&self.layer_mask_dummy_view, |(_, v)| v)
+    }
+
+    fn ensure_layer_mask_dummy_initialized(&mut self, queue: &wgpu::Queue) {
+        if self.layer_mask_dummy_initialized {
+            return;
+        }
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.layer_mask_atlas_texture,
+                texture: &self.layer_mask_dummy_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[0u8],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(1),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.layer_mask_dummy_initialized = true;
+    }
+
+    fn rebuild_develop_bind_group(&mut self) {
+        let Some(view) = self.photo_view.as_ref() else {
+            return;
+        };
+        let mask_view = self.active_layer_mask_atlas_view();
+        self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rune-editor develop bg"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.curve_lut_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(mask_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&self.profile_lut_view),
+                },
+            ],
+        }));
+    }
+
+    fn write_layer_mask_atlas(
+        texture: &wgpu::Texture,
+        queue: &wgpu::Queue,
+        atlas: &LayerMaskAtlas,
+    ) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -729,8 +812,9 @@ impl DevelopGpuResources {
         );
     }
 
-    /// Bakes and uploads the `2048×2048` `R8Unorm` layer mask atlas ONLY when layer masks
-    /// have changed since the last upload (zero re-bake or allocation on 120Hz local slider drags).
+    /// Lazily allocates and uploads the `2048×2048` `R8Unorm` layer mask atlas ONLY when at least
+    /// one local adjustment layer has an enabled spatial mask; binds a `1×1` dummy otherwise
+    /// (`0 B` idle vs `4 MiB`) and skips work on 120Hz local slider drags.
     pub fn ensure_layer_masks_uploaded(&mut self, queue: &wgpu::Queue, recipe: &DevelopRecipe) {
         let slice = &recipe.layers[..recipe.layers.len().min(MAX_ADJUSTMENT_LAYERS)];
         let unchanged = self.uploaded_layer_masks.as_ref().is_some_and(|cached| {
@@ -741,10 +825,47 @@ impl DevelopGpuResources {
                     .all(|(c, l)| c.as_slice() == l.masks.as_slice())
         });
         if unchanged {
+            self.ensure_layer_mask_dummy_initialized(queue);
             return;
         }
-        let atlas = bake_layer_mask_atlas(slice);
-        self.write_layer_mask_atlas(queue, &atlas);
+
+        let has_spatial = slice_has_spatial_adj_masks(slice);
+        if has_spatial {
+            let mut allocated = false;
+            if self.layer_mask_atlas.is_none() {
+                let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("rune-editor layer mask atlas 2048x2048 r8unorm"),
+                    size: wgpu::Extent3d {
+                        width: LAYER_MASK_ATLAS_WIDTH,
+                        height: LAYER_MASK_ATLAS_HEIGHT,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                self.layer_mask_atlas = Some((tex, view));
+                self.layer_mask_atlas_gen = self.layer_mask_atlas_gen.wrapping_add(1);
+                allocated = true;
+            }
+            let atlas = bake_layer_mask_atlas(slice);
+            let (tex, _) = self.layer_mask_atlas.as_ref().unwrap();
+            Self::write_layer_mask_atlas(tex, queue, &atlas);
+            if allocated {
+                self.rebuild_develop_bind_group();
+            }
+        } else {
+            self.ensure_layer_mask_dummy_initialized(queue);
+            if self.layer_mask_atlas.take().is_some() {
+                self.layer_mask_atlas_gen = self.layer_mask_atlas_gen.wrapping_add(1);
+                self.rebuild_develop_bind_group();
+                let _ = self.device.poll(wgpu::PollType::Poll);
+            }
+        }
         self.uploaded_layer_masks = Some(slice.iter().map(|l| l.masks.clone()).collect());
     }
 
@@ -854,8 +975,7 @@ impl DevelopGpuResources {
             self.uploaded_curves = Some(ToneCurves::default());
         }
         if self.uploaded_layer_masks.is_none() {
-            let empty = LayerMaskAtlas::empty();
-            self.write_layer_mask_atlas(queue, &empty);
+            self.ensure_layer_mask_dummy_initialized(queue);
             self.uploaded_layer_masks = Some(Vec::new());
         }
         if self.uploaded_profile_lut.is_none() {
@@ -904,40 +1024,9 @@ impl DevelopGpuResources {
         );
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rune-editor develop bg"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&self.curve_lut_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self.layer_mask_atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&self.profile_lut_view),
-                },
-            ],
-        });
-
         self.photo_texture = Some(texture);
         self.photo_view = Some(view);
-        self.bind_group = Some(bind_group);
+        self.rebuild_develop_bind_group();
         self.uploaded_generation = generation;
         self.uploaded_size = [image.width, image.height];
     }
@@ -946,11 +1035,37 @@ impl DevelopGpuResources {
         self.uploaded_size
     }
 
+    /// Releases idle offscreen HDR targets, spatial pyramid, creative mask atlas, and lazy
+    /// adjustment-layer mask atlas (e.g. when switching to Settings / Export / Grid Browser).
+    /// Returns `true` if any heavy offscreen textures were dropped.
+    pub fn release_idle_vram(&mut self) -> bool {
+        let mut released = false;
+        self.creative_active = false;
+        if let Some(creative) = self.creative.as_mut() {
+            released |= creative.release_idle_vram();
+        }
+        if self.layer_mask_atlas.take().is_some() {
+            self.uploaded_layer_masks = None;
+            self.layer_mask_atlas_gen = self.layer_mask_atlas_gen.wrapping_add(1);
+            self.rebuild_develop_bind_group();
+            released = true;
+        }
+        if released {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+        }
+        released
+    }
+
     #[cfg(test)]
     pub(crate) fn has_creative_offscreen_vram(&self) -> bool {
         self.creative
             .as_ref()
             .is_some_and(creative_gpu::CreativeGpuState::has_allocated_offscreen_vram)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_layer_mask_atlas_allocated(&self) -> bool {
+        self.layer_mask_atlas.is_some()
     }
 
     /// Prepares the multi-pass Creative Layer GPU pipeline (Pass 1 cached base HDR develop +
@@ -971,8 +1086,10 @@ impl DevelopGpuResources {
     ) {
         if !has_active_creative_layers(recipe) {
             self.creative_active = false;
-            if let Some(creative) = self.creative.as_mut() {
-                creative.release_idle_vram();
+            if let Some(creative) = self.creative.as_mut()
+                && creative.release_idle_vram()
+            {
+                let _ = device.poll(wgpu::PollType::Poll);
             }
             return;
         }
@@ -980,6 +1097,11 @@ impl DevelopGpuResources {
             self.creative_active = false;
             return;
         };
+        let mask_view = self
+            .layer_mask_atlas
+            .as_ref()
+            .map_or(&self.layer_mask_dummy_view, |(_, v)| v);
+        let mask_gen = self.layer_mask_atlas_gen;
         let creative = self.creative.get_or_insert_with(|| {
             creative_gpu::CreativeGpuState::new(device, queue, &self.shader, &self.pipeline_layout)
         });
@@ -996,7 +1118,8 @@ impl DevelopGpuResources {
             photo_view,
             &self.sampler,
             &self.curve_lut_view,
-            &self.layer_mask_atlas_view,
+            mask_view,
+            mask_gen,
             &self.profile_lut_view,
             &self.uniform_buffer,
         );
@@ -1055,6 +1178,15 @@ impl DevelopGpuResources {
         pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..6, 0..1);
     }
+}
+
+fn slice_has_spatial_adj_masks(slice: &[AdjustmentLayer]) -> bool {
+    slice.iter().any(|layer| {
+        layer
+            .masks
+            .iter()
+            .any(|item| item.enabled && !matches!(item.shape, MaskShape::LumaRange { .. }))
+    })
 }
 
 #[cfg(test)]

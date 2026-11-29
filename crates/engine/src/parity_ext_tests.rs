@@ -1910,3 +1910,212 @@ fn gpu_cpu_parity_layer_reorder_mask_cache_3item_masks_and_vram_hygiene() {
         "reorder + 3/4-item mixed-op masks + VRAM hygiene parity: order_a={diff_a:.2e}, order_b={diff_b:.2e}"
     );
 }
+
+#[test]
+fn viewport_adaptive_hdr_sizing_and_zoom_shrink() {
+    let recipe = DevelopRecipe::default();
+    let img_40mp = [7728, 5152];
+
+    // Fit view inside 1920x1080 window (photo slot ~1280x820): ceil(1230 * 1.25) -> 1538 -> 1664x1109
+    let cam_fit = ViewportCamera::default();
+    let u_1080 = DevelopUniforms::build(
+        [100.0, 60.0, 1280.0, 820.0],
+        [1920, 1080],
+        img_40mp,
+        &cam_fit,
+        &recipe,
+        false,
+    );
+    let (w1, h1) = crate::creative_gpu::compute_hdr_size(img_40mp, &u_1080, 16384);
+    assert!(
+        w1 <= 2560 && h1 <= 2560 && w1 >= 1536,
+        "1080p fit HDR should be viewport-adaptive <= 2560px, got {w1}x{h1}"
+    );
+
+    // Fit view on 5K / 16" MBP display: capped strictly at 2560px long edge
+    let u_5k = DevelopUniforms::build(
+        [0.0, 0.0, 3800.0, 2400.0],
+        [5120, 2880],
+        img_40mp,
+        &cam_fit,
+        &recipe,
+        false,
+    );
+    let (w_fit, h_fit) = crate::creative_gpu::compute_hdr_size(img_40mp, &u_5k, 16384);
+    assert_eq!(
+        (w_fit, h_fit),
+        (2560, 1707),
+        "5K fit HDR must cap at 2560px long edge"
+    );
+
+    // Zoom > 1.05 or Loupe ON: capped strictly at 4096px (never 8192px!)
+    let cam_zoom = ViewportCamera {
+        zoom: 3.0,
+        ..ViewportCamera::default()
+    };
+    let u_zoom = DevelopUniforms::build(
+        [0.0, 0.0, 3800.0, 2400.0],
+        [5120, 2880],
+        img_40mp,
+        &cam_zoom,
+        &recipe,
+        false,
+    );
+    let (w_zoom, h_zoom) = crate::creative_gpu::compute_hdr_size(img_40mp, &u_zoom, 16384);
+    assert_eq!(
+        (w_zoom, h_zoom),
+        (4096, 2731),
+        "zoomed HDR must cap at 4096px (never 8192px)"
+    );
+
+    let cam_loupe = ViewportCamera {
+        loupe_enabled: true,
+        loupe_zoom: 4.0,
+        ..ViewportCamera::default()
+    };
+    let u_loupe = DevelopUniforms::build(
+        [0.0, 0.0, 2400.0, 1600.0],
+        [3456, 2234],
+        img_40mp,
+        &cam_loupe,
+        &recipe,
+        false,
+    );
+    let (w_loupe, h_loupe) = crate::creative_gpu::compute_hdr_size(img_40mp, &u_loupe, 16384);
+    assert_eq!(
+        (w_loupe, h_loupe),
+        (4096, 2731),
+        "loupe HDR must cap at 4096px"
+    );
+
+    // Small / parity test image stays exact 1:1
+    let small = [1200, 800];
+    let u_small = DevelopUniforms::build(
+        [0.0, 0.0, 1256.0, 856.0],
+        [1256, 856],
+        small,
+        &cam_fit,
+        &recipe,
+        false,
+    );
+    assert_eq!(
+        crate::creative_gpu::compute_hdr_size(small, &u_small, 16384),
+        (1200, 800)
+    );
+}
+
+#[test]
+fn lazy_layer_mask_atlas_and_two_target_pingpong_parity() {
+    use rune_editor_core::creative::{CreativeLayer, CreativeLayerKind};
+    use rune_editor_core::{AdjustmentLayer, MaskShape};
+
+    let Some((device, queue)) = require_gpu_device() else {
+        return;
+    };
+    let mut gpu = DevelopGpuResources::new(&device);
+    let img = creative_rect_hdr_image(60, 40);
+    gpu.ensure_image_uploaded(&device, &queue, 221, &img);
+
+    // 1. Lazy layer_mask_atlas: 0 B idle when no spatial adjustment masks exist
+    assert!(!gpu.has_layer_mask_atlas_allocated());
+    let luma_only_recipe = DevelopRecipe {
+        layers: vec![AdjustmentLayer::new_with_mask(
+            "luma_only",
+            "Luma Only",
+            MaskShape::LumaRange {
+                low: 0.2,
+                high: 0.8,
+                low_falloff: 0.1,
+                high_falloff: 0.1,
+            },
+        )],
+        ..DevelopRecipe::default()
+    };
+    gpu.ensure_layer_masks_uploaded(&queue, &luma_only_recipe);
+    assert!(
+        !gpu.has_layer_mask_atlas_allocated(),
+        "LumaRange-only layer should not allocate 4 MiB spatial mask atlas"
+    );
+
+    // Adding a spatial mask lazily allocates it; removing drops it cleanly
+    let spatial_adj_recipe = DevelopRecipe {
+        layers: vec![AdjustmentLayer::new_with_mask(
+            "spatial_radial",
+            "Radial",
+            MaskShape::RadialGradient {
+                center: [0.5, 0.5],
+                radius: [0.3, 0.3],
+                angle_deg: 0.0,
+                feather: 0.4,
+            },
+        )],
+        ..DevelopRecipe::default()
+    };
+    gpu.ensure_layer_masks_uploaded(&queue, &spatial_adj_recipe);
+    assert!(gpu.has_layer_mask_atlas_allocated());
+    gpu.ensure_layer_masks_uploaded(&queue, &DevelopRecipe::default());
+    assert!(
+        !gpu.has_layer_mask_atlas_allocated(),
+        "clearing spatial adjustment masks should drop the 4 MiB atlas"
+    );
+
+    // 2. Two ChromaticDispersion layers (no pyramid!) exercise DevelopedHdr <-> OpticsA ping-pong
+    //    without read/write texture hazards, followed by post-only tweak and pre-disable restore!
+    let disp_a = CreativeLayer::new(
+        "disp_a",
+        "Disp A",
+        CreativeLayerKind::ChromaticDispersion {
+            amount: 0.45,
+            radial_falloff: 0.5,
+            angle_deg: 0.0,
+            cyan_red_balance: 0.1,
+        },
+    );
+    let disp_b = CreativeLayer::new(
+        "disp_b",
+        "Disp B",
+        CreativeLayerKind::ChromaticDispersion {
+            amount: 0.35,
+            radial_falloff: 0.3,
+            angle_deg: 35.0,
+            cyan_red_balance: -0.2,
+        },
+    );
+    let post_layer = CreativeLayer::new(
+        "headroom",
+        "Headroom",
+        CreativeLayerKind::TonalHeadroom {
+            shadow_lift: 0.25,
+            shadow_range_lo: 0.0,
+            shadow_range_hi: 0.35,
+            highlight_pull: 0.2,
+            highlight_range_lo: 0.65,
+            highlight_range_hi: 1.0,
+        },
+    );
+    let two_disp = DevelopRecipe {
+        creative_layers: vec![disp_a, disp_b, post_layer.clone()],
+        ..DevelopRecipe::default()
+    };
+    let (diff_two, worst_two, _) =
+        render_rect_creative_parity(&device, &queue, &mut gpu, &img, &two_disp);
+    assert!(
+        diff_two < 2e-3,
+        "2x ChromaticDispersion ping-pong parity drift: max={diff_two:.6} at {worst_two}"
+    );
+
+    // Disabling both pre-tonemap layers must re-run Pass 1 to restore clobbered developed_hdr!
+    let post_only = DevelopRecipe {
+        creative_layers: vec![post_layer],
+        ..DevelopRecipe::default()
+    };
+    let (diff_restore, worst_restore, _) =
+        render_rect_creative_parity(&device, &queue, &mut gpu, &img, &post_only);
+    assert!(
+        diff_restore < 2e-3,
+        "post-only after clobbered developed_hdr parity drift: max={diff_restore:.6} at {worst_restore}"
+    );
+
+    assert!(gpu.release_idle_vram());
+    assert!(!gpu.has_creative_offscreen_vram());
+}
