@@ -1101,3 +1101,119 @@ rd session watch ./Jones2026/Capture --once        # uses the template's default
 Response includes `root`, `capture`/`selects`/`output`/`trash`, `extra_folders`, `created`, `existing`, `smart_albums_seeded`, `session_file_preserved`, `defaults_file_preserved`.
 
 **GUI:** `File ▸ Session ▸ New Session from Template ▸ <template>…` picks a root folder, builds the session, opens its capture folder and starts the hot-folder watch. `File ▸ Session ▸ Save Session as Template` saves the open session (its root, resolving a `Capture/` folder to the parent) as a template named after the session folder. It never overwrites an existing template of the same name; use `rd session template save --overwrite` for that.
+
+---
+
+## Creativity-First Analog Studio, Creative Layer Stack & Repeatable Looks (`.rlook.json`)
+
+Rune Darkroom includes a first-class, GPU↔CPU-identical analog creative engine (`crates/core/src/{creative,creative_math,textures,knowledge,looks}.rs`), a 14-tile seamless built-in analog texture bank (+ 6 pure-procedural `proc:*` tiles + imported `user:*` PNGs), a shared **Analog Creative Knowledge Base** (20 film stocks, 12 paper substrates, 12 darkroom/optical processes, 15 coupled analog recipe rules), and repeatable **`.rlook.json` Looks** with deterministic per-photo seeding.
+
+### 1. Creativity-First AI Agent Workflow (6 Steps)
+
+1. **Analyze the Photo & Request Tailored Suggestions:**
+   ```bash
+   rd creative kb suggest photo.ARW
+   # Or over MCP (omit `path` to analyze the live GUI canvas):
+   # rune_creative_kb { "action": "suggest_for_photo", "path": "photo.ARW" }
+   ```
+   Inspect `analysis_summary` (tone key, dynamic range, clipping %, skin coverage %) and ranked `suggestions` (recommended film stock, paper substrate, suggested layers, and portrait/clipping guardrails).
+
+2. **Query the Analog Creative Knowledge Base (Zero Guesswork):**
+   Always follow the coupled analog signal-chain rules rather than stacking effects in arbitrary order:
+   - **Stage 1 — Pre-Tonemap Linear HDR Optics:** `halation`, `bloom`, `lens_blur`, `chromatic_dispersion` run in linear HDR light BEFORE filmic tonemapping so only real speculars halo.
+   - **Stage 2 — Underlying-Luminance `Blend-If` Tonal Headroom (`tonal_headroom`):** Lifts dead blacks (`0..71/255`) via Screen and pulls blown whites (`61..255/255`) via Linear Burn so downstream textures bite across the entire tonal range.
+   - **Stage 3 — Dual-Scale Neutral-50% `Soft Light` Base (`base_substrate`):** Combines `base_organic_grain`, `base_halftone_screen`, and orthogonal paper tooth with zero exposure shift.
+   - **Stage 4 — Multi-Angle Texture Interference & Special-8 Fill (`texture_stack`, `analog_grain`, `dust_and_scratches`, `light_leak`, `gradient_map`, `halftone`):**
+     - Route `DarkBase` tiles (`grain_fine_35mm`, `grain_high_iso`, `grit_xerox_reticulation`, `fiber_brushed_horizontal`) to `screen_diff`; route `Midtone`/`BrightPaper` tiles (`paper_cotton_rag`, `paper_baryta_tooth`, `paper_mottled_pulp`) to `paper_burn` or `soft_weave`.
+     - Modulate harsh nonlinear **Special-8** modes (`color_burn`, `linear_burn`, `color_dodge`, `linear_dodge`, `difference`) via **`fill_opacity`** (scales the operand inside the nonlinear formula) instead of only `opacity`.
+   - **Stage 5 — Post-Texture Film LUT (`film_lut`):** Place `film_lut` AFTER `texture_stack` so `shadow_toe_crush` + `matte_white_cap` anchor and color-tint the lifted shadow texture fog inside the film curve.
+   - **Final Layer — Physical Border (`border_frame`):** Always last so film rebates, Polaroid mounts, and deckled paper edges stay crisp.
+
+3. **Compose a Custom Creative Layer Stack (`rd fx` / `rune_creative_stack`):**
+   ```bash
+   rd fx add photo.ARW --type halation --param amount=0.75 --param threshold=1.05
+   rd fx add photo.ARW --type tonal_headroom --param shadow_lift=0.22 --param highlight_pull=0.16
+   rd fx add photo.ARW --type texture_stack --texture paper_cotton_rag --blend normal \
+     --opacity 0.45 --fill 0.65 --blend-if 0.0,0.28,0.85,1.0 --param mode=paper_burn --param tint_strength=0.18
+   rd fx add photo.ARW --type film_lut --param profile_id=warm_portra --param shadow_toe_crush=0.05 --param matte_white_cap=0.95
+   rd fx mask-add photo.ARW --index 2 --kind radial --op subtract --center 0.5,0.42 --radius 0.25,0.28 --feather 0.5
+   rd fx reroll photo.ARW
+   ```
+
+4. **Render Visual Proof & Verify:**
+   ```bash
+   rd preview photo.ARW -o /tmp/creative-check.jpg --max-edge 1280
+   # Or MCP: rune_preview_photo { "max_edge": 1024 }
+   ```
+
+5. **Save as a Repeatable `.rlook.json` Look:**
+   ```bash
+   rd look save photo.ARW --name "Warm Cotton Editorial" \
+     --description "Portra 400 with halation, cotton rag paper burn, and matte toe" \
+     --tags editorial,portrait,warm --mood warm,soft --seed-policy per-photo
+   ```
+
+6. **Batch Apply, Remix, or Randomize Across a Shoot (Deterministic Per-Photo Seeding):**
+   ```bash
+   rd look apply warm_cotton_editorial ./shoot --picks --intensity 0.85 --per-photo-seed
+   rd look remix portra_400_cotton cinestill_800t_halation ./shoot/night01.ARW --weight 0.35 --save-as "Golden Neon"
+   rd look randomize ./shoot/night01.ARW --scope subtle
+   rd look export golden_neon -o ./deliverables/golden_neon.rlook.json
+   ```
+   And inside declarative `rd batch run <job.json>` manifests, use `apply_look` and `remix_look` operations:
+   ```json
+   {
+     "name": "Editorial Analog Look",
+     "ops": [
+       { "op": "apply_look", "id": "portra_400_cotton", "intensity": 0.88, "preserve_wb": true },
+       { "op": "remix_look", "look_a": "portra_400_cotton", "look_b": "cinestill_800t_halation", "mix": 0.25, "intensity": 0.9 }
+     ]
+   }
+   ```
+
+### 2. CLI Command Reference (`rd creative`, `rd fx`, `rd look`)
+
+| Command | Purpose & Flags |
+|---|---|
+| `rd creative kb list` | List Knowledge Base entries (`--category film\|paper\|process\|rule`, `--mood <tag>`) |
+| `rd creative kb search <query>` | Substring search across stocks, substrates, processes, and coupled rules (`--category`, `--mood`) |
+| `rd creative kb show <id>` | Full details for a single KB entry (e.g. `portra_400`, `cotton_rag_fine_art`, `special_eight_fill_vs_opacity`) |
+| `rd creative kb suggest <photo>` | Run `analyze_linear_proxy` + `suggest_looks_for_analysis` for photo-specific Looks & guardrails (`--proxy-edge`) |
+| `rd creative textures list` | List 14 built-in seamless tiles, 6 `proc:*` tiles, and `user:*` PNGs (`--category paper\|fiber\|grain\|grit\|base\|procedural\|user`) |
+| `rd creative textures show <id>` | Show texture descriptor and measured tile mean/std/dimensions |
+| `rd creative textures import <file>` | Validate (max `8 MiB`, `2048×2048` PNG) and import into `~/.config/rune-darkroom/textures/` as `user:<slug>` (`--name <slug>`) |
+| `rd fx list <photo>` | List ordered creative layers, stages, blend modes, fill/opacity, masks, and `look_seed` |
+| `rd fx add <photo> --type <kind>` | Append/insert layer (`--name`, `--id`, `--blend`, `--opacity`, `--fill`, `--blend-if b0,b1,w0,w1`, `--texture <id>`, `--seed <u64>`, `--index <i>`, repeatable `--param key=val`) |
+| `rd fx update <photo> --index <i>` | Update layer properties (`--name`, `--blend`, `--opacity`, `--fill`, `--blend-if <range\|none>`, `--texture`, `--seed`, `--enabled true\|false`, `--param key=val`) |
+| `rd fx reorder <photo> --from <i> --to <j>` | Move a creative layer to a new stack position |
+| `rd fx mask-add <photo> --index <i> --kind <k>` | Add `filled\|linear\|radial\|luma` mask (`--op add\|subtract\|intersect`, `--invert`, geometry/luma flags) |
+| `rd fx reroll <photo>` | Deterministically reroll global `look_seed` (or layer seed with `--index <i>`, optional explicit `--seed <u64>`) |
+| `rd fx remove <photo> --index <i>` / `rd fx clear <photo>` | Remove one layer or clear the entire creative stack |
+| `rd look list` | List 14 curated built-in Looks + user `.rlook.json` Looks (`--family`, `--mood`, `--builtin-only`, `--user-only`) |
+| `rd look show <id>` | Show full Look DNA, pre-grade `recipe_patch`, `creative_layers`, and `macros` |
+| `rd look save <photo> --name <name>` | Extract recipe + creative stack (excluding crop/geometry) to `~/.config/rune-darkroom/looks/<slug>.rlook.json` (`--description`, `--tags`, `--mood`, `--seed-policy locked\|per-photo`, `--seed`, `--overwrite`) |
+| `rd look apply <look_id> <paths...>` | Apply Look non-destructively (`--intensity 0..1`, `--seed`, `--per-photo-seed`, `--preserve-wb`, `--recursive`, `--picks`, `--min-rating`) |
+| `rd look remix <look_a> <look_b> [paths...]` | Blend two Looks (`--weight 0..1`, `--intensity`, `--seed`, `--per-photo-seed`, `--preserve-wb`, `--save-as <name>`) |
+| `rd look randomize <photo>` | Deterministic variation (`--scope seed\|subtle\|wild`, `--seed <u64>`) |
+| `rd look export <id> -o <file.rlook.json>` | Export portable `.rlook.json` (`--overwrite`, refuses RAW/source paths) |
+| `rd look import <file.rlook.json>` | Validate (`.rlook.json`, `<= 1 MiB`) and import into user looks (`--name`, `--overwrite`) |
+| `rd look delete <id>` | Delete a saved user Look (refuses deleting built-in Looks) |
+
+### 3. Local MCP (`2025-11-25`) Creative Resources & Tools
+
+**3 New Read-Only MCP Resources (`resources/list` & `resources/read`):**
+- `rune://creative/knowledge` — Complete Analog Creative Knowledge Base JSON (stocks, substrates, processes, coupled rules).
+- `rune://creative/textures` — All built-in seamless tiles, pure-procedural `proc:*` tiles, and user `user:*` textures.
+- `rune://creative/looks` — All 14 built-in Looks plus saved user `.rlook.json` Looks.
+
+**3 New MCP Tools + `rune_edit_photo` Integration:**
+- **`rune_creative_kb`** (`read_only_hint: true`):
+  - Actions: `search`, `list_stocks`, `list_papers`, `list_processes`, `list_rules`, `list_textures`, `get_entry`, `suggest_for_photo` (analyzes `path` or live GUI canvas when `path` is omitted).
+- **`rune_creative_stack`** (live GUI canvas sync + `⌘Z` undo + atomic sidecar preserving prior `revision`/`history`):
+  - Actions: `list`, `add`, `update`, `remove`, `reorder`, `toggle`, `set_mask`, `reroll_seed`, `clear`.
+  - Strict validation: max `12` layers (`MAX_CREATIVE_LAYERS`), finite/range-checked parameters, validated `texture_id` and `blend_mode`, unknown keys rejected.
+- **`rune_looks`** (live GUI canvas sync + `⌘Z` undo + pinned `~/.config/rune-darkroom/looks`):
+  - Actions: `list`, `show`, `save`, `apply`, `remix`, `randomize`, `delete`, `export_look`, `import_look`.
+  - Strict security: never accepts untrusted base directory overrides, traversal-safe slugs (`sanitize_look_slug`), `.rlook.json` extension enforcement on `export_look`/`import_look`, `1 MiB` (`MAX_LOOK_BYTES`) cap, `overwrite: false` default, and `guard_not_source`.
+- **`rune_edit_photo`:**
+  - Accepts optional `look: { "id": "portra_400_cotton", "intensity": 0.85, "seed": 42, "preserve_wb": false }` alongside `patch` (which also accepts `creative_layers`, `creative_ops`, and `look_seed`).

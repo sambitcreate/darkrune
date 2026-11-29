@@ -6,7 +6,10 @@
 
 mod cmd_albums;
 mod cmd_assist;
+mod cmd_creative;
 mod cmd_export_output;
+mod cmd_fx;
+mod cmd_look;
 mod cmd_masks;
 mod cmd_meta;
 mod cmd_pickers;
@@ -336,6 +339,21 @@ pub enum Command {
     Style {
         #[command(subcommand)]
         sub: StyleCmd,
+    },
+    /// Query the Analog Creative Knowledge Base (film stocks, paper substrates, processes, rules) and manage seamless textures.
+    Creative {
+        #[command(subcommand)]
+        sub: cmd_creative::CreativeCmd,
+    },
+    /// Compose and edit non-destructive Creative Layer Stacks (`list`, `add`, `update`, `reorder`, `mask-add`, `reroll`, `remove`, `clear`).
+    Fx {
+        #[command(subcommand)]
+        sub: cmd_fx::FxCmd,
+    },
+    /// Manage repeatable `.rlook.json` Creative Looks (`list`, `show`, `save`, `apply`, `remix`, `randomize`, `export`, `import`, `delete`).
+    Look {
+        #[command(subcommand)]
+        sub: cmd_look::LookCmd,
     },
     /// Capture One-style Selective Adjustments Clipboard: copy selected or adjusted tool groups across photos.
     CopyLook(CopyLookArgs),
@@ -1273,6 +1291,9 @@ fn command_name(cmd: &Command) -> &'static str {
         Command::Cull(_) => "cull",
         Command::Variant { .. } => "variant",
         Command::Style { .. } => "style",
+        Command::Creative { .. } => "creative",
+        Command::Fx { .. } => "fx",
+        Command::Look { .. } => "look",
         Command::CopyLook(_) => "copy-look",
         Command::Layer { .. } => "layer",
         Command::Model { .. } => "model",

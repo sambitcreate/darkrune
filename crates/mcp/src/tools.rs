@@ -48,6 +48,9 @@ mod assist_tools;
 #[path = "tools_masks.rs"]
 mod mask_tools;
 
+#[path = "tools_creative.rs"]
+mod creative_tools;
+
 /// Image extensions permitted for MCP file outputs (`out` on `rune_preview_photo` and `rune_cull_or_export`).
 const ALLOWED_MCP_OUTPUT_EXTENSIONS: &[&str] =
     &["jpg", "jpeg", "png", "tif", "tiff", "webp", "psd"];
@@ -176,6 +179,8 @@ pub struct McpService {
     last_tool: Mutex<Option<String>>,
     styles_dir_override: Option<PathBuf>,
     profiles_dir_override: Option<PathBuf>,
+    looks_dir_override: Option<PathBuf>,
+    textures_dir_override: Option<PathBuf>,
 }
 
 impl McpService {
@@ -187,6 +192,8 @@ impl McpService {
             last_tool: Mutex::new(None),
             styles_dir_override: None,
             profiles_dir_override: None,
+            looks_dir_override: None,
+            textures_dir_override: None,
         }
     }
 
@@ -202,6 +209,32 @@ impl McpService {
     pub fn with_profiles_dir(mut self, dir: PathBuf) -> Self {
         self.profiles_dir_override = Some(dir);
         self
+    }
+
+    /// Configures a custom Creative Looks directory (Rust-only API for hermetic tests; never
+    /// exposed to untrusted MCP JSON-RPC arguments).
+    pub fn with_looks_dir(mut self, dir: PathBuf) -> Self {
+        self.looks_dir_override = Some(dir);
+        self
+    }
+
+    /// Configures a custom User Textures directory (Rust-only API for hermetic tests; never
+    /// exposed to untrusted MCP JSON-RPC arguments).
+    pub fn with_textures_dir(mut self, dir: PathBuf) -> Self {
+        self.textures_dir_override = Some(dir);
+        self
+    }
+
+    pub(crate) fn looks_dir(&self) -> PathBuf {
+        self.looks_dir_override
+            .clone()
+            .unwrap_or_else(rune_editor_core::default_looks_dir)
+    }
+
+    pub(crate) fn textures_dir(&self) -> PathBuf {
+        self.textures_dir_override
+            .clone()
+            .unwrap_or_else(rune_editor_core::default_textures_dir)
     }
 
     pub fn request_count(&self) -> u64 {
@@ -252,6 +285,24 @@ impl McpService {
                             "uri": "rune://session/active",
                             "name": "Active Rune Darkroom Session",
                             "description": "Current open photograph, develop recipe overrides, rating, and folder session state when connected to the desktop app.",
+                            "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "rune://creative/knowledge",
+                            "name": "Analog Creative Knowledge Base",
+                            "description": "Curated 20 film stocks, 12 paper substrates, 12 darkroom/optical analog processes, and 15 coupled analog recipe rules (Blend-If headroom, Special-8 fill opacity, post-texture LUT ordering).",
+                            "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "rune://creative/textures",
+                            "name": "Seamless Analog Texture Bank",
+                            "description": "All 14 built-in 512x512 seamless R8Unorm analog texture tiles, 6 pure-procedural tiles, and imported user textures.",
+                            "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "rune://creative/looks",
+                            "name": "Repeatable Creative Looks Catalog",
+                            "description": "All curated built-in Looks and saved user .rlook.json repeatable Creative Looks with DNA, layers, and macro controls.",
                             "mimeType": "application/json"
                         }
                     ]
@@ -320,6 +371,48 @@ impl McpService {
                     }),
                 )
             }
+            "rune://creative/knowledge" => {
+                let payload = self.resource_creative_knowledge();
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }),
+                )
+            }
+            "rune://creative/textures" => {
+                let payload = self.resource_creative_textures();
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }),
+                )
+            }
+            "rune://creative/looks" => {
+                let payload = self.resource_creative_looks();
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }),
+                )
+            }
             _ => jsonrpc_error(
                 Some(id),
                 rpc_err::INVALID_PARAMS,
@@ -359,6 +452,9 @@ impl McpService {
             "rune_smart_adjust" => self.tool_smart_adjust(&args),
             "rune_interop" => self.tool_interop(&args),
             "rune_cull_assist" => self.tool_cull_assist(&args),
+            "rune_creative_kb" => self.tool_creative_kb(&args),
+            "rune_creative_stack" => self.tool_creative_stack(&args),
+            "rune_looks" => self.tool_looks(&args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -651,6 +747,7 @@ impl McpService {
             const ALLOWED: &[&str] = &[
                 "path",
                 "preset",
+                "look",
                 "mix",
                 "auto",
                 "auto_tools",
@@ -898,6 +995,15 @@ impl McpService {
             }
         }
 
+        if let Some(look_val) = args.get("look") {
+            let photo_key = path_opt.as_ref().map(|p| p.to_string_lossy().into_owned());
+            if let Err(e) =
+                self.apply_edit_photo_look_arg(look_val, &mut meta.recipe, photo_key.as_deref())
+            {
+                return e;
+            }
+        }
+
         if let Err(e) = self::smart_tools::apply_mcp_levels_pick(args, &img, &mut meta.recipe) {
             return e;
         }
@@ -981,6 +1087,9 @@ impl McpService {
                     );
                 }
             };
+            if let Err(e) = creative_tools::validate_creative_patch_fields(&patch) {
+                return e;
+            }
             if let Err(e) = patch.apply_to(&mut meta.recipe, src_dims) {
                 return tool_err("VALIDATION_ERROR", e.to_string(), None);
             }
@@ -4756,6 +4865,18 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                 "properties": {
                     "path": { "type": "string", "description": "Optional photo path; omit to edit the live GUI canvas." },
                     "preset": { "type": "string", "enum": presets },
+                    "look": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["id"],
+                        "description": "Optional repeatable Creative Look (`{id, intensity?, seed?, preserve_wb?}`) applied before `patch`/`set` (preserves crop/geometry).",
+                        "properties": {
+                            "id": { "type": "string", "description": "Built-in or user saved Look ID." },
+                            "intensity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
+                            "seed": { "type": "integer", "minimum": 0 },
+                            "preserve_wb": { "type": "boolean", "default": false }
+                        }
+                    },
                     "mix": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
                     "auto": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze", "ca", "tone", "all"] }, "description": "Auto tools. `all` runs `auto_tools` (or the settings.json Auto Adjust checklist); `tone` = exposure+contrast+hdr; `rotate`/`keystone` solve geometry.straighten_deg / keystone_vertical+horizontal from line detection; `dehaze` sets dehaze from a dark-channel haze estimate; `ca` sets lens.chromatic_aberration by aligning red/blue edges to green." },
                     "levels_pick": {
@@ -5155,6 +5276,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
         interop::tool_definition(),
         assist_tools::assist_tool_definition(),
     ];
+    defs.extend(creative_tools::creative_tool_definitions());
     crate::tools_export_output::extend_export_schema(&mut defs);
     defs
 }
