@@ -147,8 +147,41 @@ impl DevelopUniforms {
         srgb_blend: bool,
         profiles_dir: Option<&Path>,
     ) -> Self {
+        let profile_strength = if recipe.profile_strength.is_finite() {
+            recipe.profile_strength.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let profile_lut_present = profile_strength > 1e-5
+            && resolve_profile_lut(&recipe.camera_profile, profiles_dir).is_some();
+        Self::build_with_profile_active(
+            slot_rect,
+            target_size,
+            image_size,
+            camera,
+            recipe,
+            srgb_blend,
+            profile_lut_present,
+        )
+    }
+
+    /// Zero-syscall uniform builder accepting a pre-resolved `profile_lut_present` flag
+    /// (returned by [`DevelopGpuResources::ensure_profile_lut_uploaded_cached`]).
+    pub fn build_with_profile_active(
+        slot_rect: [f32; 4],
+        target_size: [u32; 2],
+        image_size: [u32; 2],
+        camera: &ViewportCamera,
+        recipe: &DevelopRecipe,
+        srgb_blend: bool,
+        profile_lut_present: bool,
+    ) -> Self {
         let mut hsl = [[0.0_f32; 4]; HSL_BAND_COUNT];
+        let mut hsl_active = false;
         for (dst, band) in hsl.iter_mut().zip(recipe.hsl.iter()) {
+            if !band.is_neutral() {
+                hsl_active = true;
+            }
             *dst = band.to_uniform();
         }
         let clamp_unit = |v: f32| {
@@ -177,7 +210,11 @@ impl DevelopUniforms {
         let b_active = if levels.blue.is_identity() { 0.0 } else { 1.0 };
 
         let mut advanced_color = [[0.0_f32; 4]; ADVANCED_COLOR_SLICE_COUNT * 3];
+        let mut adv_color_active = false;
         for (i, slice) in recipe.advanced_color.iter().enumerate() {
+            if slice.sanitized().is_active() {
+                adv_color_active = true;
+            }
             let packed = slice.to_uniforms();
             advanced_color[i * 3] = packed[0];
             advanced_color[i * 3 + 1] = packed[1];
@@ -191,11 +228,11 @@ impl DevelopUniforms {
         let mut layer_luma_a = [[0.0_f32; 4]; MAX_ADJUSTMENT_LAYERS];
         let mut layer_luma_b = [[0.0_f32; 4]; MAX_ADJUSTMENT_LAYERS];
 
+        // Read layers by reference without cloning megabyte base64 RasterMask / BrushStrokes buffers.
         for (i, layer) in recipe.layers.iter().take(MAX_ADJUSTMENT_LAYERS).enumerate() {
-            let clean = layer.sanitized();
             let mut has_spatial = false;
             let mut luma_spec = rune_editor_core::LayerLumaRangeSpec::default();
-            for item in &clean.masks {
+            for item in &layer.masks {
                 if !item.enabled {
                     continue;
                 }
@@ -207,12 +244,14 @@ impl DevelopUniforms {
                 } = item.shape
                 {
                     if !luma_spec.enabled {
+                        let lo = clamp_pos(low, 0.0, 0.0, 1.0);
+                        let hi = clamp_pos(high, 1.0, 0.0, 1.0).max(lo);
                         luma_spec = rune_editor_core::LayerLumaRangeSpec {
                             enabled: true,
-                            low,
-                            high,
-                            low_falloff,
-                            high_falloff,
+                            low: lo,
+                            high: hi,
+                            low_falloff: clamp_pos(low_falloff, 0.1, 0.0, 0.5),
+                            high_falloff: clamp_pos(high_falloff, 0.1, 0.0, 0.5),
                             op: item.op,
                             inverted: item.inverted,
                         };
@@ -221,13 +260,14 @@ impl DevelopUniforms {
                     has_spatial = true;
                 }
             }
+            let opacity = clamp_pos(layer.opacity, 1.0, 0.0, 1.0);
             layer_meta[i] = [
-                if clean.enabled { 1.0 } else { 0.0 },
-                clean.opacity,
-                if clean.inverted { 1.0 } else { 0.0 },
+                if layer.enabled { 1.0 } else { 0.0 },
+                opacity,
+                if layer.inverted { 1.0 } else { 0.0 },
                 if has_spatial { 1.0 } else { 0.0 },
             ];
-            let adj_u = clean.adjustments.to_uniforms();
+            let adj_u = layer.adjustments.to_uniforms();
             layer_adj[i * 3] = adj_u[0];
             layer_adj[i * 3 + 1] = adj_u[1];
             layer_adj[i * 3 + 2] = adj_u[2];
@@ -244,14 +284,31 @@ impl DevelopUniforms {
         }
         let (film_neg_a, film_neg_b) = recipe.film_negative.to_uniforms(recipe.processing_mode);
         let profile_strength = clamp_pos(recipe.profile_strength, 1.0, 0.0, 1.0);
-        let profile_active = if profile_strength > 1e-5
-            && resolve_profile_lut(&recipe.camera_profile, profiles_dir).is_some()
+        let profile_active = if profile_strength > 1e-5 && profile_lut_present {
+            1.0
+        } else {
+            0.0
+        };
+        let curves_active = if recipe.curves.is_identity() {
+            0.0
+        } else {
+            1.0
+        };
+        let wheels_active = if !recipe.shadows_wheel.is_neutral()
+            || !recipe.midtones_wheel.is_neutral()
+            || !recipe.highlights_wheel.is_neutral()
+            || !recipe.master_wheel.is_neutral()
         {
             1.0
         } else {
             0.0
         };
-        let profile_params = [profile_active, profile_strength, 0.0, 0.0];
+        let profile_params = [
+            profile_active,
+            profile_strength,
+            curves_active,
+            wheels_active,
+        ];
 
         Self {
             slot_rect,
@@ -320,10 +377,14 @@ impl DevelopUniforms {
                 if camera.exposure_warning { 1.0 } else { 0.0 },
                 if camera.focus_mask { 1.0 } else { 0.0 },
                 if camera.crop_mode { 1.0 } else { 0.0 },
-                recipe
-                    .geometry
-                    .grid
-                    .to_uniform_with_orientation(recipe.geometry.grid_orientation),
+                if camera.crop_mode || camera.grid_overlay_always {
+                    recipe
+                        .geometry
+                        .grid
+                        .to_uniform_with_orientation(recipe.geometry.grid_orientation)
+                } else {
+                    0.0
+                },
             ],
             master_wheel: recipe.master_wheel.clamped().to_uniform(),
             bw_split: recipe.bw.to_split_uniform(),
@@ -376,8 +437,8 @@ impl DevelopUniforms {
             viewport_extra: [
                 camera.view_color_range.clamp(-1, 4) as f32,
                 if camera.loupe_enabled { 1.0 } else { 0.0 },
-                0.0,
-                0.0,
+                if hsl_active { 1.0 } else { 0.0 },
+                if adv_color_active { 1.0 } else { 0.0 },
             ],
             loupe_params: [
                 clamp_pos(camera.loupe_uv[0], 0.5, 0.0, 1.0),
@@ -426,6 +487,7 @@ pub struct DevelopGpuResources {
     profile_lut_texture: wgpu::Texture,
     profile_lut_view: wgpu::TextureView,
     uploaded_profile_lut: Option<(String, Option<Arc<ProfileLut3D>>)>,
+    uploaded_profile_fast: Option<(String, u64, bool)>,
     photo_texture: Option<wgpu::Texture>,
     bind_group: Option<wgpu::BindGroup>,
     uploaded_generation: u64,
@@ -591,6 +653,7 @@ impl DevelopGpuResources {
             profile_lut_texture,
             profile_lut_view,
             uploaded_profile_lut: None,
+            uploaded_profile_fast: None,
             photo_texture: None,
             bind_group: None,
             uploaded_generation: 0,
@@ -702,9 +765,34 @@ impl DevelopGpuResources {
 
     /// Uploads the `33×33×33` `Rgba16Float` camera profile / film simulation 3D LUT texture
     /// ONLY when `recipe.camera_profile` or its resolved user profile LUT instance changes
-    /// (zero re-bake or upload on 120Hz slider drags).
-    pub fn ensure_profile_lut_uploaded(&mut self, queue: &wgpu::Queue, recipe: &DevelopRecipe) {
-        self.ensure_profile_lut_uploaded_with_dir(queue, recipe, None);
+    /// (zero re-bake, zero allocations, and zero syscalls on 120Hz slider drags).
+    /// Returns `true` if a non-identity profile LUT is active.
+    pub fn ensure_profile_lut_uploaded(
+        &mut self,
+        queue: &wgpu::Queue,
+        recipe: &DevelopRecipe,
+    ) -> bool {
+        self.ensure_profile_lut_uploaded_with_dir(queue, recipe, None)
+    }
+
+    /// Zero-syscall cached profile LUT upload for the live compositor: skips disk statting
+    /// `"user:<slug>"` profiles until `recipe.camera_profile` changes or `user_profiles_rev` bumps.
+    pub fn ensure_profile_lut_uploaded_cached(
+        &mut self,
+        queue: &wgpu::Queue,
+        recipe: &DevelopRecipe,
+        user_profiles_rev: u64,
+    ) -> bool {
+        if let Some((cached_raw, cached_rev, cached_active)) = &self.uploaded_profile_fast
+            && cached_raw == &recipe.camera_profile
+            && *cached_rev == user_profiles_rev
+        {
+            return *cached_active;
+        }
+        let active = self.ensure_profile_lut_uploaded_with_dir(queue, recipe, None);
+        self.uploaded_profile_fast =
+            Some((recipe.camera_profile.clone(), user_profiles_rev, active));
+        active
     }
 
     /// Variant of [`Self::ensure_profile_lut_uploaded`] resolving `"user:<slug>"` camera profiles
@@ -714,9 +802,10 @@ impl DevelopGpuResources {
         queue: &wgpu::Queue,
         recipe: &DevelopRecipe,
         profiles_dir: Option<&Path>,
-    ) {
+    ) -> bool {
         let canonical = canonical_profile_id(&recipe.camera_profile);
         let lut = resolve_profile_lut(&canonical, profiles_dir);
+        let active = lut.is_some();
         let unchanged =
             self.uploaded_profile_lut
                 .as_ref()
@@ -729,7 +818,7 @@ impl DevelopGpuResources {
                         }
                 });
         if unchanged {
-            return;
+            return active;
         }
         if let Some(lut_ref) = lut.as_deref() {
             self.write_profile_lut_3d(queue, lut_ref);
@@ -738,6 +827,7 @@ impl DevelopGpuResources {
             self.write_profile_lut_3d(queue, &identity);
         }
         self.uploaded_profile_lut = Some((canonical, lut));
+        active
     }
 
     /// Uploads the scene-referred `Rgba16Float` image texture only when `generation` changes.
@@ -1005,7 +1095,7 @@ mod tests {
         assert_eq!(u.detail_ext, [2.2, 0.25, 0.4, 0.6]);
         assert_eq!(u.style_modes, [1.0, 1.0, 0.65, 0.0]);
         assert_eq!(u.geo_keystone, [0.0, 0.0, 0.0, 0.8]);
-        assert_eq!(u.viewport_extra, [-1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(u.viewport_extra, [-1.0, 1.0, 1.0, 0.0]);
         assert_eq!(u.loupe_params, [0.35, 0.65, 3.0, 112.0]);
         assert_eq!(u.atmosphere, [0.30, 0.28, 0.01, 0.98]);
         assert_eq!(u.levels, [0.05, 0.15, 0.92, 1.0]);
@@ -1020,7 +1110,7 @@ mod tests {
         assert!((u.geo_xform[0] - 5.0_f32.to_radians()).abs() < 1e-6);
         assert_eq!(u.geo_xform[1..4], [1.0, 1.0, 0.0]);
         assert_eq!(u.overlay_flags, [1.0, 1.0, 1.0, 2.0]);
-        assert_eq!(u.profile_params, [1.0, 0.75, 0.0, 0.0]);
+        assert_eq!(u.profile_params, [1.0, 0.75, 0.0, 1.0]);
 
         // Out-of-disk / NaN wheels must be clamped safely in DevelopUniforms::build.
         let wild = DevelopRecipe {
@@ -2596,5 +2686,57 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&store_dir);
         let _ = std::fs::remove_dir_all(&src_dir);
+    }
+
+    #[test]
+    fn develop_uniforms_packs_fast_skip_flags_and_zero_clone_layers() {
+        let neutral = DevelopRecipe::default();
+        let u_neutral = DevelopUniforms::build(
+            [0.0, 0.0, 1000.0, 800.0],
+            [1000, 800],
+            [1000, 800],
+            &ViewportCamera::default(),
+            &neutral,
+            false,
+        );
+        assert_eq!(u_neutral.profile_params[2], 0.0, "curves_active off");
+        assert_eq!(u_neutral.profile_params[3], 0.0, "wheels_active off");
+        assert_eq!(u_neutral.viewport_extra[2], 0.0, "hsl_active off");
+        assert_eq!(u_neutral.viewport_extra[3], 0.0, "adv_color_active off");
+
+        let mut active = DevelopRecipe::default();
+        active.curves.rgb = vec![[0.0, 0.0], [0.5, 0.65], [1.0, 1.0]];
+        active.shadows_wheel = ColorWheel::new(0.2, 0.1, 0.0);
+        active.hsl[0].saturation = 0.25;
+        active.advanced_color[0].enabled = true;
+        active.advanced_color[0].saturation = 0.3;
+        let mut layer = rune_editor_core::AdjustmentLayer::new("layer-1", "Subject");
+        layer.masks.push(rune_editor_core::LayerMaskItem::new(
+            rune_editor_core::MaskShape::LumaRange {
+                low: 0.2,
+                high: 0.85,
+                low_falloff: 0.1,
+                high_falloff: 0.1,
+            },
+        ));
+        layer.adjustments.exposure = 0.4;
+        active.layers.push(layer);
+
+        let u_active = DevelopUniforms::build(
+            [0.0, 0.0, 1000.0, 800.0],
+            [1000, 800],
+            [1000, 800],
+            &ViewportCamera::default(),
+            &active,
+            false,
+        );
+        assert_eq!(u_active.profile_params[2], 1.0, "curves_active on");
+        assert_eq!(u_active.profile_params[3], 1.0, "wheels_active on");
+        assert_eq!(u_active.viewport_extra[2], 1.0, "hsl_active on");
+        assert_eq!(u_active.viewport_extra[3], 1.0, "adv_color_active on");
+        assert_eq!(u_active.mask_overlay[2], 1.0);
+        assert!((u_active.layer_adj[0][0] - 0.4).abs() < 1e-5);
+        assert!((u_active.layer_luma_a[0][0] - 0.2).abs() < 1e-5);
+        assert_eq!(u_active.layer_luma_b[0][0], 1.0);
     }
 }

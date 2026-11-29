@@ -2384,17 +2384,22 @@ pub const ALL_CLIPBOARD_GROUPS: &[(&str, &str)] = &[
     ("film_negative", "Film Negative"),
 ];
 
-/// Returns the subset of [`ALL_CLIPBOARD_GROUPS`] whose parameters differ from Neutral defaults
-/// (Capture One's **Autoselect Adjusted** behavior).
-pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
-    let d = DevelopRecipe::default();
-    let mut out = Vec::new();
+/// Shared read-only default recipe cached once for zero-allocation diff/group checks.
+fn default_recipe() -> &'static DevelopRecipe {
+    static DEFAULT: std::sync::OnceLock<DevelopRecipe> = std::sync::OnceLock::new();
+    DEFAULT.get_or_init(DevelopRecipe::default)
+}
+
+/// Visits every group ID in [`ALL_CLIPBOARD_GROUPS`] whose parameters differ from Neutral
+/// defaults without allocating.
+fn visit_modified_recipe_groups(recipe: &DevelopRecipe, mut visit: impl FnMut(&'static str)) {
+    let d = default_recipe();
 
     if recipe.wb_preset != d.wb_preset
         || (recipe.temperature - d.temperature).abs() > 1e-6
         || (recipe.tint - d.tint).abs() > 1e-6
     {
-        out.push("wb");
+        visit("wb");
     }
     if recipe.camera_profile != d.camera_profile
         || (recipe.profile_strength - d.profile_strength).abs() > 1e-6
@@ -2408,33 +2413,33 @@ pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
         || (recipe.whites - d.whites).abs() > 1e-6
         || (recipe.blacks - d.blacks).abs() > 1e-6
     {
-        out.push("tone");
+        visit("tone");
     }
     if !recipe.levels.is_identity() {
-        out.push("levels");
+        visit("levels");
     }
     if !recipe.curves.is_identity() {
-        out.push("curves");
+        visit("curves");
     }
     if !recipe.shadows_wheel.is_neutral()
         || !recipe.midtones_wheel.is_neutral()
         || !recipe.highlights_wheel.is_neutral()
         || !recipe.master_wheel.is_neutral()
     {
-        out.push("wheels");
+        visit("wheels");
     }
     if (recipe.vibrance - d.vibrance).abs() > 1e-6
         || (recipe.saturation - d.saturation).abs() > 1e-6
         || recipe.hsl.iter().any(|b| !b.is_neutral())
         || recipe.advanced_color.iter().any(|s| !s.is_neutral())
     {
-        out.push("color");
+        visit("color");
     }
     if !recipe.skin_tone.is_neutral() {
-        out.push("skin_tone");
+        visit("skin_tone");
     }
     if !recipe.bw.is_neutral() {
-        out.push("bw");
+        visit("bw");
     }
     if (recipe.clarity - d.clarity).abs() > 1e-6
         || recipe.clarity_method != d.clarity_method
@@ -2451,7 +2456,7 @@ pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
         || (recipe.moire_amount - d.moire_amount).abs() > 1e-6
         || (recipe.moire_pattern - d.moire_pattern).abs() > 1e-6
     {
-        out.push("detail");
+        visit("detail");
     }
     if (recipe.vignette - d.vignette).abs() > 1e-6
         || recipe.vignette_method != d.vignette_method
@@ -2459,22 +2464,35 @@ pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
         || recipe.grain_type != d.grain_type
         || (recipe.grain_size - d.grain_size).abs() > 1e-6
     {
-        out.push("effects");
+        visit("effects");
     }
     if !recipe.lens.is_identity() {
-        out.push("lens");
+        visit("lens");
     }
     if !recipe.geometry.is_identity() || recipe.geometry.aspect_preset != d.geometry.aspect_preset {
-        out.push("geometry");
+        visit("geometry");
     }
     if !recipe.layers.is_empty() || !recipe.heal_spots.is_empty() {
-        out.push("layers");
+        visit("layers");
     }
     if recipe.processing_mode != ProcessingMode::Photography || !recipe.film_negative.is_default() {
-        out.push("film_negative");
+        visit("film_negative");
     }
+}
 
+/// Returns the subset of [`ALL_CLIPBOARD_GROUPS`] whose parameters differ from Neutral defaults
+/// (Capture One's **Autoselect Adjusted** behavior).
+pub fn modified_recipe_groups(recipe: &DevelopRecipe) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    visit_modified_recipe_groups(recipe, |g| out.push(g));
     out
+}
+
+/// Zero-allocation count of modified tool groups in `recipe` (for virtualized List View rows).
+pub fn modified_recipe_group_count(recipe: &DevelopRecipe) -> usize {
+    let mut count = 0;
+    visit_modified_recipe_groups(recipe, |_| count += 1);
+    count
 }
 
 /// Copies only the requested tool groups from `src` onto `dst`.

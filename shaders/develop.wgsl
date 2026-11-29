@@ -836,15 +836,20 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
         var sum_wl = 1.0;
 
         var taps = array<vec3<f32>, 8>(n_up, n_dn, n_lt, n_rt, d0, d1, d2, d3);
+        let use_nr_details = nr_details > 0.001;
         for (var i: u32 = 0u; i < 8u; i = i + 1u) {
             let s_rgb = taps[i];
-            let diff = sqrt(max(luma709(s_rgb), 0.0)) - c_p;
-            let w = exp(-(diff * diff) * inv_2s2);
+            let s_y = luma709(s_rgb);
+            let diff = sqrt(max(s_y, 0.0)) - c_p;
+            let d2_val = diff * diff;
+            let w = exp(-d2_val * inv_2s2);
             sum_rgb += s_rgb * w;
             sum_w += w;
-            let wl = exp(-(diff * diff) * inv_2s2_l);
-            sum_yl += luma709(s_rgb) * wl;
-            sum_wl += wl;
+            if use_nr_details {
+                let wl = exp(-d2_val * inv_2s2_l);
+                sum_yl += s_y * wl;
+                sum_wl += wl;
+            }
         }
         let denoised = sum_rgb / max(sum_w, 1e-5);
 
@@ -1335,7 +1340,10 @@ fn combine_mask_op(base_m: f32, next_m: f32, op_code: f32) -> f32 {
 fn eval_layer_mask_raw(layer_idx: u32, img_uv: vec2<f32>, luma_tone: f32) -> f32 {
     let lmeta = u.layer_meta[layer_idx];
     let has_spatial = lmeta.w > 0.5;
-    var m = select(0.0, sample_layer_mask_tile(layer_idx, img_uv), has_spatial);
+    var m = 0.0;
+    if has_spatial {
+        m = sample_layer_mask_tile(layer_idx, img_uv);
+    }
 
     let lb = u.layer_luma_b[layer_idx];
     if lb.x > 0.5 {
@@ -1569,9 +1577,11 @@ fn apply_develop(
     rgb *= exp2(tone_stops);
 
     // 3. Contrast around 18% middle gray pivot
-    let pivot = 0.18;
-    let c_pow = exp2(contrast * 0.85);
-    rgb = pivot * pow(max(rgb / pivot, vec3<f32>(0.0)), vec3<f32>(c_pow));
+    if abs(contrast) > 1e-5 {
+        let pivot = 0.18;
+        let c_pow = exp2(contrast * 0.85);
+        rgb = pivot * pow(max(rgb / pivot, vec3<f32>(0.0)), vec3<f32>(c_pow));
+    }
 
     // 4. Levels (Input black/mid/white + Output black/white)
     rgb = apply_levels(rgb);
@@ -1580,13 +1590,19 @@ fn apply_develop(
     rgb = apply_dehaze(rgb, dehaze);
 
     // 6. Tone Curves (256x1 Rgba16Float LUT: Luma + per-channel R/G/B)
-    rgb = apply_tone_curves(rgb);
+    if u.profile_params.z > 0.5 {
+        rgb = apply_tone_curves(rgb);
+    }
 
     // 7. Capture One 3-Way Color Balance (Shadows / Midtones / Highlights wheels)
-    rgb = apply_color_wheels(rgb);
+    if u.profile_params.w > 0.5 {
+        rgb = apply_color_wheels(rgb);
+    }
 
     // 8. 8-Band HSL Color Editor
-    rgb = apply_hsl_bands(rgb);
+    if u.viewport_extra.z > 0.5 {
+        rgb = apply_hsl_bands(rgb);
+    }
 
     // Optional transient `View Selected Color Range` mask sampled right before Advanced/Skin edits
     let view_range = i32(round(u.viewport_extra.x));
@@ -1602,7 +1618,9 @@ fn apply_develop(
     }
 
     // 8b. Advanced Color Editor (4 customizable hue/sat slices)
-    rgb = apply_advanced_color(rgb);
+    if u.viewport_extra.w > 0.5 {
+        rgb = apply_advanced_color(rgb);
+    }
 
     // 8c. Skin Tone Uniformity & Amount
     rgb = apply_skin_tone(rgb);
@@ -1810,6 +1828,51 @@ fn golden_triangles_dist_px(c_uv: vec2<f32>, crop_px: vec2<f32>) -> f32 {
     return min(segment_dist(p, a, b), min(segment_dist(p, c, fc), segment_dist(p, d, fd)));
 }
 
+fn apply_composition_grid(
+    base_rgb: vec3<f32>,
+    local_uv: vec2<f32>,
+    box_px: vec2<f32>,
+    grid_mode: u32,
+) -> vec3<f32> {
+    var rgb = base_rgb;
+    let local_u = local_uv.x;
+    let local_v = local_uv.y;
+    let grid_orient = (grid_mode >> 3u) & 7u;
+    let guide_mode = grid_mode & 7u;
+    if guide_mode == 4u || guide_mode == 5u {
+        var d_px = 1e9;
+        if guide_mode == 4u {
+            let c_uv = grid_orient_map(grid_orient, local_uv);
+            let canon_px = select(box_px, box_px.yx, (grid_orient & 4u) != 0u);
+            d_px = golden_spiral_dist_px(c_uv, canon_px);
+        } else {
+            // Triangles ignore transpose: the mapped point stays in box pixel space.
+            let tri_uv = grid_orient_map(grid_orient & 3u, local_uv);
+            d_px = golden_triangles_dist_px(tri_uv, box_px);
+        }
+        if d_px < 0.85 {
+            rgb = mix(rgb, vec3<f32>(0.85, 0.87, 0.90), 0.42);
+        }
+    } else if guide_mode == 1u || guide_mode == 2u {
+        let g1 = select(0.381966, 1.0 / 3.0, guide_mode == 1u);
+        let g2 = 1.0 - g1;
+        let dv = min(abs(local_u - g1), abs(local_u - g2)) * box_px.x;
+        let dh = min(abs(local_v - g1), abs(local_v - g2)) * box_px.y;
+        if min(dv, dh) < 0.85 {
+            rgb = mix(rgb, vec3<f32>(0.85, 0.87, 0.90), 0.42);
+        }
+    } else if guide_mode == 3u {
+        let diag_len = max(length(box_px), 1.0);
+        let scale = (box_px.x * box_px.y) / diag_len;
+        let d1 = abs(local_u - local_v) * scale;
+        let d2 = abs(local_u + local_v - 1.0) * scale;
+        if min(d1, d2) < 0.85 {
+            rgb = mix(rgb, vec3<f32>(0.85, 0.87, 0.90), 0.42);
+        }
+    }
+    return rgb;
+}
+
 fn apply_crop_overlay(
     base_rgb: vec3<f32>,
     ori_uv: vec2<f32>,
@@ -1825,45 +1888,10 @@ fn apply_crop_overlay(
         return base_rgb * 0.22;
     }
 
-    var rgb = base_rgb;
     let crop_px = crop.zw * frame_px_size;
     let dx_edge = min(local_u, 1.0 - local_u) * crop_px.x;
     let dy_edge = min(local_v, 1.0 - local_v) * crop_px.y;
-
-    // Composition guide grid lines inside crop frame (`grid_mode = mode + 8 * orientation`)
-    let grid_orient = (grid_mode >> 3u) & 7u;
-    let guide_mode = grid_mode & 7u;
-    if guide_mode == 4u || guide_mode == 5u {
-        var d_px = 1e9;
-        if guide_mode == 4u {
-            let c_uv = grid_orient_map(grid_orient, vec2<f32>(local_u, local_v));
-            let canon_px = select(crop_px, crop_px.yx, (grid_orient & 4u) != 0u);
-            d_px = golden_spiral_dist_px(c_uv, canon_px);
-        } else {
-            // Triangles ignore transpose: the mapped point stays in crop pixel space.
-            let tri_uv = grid_orient_map(grid_orient & 3u, vec2<f32>(local_u, local_v));
-            d_px = golden_triangles_dist_px(tri_uv, crop_px);
-        }
-        if d_px < 0.85 {
-            rgb = mix(rgb, vec3<f32>(0.85, 0.87, 0.90), 0.42);
-        }
-    } else if guide_mode == 1u || guide_mode == 2u {
-        let g1 = select(0.381966, 1.0 / 3.0, guide_mode == 1u);
-        let g2 = 1.0 - g1;
-        let dv = min(abs(local_u - g1), abs(local_u - g2)) * crop_px.x;
-        let dh = min(abs(local_v - g1), abs(local_v - g2)) * crop_px.y;
-        if min(dv, dh) < 0.85 {
-            rgb = mix(rgb, vec3<f32>(0.85, 0.87, 0.90), 0.42);
-        }
-    } else if guide_mode == 3u {
-        let diag_len = max(length(crop_px), 1.0);
-        let scale = (crop_px.x * crop_px.y) / diag_len;
-        let d1 = abs(local_u - local_v) * scale;
-        let d2 = abs(local_u + local_v - 1.0) * scale;
-        if min(d1, d2) < 0.85 {
-            rgb = mix(rgb, vec3<f32>(0.85, 0.87, 0.90), 0.42);
-        }
-    }
+    var rgb = apply_composition_grid(base_rgb, vec2<f32>(local_u, local_v), crop_px, grid_mode);
 
     // Crisp 1.5px crop border + 3.5px corner L-brackets
     let near_corner_x = dx_edge < 18.0;
@@ -2034,9 +2062,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
 
+        let grid_mode = u32(round(u.overlay_flags.w));
         if crop_mode {
-            let grid_mode = u32(round(u.overlay_flags.w));
             out_linear = apply_crop_overlay(out_linear, ori_uv, crop, frame_px_size, grid_mode);
+        } else if (grid_mode & 7u) != 0u {
+            out_linear = apply_composition_grid(out_linear, frame_uv, frame_px_size, grid_mode);
         }
     } else {
         // Subtle 1px studio frame hairline around the photograph

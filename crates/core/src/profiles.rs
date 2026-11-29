@@ -656,10 +656,16 @@ pub fn builtin_camera_profiles() -> Vec<CameraProfileDescriptor> {
 /// Looks up a bundled camera profile by canonical ID, slug alias, or display name (case-insensitive).
 pub fn find_builtin_profile(id: &str) -> Option<CameraProfileDescriptor> {
     let trimmed = id.trim();
+    if let Some(p) = BUILTIN_CAMERA_PROFILES
+        .iter()
+        .find(|p| p.id == trimmed || p.name.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(CameraProfileDescriptor::from(p));
+    }
     let slug = trimmed.to_ascii_lowercase().replace(['-', ' '], "_");
     BUILTIN_CAMERA_PROFILES
         .iter()
-        .find(|p| p.id == slug || p.name.eq_ignore_ascii_case(trimmed))
+        .find(|p| p.id == slug)
         .map(CameraProfileDescriptor::from)
 }
 
