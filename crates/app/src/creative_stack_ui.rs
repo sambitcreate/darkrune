@@ -490,10 +490,35 @@ fn blend_mode_picker_panel(k: &Kit, theme: &StudioTheme, layer_id: &str, active:
                     }),
             );
         }
+        if chunk.len() == 1 {
+            r = r.child(el().grow(1.0).min_w(0.0).a11y_hidden());
+        }
         grid = grid.child(r);
     }
 
     grid
+}
+
+fn short_blend_tag(mode: BlendMode) -> Option<&'static str> {
+    match mode {
+        BlendMode::Normal => None,
+        BlendMode::Screen => Some("Screen"),
+        BlendMode::Multiply => Some("Mult"),
+        BlendMode::Overlay => Some("Ovl"),
+        BlendMode::SoftLight => Some("Soft"),
+        BlendMode::HardLight => Some("Hard"),
+        BlendMode::ColorBurn => Some("CBurn"),
+        BlendMode::LinearBurn => Some("LBurn"),
+        BlendMode::ColorDodge => Some("CDodge"),
+        BlendMode::LinearDodge => Some("LDodge"),
+        BlendMode::VividLight => Some("Vivid"),
+        BlendMode::LinearLight => Some("LinLt"),
+        BlendMode::HardMix => Some("HMix"),
+        BlendMode::Difference => Some("Diff"),
+        BlendMode::Exclusion => Some("Excl"),
+        BlendMode::Color => Some("Color"),
+        BlendMode::Luminosity => Some("Luma"),
+    }
 }
 
 fn render_layer_row(
@@ -511,13 +536,6 @@ fn render_layer_row(
 
     let lid_sel = layer.id.clone();
     let lid_eye = layer.id.clone();
-    let lid_up = layer.id.clone();
-    let lid_dn = layer.id.clone();
-    let lid_reroll = layer.id.clone();
-    let lid_del = layer.id.clone();
-    let lid_bm = layer.id.clone();
-    let lid_fill = layer.id.clone();
-    let lid_op = layer.id.clone();
 
     let stage_dot_col = match layer.stage() {
         CreativeStage::PreTonemapLinear => color::mask_guide_primary(),
@@ -535,35 +553,138 @@ fn render_layer_row(
         .is_some_and(|r| !r.is_full_range());
     let has_masks = !layer.masks.is_empty();
 
-    let mut title_row = row()
+    let eye_btn = layer_row_icon_btn(
+        theme,
+        format!("cl-eye-{}", layer.id),
+        &icons::EYE,
+        if layer.enabled {
+            "Hide layer"
+        } else {
+            "Show layer"
+        },
+        if layer.enabled {
+            theme.ink
+        } else {
+            theme.ink_faint
+        },
+        false,
+        move |s: &mut AppState, tx| {
+            s.apply_creative_layer_ops_tx(
+                &[CreativeLayerOp::Toggle {
+                    id: lid_eye.clone(),
+                    enabled: None,
+                }],
+                "Toggled Creative Layer",
+                tx,
+            );
+        },
+    );
+
+    // Compact single-row representation (~30pt) for unselected layers so stacks of 10–12
+    // layers stay scannable without burying the inspector below 1,700px of cards.
+    if !selected {
+        let mut right_meta = row().items_center().gap(space::XS);
+        if let Some(tag) = short_blend_tag(layer.blend_mode) {
+            right_meta = right_meta.child(text(tag).font(ty::mono_micro(k)).color(
+                if layer.blend_mode.is_special_eight() {
+                    theme.accent
+                } else {
+                    theme.ink_faint
+                },
+            ));
+        }
+        right_meta = right_meta.child(
+            text(format!("{:.0}%", layer.opacity * 100.0))
+                .font(ty::mono_compact(k))
+                .color(if layer.enabled {
+                    theme.ink_muted
+                } else {
+                    theme.ink_faint
+                }),
+        );
+
+        return row()
+            .key(format!("cl-row-{}", layer.id))
+            .w_full()
+            .h(30.0)
+            .px(space::SM)
+            .items_center()
+            .justify_between()
+            .gap(space::XS)
+            .radius(theme.pill_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg.alpha(0.65))
+            .hover(theme.recessed_hover)
+            .border(border::HAIRLINE, theme.border)
+            .child(
+                row()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(space::XS)
+                    .child(
+                        el().size(6.0, 6.0)
+                            .radius(3.0)
+                            .fill(if layer.enabled {
+                                stage_dot_col
+                            } else {
+                                theme.ink_faint.alpha(0.3)
+                            })
+                            .a11y_hidden(),
+                    )
+                    .child(eye_btn)
+                    .child(
+                        row()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .h_full()
+                            .items_center()
+                            .cursor(Cursor::Default)
+                            .child(
+                                text(layer.name.clone())
+                                    .font(ty::control_label(k))
+                                    .color(if layer.enabled {
+                                        theme.ink_muted
+                                    } else {
+                                        theme.ink_faint
+                                    })
+                                    .truncate_fade(),
+                            )
+                            .on_press_tx(move |s: &mut AppState, tx| {
+                                if s.appearance.haptics {
+                                    tx.haptic(Haptic::Selection);
+                                }
+                                s.studio.selected_creative_layer_id = Some(lid_sel.clone());
+                                s.studio.texture_picker_open = false;
+                                s.bump_inspector_rev();
+                            }),
+                    ),
+            )
+            .child(right_meta);
+    }
+
+    // Selected layer: expanded accordion card with title actions, Blend row (hosting IF & M
+    // badges cleanly off the title row), Special-8 Fill / Opacity capsules, and inline inspector.
+    let lid_up = layer.id.clone();
+    let lid_dn = layer.id.clone();
+    let lid_reroll = layer.id.clone();
+    let lid_del = layer.id.clone();
+    let lid_bm = layer.id.clone();
+    let lid_fill = layer.id.clone();
+    let lid_op = layer.id.clone();
+
+    let title_row = row()
         .grow(1.0)
         .min_w(0.0)
         .items_center()
-        .gap(space::XS)
         .cursor(Cursor::Default)
         .child(
-            el().size(6.0, 6.0)
-                .radius(3.0)
-                .fill(if layer.enabled {
-                    stage_dot_col
-                } else {
-                    theme.ink_faint.alpha(0.3)
-                })
-                .a11y_hidden(),
-        )
-        .child(
             text(layer.name.clone())
-                .font(if selected {
-                    ty::control_label_medium(k)
-                } else {
-                    ty::control_label(k)
-                })
-                .color(if !layer.enabled {
-                    theme.ink_faint
-                } else if selected {
+                .font(ty::control_label_medium(k))
+                .color(if layer.enabled {
                     theme.ink
                 } else {
-                    theme.ink_muted
+                    theme.ink_faint
                 })
                 .truncate_fade(),
         )
@@ -576,23 +697,6 @@ fn render_layer_row(
             s.bump_inspector_rev();
         });
 
-    if has_blend_if {
-        title_row = title_row.child(
-            StudioBadge::new("IF")
-                .mono(true)
-                .tone(StudioBadgeTone::Accent)
-                .build(theme),
-        );
-    }
-    if has_masks {
-        title_row = title_row.child(
-            StudioBadge::new(format!("M{}", layer.masks.len()))
-                .mono(true)
-                .tone(StudioBadgeTone::Warning)
-                .build(theme),
-        );
-    }
-
     let top_row = row()
         .w_full()
         .items_center()
@@ -604,32 +708,17 @@ fn render_layer_row(
                 .min_w(0.0)
                 .items_center()
                 .gap(space::XS)
-                .child(layer_row_icon_btn(
-                    theme,
-                    format!("cl-eye-{}", layer.id),
-                    &icons::EYE,
-                    if layer.enabled {
-                        "Hide layer"
-                    } else {
-                        "Show layer"
-                    },
-                    if layer.enabled {
-                        theme.ink
-                    } else {
-                        theme.ink_faint
-                    },
-                    false,
-                    move |s: &mut AppState, tx| {
-                        s.apply_creative_layer_ops_tx(
-                            &[CreativeLayerOp::Toggle {
-                                id: lid_eye.clone(),
-                                enabled: None,
-                            }],
-                            "Toggled Creative Layer",
-                            tx,
-                        );
-                    },
-                ))
+                .child(
+                    el().size(6.0, 6.0)
+                        .radius(3.0)
+                        .fill(if layer.enabled {
+                            stage_dot_col
+                        } else {
+                            theme.ink_faint.alpha(0.3)
+                        })
+                        .a11y_hidden(),
+                )
+                .child(eye_btn)
                 .child(title_row),
         )
         .child(
@@ -713,7 +802,8 @@ fn render_layer_row(
                 )),
         );
 
-    // Compact Blend Mode selector pill + Fill % & Opacity % inline scrubbable capsules
+    // Blend Mode selector row — hosts `IF` (Blend-If) and `M{n}` (Mask) badges cleanly
+    // beside the Blend mode pill so layer titles NEVER truncate!
     let picker_open = s
         .studio
         .blend_mode_picker_layer_id
@@ -724,16 +814,39 @@ fn render_layer_row(
     } else {
         format!("{} ▾", layer.blend_mode.label())
     };
+    let mut bm_right = row().items_center().gap(space::XS);
+    if has_blend_if {
+        bm_right = bm_right.child(
+            StudioBadge::new("IF")
+                .mono(true)
+                .tone(StudioBadgeTone::Accent)
+                .build(theme),
+        );
+    }
+    if has_masks {
+        bm_right = bm_right.child(
+            StudioBadge::new(format!("M{}", layer.masks.len()))
+                .mono(true)
+                .tone(StudioBadgeTone::Warning)
+                .build(theme),
+        );
+    }
+    bm_right = bm_right.child(text(bm_text).font(ty::mono_probe(k)).color(if picker_open {
+        theme.accent
+    } else {
+        theme.ink
+    }));
+
     let bm_pill = row()
         .key(format!("cl-bm-btn-{}", layer.id))
         .role("button")
         .label(format!("Blend mode: {}", layer.blend_mode.label()))
-        .help("Select from all 14 compositing blend modes (S8 = Special-8 Fill Opacity)")
+        .help("Select from all 17 compositing blend modes (8 Special-8 Fill Opacity modes)")
         .cursor(Cursor::Default)
         .focusable(true)
         .press_scale(0.98)
         .w_full()
-        .h(22.0)
+        .h(24.0)
         .px(space::SM)
         .items_center()
         .justify_between()
@@ -750,15 +863,11 @@ fn render_layer_row(
             if picker_open {
                 theme.accent.alpha(0.45)
             } else {
-                theme.divider
+                theme.border
             },
         )
         .child(text("Blend").font(ty::mono_micro(k)).color(theme.ink_faint))
-        .child(text(bm_text).font(ty::mono_probe(k)).color(if picker_open {
-            theme.accent
-        } else {
-            theme.ink
-        }))
+        .child(bm_right)
         .on_press_tx(move |s: &mut AppState, _tx| {
             let same = s
                 .studio
@@ -769,71 +878,81 @@ fn render_layer_row(
             s.bump_inspector_rev();
         });
 
-    let fill_capsule = StudioSlider::new(
-        format!("cl-fill-{}", layer.id),
-        "Fill",
-        layer.fill_opacity,
-        0.0..=1.0,
-        format!("{:.0}%", layer.fill_opacity * 100.0),
-    )
-    .reset_val(1.0)
-    .width(half_w)
-    .capsule_height(size::MINI_CAPSULE_SLIDER_H)
-    .coalesce_recipe_undo(true)
-    .on_change(move |s: &mut AppState, v, done, tx| {
-        s.update_creative_layer_slider_tx(&lid_fill, done, tx, |l| l.fill_opacity = v);
-    })
-    .build(theme);
+    // Show `Fill %` ONLY for the 8 Adobe Special-8 blend modes where Fill diverges from Opacity;
+    // on standard modes render a single clean full-width `Opacity %` capsule.
+    let opacity_row = if layer.blend_mode.is_special_eight() {
+        let fill_capsule = StudioSlider::new(
+            format!("cl-fill-{}", layer.id),
+            "Fill",
+            layer.fill_opacity,
+            0.0..=1.0,
+            format!("{:.0}%", layer.fill_opacity * 100.0),
+        )
+        .reset_val(1.0)
+        .unipolar(true)
+        .width(half_w)
+        .capsule_height(size::MINI_CAPSULE_SLIDER_H)
+        .coalesce_recipe_undo(true)
+        .on_change(move |s: &mut AppState, v, done, tx| {
+            s.update_creative_layer_slider_tx(&lid_fill, done, tx, |l| l.fill_opacity = v);
+        })
+        .build(theme);
 
-    let op_capsule = StudioSlider::new(
-        format!("cl-op-{}", layer.id),
-        "Opacity",
-        layer.opacity,
-        0.0..=1.0,
-        format!("{:.0}%", layer.opacity * 100.0),
-    )
-    .reset_val(1.0)
-    .width(half_w)
-    .capsule_height(size::MINI_CAPSULE_SLIDER_H)
-    .coalesce_recipe_undo(true)
-    .on_change(move |s: &mut AppState, v, done, tx| {
-        s.update_creative_layer_slider_tx(&lid_op, done, tx, |l| l.opacity = v);
-    })
-    .build(theme);
+        let op_capsule = StudioSlider::new(
+            format!("cl-op-{}", layer.id),
+            "Opacity",
+            layer.opacity,
+            0.0..=1.0,
+            format!("{:.0}%", layer.opacity * 100.0),
+        )
+        .reset_val(1.0)
+        .unipolar(true)
+        .width(half_w)
+        .capsule_height(size::MINI_CAPSULE_SLIDER_H)
+        .coalesce_recipe_undo(true)
+        .on_change(move |s: &mut AppState, v, done, tx| {
+            s.update_creative_layer_slider_tx(&lid_op, done, tx, |l| l.opacity = v);
+        })
+        .build(theme);
+
+        row()
+            .w_full()
+            .gap(space::XS)
+            .child(fill_capsule)
+            .child(op_capsule)
+    } else {
+        let op_capsule = StudioSlider::new(
+            format!("cl-op-{}", layer.id),
+            "Opacity",
+            layer.opacity,
+            0.0..=1.0,
+            format!("{:.0}%", layer.opacity * 100.0),
+        )
+        .reset_val(1.0)
+        .unipolar(true)
+        .width(row_inner_w)
+        .capsule_height(size::MINI_CAPSULE_SLIDER_H)
+        .coalesce_recipe_undo(true)
+        .on_change(move |s: &mut AppState, v, done, tx| {
+            s.update_creative_layer_slider_tx(&lid_op, done, tx, |l| l.opacity = v);
+        })
+        .build(theme);
+
+        row().w_full().child(op_capsule)
+    };
 
     let mut row_card = col()
         .key(format!("cl-row-{}", layer.id))
         .w_full()
         .padding(space::MD)
-        .gap(space::XS)
+        .gap(space::SM)
         .radius(theme.control_radius)
         .continuous_corners()
-        .fill(if selected {
-            theme.elevated_bg
-        } else {
-            theme.recessed_bg.alpha(0.65)
-        })
-        .border(
-            if selected {
-                border::REGULAR
-            } else {
-                border::HAIRLINE
-            },
-            if selected {
-                theme.accent.alpha(0.48)
-            } else {
-                theme.border
-            },
-        )
+        .fill(theme.elevated_bg)
+        .border(border::REGULAR, theme.accent.alpha(0.48))
         .child(top_row)
         .child(bm_pill)
-        .child(
-            row()
-                .w_full()
-                .gap(space::XS)
-                .child(fill_capsule)
-                .child(op_capsule),
-        );
+        .child(opacity_row);
 
     if picker_open {
         row_card = row_card.child(blend_mode_picker_panel(
@@ -844,7 +963,10 @@ fn render_layer_row(
         ));
     }
 
+    // Inline accordion inspector rendered directly underneath the selected layer controls.
     row_card
+        .child(studio_hairline(theme))
+        .child(selected_layer_inspector(s, k, theme, layer, row_inner_w))
 }
 
 fn texture_display_name(id: &str) -> String {
@@ -978,8 +1100,8 @@ fn selected_layer_inspector(
     k: &Kit,
     theme: &StudioTheme,
     layer: &CreativeLayer,
+    w: f32,
 ) -> El {
-    let w = active_card_inner_w();
     let lid = layer.id.clone();
 
     let stage_badge = match layer.stage() {
@@ -997,9 +1119,9 @@ fn selected_layer_inspector(
                 .items_center()
                 .justify_between()
                 .child(
-                    text(format!("INSPECT · {}", layer.name.to_ascii_uppercase()))
-                        .font(ty::section_header(k))
-                        .color(theme.ink),
+                    text("PARAMETERS")
+                        .font(ty::mono_micro(k))
+                        .color(theme.ink_faint),
                 )
                 .child(
                     StudioBadge::new(stage_badge)
@@ -1129,6 +1251,7 @@ fn selected_layer_inspector(
                         format!("{scale:.2}×"),
                     )
                     .reset_val(1.0)
+                    .unipolar(true)
                     .width(w)
                     .capsule_height(size::CAPSULE_SLIDER_H)
                     .coalesce_recipe_undo(true)
@@ -1827,6 +1950,7 @@ fn selected_layer_inspector(
                         format!("{:.0}%", shadow_lift * 100.0),
                     )
                     .reset_val(0.22)
+                    .unipolar(true)
                     .width(w)
                     .capsule_height(size::CAPSULE_SLIDER_H)
                     .coalesce_recipe_undo(true)
@@ -1850,6 +1974,7 @@ fn selected_layer_inspector(
                         format!("{:.0}", shadow_range_hi * 255.0),
                     )
                     .reset_val(71.0 / 255.0)
+                    .unipolar(true)
                     .width(w)
                     .capsule_height(size::CAPSULE_SLIDER_H)
                     .coalesce_recipe_undo(true)
@@ -1874,6 +1999,7 @@ fn selected_layer_inspector(
                         format!("{:.0}%", highlight_pull * 100.0),
                     )
                     .reset_val(0.18)
+                    .unipolar(true)
                     .width(w)
                     .capsule_height(size::CAPSULE_SLIDER_H)
                     .coalesce_recipe_undo(true)
@@ -1897,6 +2023,7 @@ fn selected_layer_inspector(
                         format!("{:.0}", highlight_range_lo * 255.0),
                     )
                     .reset_val(61.0 / 255.0)
+                    .unipolar(true)
                     .width(w)
                     .capsule_height(size::CAPSULE_SLIDER_H)
                     .coalesce_recipe_undo(true)
@@ -2873,20 +3000,12 @@ pub fn creative_stack_card(s: &AppState, k: &Kit) -> El {
         let mut list = col()
             .key("studio-creative-layer-list")
             .w_full()
-            .gap(space::SM);
+            .gap(space::XS);
         for (idx, layer) in layers.iter().enumerate() {
             let is_sel = sel_idx == Some(idx);
             list = list.child(render_layer_row(s, k, theme, idx, count, layer, is_sel));
         }
         content = content.child(list);
-
-        if let Some(idx) = sel_idx
-            && let Some(sel_layer) = layers.get(idx)
-        {
-            content = content
-                .child(studio_hairline(theme))
-                .child(selected_layer_inspector(s, k, theme, sel_layer));
-        }
     }
 
     collapsible_studio_card(

@@ -3000,48 +3000,47 @@ fn scene_workspace_edit(s: &mut AppState) {
 
 fn scene_studio(s: &mut AppState) {
     s.set_workspace_mode(WorkspaceMode::Studio);
+    let base = s.recipe.clone();
     if let Ok(look) = rune_editor_core::resolve_look("portra_400_cotton", None) {
-        let mut next = s.recipe.clone();
-        if rune_editor_core::apply_look_to_recipe(
+        let mut next = base.clone();
+        if rune_editor_core::apply_look_with_seed(
             &mut next,
             &look,
             1.0,
             Some("studio_scene"),
-            false,
+            true,
+            rune_editor_core::SeedOverride::UsePolicy,
         )
         .is_ok()
         {
-            s.studio.active_look_def = Some(look.clone());
-            s.studio.macro_base_layers = next.creative_layers.clone();
-            s.studio.macro_values[0] = 1.0;
-            for (i, m) in look.macros.iter().take(3).enumerate() {
-                s.studio.macro_values[i + 1] = m.default_value;
-            }
-            s.studio.selected_creative_layer_id =
-                next.creative_layers.first().map(|l| l.id.clone());
+            s.studio.look_base_recipe = Some(base);
             s.recipe = next;
+            s.rehydrate_studio_from_recipe();
+            s.status_message = Some(format!("Studio Mode • {} • Analog Stack", look.name));
         }
     }
     s.studio.creative_stack_open = true;
     s.studio.look_gallery_open = true;
     s.studio.quick_tune_open = false;
-    s.status_message = Some("Studio Mode • Portra 400 Cotton Print • Analog Stack".to_owned());
     s.recompute_histogram();
 }
 
 fn scene_creative_stack(s: &mut AppState) {
     s.set_workspace_mode(WorkspaceMode::Studio);
+    let base = s.recipe.clone();
     if let Ok(look) = rune_editor_core::resolve_look("cinestill_800t_halation", None) {
-        let mut next = s.recipe.clone();
-        if rune_editor_core::apply_look_to_recipe(
+        let mut next = base.clone();
+        if rune_editor_core::apply_look_with_seed(
             &mut next,
             &look,
             1.0,
             Some("creative_stack_scene"),
-            false,
+            true,
+            rune_editor_core::SeedOverride::UsePolicy,
         )
         .is_ok()
         {
+            let mut selected_tex_id = None;
             if let Some(tex) = next.creative_layers.iter_mut().find(|l| {
                 matches!(
                     l.kind,
@@ -3050,43 +3049,56 @@ fn scene_creative_stack(s: &mut AppState) {
             }) {
                 tex.blend_if_underlying =
                     Some(rune_editor_core::BlendIfRange::new(0.06, 0.22, 0.78, 0.94));
-                s.studio.selected_creative_layer_id = Some(tex.id.clone());
+                selected_tex_id = Some(tex.id.clone());
             }
-            s.studio.active_look_def = Some(look.clone());
-            s.studio.macro_base_layers = next.creative_layers.clone();
+            if let Some(ref mut meta) = next.active_look {
+                meta.edited = true;
+            }
+            s.studio.look_base_recipe = Some(base);
             s.recipe = next;
+            s.rehydrate_studio_from_recipe();
+            if let Some(tid) = selected_tex_id {
+                s.studio.selected_creative_layer_id = Some(tid);
+            }
+            s.status_message = Some(format!(
+                "Creative Stack • {} + Screen/Diff Grain + Blend-If",
+                look.name
+            ));
         }
     }
     s.studio.creative_stack_open = true;
     s.studio.blend_if_open = true;
     s.studio.look_gallery_open = false;
     s.studio.quick_tune_open = false;
-    s.status_message =
-        Some("Creative Stack • CineStill 800T Halation + Screen/Diff Grain + Blend-If".to_owned());
     s.recompute_histogram();
 }
 
 fn scene_look_remix(s: &mut AppState) {
     s.set_workspace_mode(WorkspaceMode::Studio);
+    let base = s.recipe.clone();
     if let (Ok(a), Ok(b)) = (
         rune_editor_core::resolve_look("portra_400_cotton", None),
         rune_editor_core::resolve_look("cyanotype_sunprint", None),
     ) {
         let remixed = rune_editor_core::remix_looks(&a, &b, 0.5, None, None);
-        let mut next = s.recipe.clone();
-        if rune_editor_core::apply_look_to_recipe(
+        let mut next = base.clone();
+        if rune_editor_core::apply_look_with_seed(
             &mut next,
             &remixed,
             0.9,
             Some("remix_scene"),
-            false,
+            true,
+            rune_editor_core::SeedOverride::UsePolicy,
         )
         .is_ok()
         {
+            let remix_caption = remixed.name.clone();
+            s.studio.look_base_recipe = Some(base);
+            s.studio.remix_parents = Some((a, b));
             s.studio.active_look_def = Some(remixed);
-            s.studio.macro_base_layers = next.creative_layers.clone();
-            s.studio.macro_values[0] = 0.9;
             s.recipe = next;
+            s.rehydrate_studio_from_recipe();
+            s.status_message = Some(format!("Look Remix • {remix_caption} + Creative Knowledge"));
         }
     }
     let analysis =
@@ -3096,8 +3108,6 @@ fn scene_look_remix(s: &mut AppState) {
     s.studio.look_gallery_open = true;
     s.studio.knowledge_open = true;
     s.studio.quick_tune_open = true;
-    s.status_message =
-        Some("Look Remix • Portra 400 × Cyanotype Cotton + Creative Knowledge".to_owned());
     s.recompute_histogram();
 }
 

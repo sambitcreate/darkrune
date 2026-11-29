@@ -105,6 +105,145 @@ pub(crate) fn scaled_card_w(base_w: f32) -> f32 {
     (base_w + ACTIVE_INSPECTOR_DELTA.get()).max(120.0)
 }
 
+/// Compact pinned RGB + Luma mini-histogram with live `BLK` & `WHT` clipping telemetry
+/// for Studio mode so photographers can monitor Screen / Color Burn clipping at a glance.
+pub fn studio_mini_histogram(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
+    let card_inner_w = active_card_inner_w();
+    let clip_col_w = 78.0;
+    let plot_w = (card_inner_w - clip_col_w - space::SM).max(120.0);
+    let plot_h = 28.0;
+
+    let shadow_clip = s.histogram.shadow_clip_pct;
+    let highlight_clip = s.histogram.highlight_clip_pct;
+    let clip_warn_on = s.camera.exposure_warning;
+    let blk_color = if shadow_clip > 0.5 || clip_warn_on {
+        k.c.info.fg
+    } else {
+        theme.ink_muted
+    };
+    let wht_color = if highlight_clip > 0.5 || clip_warn_on {
+        theme.danger
+    } else {
+        theme.ink_muted
+    };
+
+    let plot = rune::region_with(
+        "studio-mini-hist-plot",
+        (
+            s.ui_inspector_rev,
+            (plot_w * 10.0) as u32,
+            theme.dark,
+            s.appearance.roundness,
+        ),
+        || {
+            let step = plot_w / (HISTOGRAM_BINS.saturating_sub(1).max(1)) as f32;
+            let build_area = |bins: &[f32; HISTOGRAM_BINS]| -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+                let mut line = Vec::with_capacity(HISTOGRAM_BINS);
+                let mut poly = Vec::with_capacity(HISTOGRAM_BINS + 2);
+                poly.push([0.0, plot_h]);
+                for (i, &val) in bins.iter().enumerate() {
+                    let x = i as f32 * step;
+                    let y = plot_h - (val.clamp(0.0, 1.0) * (plot_h - 2.0));
+                    line.push([x, y]);
+                    poly.push([x, y]);
+                }
+                poly.push([plot_w, plot_h]);
+                (poly, line)
+            };
+
+            let (l_poly, l_line) = build_area(&s.histogram.luma);
+            let (r_poly, r_line) = build_area(&s.histogram.r);
+            let (g_poly, g_line) = build_area(&s.histogram.g);
+            let (b_poly, b_line) = build_area(&s.histogram.b);
+
+            let mut shape = Shape::new().view_box(plot_w, plot_h);
+            for q in 1..4 {
+                let gx = plot_w * (q as f32 * 0.25);
+                shape = shape.line(
+                    [gx, 1.0],
+                    [gx, plot_h],
+                    border::HAIRLINE,
+                    LineCap::Butt,
+                    theme.divider,
+                );
+            }
+            shape = shape
+                .fill(l_poly, theme.hist_luma_fill)
+                .fill(r_poly, color::hist_r_fill())
+                .fill(g_poly, color::hist_g_fill())
+                .fill(b_poly, color::hist_b_fill())
+                .stroke(r_line, border::HAIRLINE, color::hist_r_stroke())
+                .stroke(g_line, border::HAIRLINE, color::hist_g_stroke())
+                .stroke(b_line, border::HAIRLINE, color::hist_b_stroke())
+                .stroke(l_line, border::REGULAR, theme.hist_luma_stroke);
+
+            el().key("studio-mini-hist-canvas")
+                .w(plot_w)
+                .h(plot_h)
+                .radius(theme.thumb_radius)
+                .continuous_corners()
+                .fill(theme.recessed_bg)
+                .border(border::HAIRLINE, theme.divider)
+                .shape(shape)
+        },
+    );
+
+    let clip_btn = |key: &'static str, aria: &'static str, label: String, fg: Color| {
+        row()
+            .key(key)
+            .role("button")
+            .label(aria)
+            .focusable(true)
+            .w_full()
+            .h(13.0)
+            .px(space::XS)
+            .items_center()
+            .justify_between()
+            .radius(theme.thumb_radius)
+            .fill(if clip_warn_on {
+                fg.alpha(0.14)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(theme.recessed_hover)
+            .help("Toggle Exposure & Shadow Clipping Warning (⌘E)")
+            .child(text(label).font(ty::mono_micro(k)).color(fg))
+            .on_press_tx(|s: &mut AppState, tx| s.toggle_exposure_warning_tx(tx))
+    };
+
+    let clip_col = col()
+        .w(clip_col_w)
+        .gap(2.0)
+        .child(clip_btn(
+            "btn-studio-clip-blk",
+            "Toggle shadow clipping warning",
+            format!("BLK {shadow_clip:>4.1}%"),
+            blk_color,
+        ))
+        .child(clip_btn(
+            "btn-studio-clip-wht",
+            "Toggle highlight clipping warning",
+            format!("WHT {highlight_clip:>4.1}%"),
+            wht_color,
+        ));
+
+    row()
+        .key("studio-mini-histogram")
+        .w_full()
+        .px(space::CARD_PAD)
+        .py(space::SM)
+        .items_center()
+        .justify_between()
+        .gap(space::SM)
+        .radius(theme.card_radius)
+        .continuous_corners()
+        .fill(theme.card_bg)
+        .border(border::HAIRLINE, theme.border)
+        .child(plot)
+        .child(clip_col)
+}
+
 /// Pinned live RGB + Luminance histogram with shadow/highlight clipping telemetry
 /// and a fixed-height live cursor `RGB • HSL • Lab` color readout footer.
 pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
@@ -5664,7 +5803,9 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
                 theme.divider,
             );
         if pin_look_dna {
-            hdr = hdr.child(crate::studio_panel::look_dna_card(s, k));
+            hdr = hdr
+                .child(studio_mini_histogram(s, k))
+                .child(crate::studio_panel::look_dna_card(s, k));
         }
         if pin_histogram {
             hdr = hdr.child(histogram_panel(s, k));

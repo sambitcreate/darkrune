@@ -1131,10 +1131,43 @@ impl AppState {
     }
 }
 
+/// Formats a concise display name for a Look when paired in a `"Short A × Short B"` remix title
+/// so long parent names never clip on the Look DNA title line.
+fn concise_look_short_name(full_name: &str) -> String {
+    let trimmed = full_name.trim();
+    match trimmed {
+        "Portra 400 Cotton Print" => "Portra 400".to_owned(),
+        "CineStill 800T Halation" => "CineStill 800T".to_owned(),
+        "Ilford HP5 Baryta Print" => "Ilford HP5".to_owned(),
+        "Tri-X 400 Xerox Zine" => "Tri-X 400".to_owned(),
+        "Velvia 50 Slide Chrome" => "Velvia 50".to_owned(),
+        "Classic Chrome Editorial" => "Classic Chrome".to_owned(),
+        "Dreamy Pro-Mist Pastel" => "Pro-Mist Pastel".to_owned(),
+        "Polaroid SX-70 Instant" => "Polaroid SX-70".to_owned(),
+        "Prussian Blue Cyanotype" => "Cyanotype".to_owned(),
+        "Risograph Duotone Print" => "Risograph".to_owned(),
+        "Expired Fog 35mm" => "Expired 35mm".to_owned(),
+        "Bleached Cine Noir" => "Cine Noir".to_owned(),
+        "Kodak Gold Sunburst" => "Kodak Gold".to_owned(),
+        "Distressed Darkroom Print" => "Darkroom Print".to_owned(),
+        _ => {
+            let mut words = trimmed.split_whitespace();
+            let w1 = words.next().unwrap_or("");
+            let w2 = words.next();
+            match w2 {
+                Some(second) if w1.len() + 1 + second.len() <= 16 => format!("{w1} {second}"),
+                _ => w1.to_owned(),
+            }
+        }
+    }
+}
+
 /// Card 1 — `LOOK DNA` (Pinned Top in Studio Mode).
 pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
     let theme = tokens::active_theme();
     let w = active_card_inner_w();
+
+    let is_edited = s.recipe.active_look.as_ref().is_some_and(|m| m.edited);
 
     let (title_str, subtitle_str, badge_label, is_modified) =
         if let Some(ref meta) = s.recipe.active_look {
@@ -1145,33 +1178,68 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                 .map(|l| l.dna.aesthetic_family.as_str())
                 .filter(|f| !f.is_empty())
                 .unwrap_or("Creative Look");
-            let lineage = if !meta.remixed_from.is_empty() {
-                format!("Remixed · {} layers", s.recipe.creative_layers.len())
-            } else if let Some(ref def) = s.studio.active_look_def {
-                match (def.dna.stock_id.as_deref(), def.dna.substrate_id.as_deref()) {
-                    (Some(st), Some(sub)) => {
-                        format!("{} · {}", st.replace('_', " "), sub.replace('_', " "))
-                    }
-                    (Some(st), None) => st.replace('_', " "),
-                    (None, Some(sub)) => sub.replace('_', " "),
-                    (None, None) => format!("{} layers", s.recipe.creative_layers.len()),
-                }
+
+            let (title, lineage) = if !meta.remixed_from.is_empty() || meta.name.contains('×') {
+                // Concise `"Short A × Short B"` title + full parent names on the subtitle.
+                let (full_a, full_b) = if let Some((ref pa, ref pb)) = s.studio.remix_parents {
+                    (pa.name.clone(), pb.name.clone())
+                } else if let Some((a, b)) = meta.name.split_once('×') {
+                    (a.trim().to_owned(), b.trim().to_owned())
+                } else if meta.remixed_from.len() >= 2 {
+                    let a_name = s
+                        .resolve_studio_look_def(&meta.remixed_from[0])
+                        .map(|l| l.name)
+                        .unwrap_or_else(|| meta.remixed_from[0].replace('_', " "));
+                    let b_name = s
+                        .resolve_studio_look_def(&meta.remixed_from[1])
+                        .map(|l| l.name)
+                        .unwrap_or_else(|| meta.remixed_from[1].replace('_', " "));
+                    (a_name, b_name)
+                } else {
+                    (meta.name.clone(), String::new())
+                };
+                let short_title = if full_b.is_empty() {
+                    full_a.clone()
+                } else {
+                    format!(
+                        "{} × {}",
+                        concise_look_short_name(&full_a),
+                        concise_look_short_name(&full_b)
+                    )
+                };
+                let sub = if full_b.is_empty() {
+                    format!("Remixed · {} layers", s.recipe.creative_layers.len())
+                } else {
+                    format!("{full_a} + {full_b}")
+                };
+                (short_title, sub)
             } else {
-                format!("{} layers", s.recipe.creative_layers.len())
+                let sub = if let Some(ref def) = s.studio.active_look_def {
+                    match (def.dna.stock_id.as_deref(), def.dna.substrate_id.as_deref()) {
+                        (Some(st), Some(sub)) => {
+                            format!("{} · {}", st.replace('_', " "), sub.replace('_', " "))
+                        }
+                        (Some(st), None) => st.replace('_', " "),
+                        (None, Some(sub)) => sub.replace('_', " "),
+                        (None, None) => format!("{} layers", s.recipe.creative_layers.len()),
+                    }
+                } else {
+                    format!("{} layers", s.recipe.creative_layers.len())
+                };
+                (meta.name.clone(), sub)
             };
-            (meta.name.clone(), lineage, family.to_owned(), true)
+            (title, lineage, family.to_owned(), true)
         } else if !s.recipe.creative_layers.is_empty() {
             (
                 "Custom Analog Stack".to_owned(),
                 format!(
-                    "{} layer{} · Seed #{:04X}",
+                    "{} layer{}",
                     s.recipe.creative_layers.len(),
                     if s.recipe.creative_layers.len() == 1 {
                         ""
                     } else {
                         "s"
-                    },
-                    s.recipe.look_seed & 0xFFFF
+                    }
                 ),
                 "Custom".to_owned(),
                 true,
@@ -1193,15 +1261,43 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
         tier: "Studio · Pinned",
     };
 
+    // Place the `#XXXX` seed chip and optional `Edited` pill cleanly in the card header row
+    // so long Look titles never crowd or clip into them.
+    let mut header_badges = row().items_center().gap(space::XS);
+    if is_edited {
+        header_badges = header_badges.child(
+            StudioBadge::new("Edited")
+                .tone(StudioBadgeTone::Warning)
+                .build(theme),
+        );
+    }
+    if s.recipe.look_seed != 0 {
+        header_badges = header_badges.child(
+            StudioBadge::new(format!("#{:04X}", s.recipe.look_seed & 0xFFFF))
+                .mono(true)
+                .tone(StudioBadgeTone::Neutral)
+                .build(theme),
+        );
+    }
+    header_badges = header_badges.child(
+        StudioBadge::new(badge_label)
+            .tone(if is_modified {
+                StudioBadgeTone::Accent
+            } else {
+                StudioBadgeTone::Neutral
+            })
+            .build(theme),
+    );
+
     let header_row = row()
         .w_full()
         .items_center()
         .justify_between()
-        .gap(space::SM)
+        .gap(space::XS)
         .child(
             row()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::XS)
                 .child(
                     icon(&ICON_STUDIO_SPARK, size::ICON_SM)
                         .color(if is_modified {
@@ -1226,53 +1322,23 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                     s.hovered_info.is_some_and(|h| h.title == dna_tip.title),
                 )),
         )
-        .child(
-            StudioBadge::new(badge_label)
-                .tone(if is_modified {
-                    StudioBadgeTone::Accent
-                } else {
-                    StudioBadgeTone::Neutral
-                })
-                .build(theme),
-        );
+        .child(header_badges);
 
-    let seed_tag = if s.recipe.look_seed != 0 {
-        Some(
-            StudioBadge::new(format!("#{:04X}", s.recipe.look_seed & 0xFFFF))
-                .mono(true)
-                .tone(StudioBadgeTone::Neutral)
-                .build(theme),
-        )
-    } else {
-        None
-    };
-
-    let mut title_line = row()
+    let title_line = col()
         .w_full()
-        .items_center()
-        .justify_between()
-        .gap(space::SM)
+        .gap(1.0)
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    text(title_str)
-                        .font(ty::brand_title(k))
-                        .color(theme.ink)
-                        .truncate_fade(),
-                )
-                .child(
-                    text(subtitle_str)
-                        .font(ty::caption(k))
-                        .color(theme.ink_muted)
-                        .truncate_fade(),
-                ),
+            text(title_str)
+                .font(ty::brand_title(k))
+                .color(theme.ink)
+                .truncate_fade(),
+        )
+        .child(
+            text(subtitle_str)
+                .font(ty::caption(k))
+                .color(theme.ink_muted)
+                .truncate_fade(),
         );
-    if let Some(tag) = seed_tag {
-        title_line = title_line.child(tag);
-    }
 
     // Tactile 4-button action strip: Reroll Seed · Remix · Save Look · Reset
     let strip_btn = |key: &'static str,
@@ -1448,6 +1514,7 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
             fmt,
         )
         .reset_val(slot.default_val)
+        .unipolar(true)
         .width(w)
         .capsule_height(size::CAPSULE_SLIDER_H)
         .coalesce_recipe_undo(true)
@@ -1705,7 +1772,7 @@ pub fn layer_row_icon_btn(
         } else {
             Cursor::Default
         })
-        .size(20.0, 20.0)
+        .size(18.0, 18.0)
         .center()
         .radius(theme.thumb_radius)
         .continuous_corners()

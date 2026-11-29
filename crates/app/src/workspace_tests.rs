@@ -588,9 +588,11 @@ fn studio_mode_default_switching_looks_remix_creative_stack_and_layout() {
     assert_eq!(rt.state.workspace_mode(), WorkspaceMode::Studio);
     assert_no_traffic_light_overlap(&rt, "studio-default");
 
-    // Mode switcher pill renders cleanly in toolbar
+    // Mode switcher pill, pinned mini-histogram, and Studio cards render cleanly
     let mode_seg = find_rect(&rt, "toolbar-mode-seg");
     assert!(mode_seg[2] > 90.0 && mode_seg[3] >= 24.0);
+    let mini_hist = find_rect(&rt, "studio-mini-histogram");
+    assert!(mini_hist[2] > 280.0 && mini_hist[3] >= 30.0);
     let dna = find_rect(&rt, "card-look-dna");
     let stack = find_rect(&rt, "card-creative-stack");
     let gallery = find_rect(&rt, "card-look-gallery");
