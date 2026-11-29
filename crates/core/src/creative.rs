@@ -1237,6 +1237,43 @@ impl CreativeLayer {
     }
 }
 
+/// Deduplicates `CreativeLayer.id` values in place deterministically (`id`, `id_2`, `id_3`, ...),
+/// ensuring layer lookup, update, toggle, and UI widget keys never collide.
+pub fn dedupe_creative_layer_ids(layers: &mut [CreativeLayer]) {
+    let mut seen = std::collections::HashSet::with_capacity(layers.len());
+    for layer in layers.iter_mut() {
+        let base = if layer.id.trim().is_empty() {
+            format!("layer_{}", layer.kind.type_slug())
+        } else {
+            layer.id.trim().to_owned()
+        };
+        if seen.insert(base.clone()) {
+            layer.id = base;
+        } else {
+            let mut suffix = 2usize;
+            loop {
+                let candidate = format!("{base}_{suffix}");
+                if seen.insert(candidate.clone()) {
+                    layer.id = candidate;
+                    break;
+                }
+                suffix += 1;
+            }
+        }
+    }
+}
+
+/// Custom deserializer for double-`Option<Option<T>>` fields so JSON `{"field": null}`
+/// deserializes as `Some(None)` (explicit clear) while an omitted field deserializes as `None`
+/// (leave unchanged).
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// Partial field update payload for [`CreativeLayerOp::Update`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1246,7 +1283,13 @@ pub struct CreativeLayerUpdate {
     pub opacity: Option<f32>,
     pub fill_opacity: Option<f32>,
     pub blend_mode: Option<BlendMode>,
-    /// `Some(Some(range))` sets `blend_if_underlying`, `Some(None)` clears it.
+    /// `Some(Some(range))` sets `blend_if_underlying`, `Some(None)` clears it (`null`),
+    /// `None` leaves it unchanged (omitted).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub blend_if_underlying: Option<Option<BlendIfRange>>,
     pub seed: Option<u64>,
     pub masks: Option<Vec<LayerMaskItem>>,
@@ -1255,7 +1298,7 @@ pub struct CreativeLayerUpdate {
 }
 
 /// Composable sparse mutation operations on `DevelopRecipe.creative_layers` & `look_seed`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum CreativeLayerOp {
     Add {
@@ -1289,6 +1332,103 @@ pub enum CreativeLayerOp {
         seed: Option<u64>,
     },
     Clear,
+}
+
+impl<'de> Deserialize<'de> for CreativeLayerOp {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Flat wire enum with `deny_unknown_fields` on every variant so `#[serde(flatten)]`
+        // never swallows unknown keys on `Update` and `blend_if_underlying: null` clears cleanly.
+        #[derive(Deserialize)]
+        #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+        enum CreativeLayerOpWire {
+            Add {
+                layer: CreativeLayer,
+                #[serde(default)]
+                index: Option<usize>,
+            },
+            Update {
+                id: String,
+                #[serde(default)]
+                name: Option<String>,
+                #[serde(default)]
+                enabled: Option<bool>,
+                #[serde(default)]
+                opacity: Option<f32>,
+                #[serde(default)]
+                fill_opacity: Option<f32>,
+                #[serde(default)]
+                blend_mode: Option<BlendMode>,
+                #[serde(default, deserialize_with = "deserialize_double_option")]
+                blend_if_underlying: Option<Option<BlendIfRange>>,
+                #[serde(default)]
+                seed: Option<u64>,
+                #[serde(default)]
+                masks: Option<Vec<LayerMaskItem>>,
+                #[serde(default)]
+                mask_inverted: Option<bool>,
+                #[serde(default)]
+                kind: Option<CreativeLayerKind>,
+            },
+            Remove {
+                id: String,
+            },
+            Reorder {
+                id: String,
+                new_index: usize,
+            },
+            Toggle {
+                id: String,
+                #[serde(default)]
+                enabled: Option<bool>,
+            },
+            RerollSeed {
+                #[serde(default)]
+                id: Option<String>,
+                #[serde(default)]
+                seed: Option<u64>,
+            },
+            Clear,
+        }
+
+        match CreativeLayerOpWire::deserialize(deserializer)? {
+            CreativeLayerOpWire::Add { layer, index } => Ok(Self::Add { layer, index }),
+            CreativeLayerOpWire::Update {
+                id,
+                name,
+                enabled,
+                opacity,
+                fill_opacity,
+                blend_mode,
+                blend_if_underlying,
+                seed,
+                masks,
+                mask_inverted,
+                kind,
+            } => Ok(Self::Update {
+                id,
+                update: CreativeLayerUpdate {
+                    name,
+                    enabled,
+                    opacity,
+                    fill_opacity,
+                    blend_mode,
+                    blend_if_underlying,
+                    seed,
+                    masks,
+                    mask_inverted,
+                    kind,
+                },
+            }),
+            CreativeLayerOpWire::Remove { id } => Ok(Self::Remove { id }),
+            CreativeLayerOpWire::Reorder { id, new_index } => Ok(Self::Reorder { id, new_index }),
+            CreativeLayerOpWire::Toggle { id, enabled } => Ok(Self::Toggle { id, enabled }),
+            CreativeLayerOpWire::RerollSeed { id, seed } => Ok(Self::RerollSeed { id, seed }),
+            CreativeLayerOpWire::Clear => Ok(Self::Clear),
+        }
+    }
 }
 
 /// Provenance metadata recording the currently active Creative Look (or remix).
@@ -1553,5 +1693,51 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layers.len(), 1);
+    }
+
+    #[test]
+    fn creative_op_update_clears_blend_if_on_null_and_rejects_unknown_fields() {
+        let mut layers = vec![{
+            let mut l = CreativeLayer::new(
+                "grain",
+                "Grain",
+                CreativeLayerKind::AnalogGrain {
+                    amount: 0.3,
+                    size: 0.5,
+                    roughness: 0.5,
+                    color_chroma: 0.2,
+                    shadow_weight: 0.5,
+                    highlight_rolloff: 0.5,
+                },
+            );
+            l.blend_if_underlying = Some(BlendIfRange::new(0.05, 0.2, 0.8, 0.95));
+            l
+        }];
+        let mut seed = 1u64;
+
+        // Omitted blend_if_underlying leaves existing range untouched.
+        let keep_op: CreativeLayerOp =
+            serde_json::from_str(r#"{"op":"update","id":"grain","opacity":0.8}"#).unwrap();
+        apply_creative_ops(&mut layers, &mut seed, &[keep_op]).unwrap();
+        assert!(layers[0].blend_if_underlying.is_some());
+
+        // Explicit JSON null clears blend_if_underlying to None.
+        let clear_op: CreativeLayerOp =
+            serde_json::from_str(r#"{"op":"update","id":"grain","blend_if_underlying":null}"#)
+                .unwrap();
+        apply_creative_ops(&mut layers, &mut seed, &[clear_op]).unwrap();
+        assert!(layers[0].blend_if_underlying.is_none());
+
+        // Unknown fields on Update must fail deserialization (deny_unknown_fields).
+        let bad: Result<CreativeLayerOp, _> =
+            serde_json::from_str(r#"{"op":"update","id":"grain","typo_field":123}"#);
+        assert!(bad.is_err());
+
+        // Duplicate layer ids are deterministically deduplicated.
+        let mut dup = vec![layers[0].clone(), layers[0].clone(), layers[0].clone()];
+        dedupe_creative_layer_ids(&mut dup);
+        assert_eq!(dup[0].id, "grain");
+        assert_eq!(dup[1].id, "grain_2");
+        assert_eq!(dup[2].id, "grain_3");
     }
 }

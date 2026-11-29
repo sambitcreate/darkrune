@@ -1439,14 +1439,26 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
 }
 
 /// Blends `base` toward `target` by `mix` in `0.0..=1.0`.
+///
+/// Preserves `base`'s creative stack (`creative_layers`, `look_seed`, `active_look`) unless
+/// `target` explicitly carries creative state, so applying a develop preset or style never
+/// silently deletes an active Creative Look.
 pub fn blend_recipes(base: &DevelopRecipe, target: &DevelopRecipe, mix: f32) -> DevelopRecipe {
     let t = if mix.is_finite() {
         mix.clamp(0.0, 1.0)
     } else {
         1.0
     };
+    let target_has_creative =
+        !target.creative_layers.is_empty() || target.active_look.is_some() || target.look_seed != 0;
     if (t - 1.0).abs() <= 1e-5 {
-        return target.clone();
+        let mut out = target.clone();
+        if !target_has_creative {
+            out.creative_layers = base.creative_layers.clone();
+            out.look_seed = base.look_seed;
+            out.active_look = base.active_look.clone();
+        }
+        return out;
     }
     if t <= 1e-5 {
         return base.clone();
@@ -1599,7 +1611,7 @@ pub fn blend_recipes(base: &DevelopRecipe, target: &DevelopRecipe, mix: f32) -> 
     out.bw.split_shadow_sat = lerp(base.bw.split_shadow_sat, target.bw.split_shadow_sat);
     out.bw.split_highlight_hue = lerp(base.bw.split_highlight_hue, target.bw.split_highlight_hue);
     out.bw.split_highlight_sat = lerp(base.bw.split_highlight_sat, target.bw.split_highlight_sat);
-    if t >= 0.5 {
+    if t >= 0.5 && target_has_creative {
         out.look_seed = target.look_seed;
         out.creative_layers = target.creative_layers.clone();
         out.active_look = target.active_look.clone();
@@ -2032,5 +2044,36 @@ mod tests {
         } else {
             panic!("expected EditOp::Patch");
         }
+    }
+
+    #[test]
+    fn blend_recipes_preserves_creative_stack_when_target_has_no_creative_state() {
+        let look = crate::resolve_look("portra_400_cotton", None).unwrap();
+        let mut base = DevelopRecipe::default();
+        crate::apply_look_to_recipe(&mut base, &look, 1.0, Some("frame.dng"), true).unwrap();
+        let expected_layers = base.creative_layers.clone();
+        let expected_seed = base.look_seed;
+        let expected_look = base.active_look.clone();
+
+        // Applying a develop-only preset (empty creative stack) at mix 0.5 and 1.0 must keep base's stack.
+        let preset = DevelopRecipe {
+            exposure: 0.35,
+            contrast: 0.15,
+            ..DevelopRecipe::default()
+        };
+        for mix in [0.5_f32, 0.75, 1.0] {
+            let blended = blend_recipes(&base, &preset, mix);
+            assert_eq!(blended.creative_layers, expected_layers, "mix={mix}");
+            assert_eq!(blended.look_seed, expected_seed, "mix={mix}");
+            assert_eq!(blended.active_look, expected_look, "mix={mix}");
+        }
+
+        // When target DOES carry creative data, mix >= 0.5 adopts target's creative state.
+        let mut other = DevelopRecipe::default();
+        let look_b = crate::resolve_look("cinestill_800t_halation", None).unwrap();
+        crate::apply_look_to_recipe(&mut other, &look_b, 1.0, Some("frame.dng"), true).unwrap();
+        let swapped = blend_recipes(&base, &other, 0.6);
+        assert_eq!(swapped.active_look, other.active_look);
+        assert_eq!(swapped.creative_layers, other.creative_layers);
     }
 }

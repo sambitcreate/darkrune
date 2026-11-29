@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::creative::{
     ActiveLookMeta, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind, GradientStop,
     HalftonePattern, LightLeakStyle, MAX_CREATIVE_LAYERS, TextureStackMode,
+    dedupe_creative_layer_ids,
 };
 use crate::creative_math::{hash_u32_to_f32, pcg_hash_u32, splitmix64_step};
 use crate::patch::{
@@ -123,8 +124,104 @@ pub struct CreativeLook {
     pub macros: Vec<LookMacro>,
 }
 
+/// Strips photo-specific correction fields from a [`RecipePatch`] so repeatable Looks carry
+/// ONLY creative grading deltas (`curves`, `hsl`, color wheels, `advanced_color`, `skin_tone`,
+/// `levels`, `bw`, `vibrance`, `saturation`, `contrast`, `dehaze`, `film_curve`, `vignette`,
+/// `grain`, and opt-in `wb`) and never overwrite or leak base photo corrections (`geometry`,
+/// `exposure`/`highlights`/`shadows`/`whites`/`blacks`, `detail`, `lens`, `heal_spots`,
+/// local `layers`, `film_negative`, `processing_mode`, `camera_profile`).
+pub fn strip_non_creative_patch_fields(patch: &mut RecipePatch) {
+    patch.processing_mode = None;
+    patch.film_negative = None;
+    patch.camera_profile = None;
+    patch.profile_strength = None;
+    patch.exposure = None;
+    patch.brightness = None;
+    patch.highlights = None;
+    patch.highlight_recovery = None;
+    patch.shadows = None;
+    patch.whites = None;
+    patch.blacks = None;
+    patch.clarity = None;
+    patch.clarity_method = None;
+    patch.structure = None;
+    patch.sharpen = None;
+    patch.sharpen_radius = None;
+    patch.sharpen_threshold = None;
+    patch.sharpen_halo = None;
+    patch.noise_reduction = None;
+    patch.nr_color = None;
+    patch.nr_details = None;
+    patch.nr_single_pixel = None;
+    patch.moire_amount = None;
+    patch.moire_pattern = None;
+    patch.lens = None;
+    patch.geometry = None;
+    patch.layers = None;
+    patch.heal_spots = None;
+    patch.look_seed = None;
+    patch.creative_layers = None;
+    patch.creative_ops = None;
+}
+
+/// Explicit seed override policy for [`apply_look_with_seed`] so GUI, CLI, and MCP
+/// share identical deterministic seed semantics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SeedOverride {
+    /// Respect the look's embedded [`SeedPolicy`].
+    #[default]
+    UsePolicy,
+    /// Force the exact `look_seed` on every photo regardless of filename.
+    Locked(u64),
+    /// Use a custom salt mixed deterministically with the photo's canonical seed key.
+    Salt(u64),
+}
+
+/// Computes the canonical, path-independent photo seed key from a file path using ONLY
+/// the normalized lowercase file name (`stem.ext`), so relative paths, absolute paths,
+/// and moved folders always hash identically across GUI, CLI, and MCP.
+pub fn photo_seed_key(path: &Path) -> String {
+    if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+        let trimmed = fname.trim();
+        if !trimmed.is_empty() {
+            return trimmed
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(trimmed)
+                .trim()
+                .to_ascii_lowercase();
+        }
+    }
+    let lossy = path.to_string_lossy();
+    lossy
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(lossy.as_ref())
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// Resolves the final deterministic `look_seed` from a look's [`SeedPolicy`], optional
+/// canonical `photo_key`, and [`SeedOverride`].
+pub fn resolve_look_seed(
+    policy: SeedPolicy,
+    photo_key: Option<&str>,
+    seed_override: SeedOverride,
+) -> u64 {
+    match seed_override {
+        SeedOverride::Locked(seed) => seed,
+        SeedOverride::Salt(salt) => compute_photo_seed(photo_key, salt),
+        SeedOverride::UsePolicy => match policy {
+            SeedPolicy::Locked { seed } => seed,
+            SeedPolicy::PerPhotoDeterministic { salt } => compute_photo_seed(photo_key, salt),
+        },
+    }
+}
+
 impl CreativeLook {
-    /// Returns a sanitized copy with bounded layers and clean metadata.
+    /// Returns a sanitized copy with bounded layers, deduplicated layer ids, stripped
+    /// non-creative correction fields, and clean metadata.
     pub fn sanitized(&self) -> Self {
         let mut out = self.clone();
         out.schema_version = LOOK_SCHEMA_VERSION;
@@ -134,14 +231,15 @@ impl CreativeLook {
         } else {
             out.name.trim().to_owned()
         };
-        // Never allow embedded Looks to overwrite user crop/geometry.
-        out.recipe_patch.geometry = None;
+        // Strip photo-specific correction groups so Looks never wipe base develop work.
+        strip_non_creative_patch_fields(&mut out.recipe_patch);
         out.creative_layers = out
             .creative_layers
             .iter()
             .take(MAX_CREATIVE_LAYERS)
             .map(CreativeLayer::sanitized)
             .collect();
+        dedupe_creative_layer_ids(&mut out.creative_layers);
         out
     }
 
@@ -266,14 +364,66 @@ fn look_path_in_dir(dir: &Path, id_or_name: &str) -> Result<PathBuf, CoreError> 
     Ok(path)
 }
 
+/// Returns `true` if `id` matches any reserved built-in [`CreativeLook`] identifier.
+pub fn is_builtin_look_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let slug = sanitize_look_slug(trimmed).unwrap_or_default();
+    builtin_looks()
+        .iter()
+        .any(|l| l.id == slug || l.id.eq_ignore_ascii_case(trimmed))
+}
+
+/// Computes a non-colliding user look slug inside `dir` (avoiding both built-in IDs and
+/// existing `.rlook.json` files in `dir`).
+pub fn unique_user_look_id_in_dir(dir: &Path, base_id: &str) -> Result<String, CoreError> {
+    let base = sanitize_look_slug(base_id)?;
+    let exists_or_reserved = |cand: &str| -> bool {
+        is_builtin_look_id(cand) || look_path_in_dir(dir, cand).is_ok_and(|p| p.exists())
+    };
+    if !exists_or_reserved(&base) {
+        return Ok(base);
+    }
+    if is_builtin_look_id(&base) {
+        let custom = format!("{base}_custom");
+        if let Ok(slug) = sanitize_look_slug(&custom)
+            && !exists_or_reserved(&slug)
+        {
+            return Ok(slug);
+        }
+    }
+    for n in 2..=999usize {
+        let cand = format!("{base}_{n}");
+        if let Ok(slug) = sanitize_look_slug(&cand)
+            && !exists_or_reserved(&slug)
+        {
+            return Ok(slug);
+        }
+    }
+    Err(CoreError::Validation(format!(
+        "Unable to allocate unique user look id for '{base_id}'"
+    )))
+}
+
 /// Atomically saves `look` under `~/.config/rune-darkroom/looks/<slug>.rlook.json`.
 pub fn save_user_look(look: &CreativeLook) -> Result<PathBuf, CoreError> {
     save_user_look_in_dir(&default_looks_dir(), look)
 }
 
 /// Atomically saves `look` under `dir/<slug>.rlook.json` via temp-dotfile + `sync_all` + `rename`.
+///
+/// Rejects saving under a reserved built-in look ID so user looks are never shadowed by
+/// [`resolve_look`].
 pub fn save_user_look_in_dir(dir: &Path, look: &CreativeLook) -> Result<PathBuf, CoreError> {
     let clean = look.sanitized();
+    if is_builtin_look_id(&clean.id) {
+        return Err(CoreError::Validation(format!(
+            "Cannot save user look under reserved built-in look id '{}'; choose a distinct id (e.g. '{}_custom')",
+            clean.id, clean.id
+        )));
+    }
     let path = look_path_in_dir(dir, &clean.id)?;
     let json = serde_json::to_string_pretty(&clean)?;
     if json.len() > MAX_LOOK_BYTES {
@@ -403,14 +553,38 @@ pub fn resolve_look(id_or_name: &str, user_dir: Option<&Path>) -> Result<Creativ
     Err(CoreError::UnknownPreset(id_or_name.to_owned()))
 }
 
-/// Applies `look` onto `target` at `intensity` (`0.0..=1.0`), ALWAYS preserving `target.geometry`
-/// (and optionally preserving white balance when `preserve_wb == true`).
+/// Applies `look` onto `target` at `intensity` (`0.0..=1.0`) as a creative grade delta OVER
+/// `target`, ALWAYS preserving base photo corrections (`geometry`, `exposure`/`highlights`/
+/// `shadows`/`whites`/`blacks`, `detail`, `lens`, `heal_spots`, local `layers`, `film_negative`,
+/// `processing_mode`, `camera_profile`) and preserving white balance unless `preserve_wb == false`
+/// AND the look's `recipe_patch` explicitly sets WB.
 pub fn apply_look_to_recipe(
     target: &mut DevelopRecipe,
     look: &CreativeLook,
     intensity: f32,
     photo_key: Option<&str>,
     preserve_wb: bool,
+) -> Result<(), CoreError> {
+    apply_look_with_seed(
+        target,
+        look,
+        intensity,
+        photo_key,
+        preserve_wb,
+        SeedOverride::UsePolicy,
+    )
+}
+
+/// Applies `look` onto `target` at `intensity` (`0.0..=1.0`) with an explicit [`SeedOverride`],
+/// applying the look's stripped creative grade delta OVER `target` so unrelated base develop
+/// corrections are never wiped.
+pub fn apply_look_with_seed(
+    target: &mut DevelopRecipe,
+    look: &CreativeLook,
+    intensity: f32,
+    photo_key: Option<&str>,
+    preserve_wb: bool,
+    seed_override: SeedOverride,
 ) -> Result<(), CoreError> {
     let s = if intensity.is_finite() {
         intensity.clamp(0.0, 1.0)
@@ -421,17 +595,30 @@ pub fn apply_look_to_recipe(
     let saved_geometry = target.geometry;
     let saved_wb = (target.wb_preset, target.temperature, target.tint);
 
-    // 1. Build target develop grade from clean default + look.recipe_patch (preserving geometry).
-    let mut look_recipe = DevelopRecipe {
-        geometry: saved_geometry,
-        ..DevelopRecipe::default()
-    };
-    clean_look.recipe_patch.apply_to(&mut look_recipe, None)?;
-    look_recipe.geometry = saved_geometry;
+    // 1. Apply the look's creative grade patch OVER `target` (never resetting from Default!).
+    //    `clean_look.recipe_patch` already stripped all photo-specific correction groups.
+    let mut grade_patch = clean_look.recipe_patch.clone();
+    let patch_sets_wb = grade_patch.wb_preset.is_some()
+        || grade_patch.temperature.is_some()
+        || grade_patch.tint.is_some();
+    if preserve_wb || !patch_sets_wb {
+        grade_patch.wb_preset = None;
+        grade_patch.temperature = None;
+        grade_patch.tint = None;
+    }
 
-    let mut blended = blend_recipes(target, &look_recipe, s);
+    let mut graded = target.clone();
+    grade_patch.apply_to(&mut graded, None)?;
+    graded.geometry = saved_geometry;
+    if preserve_wb || !patch_sets_wb {
+        graded.wb_preset = saved_wb.0;
+        graded.temperature = saved_wb.1;
+        graded.tint = saved_wb.2;
+    }
+
+    let mut blended = blend_recipes(target, &graded, s);
     blended.geometry = saved_geometry;
-    if preserve_wb {
+    if preserve_wb || !patch_sets_wb {
         blended.wb_preset = saved_wb.0;
         blended.temperature = saved_wb.1;
         blended.tint = saved_wb.2;
@@ -454,11 +641,8 @@ pub fn apply_look_to_recipe(
         })
         .collect();
 
-    // 3. Resolve deterministic look_seed from SeedPolicy.
-    blended.look_seed = match clean_look.seed_policy {
-        SeedPolicy::Locked { seed } => seed,
-        SeedPolicy::PerPhotoDeterministic { salt } => compute_photo_seed(photo_key, salt),
-    };
+    // 3. Resolve deterministic look_seed from SeedPolicy + SeedOverride.
+    blended.look_seed = resolve_look_seed(clean_look.seed_policy, photo_key, seed_override);
 
     blended.active_look = Some(ActiveLookMeta {
         id: clean_look.id.clone(),
@@ -472,9 +656,389 @@ pub fn apply_look_to_recipe(
     Ok(())
 }
 
+/// Clears ONLY creative state (`creative_layers`, `look_seed`, `active_look`) on `recipe`,
+/// and when `base_recipe` is provided, restores ONLY the pre-look creative grading fields
+/// (`curves`, `hsl`, wheels, `advanced_color`, `skin_tone`, `levels`, `bw`, `contrast`,
+/// `vibrance`, `saturation`, `dehaze`, `film_curve`, `wb`, `vignette`, `grain`) so unrelated
+/// develop work (`exposure`, `highlights`/`shadows`, `detail`, `lens`, `geometry`, `heal_spots`,
+/// local `layers`, `film_negative`, `processing_mode`, `camera_profile`) is NEVER wiped.
+pub fn reset_creative_look(recipe: &mut DevelopRecipe, base_recipe: Option<&DevelopRecipe>) {
+    recipe.creative_layers.clear();
+    recipe.look_seed = 0;
+    recipe.active_look = None;
+    if let Some(base) = base_recipe {
+        recipe.film_curve = base.film_curve;
+        recipe.contrast = base.contrast;
+        recipe.wb_preset = base.wb_preset;
+        recipe.temperature = base.temperature;
+        recipe.tint = base.tint;
+        recipe.vibrance = base.vibrance;
+        recipe.saturation = base.saturation;
+        recipe.dehaze = base.dehaze;
+        recipe.vignette = base.vignette;
+        recipe.vignette_method = base.vignette_method;
+        recipe.grain = base.grain;
+        recipe.grain_type = base.grain_type;
+        recipe.grain_size = base.grain_size;
+        recipe.shadows_wheel = base.shadows_wheel;
+        recipe.midtones_wheel = base.midtones_wheel;
+        recipe.highlights_wheel = base.highlights_wheel;
+        recipe.master_wheel = base.master_wheel;
+        recipe.curves = base.curves.clone();
+        recipe.hsl = base.hsl;
+        recipe.advanced_color = base.advanced_color;
+        recipe.skin_tone = base.skin_tone;
+        recipe.levels = base.levels;
+        recipe.bw = base.bw;
+    }
+    *recipe = recipe.clone().sanitized();
+}
+
+/// Strips repeated `a_`, `b_`, `a_<digits>_`, `b_<digits>_` remix prefixes so repeated remixes
+/// never accumulate unbounded layer ids like `a_0_a_3_b_1_cotton_stack`.
+fn normalize_remix_layer_id(side: char, raw_id: &str) -> String {
+    let mut s = raw_id.trim();
+    while let Some(rest) = s.strip_prefix("a_").or_else(|| s.strip_prefix("b_")) {
+        // Also strip optional numeric index segment `<digits>_`
+        if let Some((digits, tail)) = rest.split_once('_')
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+        {
+            s = tail;
+        } else {
+            s = rest;
+        }
+    }
+    let clean = if s.is_empty() { "layer" } else { s };
+    let mut out = format!("{side}_{clean}");
+    if out.len() > 40 {
+        out.truncate(40);
+        while out.ends_with('_') {
+            out.pop();
+        }
+    }
+    out
+}
+
+#[inline]
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+#[inline]
+fn lerp_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        lerp_f32(a[0], b[0], t),
+        lerp_f32(a[1], b[1], t),
+        lerp_f32(a[2], b[2], t),
+    ]
+}
+
+fn merge_tonal_headroom(
+    a: Option<&CreativeLayer>,
+    b: Option<&CreativeLayer>,
+    t: f32,
+) -> Option<CreativeLayer> {
+    let wa = 1.0 - t;
+    match (a, b) {
+        (Some(la), Some(lb)) => {
+            if let (
+                CreativeLayerKind::TonalHeadroom {
+                    shadow_lift: sa,
+                    shadow_range_lo: slo_a,
+                    shadow_range_hi: shi_a,
+                    highlight_pull: ha,
+                    highlight_range_lo: hlo_a,
+                    highlight_range_hi: hhi_a,
+                },
+                CreativeLayerKind::TonalHeadroom {
+                    shadow_lift: sb,
+                    shadow_range_lo: slo_b,
+                    shadow_range_hi: shi_b,
+                    highlight_pull: hb,
+                    highlight_range_lo: hlo_b,
+                    highlight_range_hi: hhi_b,
+                },
+            ) = (&la.kind, &lb.kind)
+            {
+                let mut merged = if t < 0.5 { la.clone() } else { lb.clone() };
+                merged.id = "headroom".to_owned();
+                merged.name = "Tonal Headroom Guard".to_owned();
+                merged.opacity = lerp_f32(la.opacity, lb.opacity, t);
+                merged.fill_opacity = lerp_f32(la.fill_opacity, lb.fill_opacity, t);
+                merged.kind = CreativeLayerKind::TonalHeadroom {
+                    shadow_lift: lerp_f32(*sa, *sb, t),
+                    shadow_range_lo: lerp_f32(*slo_a, *slo_b, t),
+                    shadow_range_hi: lerp_f32(*shi_a, *shi_b, t),
+                    highlight_pull: lerp_f32(*ha, *hb, t),
+                    highlight_range_lo: lerp_f32(*hlo_a, *hlo_b, t),
+                    highlight_range_hi: lerp_f32(*hhi_a, *hhi_b, t),
+                };
+                Some(merged.sanitized())
+            } else {
+                None
+            }
+        }
+        (Some(la), None) if wa > 0.08 => {
+            let mut out = la.clone();
+            out.id = "headroom".to_owned();
+            if let CreativeLayerKind::TonalHeadroom {
+                shadow_lift,
+                highlight_pull,
+                ..
+            } = &mut out.kind
+            {
+                *shadow_lift *= wa;
+                *highlight_pull *= wa;
+            }
+            Some(out.sanitized())
+        }
+        (None, Some(lb)) if t > 0.08 => {
+            let mut out = lb.clone();
+            out.id = "headroom".to_owned();
+            if let CreativeLayerKind::TonalHeadroom {
+                shadow_lift,
+                highlight_pull,
+                ..
+            } = &mut out.kind
+            {
+                *shadow_lift *= t;
+                *highlight_pull *= t;
+            }
+            Some(out.sanitized())
+        }
+        _ => None,
+    }
+}
+
+fn merge_base_substrate(
+    a: Option<&CreativeLayer>,
+    b: Option<&CreativeLayer>,
+    t: f32,
+) -> Option<CreativeLayer> {
+    let wa = 1.0 - t;
+    match (a, b) {
+        (Some(la), Some(lb)) => {
+            if let (
+                CreativeLayerKind::BaseSubstrate {
+                    grain_texture_id: gt_a,
+                    grain_opacity: go_a,
+                    halftone_texture_id: ht_a,
+                    halftone_opacity: ho_a,
+                    paper_texture_id: pt_a,
+                    paper_opacity: po_a,
+                    scale: sc_a,
+                    orthogonal_weave: ow_a,
+                },
+                CreativeLayerKind::BaseSubstrate {
+                    grain_texture_id: gt_b,
+                    grain_opacity: go_b,
+                    halftone_texture_id: ht_b,
+                    halftone_opacity: ho_b,
+                    paper_texture_id: pt_b,
+                    paper_opacity: po_b,
+                    scale: sc_b,
+                    orthogonal_weave: ow_b,
+                },
+            ) = (&la.kind, &lb.kind)
+            {
+                let mut merged = if t < 0.5 { la.clone() } else { lb.clone() };
+                merged.id = "base_substrate".to_owned();
+                merged.name = "Base Substrate (50% Soft Light)".to_owned();
+                merged.opacity = lerp_f32(la.opacity, lb.opacity, t);
+                merged.fill_opacity = lerp_f32(la.fill_opacity, lb.fill_opacity, t);
+                merged.kind = CreativeLayerKind::BaseSubstrate {
+                    grain_texture_id: if t < 0.5 { gt_a.clone() } else { gt_b.clone() },
+                    grain_opacity: lerp_f32(*go_a, *go_b, t),
+                    halftone_texture_id: if t < 0.5 { ht_a.clone() } else { ht_b.clone() },
+                    halftone_opacity: lerp_f32(*ho_a, *ho_b, t),
+                    paper_texture_id: if t < 0.5 { pt_a.clone() } else { pt_b.clone() },
+                    paper_opacity: lerp_f32(*po_a, *po_b, t),
+                    scale: lerp_f32(*sc_a, *sc_b, t),
+                    orthogonal_weave: *ow_a || *ow_b,
+                };
+                Some(merged.sanitized())
+            } else {
+                None
+            }
+        }
+        (Some(la), None) if wa > 0.08 => {
+            let mut out = la.clone();
+            out.id = "base_substrate".to_owned();
+            if let CreativeLayerKind::BaseSubstrate {
+                grain_opacity,
+                halftone_opacity,
+                paper_opacity,
+                ..
+            } = &mut out.kind
+            {
+                *grain_opacity *= wa;
+                *halftone_opacity *= wa;
+                *paper_opacity *= wa;
+            }
+            Some(out.sanitized())
+        }
+        (None, Some(lb)) if t > 0.08 => {
+            let mut out = lb.clone();
+            out.id = "base_substrate".to_owned();
+            if let CreativeLayerKind::BaseSubstrate {
+                grain_opacity,
+                halftone_opacity,
+                paper_opacity,
+                ..
+            } = &mut out.kind
+            {
+                *grain_opacity *= t;
+                *halftone_opacity *= t;
+                *paper_opacity *= t;
+            }
+            Some(out.sanitized())
+        }
+        _ => None,
+    }
+}
+
+fn merge_film_lut(
+    a: Option<&CreativeLayer>,
+    b: Option<&CreativeLayer>,
+    t: f32,
+) -> Option<CreativeLayer> {
+    let wa = 1.0 - t;
+    match (a, b) {
+        (Some(la), Some(lb)) => {
+            if let (
+                CreativeLayerKind::FilmLut {
+                    profile_id: pa,
+                    strength: sa,
+                    shadow_toe_crush: ta,
+                    matte_white_cap: ca,
+                    dither: da,
+                },
+                CreativeLayerKind::FilmLut {
+                    profile_id: pb,
+                    strength: sb,
+                    shadow_toe_crush: tb,
+                    matte_white_cap: cb,
+                    dither: db,
+                },
+            ) = (&la.kind, &lb.kind)
+            {
+                let mut merged = if t < 0.5 { la.clone() } else { lb.clone() };
+                merged.id = "film_lut".to_owned();
+                merged.opacity = lerp_f32(la.opacity, lb.opacity, t);
+                merged.fill_opacity = lerp_f32(la.fill_opacity, lb.fill_opacity, t);
+                merged.kind = CreativeLayerKind::FilmLut {
+                    profile_id: if t < 0.5 { pa.clone() } else { pb.clone() },
+                    strength: lerp_f32(*sa, *sb, t),
+                    shadow_toe_crush: lerp_f32(*ta, *tb, t),
+                    matte_white_cap: lerp_f32(*ca, *cb, t),
+                    dither: lerp_f32(*da, *db, t),
+                };
+                Some(merged.sanitized())
+            } else {
+                None
+            }
+        }
+        (Some(la), None) if wa > 0.08 => {
+            let mut out = la.clone();
+            out.id = "film_lut".to_owned();
+            if let CreativeLayerKind::FilmLut { strength, .. } = &mut out.kind {
+                *strength *= wa;
+            }
+            Some(out.sanitized())
+        }
+        (None, Some(lb)) if t > 0.08 => {
+            let mut out = lb.clone();
+            out.id = "film_lut".to_owned();
+            if let CreativeLayerKind::FilmLut { strength, .. } = &mut out.kind {
+                *strength *= t;
+            }
+            Some(out.sanitized())
+        }
+        _ => None,
+    }
+}
+
+fn merge_border_frame(
+    a: Option<&CreativeLayer>,
+    b: Option<&CreativeLayer>,
+    t: f32,
+) -> Option<CreativeLayer> {
+    let wa = 1.0 - t;
+    match (a, b) {
+        (Some(la), Some(lb)) => {
+            if let (
+                CreativeLayerKind::BorderFrame {
+                    style: st_a,
+                    width: w_a,
+                    aspect_inner: ai_a,
+                    roughness: r_a,
+                    corner_radius: cr_a,
+                    color: c_a,
+                    inner_shadow: is_a,
+                },
+                CreativeLayerKind::BorderFrame {
+                    style: st_b,
+                    width: w_b,
+                    aspect_inner: ai_b,
+                    roughness: r_b,
+                    corner_radius: cr_b,
+                    color: c_b,
+                    inner_shadow: is_b,
+                },
+            ) = (&la.kind, &lb.kind)
+            {
+                let mut merged = if t < 0.5 { la.clone() } else { lb.clone() };
+                merged.id = "border_frame".to_owned();
+                merged.kind = CreativeLayerKind::BorderFrame {
+                    style: if t < 0.5 { *st_a } else { *st_b },
+                    width: lerp_f32(*w_a, *w_b, t),
+                    aspect_inner: if t < 0.5 { *ai_a } else { *ai_b },
+                    roughness: lerp_f32(*r_a, *r_b, t),
+                    corner_radius: lerp_f32(*cr_a, *cr_b, t),
+                    color: lerp_rgb(*c_a, *c_b, t),
+                    inner_shadow: lerp_f32(*is_a, *is_b, t),
+                };
+                Some(merged.sanitized())
+            } else {
+                None
+            }
+        }
+        (Some(la), None) if wa > 0.08 => {
+            let mut out = la.clone();
+            out.id = "border_frame".to_owned();
+            Some(out.sanitized())
+        }
+        (None, Some(lb)) if t > 0.08 => {
+            let mut out = lb.clone();
+            out.id = "border_frame".to_owned();
+            Some(out.sanitized())
+        }
+        _ => None,
+    }
+}
+
+/// Drops the lowest-opacity entries from `items` until `items.len() <= max_len`, preserving
+/// the original relative order of the retained entries.
+fn keep_highest_weight_layers(items: &mut Vec<CreativeLayer>, max_len: usize) {
+    while items.len() > max_len {
+        if let Some((min_idx, _)) = items
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.opacity.total_cmp(&b.opacity))
+        {
+            items.remove(min_idx);
+        } else {
+            break;
+        }
+    }
+}
+
 /// Remixes two [`CreativeLook`]s at `mix` (`0.0` = all `look_a`, `1.0` = all `look_b`),
-/// blending develop patches, interleaving creative stacks while respecting stage order,
-/// and recording `dna.parent_looks`.
+/// blending develop patches, merging singleton-by-kind layers (`TonalHeadroom`, `BaseSubstrate`,
+/// `FilmLut`, `BorderFrame`) by parameter interpolation instead of stacking duplicates,
+/// preserving `FilmLut` and `BorderFrame` under the `MAX_CREATIVE_LAYERS` cap, and recording
+/// `dna.parent_looks`.
 pub fn remix_looks(
     look_a: &CreativeLook,
     look_b: &CreativeLook,
@@ -487,6 +1051,7 @@ pub fn remix_looks(
     } else {
         0.5
     };
+    let wa = 1.0 - t;
     let a = look_a.sanitized();
     let b = look_b.sanitized();
 
@@ -496,65 +1061,112 @@ pub fn remix_looks(
     let _ = b.recipe_patch.apply_to(&mut rec_b, None);
     let blended_rec = blend_recipes(&rec_a, &rec_b, t);
     let mut mixed_patch = recipe_to_sparse_patch(&blended_rec);
-    mixed_patch.geometry = None;
-    mixed_patch.creative_layers = None;
-    mixed_patch.look_seed = None;
+    strip_non_creative_patch_fields(&mut mixed_patch);
 
-    // Interleave layers from A (scaled by 1-t) and B (scaled by t), preserving PreTonemap
-    // optics first, middle display layers, FilmLut near end, and BorderFrame last.
-    let mut combined: Vec<CreativeLayer> = Vec::new();
-    for (idx, l) in a.creative_layers.iter().enumerate() {
-        let w = 1.0 - t;
-        if w > 0.08 {
-            let mut copy = l.clone();
-            copy.id = format!("a_{}_{}", idx, copy.id);
-            if !matches!(copy.kind, CreativeLayerKind::BorderFrame { .. }) {
-                copy.opacity = (copy.opacity * w).clamp(0.0, 1.0);
-            }
-            combined.push(copy);
+    // 1. Merge singleton-by-kind layers instead of double-applying two in sequence.
+    let headroom = merge_tonal_headroom(
+        a.creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::TonalHeadroom { .. })),
+        b.creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::TonalHeadroom { .. })),
+        t,
+    );
+    let substrate = merge_base_substrate(
+        a.creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::BaseSubstrate { .. })),
+        b.creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::BaseSubstrate { .. })),
+        t,
+    );
+    let film_lut = merge_film_lut(
+        a.creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::FilmLut { .. })),
+        b.creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::FilmLut { .. })),
+        t,
+    );
+    let border = merge_border_frame(
+        a.creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::BorderFrame { .. })),
+        b.creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::BorderFrame { .. })),
+        t,
+    );
+
+    // 2. Collect non-singleton PreTonemap and middle Texture/Artifact layers with normalized ids.
+    let mut pre_layers: Vec<CreativeLayer> = Vec::new();
+    let mut mid_layers: Vec<CreativeLayer> = Vec::new();
+
+    let mut collect_side = |layers: &[CreativeLayer], side: char, weight: f32| {
+        if weight <= 0.08 {
+            return;
         }
-    }
-    for (idx, l) in b.creative_layers.iter().enumerate() {
-        if t > 0.08 {
-            let mut copy = l.clone();
-            copy.id = format!("b_{}_{}", idx, copy.id);
-            if !matches!(copy.kind, CreativeLayerKind::BorderFrame { .. }) {
-                copy.opacity = (copy.opacity * t).clamp(0.0, 1.0);
-            }
-            // Avoid double border frames: keep dominant side's border only.
-            if matches!(copy.kind, CreativeLayerKind::BorderFrame { .. })
-                && combined
-                    .iter()
-                    .any(|x| matches!(x.kind, CreativeLayerKind::BorderFrame { .. }))
-            {
-                if t >= 0.5 {
-                    combined.retain(|x| !matches!(x.kind, CreativeLayerKind::BorderFrame { .. }));
-                    combined.push(copy);
+        for l in layers {
+            match l.kind {
+                CreativeLayerKind::TonalHeadroom { .. }
+                | CreativeLayerKind::BaseSubstrate { .. }
+                | CreativeLayerKind::FilmLut { .. }
+                | CreativeLayerKind::BorderFrame { .. } => continue,
+                CreativeLayerKind::Halation { .. }
+                | CreativeLayerKind::Bloom { .. }
+                | CreativeLayerKind::LensBlur { .. }
+                | CreativeLayerKind::ChromaticDispersion { .. } => {
+                    let mut copy = l.clone();
+                    copy.id = normalize_remix_layer_id(side, &copy.id);
+                    copy.opacity = (copy.opacity * weight).clamp(0.0, 1.0);
+                    pre_layers.push(copy);
                 }
-                continue;
+                _ => {
+                    let mut copy = l.clone();
+                    copy.id = normalize_remix_layer_id(side, &copy.id);
+                    copy.opacity = (copy.opacity * weight).clamp(0.0, 1.0);
+                    mid_layers.push(copy);
+                }
             }
-            combined.push(copy);
+        }
+    };
+    collect_side(&a.creative_layers, 'a', wa);
+    collect_side(&b.creative_layers, 'b', t);
+
+    // 3. Enforce MAX_CREATIVE_LAYERS WITHOUT EVER dropping FilmLut, BorderFrame,
+    //    TonalHeadroom, or BaseSubstrate: drop lowest-weight middle layers first.
+    let essential_count = usize::from(headroom.is_some())
+        + usize::from(substrate.is_some())
+        + usize::from(film_lut.is_some())
+        + usize::from(border.is_some());
+    let dynamic_budget = MAX_CREATIVE_LAYERS.saturating_sub(essential_count);
+    if pre_layers.len() + mid_layers.len() > dynamic_budget {
+        let max_mid = dynamic_budget.saturating_sub(pre_layers.len());
+        keep_highest_weight_layers(&mut mid_layers, max_mid);
+        if pre_layers.len() + mid_layers.len() > dynamic_budget {
+            let max_pre = dynamic_budget.saturating_sub(mid_layers.len());
+            keep_highest_weight_layers(&mut pre_layers, max_pre);
         }
     }
 
-    // Order cleanly: PreTonemap -> Headroom -> BaseSubstrate -> Textures/Grain/Optics -> FilmLut -> BorderFrame
-    combined.sort_by_key(|l| match l.kind {
-        CreativeLayerKind::Halation { .. }
-        | CreativeLayerKind::Bloom { .. }
-        | CreativeLayerKind::LensBlur { .. }
-        | CreativeLayerKind::ChromaticDispersion { .. } => 0u8,
-        CreativeLayerKind::TonalHeadroom { .. } => 1,
-        CreativeLayerKind::BaseSubstrate { .. } => 2,
-        CreativeLayerKind::TextureStack { .. }
-        | CreativeLayerKind::AnalogGrain { .. }
-        | CreativeLayerKind::DustAndScratches { .. }
-        | CreativeLayerKind::LightLeak { .. }
-        | CreativeLayerKind::GradientMap { .. }
-        | CreativeLayerKind::Halftone { .. } => 3,
-        CreativeLayerKind::FilmLut { .. } => 4,
-        CreativeLayerKind::BorderFrame { .. } => 5,
-    });
-    combined.truncate(MAX_CREATIVE_LAYERS);
+    let mut combined = Vec::with_capacity(MAX_CREATIVE_LAYERS);
+    combined.extend(pre_layers);
+    if let Some(h) = headroom {
+        combined.push(h);
+    }
+    if let Some(sub) = substrate {
+        combined.push(sub);
+    }
+    combined.extend(mid_layers);
+    if let Some(lut) = film_lut {
+        combined.push(lut);
+    }
+    if let Some(bdr) = border {
+        combined.push(bdr);
+    }
 
     let mut tags = a.tags.clone();
     for tag in &b.tags {
@@ -569,16 +1181,40 @@ pub fn remix_looks(
         }
     }
 
+    let short_a_name = a.name.split(" × ").next().unwrap_or(&a.name).trim();
+    let short_b_name = b.name.split(" × ").next().unwrap_or(&b.name).trim();
+    let short_a_id = a.id.strip_prefix("remix_").unwrap_or(&a.id);
+    let short_b_id = b.id.strip_prefix("remix_").unwrap_or(&b.id);
+
     let id = new_id
         .and_then(|s| sanitize_look_slug(s).ok())
         .unwrap_or_else(|| {
-            sanitize_look_slug(&format!("remix_{}_{}", a.id, b.id))
+            sanitize_look_slug(&format!("remix_{short_a_id}_{short_b_id}"))
                 .unwrap_or_else(|_| "remix_look".to_owned())
         });
     let name = new_name
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("{} × {}", a.name, b.name));
+        .unwrap_or_else(|| format!("{short_a_name} × {short_b_name}"));
+
+    // Combine macros from both parents (dominant first, deduplicated by target, max 3).
+    let (dom_macros, sec_macros) = if t < 0.5 {
+        (&a.macros, &b.macros)
+    } else {
+        (&b.macros, &a.macros)
+    };
+    let mut merged_macros: Vec<LookMacro> = Vec::new();
+    for m in dom_macros.iter().chain(sec_macros.iter()) {
+        if merged_macros.len() >= 3 {
+            break;
+        }
+        if !merged_macros.iter().any(|x| x.target == m.target) {
+            merged_macros.push(m.clone());
+        }
+    }
+    if merged_macros.is_empty() {
+        merged_macros = default_standard_macros();
+    }
 
     let salt = compute_photo_seed(Some(&id), 0x5245_4D49_5800_0001);
 
@@ -588,9 +1224,9 @@ pub fn remix_looks(
         name,
         description: format!(
             "Remix of {} ({:.0}%) and {} ({:.0}%).",
-            a.name,
-            (1.0 - t) * 100.0,
-            b.name,
+            short_a_name,
+            wa * 100.0,
+            short_b_name,
             t * 100.0
         ),
         author: "Remix".to_owned(),
@@ -622,7 +1258,7 @@ pub fn remix_looks(
         seed_policy: SeedPolicy::PerPhotoDeterministic { salt },
         recipe_patch: mixed_patch,
         creative_layers: combined,
-        macros: a.macros,
+        macros: merged_macros,
     }
     .sanitized()
 }
@@ -712,8 +1348,9 @@ pub fn randomize_look_variation(
     out
 }
 
-/// Captures the current develop grade (excluding crop/geometry) and creative layer stack
-/// from `recipe` into a repeatable `.rlook.json` [`CreativeLook`].
+/// Captures the creative grading delta (stripping photo-specific corrections like crop/geometry,
+/// exposure, detail, lens, heal spots, local layers, film-negative, and camera profile) and
+/// creative layer stack from `recipe` into a repeatable `.rlook.json` [`CreativeLook`].
 pub fn extract_look_from_recipe(
     id: &str,
     name: &str,
@@ -723,9 +1360,7 @@ pub fn extract_look_from_recipe(
     let slug = sanitize_look_slug(id)?;
     let clean = recipe.clone().sanitized();
     let mut patch = recipe_to_sparse_patch(&clean);
-    patch.geometry = None;
-    patch.creative_layers = None;
-    patch.look_seed = None;
+    strip_non_creative_patch_fields(&mut patch);
 
     let salt = if clean.look_seed != 0 {
         clean.look_seed
@@ -2176,6 +2811,188 @@ mod tests {
                 .is_empty()
         );
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn apply_look_and_reset_preserve_base_develop_corrections() {
+        let look = resolve_look("portra_400_cotton", None).unwrap();
+        let mut base = DevelopRecipe {
+            exposure: 0.85,
+            highlights: -0.45,
+            shadows: 0.35,
+            whites: 0.12,
+            blacks: -0.18,
+            sharpen: 0.55,
+            noise_reduction: 0.30,
+            camera_profile: "pro_standard".to_owned(),
+            processing_mode: crate::ProcessingMode::FilmNegative,
+            wb_preset: WbPreset::Daylight,
+            temperature: -0.12,
+            tint: 0.05,
+            ..DevelopRecipe::default()
+        };
+        base.lens.distortion = -0.20;
+        base.geometry.crop = [0.05, 0.05, 0.9, 0.9];
+        base.heal_spots.push(crate::HealSpot {
+            id: "spot_1".to_owned(),
+            target: [0.5, 0.5],
+            source: [0.6, 0.5],
+            radius: 0.02,
+            feather: 0.4,
+            opacity: 1.0,
+            mode: crate::HealMode::Heal,
+        });
+        base.layers
+            .push(crate::AdjustmentLayer::new("sky", "Sky Mask"));
+
+        let mut working = base.clone();
+        apply_look_to_recipe(&mut working, &look, 1.0, Some("img.arw"), true).unwrap();
+
+        // All photo-specific base corrections must remain intact.
+        assert!((working.exposure - 0.85).abs() < 1e-6);
+        assert!((working.highlights + 0.45).abs() < 1e-6);
+        assert!((working.shadows - 0.35).abs() < 1e-6);
+        assert!((working.whites - 0.12).abs() < 1e-6);
+        assert!((working.blacks + 0.18).abs() < 1e-6);
+        assert!((working.sharpen - 0.55).abs() < 1e-6);
+        assert!((working.noise_reduction - 0.30).abs() < 1e-6);
+        assert_eq!(working.camera_profile, "pro_standard");
+        assert_eq!(working.processing_mode, crate::ProcessingMode::FilmNegative);
+        assert!((working.lens.distortion + 0.20).abs() < 1e-6);
+        assert_eq!(working.geometry.crop, [0.05, 0.05, 0.9, 0.9]);
+        assert_eq!(working.heal_spots.len(), 1);
+        assert_eq!(working.layers.len(), 1);
+
+        // Extracting a look from this recipe strips all base corrections & photo-specific state.
+        let extracted = extract_look_from_recipe("my_grade", "My Grade", "", &working).unwrap();
+        assert!(extracted.recipe_patch.exposure.is_none());
+        assert!(extracted.recipe_patch.highlights.is_none());
+        assert!(extracted.recipe_patch.sharpen.is_none());
+        assert!(extracted.recipe_patch.lens.is_none());
+        assert!(extracted.recipe_patch.geometry.is_none());
+        assert!(extracted.recipe_patch.heal_spots.is_none());
+        assert!(extracted.recipe_patch.layers.is_none());
+        assert!(extracted.recipe_patch.camera_profile.is_none());
+        assert!(extracted.recipe_patch.processing_mode.is_none());
+
+        // Post-look exposure tweak survives reset_creative_look while look state is cleared.
+        working.exposure = 1.10;
+        reset_creative_look(&mut working, Some(&base));
+        assert!(working.creative_layers.is_empty());
+        assert_eq!(working.look_seed, 0);
+        assert!(working.active_look.is_none());
+        assert!((working.exposure - 1.10).abs() < 1e-6);
+        assert!((working.contrast - base.contrast).abs() < 1e-6);
+        assert_eq!(working.heal_spots.len(), 1);
+    }
+
+    #[test]
+    fn remix_merges_singletons_preserves_lut_and_border_and_keeps_ids_bounded() {
+        let mut a = resolve_look("polaroid_sx70_instant", None).unwrap();
+        let mut b = resolve_look("velvia_50_slide_chrome", None).unwrap();
+        // Pad both looks with many middle texture layers so combined raw count exceeds MAX_CREATIVE_LAYERS.
+        for i in 0..7 {
+            let mut l = CreativeLayer::new(
+                format!("extra_a_{i}"),
+                format!("Extra A {i}"),
+                CreativeLayerKind::AnalogGrain {
+                    amount: 0.2,
+                    size: 0.4,
+                    roughness: 0.5,
+                    color_chroma: 0.2,
+                    shadow_weight: 0.5,
+                    highlight_rolloff: 0.5,
+                },
+            );
+            l.opacity = 0.2 + i as f32 * 0.05;
+            let mut lb = l.clone();
+            a.creative_layers.push(l);
+            lb.id = format!("extra_b_{i}");
+            b.creative_layers.push(lb);
+        }
+
+        let r1 = remix_looks(&a, &b, 0.5, None, None);
+        assert!(r1.creative_layers.len() <= MAX_CREATIVE_LAYERS);
+        // Exactly 1 FilmLut and 1 BorderFrame must survive capping (never dropped or duplicated).
+        assert_eq!(
+            r1.creative_layers
+                .iter()
+                .filter(|l| matches!(l.kind, CreativeLayerKind::FilmLut { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            r1.creative_layers
+                .iter()
+                .filter(|l| matches!(l.kind, CreativeLayerKind::BorderFrame { .. }))
+                .count(),
+            1
+        );
+
+        // Repeated remix must not grow unbounded `a_0_a_3_` prefixes or `A × B × C` names.
+        let c = resolve_look("portra_400_cotton", None).unwrap();
+        let r2 = remix_looks(&r1, &c, 0.5, None, None);
+        assert_eq!(r2.name.matches(" × ").count(), 1);
+        for l in &r2.creative_layers {
+            assert!(l.id.len() <= 44, "layer id grew too long: {}", l.id);
+            assert!(!l.id.starts_with("a_a_"), "repeated prefix: {}", l.id);
+            assert!(!l.id.starts_with("b_a_"), "repeated prefix: {}", l.id);
+            assert!(!l.id.starts_with("a_b_"), "repeated prefix: {}", l.id);
+            assert!(!l.id.starts_with("b_b_"), "repeated prefix: {}", l.id);
+        }
+        assert!(
+            r2.creative_layers
+                .iter()
+                .filter(|l| matches!(l.kind, CreativeLayerKind::TonalHeadroom { .. }))
+                .count()
+                <= 1
+        );
+    }
+
+    #[test]
+    fn photo_seed_key_is_path_independent_and_builtin_save_is_rejected() {
+        assert_eq!(
+            photo_seed_key(Path::new("/Users/alice/shoots/DSC_0042.ARW")),
+            photo_seed_key(Path::new("./DSC_0042.arw"))
+        );
+        assert_eq!(
+            photo_seed_key(Path::new("/Volumes/Archive/2026/DSC_0042.ARW")),
+            "dsc_0042.arw"
+        );
+
+        let look = resolve_look("portra_400_cotton", None).unwrap();
+        let mut r1 = DevelopRecipe::default();
+        let mut r2 = DevelopRecipe::default();
+        apply_look_with_seed(
+            &mut r1,
+            &look,
+            1.0,
+            Some("dsc_0042.arw"),
+            true,
+            SeedOverride::Locked(99_999),
+        )
+        .unwrap();
+        assert_eq!(r1.look_seed, 99_999);
+        apply_look_with_seed(
+            &mut r2,
+            &look,
+            1.0,
+            Some("dsc_0042.arw"),
+            true,
+            SeedOverride::Salt(1234),
+        )
+        .unwrap();
+        assert_eq!(r2.look_seed, compute_photo_seed(Some("dsc_0042.arw"), 1234));
+
+        // Built-in ID collision must be rejected by save_user_look_in_dir.
+        assert!(is_builtin_look_id("portra_400_cotton"));
+        assert!(!is_builtin_look_id("my_custom_portra"));
+        let tmp = std::env::temp_dir().join(format!("rune_builtin_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(save_user_look_in_dir(&tmp, &look).is_err());
+        let unique = unique_user_look_id_in_dir(&tmp, "portra_400_cotton").unwrap();
+        assert_eq!(unique, "portra_400_cotton_custom");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

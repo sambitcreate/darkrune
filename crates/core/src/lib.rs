@@ -68,7 +68,7 @@ pub use crate::creative::{
     ActiveLookMeta, BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind,
     CreativeLayerOp, CreativeLayerUpdate, CreativeStage, GradientStop, HalftonePattern,
     LightLeakStyle, MAX_CREATIVE_LAYERS, MAX_GRADIENT_MAP_STOPS, MAX_TEXTURE_PASSES,
-    TexturePassSpec, TextureStackMode, apply_creative_ops,
+    TexturePassSpec, TextureStackMode, apply_creative_ops, dedupe_creative_layer_ids,
 };
 pub use crate::creative_math::{
     PassUvTransform, PyramidLevelCpu, SpatialPyramidCpu, blend_rgb, build_spatial_pyramid_cpu,
@@ -102,11 +102,13 @@ pub use crate::layers::{
 };
 pub use crate::looks::{
     CreativeLook, LOOK_FILE_EXTENSION, LOOK_SCHEMA_VERSION, LookDna, LookMacro, LookMacroTarget,
-    MAX_LOOK_BYTES, SeedPolicy, VariationMode, apply_look_to_recipe, builtin_looks,
-    compute_photo_seed, default_looks_dir, delete_user_look, delete_user_look_in_dir,
-    export_look_to_path, extract_look_from_recipe, import_look_from_path, list_user_looks,
-    list_user_looks_in_dir, load_user_look, load_user_look_in_dir, randomize_look_variation,
-    remix_looks, resolve_look, sanitize_look_slug, save_user_look, save_user_look_in_dir,
+    MAX_LOOK_BYTES, SeedOverride, SeedPolicy, VariationMode, apply_look_to_recipe,
+    apply_look_with_seed, builtin_looks, compute_photo_seed, default_looks_dir, delete_user_look,
+    delete_user_look_in_dir, export_look_to_path, extract_look_from_recipe, import_look_from_path,
+    is_builtin_look_id, list_user_looks, list_user_looks_in_dir, load_user_look,
+    load_user_look_in_dir, photo_seed_key, randomize_look_variation, remix_looks,
+    reset_creative_look, resolve_look, resolve_look_seed, sanitize_look_slug, save_user_look,
+    save_user_look_in_dir, strip_non_creative_patch_fields, unique_user_look_id_in_dir,
 };
 pub use crate::metadata::{
     IPTC_FIELDS, IptcFieldSpec, IptcMeta, MetaCopyOptions, MetaFileResult, MetaPatch,
@@ -958,6 +960,7 @@ impl DevelopRecipe {
             .take(MAX_CREATIVE_LAYERS)
             .map(CreativeLayer::sanitized)
             .collect();
+        dedupe_creative_layer_ids(&mut self.creative_layers);
         self.active_look = self.active_look.as_ref().map(ActiveLookMeta::sanitized);
         self
     }
