@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::creative::{
-    ActiveLookMeta, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind, GradientStop,
-    HalftonePattern, LightLeakStyle, MAX_CREATIVE_LAYERS, TextureStackMode,
+    ActiveLookMeta, BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind,
+    GradientStop, HalftonePattern, LightLeakStyle, MAX_CREATIVE_LAYERS, TextureStackMode,
     dedupe_creative_layer_ids,
 };
 use crate::creative_math::{hash_u32_to_f32, pcg_hash_u32, splitmix64_step};
@@ -17,7 +17,8 @@ use crate::patch::{
     ToneCurvesPatch, blend_recipes, recipe_to_sparse_patch,
 };
 use crate::session::atomic_write_bytes;
-use crate::{CoreError, DevelopRecipe, WbPreset};
+use crate::textures::{TextureCategory, USER_TEXTURE_PREFIX, find_builtin_texture_spec};
+use crate::{CoreError, DevelopRecipe, FilmCurve, WbPreset};
 
 /// Schema version tag embedded in `.rlook.json` files.
 pub const LOOK_SCHEMA_VERSION: u32 = 1;
@@ -83,6 +84,51 @@ pub enum LookMacroTarget {
     ColorStrength,
 }
 
+impl LookMacroTarget {
+    pub const ALL: [Self; 6] = [
+        Self::TextureStrength,
+        Self::GrainAmount,
+        Self::HalationBloom,
+        Self::MatteLift,
+        Self::BorderWidth,
+        Self::ColorStrength,
+    ];
+
+    pub const fn cli_slug(self) -> &'static str {
+        match self {
+            Self::TextureStrength => "texture_strength",
+            Self::GrainAmount => "grain_amount",
+            Self::HalationBloom => "halation_bloom",
+            Self::MatteLift => "matte_lift",
+            Self::BorderWidth => "border_width",
+            Self::ColorStrength => "color_strength",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TextureStrength => "Texture",
+            Self::GrainAmount => "Grain",
+            Self::HalationBloom => "Halation & Bloom",
+            Self::MatteLift => "Matte Finish",
+            Self::BorderWidth => "Border Width",
+            Self::ColorStrength => "Color Strength",
+        }
+    }
+
+    pub fn from_cli_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "texture" | "texture_strength" => Some(Self::TextureStrength),
+            "grain" | "grain_amount" => Some(Self::GrainAmount),
+            "halation" | "bloom" | "halation_bloom" | "glow" => Some(Self::HalationBloom),
+            "matte" | "matte_lift" | "matte_finish" => Some(Self::MatteLift),
+            "border" | "border_width" | "frame" => Some(Self::BorderWidth),
+            "color" | "color_strength" | "lut" | "ink" => Some(Self::ColorStrength),
+            _ => None,
+        }
+    }
+}
+
 /// High-level macro control bundled with a [`CreativeLook`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LookMacro {
@@ -95,6 +141,59 @@ pub struct LookMacro {
     pub max: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub affected_layer_ids: Vec<String>,
+}
+
+impl LookMacro {
+    /// Returns a sanitized macro guaranteeing finite bounds, `min < max`, and
+    /// `default_value ∈ [min, max]` so callers never panic on `clamp`.
+    pub fn sanitized(&self) -> Self {
+        let min = if self.min.is_finite() {
+            self.min.clamp(0.0, 9.0)
+        } else {
+            0.0
+        };
+        let raw_max = if self.max.is_finite() {
+            self.max.clamp(0.0, 10.0)
+        } else {
+            1.5
+        };
+        let max = if raw_max <= min + 1e-4 {
+            (min + 1.0).min(10.0)
+        } else {
+            raw_max
+        };
+        let default_value = if self.default_value.is_finite() {
+            self.default_value.clamp(min, max)
+        } else {
+            1.0_f32.clamp(min, max)
+        };
+        let id = self.id.trim();
+        let label = self.label.trim();
+        Self {
+            id: if id.is_empty() {
+                self.target.cli_slug().to_owned()
+            } else {
+                id.to_owned()
+            },
+            label: if label.is_empty() {
+                self.target.label().to_owned()
+            } else {
+                label.to_owned()
+            },
+            description: self.description.trim().to_owned(),
+            target: self.target,
+            default_value,
+            min,
+            max,
+            affected_layer_ids: self
+                .affected_layer_ids
+                .iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .take(MAX_CREATIVE_LAYERS)
+                .collect(),
+        }
+    }
 }
 
 /// Repeat-pliable Creative Look persisted as `.rlook.json`.
@@ -240,6 +339,7 @@ impl CreativeLook {
             .map(CreativeLayer::sanitized)
             .collect();
         dedupe_creative_layer_ids(&mut out.creative_layers);
+        out.macros = out.macros.iter().map(LookMacro::sanitized).collect();
         out
     }
 
@@ -644,16 +744,423 @@ pub fn apply_look_with_seed(
     // 3. Resolve deterministic look_seed from SeedPolicy + SeedOverride.
     blended.look_seed = resolve_look_seed(clean_look.seed_policy, photo_key, seed_override);
 
-    blended.active_look = Some(ActiveLookMeta {
-        id: clean_look.id.clone(),
-        name: clean_look.name.clone(),
-        intensity: s,
-        remixed_from: clean_look.dna.parent_looks.clone(),
-    });
+    let mut meta = ActiveLookMeta::new(
+        clean_look.id.clone(),
+        clean_look.name.clone(),
+        s,
+        clean_look.dna.parent_looks.clone(),
+    );
+    meta.macro_values = clean_look
+        .macros
+        .iter()
+        .map(|m| (m.target.cli_slug().to_owned(), m.default_value))
+        .collect();
+    blended.active_look = Some(meta);
     blended.preset_name = None;
 
     *target = blended.sanitized();
     Ok(())
+}
+
+/// Returns `true` when `texture_id` refers to a grain or grit texture asset (built-in or procedural).
+fn is_grain_or_grit_texture(texture_id: &str) -> bool {
+    let norm = texture_id.trim();
+    if let Some(spec) = find_builtin_texture_spec(norm) {
+        return matches!(
+            spec.category,
+            TextureCategory::Grain | TextureCategory::Grit
+        ) || matches!(spec.id, "proc:organic_grain" | "proc:xerox_grit");
+    }
+    let lower = norm.to_ascii_lowercase();
+    lower.contains("grain") || lower.contains("grit")
+}
+
+/// Returns `true` when `texture_id` is strictly a pure grain texture (not paper/fiber/grit).
+fn is_pure_grain_texture(texture_id: &str) -> bool {
+    let norm = texture_id.trim();
+    if let Some(spec) = find_builtin_texture_spec(norm) {
+        return spec.category == TextureCategory::Grain || spec.id == "proc:organic_grain";
+    }
+    norm.to_ascii_lowercase().contains("grain")
+}
+
+fn find_baseline_layer<'a>(
+    baseline: &'a [CreativeLayer],
+    layer: &CreativeLayer,
+    idx: usize,
+) -> Option<&'a CreativeLayer> {
+    baseline
+        .iter()
+        .find(|b| {
+            b.id == layer.id
+                && std::mem::discriminant(&b.kind) == std::mem::discriminant(&layer.kind)
+        })
+        .or_else(|| {
+            baseline
+                .get(idx)
+                .filter(|b| std::mem::discriminant(&b.kind) == std::mem::discriminant(&layer.kind))
+        })
+}
+
+/// Evaluates a semantic [`LookMacroTarget`] on `recipe.creative_layers` relative to
+/// `baseline_layers`, shared 1:1 across GUI Studio, `rd look macro`, and MCP `rune_looks`.
+///
+/// Semantics:
+/// - `TextureStrength`: scales paper/fiber/grit `TextureStack` opacity, `BaseSubstrate`
+///   `paper_opacity` & `halftone_opacity`, and `Halftone` opacity.
+/// - `GrainAmount`: scales `AnalogGrain.amount`, `BaseSubstrate.grain_opacity`,
+///   `DustAndScratches` opacity, and any `TextureStack` whose primary or secondary texture has
+///   category `Grain` or `Grit`.
+/// - `HalationBloom`: scales `Halation.amount`, `Bloom.amount`, and `LightLeak.amount`.
+/// - `MatteLift`: drives ONLY `FilmLut` (`shadow_toe_crush` and `matte_white_cap`) and NEVER
+///   touches or disables `TonalHeadroom`.
+/// - `BorderWidth`: scales `BorderFrame.width`.
+/// - `ColorStrength`: scales `FilmLut.strength` and `GradientMap` opacity.
+pub fn apply_look_macro(
+    recipe: &mut DevelopRecipe,
+    baseline_layers: &[CreativeLayer],
+    target: LookMacroTarget,
+    value: f32,
+) {
+    let scale = if value.is_finite() {
+        value.clamp(0.0, 2.0)
+    } else {
+        1.0
+    };
+
+    for (idx, layer) in recipe.creative_layers.iter_mut().enumerate() {
+        let base_layer = find_baseline_layer(baseline_layers, layer, idx);
+        match target {
+            LookMacroTarget::TextureStrength => match &mut layer.kind {
+                CreativeLayerKind::TextureStack { texture_id, .. }
+                    if !is_pure_grain_texture(texture_id) =>
+                {
+                    let base_op = base_layer.map_or(0.50, |b| b.opacity);
+                    layer.opacity = (base_op * scale).clamp(0.0, 1.0);
+                }
+                CreativeLayerKind::BaseSubstrate {
+                    paper_opacity,
+                    halftone_opacity,
+                    ..
+                } => {
+                    if let Some(CreativeLayerKind::BaseSubstrate {
+                        paper_opacity: bp,
+                        halftone_opacity: bh,
+                        ..
+                    }) = base_layer.map(|b| &b.kind)
+                    {
+                        *paper_opacity = (*bp * scale).clamp(0.0, 1.0);
+                        *halftone_opacity = (*bh * scale).clamp(0.0, 1.0);
+                    } else {
+                        let base_op = base_layer.map_or(0.85, |b| b.opacity);
+                        layer.opacity = (base_op * scale).clamp(0.0, 1.0);
+                    }
+                }
+                CreativeLayerKind::Halftone { .. } => {
+                    let base_op = base_layer.map_or(0.35, |b| b.opacity);
+                    layer.opacity = (base_op * scale).clamp(0.0, 1.0);
+                }
+                _ => {}
+            },
+            LookMacroTarget::GrainAmount => match &mut layer.kind {
+                CreativeLayerKind::AnalogGrain { amount, .. } => {
+                    let base_amt = match base_layer.map(|b| &b.kind) {
+                        Some(CreativeLayerKind::AnalogGrain { amount: ba, .. }) => *ba,
+                        _ => 0.30,
+                    };
+                    *amount = (base_amt * scale).clamp(0.0, 1.0);
+                }
+                CreativeLayerKind::BaseSubstrate { grain_opacity, .. } => {
+                    let base_op = match base_layer.map(|b| &b.kind) {
+                        Some(CreativeLayerKind::BaseSubstrate {
+                            grain_opacity: bg, ..
+                        }) => *bg,
+                        _ => 0.42,
+                    };
+                    *grain_opacity = (base_op * scale).clamp(0.0, 1.0);
+                }
+                CreativeLayerKind::DustAndScratches { .. } => {
+                    let base_op = base_layer.map_or(0.45, |b| b.opacity);
+                    layer.opacity = (base_op * scale).clamp(0.0, 1.0);
+                }
+                CreativeLayerKind::TextureStack {
+                    texture_id,
+                    secondary_texture_id,
+                    ..
+                } if is_grain_or_grit_texture(texture_id)
+                    || secondary_texture_id
+                        .as_deref()
+                        .is_some_and(is_grain_or_grit_texture) =>
+                {
+                    let base_op = base_layer.map_or(0.45, |b| b.opacity);
+                    layer.opacity = (base_op * scale).clamp(0.0, 1.0);
+                }
+                _ => {}
+            },
+            LookMacroTarget::HalationBloom => match &mut layer.kind {
+                CreativeLayerKind::Halation { amount, .. } => {
+                    let base_amt = match base_layer.map(|b| &b.kind) {
+                        Some(CreativeLayerKind::Halation { amount: ba, .. }) => *ba,
+                        _ => 0.60,
+                    };
+                    *amount = (base_amt * scale).clamp(0.0, 2.0);
+                }
+                CreativeLayerKind::Bloom { amount, .. } => {
+                    let base_amt = match base_layer.map(|b| &b.kind) {
+                        Some(CreativeLayerKind::Bloom { amount: ba, .. }) => *ba,
+                        _ => 0.45,
+                    };
+                    *amount = (base_amt * scale).clamp(0.0, 2.0);
+                }
+                CreativeLayerKind::LightLeak { amount, .. } => {
+                    let base_amt = match base_layer.map(|b| &b.kind) {
+                        Some(CreativeLayerKind::LightLeak { amount: ba, .. }) => *ba,
+                        _ => 0.45,
+                    };
+                    *amount = (base_amt * scale).clamp(0.0, 1.5);
+                }
+                _ => {}
+            },
+            LookMacroTarget::MatteLift => {
+                // Drive ONLY FilmLut shadow_toe_crush & matte_white_cap; NEVER disable TonalHeadroom.
+                if let CreativeLayerKind::FilmLut {
+                    shadow_toe_crush,
+                    matte_white_cap,
+                    ..
+                } = &mut layer.kind
+                {
+                    let (base_toe, base_cap) = match base_layer.map(|b| &b.kind) {
+                        Some(CreativeLayerKind::FilmLut {
+                            shadow_toe_crush: bt,
+                            matte_white_cap: bc,
+                            ..
+                        }) => (*bt, *bc),
+                        _ => (0.06, 0.95),
+                    };
+                    *shadow_toe_crush = (base_toe * scale).clamp(0.0, 0.25);
+                    let cap_drop = (1.0 - base_cap) * scale;
+                    *matte_white_cap = (1.0 - cap_drop).clamp(0.75, 1.0);
+                }
+            }
+            LookMacroTarget::BorderWidth => {
+                if let CreativeLayerKind::BorderFrame { width, .. } = &mut layer.kind {
+                    let base_w = match base_layer.map(|b| &b.kind) {
+                        Some(CreativeLayerKind::BorderFrame { width: bw, .. }) => *bw,
+                        _ => 0.045,
+                    };
+                    *width = (base_w * scale).clamp(0.005, 0.25);
+                }
+            }
+            LookMacroTarget::ColorStrength => {
+                if let CreativeLayerKind::FilmLut { strength, .. } = &mut layer.kind {
+                    let base_s = match base_layer.map(|b| &b.kind) {
+                        Some(CreativeLayerKind::FilmLut { strength: bs, .. }) => *bs,
+                        _ => 0.85,
+                    };
+                    *strength = (base_s * scale).clamp(0.0, 1.0);
+                } else if matches!(layer.kind, CreativeLayerKind::GradientMap { .. }) {
+                    let base_op = base_layer.map_or(0.85, |b| b.opacity);
+                    layer.opacity = (base_op * scale).clamp(0.0, 1.0);
+                }
+            }
+        }
+    }
+
+    if let Some(meta) = recipe.active_look.as_mut() {
+        let key = target.cli_slug();
+        if let Some(entry) = meta.macro_values.iter_mut().find(|(k, _)| k == key) {
+            entry.1 = scale;
+        } else {
+            meta.macro_values.push((key.to_owned(), scale));
+        }
+    }
+}
+
+/// Computes the current macro scale value directly from `current` vs `baseline` layers so UI
+/// sliders and CLI/MCP inspectors always reflect actual stack state (never stale cached arrays).
+pub fn compute_macro_value_from_layers(
+    current: &[CreativeLayer],
+    baseline: &[CreativeLayer],
+    target: LookMacroTarget,
+) -> f32 {
+    let mut sum = 0.0_f32;
+    let mut count = 0u32;
+    let mut push_ratio = |cur: f32, base: f32| {
+        if base > 1e-4 {
+            sum += (cur / base).clamp(0.0, 2.0);
+            count += 1;
+        }
+    };
+
+    for (idx, layer) in current.iter().enumerate() {
+        let Some(base_layer) = find_baseline_layer(baseline, layer, idx) else {
+            continue;
+        };
+        match target {
+            LookMacroTarget::TextureStrength => match (&layer.kind, &base_layer.kind) {
+                (
+                    CreativeLayerKind::TextureStack { texture_id, .. },
+                    CreativeLayerKind::TextureStack { .. },
+                ) if !is_pure_grain_texture(texture_id) => {
+                    push_ratio(layer.opacity, base_layer.opacity);
+                }
+                (
+                    CreativeLayerKind::BaseSubstrate {
+                        paper_opacity: cp,
+                        halftone_opacity: ch,
+                        ..
+                    },
+                    CreativeLayerKind::BaseSubstrate {
+                        paper_opacity: bp,
+                        halftone_opacity: bh,
+                        ..
+                    },
+                ) => {
+                    push_ratio(*cp, *bp);
+                    push_ratio(*ch, *bh);
+                }
+                (CreativeLayerKind::Halftone { .. }, CreativeLayerKind::Halftone { .. }) => {
+                    push_ratio(layer.opacity, base_layer.opacity);
+                }
+                _ => {}
+            },
+            LookMacroTarget::GrainAmount => match (&layer.kind, &base_layer.kind) {
+                (
+                    CreativeLayerKind::AnalogGrain { amount: ca, .. },
+                    CreativeLayerKind::AnalogGrain { amount: ba, .. },
+                ) => push_ratio(*ca, *ba),
+                (
+                    CreativeLayerKind::BaseSubstrate {
+                        grain_opacity: cg, ..
+                    },
+                    CreativeLayerKind::BaseSubstrate {
+                        grain_opacity: bg, ..
+                    },
+                ) => push_ratio(*cg, *bg),
+                (
+                    CreativeLayerKind::DustAndScratches { .. },
+                    CreativeLayerKind::DustAndScratches { .. },
+                ) => push_ratio(layer.opacity, base_layer.opacity),
+                (
+                    CreativeLayerKind::TextureStack {
+                        texture_id,
+                        secondary_texture_id,
+                        ..
+                    },
+                    CreativeLayerKind::TextureStack { .. },
+                ) if is_grain_or_grit_texture(texture_id)
+                    || secondary_texture_id
+                        .as_deref()
+                        .is_some_and(is_grain_or_grit_texture) =>
+                {
+                    push_ratio(layer.opacity, base_layer.opacity);
+                }
+                _ => {}
+            },
+            LookMacroTarget::HalationBloom => match (&layer.kind, &base_layer.kind) {
+                (
+                    CreativeLayerKind::Halation { amount: ca, .. },
+                    CreativeLayerKind::Halation { amount: ba, .. },
+                ) => push_ratio(*ca, *ba),
+                (
+                    CreativeLayerKind::Bloom { amount: ca, .. },
+                    CreativeLayerKind::Bloom { amount: ba, .. },
+                ) => push_ratio(*ca, *ba),
+                (
+                    CreativeLayerKind::LightLeak { amount: ca, .. },
+                    CreativeLayerKind::LightLeak { amount: ba, .. },
+                ) => push_ratio(*ca, *ba),
+                _ => {}
+            },
+            LookMacroTarget::MatteLift => {
+                if let (
+                    CreativeLayerKind::FilmLut {
+                        shadow_toe_crush: ct,
+                        matte_white_cap: cc,
+                        ..
+                    },
+                    CreativeLayerKind::FilmLut {
+                        shadow_toe_crush: bt,
+                        matte_white_cap: bc,
+                        ..
+                    },
+                ) = (&layer.kind, &base_layer.kind)
+                {
+                    push_ratio(*ct, *bt);
+                    push_ratio(1.0 - *cc, 1.0 - *bc);
+                }
+            }
+            LookMacroTarget::BorderWidth => {
+                if let (
+                    CreativeLayerKind::BorderFrame { width: cw, .. },
+                    CreativeLayerKind::BorderFrame { width: bw, .. },
+                ) = (&layer.kind, &base_layer.kind)
+                {
+                    push_ratio(*cw, *bw);
+                }
+            }
+            LookMacroTarget::ColorStrength => match (&layer.kind, &base_layer.kind) {
+                (
+                    CreativeLayerKind::FilmLut { strength: cs, .. },
+                    CreativeLayerKind::FilmLut { strength: bs, .. },
+                ) => push_ratio(*cs, *bs),
+                (CreativeLayerKind::GradientMap { .. }, CreativeLayerKind::GradientMap { .. }) => {
+                    push_ratio(layer.opacity, base_layer.opacity);
+                }
+                _ => {}
+            },
+        }
+    }
+
+    if count > 0 {
+        (sum / count as f32).clamp(0.0, 2.0)
+    } else {
+        1.0
+    }
+}
+
+/// Lists all unique, sorted `user:*` custom texture IDs referenced by `look` so exported
+/// `.rlook.json` bundles can surface or package external user texture dependencies cleanly.
+pub fn look_user_texture_dependencies(look: &CreativeLook) -> Vec<String> {
+    let mut deps = std::collections::BTreeSet::new();
+    let mut maybe_push = |id: &str| {
+        let trimmed = id.trim();
+        if trimmed.starts_with(USER_TEXTURE_PREFIX) {
+            deps.insert(trimmed.to_owned());
+        }
+    };
+    for layer in &look.creative_layers {
+        match &layer.kind {
+            CreativeLayerKind::BaseSubstrate {
+                grain_texture_id,
+                halftone_texture_id,
+                paper_texture_id,
+                ..
+            } => {
+                maybe_push(grain_texture_id);
+                maybe_push(halftone_texture_id);
+                maybe_push(paper_texture_id);
+            }
+            CreativeLayerKind::TextureStack {
+                texture_id,
+                secondary_texture_id,
+                mode,
+                ..
+            } => {
+                maybe_push(texture_id);
+                if let Some(sec) = secondary_texture_id {
+                    maybe_push(sec);
+                }
+                if let TextureStackMode::Custom { passes } = mode {
+                    for p in passes {
+                        maybe_push(&p.texture_id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    deps.into_iter().collect()
 }
 
 /// Clears ONLY creative state (`creative_layers`, `look_seed`, `active_look`) on `recipe`,
@@ -1399,38 +1906,39 @@ pub fn extract_look_from_recipe(
     .sanitized())
 }
 
+fn macro_spec(id: &str, label: &str, description: &str, target: LookMacroTarget) -> LookMacro {
+    LookMacro {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        description: description.to_owned(),
+        target,
+        default_value: 1.0,
+        min: 0.0,
+        max: 1.5,
+        affected_layer_ids: Vec::new(),
+    }
+}
+
 fn default_standard_macros() -> Vec<LookMacro> {
     vec![
-        LookMacro {
-            id: "texture".to_owned(),
-            label: "Texture".to_owned(),
-            description: "Scales substrate and texture interference opacity.".to_owned(),
-            target: LookMacroTarget::TextureStrength,
-            default_value: 1.0,
-            min: 0.0,
-            max: 1.5,
-            affected_layer_ids: Vec::new(),
-        },
-        LookMacro {
-            id: "grain".to_owned(),
-            label: "Grain".to_owned(),
-            description: "Scales analog film grain intensity.".to_owned(),
-            target: LookMacroTarget::GrainAmount,
-            default_value: 1.0,
-            min: 0.0,
-            max: 1.5,
-            affected_layer_ids: Vec::new(),
-        },
-        LookMacro {
-            id: "matte".to_owned(),
-            label: "Matte Finish".to_owned(),
-            description: "Adjusts post-texture matte toe and paper white cap.".to_owned(),
-            target: LookMacroTarget::MatteLift,
-            default_value: 1.0,
-            min: 0.0,
-            max: 1.5,
-            affected_layer_ids: Vec::new(),
-        },
+        macro_spec(
+            "texture",
+            "Texture",
+            "Scales substrate and texture interference opacity.",
+            LookMacroTarget::TextureStrength,
+        ),
+        macro_spec(
+            "grain",
+            "Grain",
+            "Scales analog film grain and emulsion grit intensity.",
+            LookMacroTarget::GrainAmount,
+        ),
+        macro_spec(
+            "matte",
+            "Matte Finish",
+            "Adjusts post-texture matte toe and paper white cap.",
+            LookMacroTarget::MatteLift,
+        ),
     ]
 }
 
@@ -1473,6 +1981,10 @@ fn base_substrate_layer(
 
 /// Returns all 14 curated built-in repeatable Creative Looks spanning 7 aesthetic families
 /// plus pre-tonemap optical halation/bloom/dispersion and physical print/border showcases.
+///
+/// Every built-in Look carries a pure creative grading `recipe_patch` (never touching base
+/// exposure/detail/lens/geometry), characteristic per-look macros, Blend-If shadow/specular
+/// protection on grit/grain/paper layers, varied stage ordering, and distinct LUT profiles.
 pub fn builtin_looks() -> Vec<CreativeLook> {
     let s = |v: &str| v.to_owned();
     let sv = |items: &[&str]| items.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>();
@@ -1484,7 +1996,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             id: s("portra_400_cotton"),
             name: s("Portra 400 Cotton Print"),
             description: s(
-                "Warm golden editorial negative on archival cotton rag with coupled tonal headroom, dual-scale base substrate, and post-texture matte Portra LUT.",
+                "Warm golden editorial negative on archival cotton rag with coupled tonal headroom, Blend-If protected cotton tooth, and post-texture matte Portra LUT.",
             ),
             author: default_author(),
             tags: sv(&["editorial", "portrait", "film", "cotton", "warm"]),
@@ -1498,15 +2010,21 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             },
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 1001 },
             recipe_patch: RecipePatch {
-                exposure: Some(ScalarOp::Set(0.12)),
                 contrast: Some(ScalarOp::Set(0.08)),
-                highlights: Some(ScalarOp::Set(-0.28)),
-                shadows: Some(ScalarOp::Set(0.20)),
                 wb_preset: Some(WbPreset::Custom),
                 temperature: Some(ScalarOp::Set(0.14)),
                 tint: Some(ScalarOp::Set(0.04)),
                 vibrance: Some(ScalarOp::Set(0.12)),
                 saturation: Some(ScalarOp::Set(-0.04)),
+                curves: Some(ToneCurvesPatch {
+                    luma: Some(CurveChannelPatch::Set(vec![
+                        [0.0, 0.02],
+                        [0.25, 0.27],
+                        [0.75, 0.74],
+                        [1.0, 0.96],
+                    ])),
+                    ..ToneCurvesPatch::default()
+                }),
                 ..RecipePatch::default()
             },
             creative_layers: vec![
@@ -1528,8 +2046,9 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                             tint_strength: 0.18,
                         },
                     );
-                    l.opacity = 0.42;
+                    l.opacity = 0.40;
                     l.fill_opacity = 0.65;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.03, 0.14, 0.86, 0.98));
                     l
                 },
                 CreativeLayer::new(
@@ -1552,7 +2071,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             id: s("cinestill_800t_halation"),
             name: s("CineStill 800T Halation"),
             description: s(
-                "Tungsten motion-picture night stock with pre-tonemap HDR red/orange backing halation, subtle mist bloom, high-ISO negative grain, and teal-shadow cinema LUT.",
+                "Tungsten motion-picture night stock with pre-tonemap HDR red/orange backing halation, Pro-Mist specular bloom, Blend-If protected high-ISO grain, and teal-shadow cinema LUT.",
             ),
             author: default_author(),
             tags: sv(&["night", "neon", "halation", "cinema", "tungsten"]),
@@ -1567,8 +2086,6 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 2002 },
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(0.20)),
-                highlights: Some(ScalarOp::Set(-0.22)),
-                shadows: Some(ScalarOp::Set(0.10)),
                 wb_preset: Some(WbPreset::Custom),
                 temperature: Some(ScalarOp::Set(-0.18)),
                 tint: Some(ScalarOp::Set(0.03)),
@@ -1623,6 +2140,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     );
                     l.opacity = 0.45;
                     l.fill_opacity = 0.55;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.02, 0.12, 0.85, 0.98));
                     l
                 },
                 CreativeLayer::new(
@@ -1637,15 +2155,34 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     },
                 ),
             ],
-            macros: default_standard_macros(),
+            macros: vec![
+                macro_spec(
+                    "halation",
+                    "Halation & Bloom",
+                    "Scales pre-tonemap red backing halation and specular bloom.",
+                    LookMacroTarget::HalationBloom,
+                ),
+                macro_spec(
+                    "grain",
+                    "High-ISO Grain",
+                    "Scales 800T negative emulsion grain density.",
+                    LookMacroTarget::GrainAmount,
+                ),
+                macro_spec(
+                    "color",
+                    "Tungsten LUT",
+                    "Scales post-texture tungsten cinema LUT strength.",
+                    LookMacroTarget::ColorStrength,
+                ),
+            ],
         },
-        // 3. Silver-Gelatin B&W — Ilford HP5+ on Baryta
+        // 3. Silver-Gelatin B&W — Ilford HP5+ on Baryta (print-through grain after LUT)
         CreativeLook {
             schema_version: LOOK_SCHEMA_VERSION,
             id: s("ilford_hp5_baryta"),
             name: s("HP5+ Silver Baryta"),
             description: s(
-                "Classic silver-gelatin monochrome printed on warm baryta fiber paper with orthogonal tooth and anchored darkroom blacks.",
+                "Classic silver-gelatin monochrome printed on warm baryta fiber paper with Blend-If shadow protection, anchored darkroom blacks, and post-LUT print-through grain.",
             ),
             author: default_author(),
             tags: sv(&["bw", "monochrome", "baryta", "darkroom", "classic"]),
@@ -1660,8 +2197,6 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 3003 },
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(0.24)),
-                highlights: Some(ScalarOp::Set(-0.25)),
-                shadows: Some(ScalarOp::Set(0.12)),
                 bw: Some(BwPatch {
                     enabled: Some(true),
                     red: Some(ScalarOp::Set(0.18)),
@@ -1673,14 +2208,14 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             },
             creative_layers: vec![
                 headroom_layer(0.22, 0.16),
-                base_substrate_layer("paper_baryta_tooth", 0.44, 0.06, 0.34),
+                base_substrate_layer("paper_baryta_tooth", 0.36, 0.06, 0.34),
                 {
                     let mut l = CreativeLayer::new(
                         "baryta_stack",
                         "Baryta Fiber Paper Burn",
                         CreativeLayerKind::TextureStack {
                             texture_id: s("paper_baryta_tooth"),
-                            secondary_texture_id: Some(s("grain_fine_35mm")),
+                            secondary_texture_id: None,
                             mode: TextureStackMode::PaperBurn,
                             pass_count: 2,
                             scale: 1.0,
@@ -1690,8 +2225,9 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                             tint_strength: 0.14,
                         },
                     );
-                    l.opacity = 0.45;
+                    l.opacity = 0.44;
                     l.fill_opacity = 0.60;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.04, 0.16, 0.88, 0.99));
                     l
                 },
                 CreativeLayer::new(
@@ -1705,16 +2241,32 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                         dither: 0.004,
                     },
                 ),
+                {
+                    let mut l = CreativeLayer::new(
+                        "baryta_grain",
+                        "Silver-Gelatin Print Grain",
+                        CreativeLayerKind::AnalogGrain {
+                            amount: 0.28,
+                            size: 0.42,
+                            roughness: 0.55,
+                            color_chroma: 0.0,
+                            shadow_weight: 0.65,
+                            highlight_rolloff: 0.55,
+                        },
+                    );
+                    l.opacity = 0.65;
+                    l
+                },
             ],
             macros: default_standard_macros(),
         },
-        // 4. Gritty Zine — Tri-X 400 Xerox Reticulation
+        // 4. Gritty Zine — Tri-X 400 Xerox Reticulation (uses Special-8 Hard Mix!)
         CreativeLook {
             schema_version: LOOK_SCHEMA_VERSION,
             id: s("trix_400_xerox_zine"),
             name: s("Tri-X Xerox Zine"),
             description: s(
-                "Pushed underground photocopier zine aesthetic pairing Xerox toner reticulation, Screen+Difference grit, subtle offset halftone, and crushed monochrome blacks.",
+                "Pushed underground photocopier zine aesthetic pairing Xerox toner reticulation, Special-8 Hard Mix offset halftone at 30% fill, and crushed monochrome blacks.",
             ),
             author: default_author(),
             tags: sv(&["bw", "zine", "xerox", "gritty", "halftone", "punk"]),
@@ -1729,13 +2281,21 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 4004 },
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(0.42)),
-                clarity: Some(ScalarOp::Set(0.32)),
-                structure: Some(ScalarOp::Set(0.28)),
+                dehaze: Some(ScalarOp::Set(0.18)),
                 bw: Some(BwPatch {
                     enabled: Some(true),
                     red: Some(ScalarOp::Set(0.25)),
                     blue: Some(ScalarOp::Set(-0.40)),
                     ..BwPatch::default()
+                }),
+                curves: Some(ToneCurvesPatch {
+                    luma: Some(CurveChannelPatch::Set(vec![
+                        [0.0, 0.0],
+                        [0.22, 0.14],
+                        [0.78, 0.86],
+                        [1.0, 1.0],
+                    ])),
+                    ..ToneCurvesPatch::default()
                 }),
                 ..RecipePatch::default()
             },
@@ -1759,12 +2319,13 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     );
                     l.opacity = 0.65;
                     l.fill_opacity = 0.72;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.05, 0.18, 0.85, 0.97));
                     l
                 },
                 {
                     let mut l = CreativeLayer::new(
                         "halftone",
-                        "Offset Zine Halftone",
+                        "Hard-Mix Zine Halftone",
                         CreativeLayerKind::Halftone {
                             pattern: HalftonePattern::Dot,
                             frequency: 135.0,
@@ -1776,8 +2337,9 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                             color_mix: 0.25,
                         },
                     );
-                    l.blend_mode = BlendMode::SoftLight;
-                    l.opacity = 0.32;
+                    l.blend_mode = BlendMode::HardMix;
+                    l.fill_opacity = 0.30;
+                    l.opacity = 0.45;
                     l
                 },
                 CreativeLayer::new(
@@ -1792,15 +2354,34 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     },
                 ),
             ],
-            macros: default_standard_macros(),
+            macros: vec![
+                macro_spec(
+                    "texture",
+                    "Xerox Grit",
+                    "Scales reticulation grit and offset halftone screen.",
+                    LookMacroTarget::TextureStrength,
+                ),
+                macro_spec(
+                    "grain",
+                    "Emulsion Grain",
+                    "Scales pushed Tri-X coarse emulsion grain.",
+                    LookMacroTarget::GrainAmount,
+                ),
+                macro_spec(
+                    "matte",
+                    "Ink Crush",
+                    "Adjusts darkroom shadow toe crush and paper cap.",
+                    LookMacroTarget::MatteLift,
+                ),
+            ],
         },
-        // 5. Nostalgic Golden — Kodak Gold 200 Sunburst
+        // 5. Nostalgic Golden — Kodak Gold 200 Sunburst (portrait_natural + post-LUT light leak)
         CreativeLook {
             schema_version: LOOK_SCHEMA_VERSION,
             id: s("kodak_gold_sunburst"),
             name: s("Kodak Gold Sunburst"),
             description: s(
-                "Sun-drenched 35mm travel negative with warm highlight bloom, organic corner light leak, fine 35mm grain, and golden-amber film print color.",
+                "Sun-drenched 35mm travel negative with warm highlight bloom, fine 35mm grain, golden AgX-curved print color, and post-LUT corner amber light leak.",
             ),
             author: default_author(),
             tags: sv(&["warm", "gold", "nostalgic", "light-leak", "summer"]),
@@ -1814,13 +2395,18 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             },
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 5005 },
             recipe_patch: RecipePatch {
-                exposure: Some(ScalarOp::Set(0.15)),
+                film_curve: Some(FilmCurve::FilmExtraShadow),
                 contrast: Some(ScalarOp::Set(0.14)),
-                highlights: Some(ScalarOp::Set(-0.24)),
                 wb_preset: Some(WbPreset::Custom),
                 temperature: Some(ScalarOp::Set(0.24)),
                 tint: Some(ScalarOp::Set(0.02)),
                 vibrance: Some(ScalarOp::Set(0.18)),
+                highlights_wheel: Some(ColorWheelPatch {
+                    hue_x: Some(ScalarOp::Set(0.12)),
+                    hue_y: Some(ScalarOp::Set(0.06)),
+                    luma: None,
+                    reset: None,
+                }),
                 ..RecipePatch::default()
             },
             creative_layers: vec![
@@ -1854,8 +2440,20 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     );
                     l.opacity = 0.42;
                     l.fill_opacity = 0.55;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.02, 0.12, 0.84, 0.98));
                     l
                 },
+                CreativeLayer::new(
+                    "film_lut",
+                    "Golden Print LUT",
+                    CreativeLayerKind::FilmLut {
+                        profile_id: s("portrait_natural"),
+                        strength: 0.84,
+                        shadow_toe_crush: 0.04,
+                        matte_white_cap: 0.96,
+                        dither: 0.004,
+                    },
+                ),
                 {
                     let mut l = CreativeLayer::new(
                         "leak",
@@ -1874,27 +2472,35 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     l.opacity = 0.55;
                     l
                 },
-                CreativeLayer::new(
-                    "film_lut",
-                    "Golden Print LUT",
-                    CreativeLayerKind::FilmLut {
-                        profile_id: s("warm_portra"),
-                        strength: 0.82,
-                        shadow_toe_crush: 0.04,
-                        matte_white_cap: 0.96,
-                        dither: 0.004,
-                    },
+            ],
+            macros: vec![
+                macro_spec(
+                    "bloom_leak",
+                    "Bloom & Leak",
+                    "Scales sunlit warm bloom and corner amber light leak.",
+                    LookMacroTarget::HalationBloom,
+                ),
+                macro_spec(
+                    "grain",
+                    "35mm Grain",
+                    "Scales fine 35mm color negative grain.",
+                    LookMacroTarget::GrainAmount,
+                ),
+                macro_spec(
+                    "color",
+                    "Golden Print",
+                    "Scales post-texture film LUT strength.",
+                    LookMacroTarget::ColorStrength,
                 ),
             ],
-            macros: default_standard_macros(),
         },
-        // 6. Vivid Slide — Velvia 50 Slide Chrome + Film Rebate
+        // 6. Vivid Slide — Velvia 50 Slide Chrome + Film Rebate (LUT before micro-grain!)
         CreativeLook {
             schema_version: LOOK_SCHEMA_VERSION,
             id: s("velvia_50_slide_chrome"),
             name: s("Velvia 50 Slide Chrome"),
             description: s(
-                "High-impact reversal slide emulsion with subtle prismatic glass dispersion, velvet matte micro-haze, jewel-toned Velvia LUT, and 35mm film rebate.",
+                "High-impact reversal slide emulsion with prismatic glass dispersion, jewel-toned Velvia LUT, Blend-If protected velvet micro-grain, and aspect-correct 35mm film rebate.",
             ),
             author: default_author(),
             tags: sv(&["slide", "vivid", "landscape", "velvia", "rebate"]),
@@ -1909,9 +2515,8 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 6006 },
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(0.24)),
-                blacks: Some(ScalarOp::Set(-0.12)),
                 vibrance: Some(ScalarOp::Set(0.24)),
-                clarity: Some(ScalarOp::Set(0.14)),
+                dehaze: Some(ScalarOp::Set(0.12)),
                 ..RecipePatch::default()
             },
             creative_layers: vec![
@@ -1923,6 +2528,17 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                         radial_falloff: 0.75,
                         angle_deg: 0.0,
                         cyan_red_balance: 0.1,
+                    },
+                ),
+                CreativeLayer::new(
+                    "film_lut",
+                    "Vivid Velvia Slide LUT",
+                    CreativeLayerKind::FilmLut {
+                        profile_id: s("vivid_velvia"),
+                        strength: 0.90,
+                        shadow_toe_crush: 0.06,
+                        matte_white_cap: 0.98,
+                        dither: 0.003,
                     },
                 ),
                 {
@@ -1942,19 +2558,9 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                         },
                     );
                     l.opacity = 0.28;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.04, 0.14, 0.88, 0.99));
                     l
                 },
-                CreativeLayer::new(
-                    "film_lut",
-                    "Vivid Velvia Slide LUT",
-                    CreativeLayerKind::FilmLut {
-                        profile_id: s("vivid_velvia"),
-                        strength: 0.90,
-                        shadow_toe_crush: 0.06,
-                        matte_white_cap: 0.98,
-                        dither: 0.003,
-                    },
-                ),
                 CreativeLayer::new(
                     "rebate",
                     "35mm Film Rebate",
@@ -1969,7 +2575,26 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     },
                 ),
             ],
-            macros: default_standard_macros(),
+            macros: vec![
+                macro_spec(
+                    "color",
+                    "Slide Punch",
+                    "Scales Velvia 50 reversal slide LUT strength.",
+                    LookMacroTarget::ColorStrength,
+                ),
+                macro_spec(
+                    "grain",
+                    "Velvet Grain",
+                    "Scales ultra-fine slide micro-grain.",
+                    LookMacroTarget::GrainAmount,
+                ),
+                macro_spec(
+                    "border",
+                    "Rebate Width",
+                    "Adjusts 35mm film rebate border width.",
+                    LookMacroTarget::BorderWidth,
+                ),
+            ],
         },
         // 7. Instant Film — Polaroid SX-70 Instant Mount
         CreativeLook {
@@ -1977,7 +2602,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             id: s("polaroid_sx70_instant"),
             name: s("Polaroid SX-70 Instant"),
             description: s(
-                "Dreamy integral instant film with creamy highlight bloom, mottled pulp soft-weave, subtle emulsion dust, matte faded toe, and signature Polaroid border.",
+                "Dreamy integral instant film with creamy highlight bloom, Blend-If mottled pulp soft-weave, subtle emulsion dust, matte faded toe, and signature Polaroid border.",
             ),
             author: default_author(),
             tags: sv(&["instant", "polaroid", "border", "dreamy", "nostalgic"]),
@@ -1992,7 +2617,6 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 7007 },
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(-0.08)),
-                shadows: Some(ScalarOp::Set(0.18)),
                 wb_preset: Some(WbPreset::Custom),
                 temperature: Some(ScalarOp::Set(0.16)),
                 tint: Some(ScalarOp::Set(-0.06)),
@@ -2037,6 +2661,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                         },
                     );
                     l.opacity = 0.40;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.04, 0.15, 0.86, 0.98));
                     l
                 },
                 {
@@ -2080,15 +2705,34 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     },
                 ),
             ],
-            macros: default_standard_macros(),
+            macros: vec![
+                macro_spec(
+                    "bloom",
+                    "Instant Bloom",
+                    "Scales creamy highlight diffusion bloom.",
+                    LookMacroTarget::HalationBloom,
+                ),
+                macro_spec(
+                    "matte",
+                    "Matte Fade",
+                    "Adjusts instant print shadow toe and white cap.",
+                    LookMacroTarget::MatteLift,
+                ),
+                macro_spec(
+                    "border",
+                    "Mount Width",
+                    "Adjusts Polaroid instant frame border width.",
+                    LookMacroTarget::BorderWidth,
+                ),
+            ],
         },
-        // 8. Documentary — Classic Chrome on Archival Laid Paper
+        // 8. Documentary — Classic Chrome on Archival Laid Paper (grain after LUT)
         CreativeLook {
             schema_version: LOOK_SCHEMA_VERSION,
             id: s("classic_chrome_editorial"),
             name: s("Classic Chrome Laid Print"),
             description: s(
-                "Restrained documentary slide look with slate-cyan shadows, vertical archival laid paper cross-weave, fine organic grain, and Classic Chrome post-LUT.",
+                "Restrained documentary slide look with slate-cyan shadows, Blend-If protected archival laid cross-weave, Classic Chrome LUT, and post-LUT archival grain.",
             ),
             author: default_author(),
             tags: sv(&["documentary", "chrome", "laid-paper", "editorial", "street"]),
@@ -2109,9 +2753,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 8008 },
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(0.18)),
-                highlights: Some(ScalarOp::Set(-0.32)),
                 saturation: Some(ScalarOp::Set(-0.14)),
-                clarity: Some(ScalarOp::Set(0.14)),
                 hsl: Some(
                     [(
                         HslBandId::Blue,
@@ -2146,8 +2788,20 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     );
                     l.opacity = 0.44;
                     l.fill_opacity = 0.58;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.03, 0.15, 0.86, 0.98));
                     l
                 },
+                CreativeLayer::new(
+                    "film_lut",
+                    "Classic Chrome Post-LUT",
+                    CreativeLayerKind::FilmLut {
+                        profile_id: s("classic_chrome"),
+                        strength: 0.88,
+                        shadow_toe_crush: 0.06,
+                        matte_white_cap: 0.95,
+                        dither: 0.004,
+                    },
+                ),
                 {
                     let mut l = CreativeLayer::new(
                         "grain",
@@ -2164,19 +2818,27 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     l.opacity = 0.55;
                     l
                 },
-                CreativeLayer::new(
-                    "film_lut",
-                    "Classic Chrome Post-LUT",
-                    CreativeLayerKind::FilmLut {
-                        profile_id: s("classic_chrome"),
-                        strength: 0.88,
-                        shadow_toe_crush: 0.06,
-                        matte_white_cap: 0.95,
-                        dither: 0.004,
-                    },
+            ],
+            macros: vec![
+                macro_spec(
+                    "texture",
+                    "Laid Paper",
+                    "Scales archival laid paper cross-weave.",
+                    LookMacroTarget::TextureStrength,
+                ),
+                macro_spec(
+                    "grain",
+                    "Archival Grain",
+                    "Scales fine documentary grain.",
+                    LookMacroTarget::GrainAmount,
+                ),
+                macro_spec(
+                    "color",
+                    "Chrome LUT",
+                    "Scales Classic Chrome color grading intensity.",
+                    LookMacroTarget::ColorStrength,
                 ),
             ],
-            macros: default_standard_macros(),
         },
         // 9. Ethereal Pastel — Pro-Mist 1/4 + Soft Astia
         CreativeLook {
@@ -2198,11 +2860,17 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             },
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 9009 },
             recipe_patch: RecipePatch {
-                exposure: Some(ScalarOp::Set(0.22)),
                 contrast: Some(ScalarOp::Set(-0.08)),
-                highlights: Some(ScalarOp::Set(-0.20)),
-                shadows: Some(ScalarOp::Set(0.26)),
                 vibrance: Some(ScalarOp::Set(0.08)),
+                curves: Some(ToneCurvesPatch {
+                    luma: Some(CurveChannelPatch::Set(vec![
+                        [0.0, 0.03],
+                        [0.30, 0.34],
+                        [0.72, 0.74],
+                        [1.0, 0.97],
+                    ])),
+                    ..ToneCurvesPatch::default()
+                }),
                 ..RecipePatch::default()
             },
             creative_layers: vec![
@@ -2246,7 +2914,26 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     },
                 ),
             ],
-            macros: default_standard_macros(),
+            macros: vec![
+                macro_spec(
+                    "promist",
+                    "Pro-Mist Bloom",
+                    "Scales Black Pro-Mist highlight diffusion.",
+                    LookMacroTarget::HalationBloom,
+                ),
+                macro_spec(
+                    "texture",
+                    "Cotton Substrate",
+                    "Scales soft-light cotton rag paper tooth.",
+                    LookMacroTarget::TextureStrength,
+                ),
+                macro_spec(
+                    "matte",
+                    "Airy Matte",
+                    "Adjusts pastel shadow toe and soft paper white cap.",
+                    LookMacroTarget::MatteLift,
+                ),
+            ],
         },
         // 10. Graphic Print — 2-Ink Risograph Duotone
         CreativeLook {
@@ -2254,7 +2941,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             id: s("risograph_duotone_print"),
             name: s("Risograph 2-Ink Print"),
             description: s(
-                "Tactile soy-ink Risograph stencil press combining indigo-coral duotone gradient map, rotated dot halftone, mottled uncoated pulp, and deckled paper frame.",
+                "Tactile soy-ink Risograph stencil press combining indigo-coral duotone gradient map, rotated dot halftone, Blend-If mottled uncoated pulp, and deckled paper frame.",
             ),
             author: default_author(),
             tags: sv(&["risograph", "duotone", "halftone", "graphic", "print"]),
@@ -2269,7 +2956,6 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 1010 },
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(0.26)),
-                clarity: Some(ScalarOp::Set(0.18)),
                 ..RecipePatch::default()
             },
             creative_layers: vec![
@@ -2327,6 +3013,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                         },
                     );
                     l.opacity = 0.45;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.04, 0.16, 0.88, 0.99));
                     l
                 },
                 CreativeLayer::new(
@@ -2343,15 +3030,34 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     },
                 ),
             ],
-            macros: default_standard_macros(),
+            macros: vec![
+                macro_spec(
+                    "color",
+                    "Ink Strength",
+                    "Scales indigo-coral Risograph gradient map intensity.",
+                    LookMacroTarget::ColorStrength,
+                ),
+                macro_spec(
+                    "texture",
+                    "Paper & Halftone",
+                    "Scales uncoated pulp weave and dot screen opacity.",
+                    LookMacroTarget::TextureStrength,
+                ),
+                macro_spec(
+                    "border",
+                    "Deckled Edge",
+                    "Adjusts deckled print border width.",
+                    LookMacroTarget::BorderWidth,
+                ),
+            ],
         },
-        // 11. Cinema Noir — Bleach Bypass Cine Green Noir
+        // 11. Cinema Noir — Bleach Bypass Cine Green Noir (landscape_crisp + emerald wheel)
         CreativeLook {
             schema_version: LOOK_SCHEMA_VERSION,
             id: s("bleached_cine_noir"),
             name: s("Bleached Cine Noir"),
             description: s(
-                "Silver-retention bleach-bypass motion print with restrained red halation, brushed horizontal emulsion fibers, heavy grain, and emerald-slate shadows.",
+                "Silver-retention bleach-bypass motion print with restrained red halation, Blend-If brushed horizontal fibers, heavy emulsion grain, and emerald-slate shadows.",
             ),
             author: default_author(),
             tags: sv(&["cinema", "noir", "bleach-bypass", "moody", "halation"]),
@@ -2367,7 +3073,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(0.32)),
                 saturation: Some(ScalarOp::Set(-0.34)),
-                clarity: Some(ScalarOp::Set(0.22)),
+                dehaze: Some(ScalarOp::Set(0.14)),
                 shadows_wheel: Some(ColorWheelPatch {
                     hue_x: Some(ScalarOp::Set(-0.14)),
                     hue_y: Some(ScalarOp::Set(0.10)),
@@ -2408,29 +3114,49 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     );
                     l.opacity = 0.48;
                     l.fill_opacity = 0.62;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.03, 0.14, 0.84, 0.96));
                     l
                 },
                 CreativeLayer::new(
                     "film_lut",
                     "Bleached Cinema LUT",
                     CreativeLayerKind::FilmLut {
-                        profile_id: s("tungsten_cine"),
-                        strength: 0.85,
+                        profile_id: s("landscape_crisp"),
+                        strength: 0.82,
                         shadow_toe_crush: 0.09,
                         matte_white_cap: 0.93,
                         dither: 0.004,
                     },
                 ),
             ],
-            macros: default_standard_macros(),
+            macros: vec![
+                macro_spec(
+                    "halation",
+                    "Noir Halation",
+                    "Scales restrained silver-retention backing halation.",
+                    LookMacroTarget::HalationBloom,
+                ),
+                macro_spec(
+                    "grain",
+                    "Emulsion Grain",
+                    "Scales brushed fiber and heavy emulsion grain.",
+                    LookMacroTarget::GrainAmount,
+                ),
+                macro_spec(
+                    "matte",
+                    "Silver Toe",
+                    "Adjusts bleach-bypass shadow crush and matte white cap.",
+                    LookMacroTarget::MatteLift,
+                ),
+            ],
         },
-        // 12. Archival Darkroom — Distressed Contact Print
+        // 12. Archival Darkroom — Distressed Contact Print (pro_standard + B&W split tone)
         CreativeLook {
             schema_version: LOOK_SCHEMA_VERSION,
             id: s("distressed_darkroom_print"),
             name: s("Distressed Contact Print"),
             description: s(
-                "Weathered darkroom proof combining scratched print grit, non-tiling emulsion dust & hairs, matte monochrome curve, and black film rebate border.",
+                "Weathered darkroom proof combining Blend-If scratched print grit, non-tiling emulsion dust & hairs, sepia-shadow monochrome split-tone, and black film rebate border.",
             ),
             author: default_author(),
             tags: sv(&["archival", "scratched", "dust", "contact-sheet", "bw"]),
@@ -2476,6 +3202,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     );
                     l.opacity = 0.50;
                     l.fill_opacity = 0.52;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.05, 0.18, 0.86, 0.98));
                     l
                 },
                 {
@@ -2498,7 +3225,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     "film_lut",
                     "Darkroom Matte LUT",
                     CreativeLayerKind::FilmLut {
-                        profile_id: s("acros_mono"),
+                        profile_id: s("pro_standard"),
                         strength: 0.85,
                         shadow_toe_crush: 0.08,
                         matte_white_cap: 0.92,
@@ -2519,7 +3246,26 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     },
                 ),
             ],
-            macros: default_standard_macros(),
+            macros: vec![
+                macro_spec(
+                    "texture",
+                    "Print Wear",
+                    "Scales scratched darkroom print patina.",
+                    LookMacroTarget::TextureStrength,
+                ),
+                macro_spec(
+                    "grain",
+                    "Dust & Grit",
+                    "Scales emulsion dust specks, hairs, and grit.",
+                    LookMacroTarget::GrainAmount,
+                ),
+                macro_spec(
+                    "border",
+                    "Rebate Width",
+                    "Adjusts black contact-sheet rebate border width.",
+                    LookMacroTarget::BorderWidth,
+                ),
+            ],
         },
         // 13. Alternative Process — Prussian Blue Cyanotype
         CreativeLook {
@@ -2527,7 +3273,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             id: s("cyanotype_sunprint"),
             name: s("Prussian Blue Cyanotype"),
             description: s(
-                "Hand-coated 19th-century UV iron-salt sunprint with deep Prussian blue tonal gradient map, cotton rag paper tooth, and rough deckled border.",
+                "Hand-coated 19th-century UV iron-salt sunprint with deep Prussian blue tonal gradient map, Blend-If cotton rag tooth, and rough deckled border.",
             ),
             author: default_author(),
             tags: sv(&["cyanotype", "alternative", "blue", "cotton", "deckled"]),
@@ -2542,7 +3288,6 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 1313 },
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(0.20)),
-                clarity: Some(ScalarOp::Set(0.14)),
                 ..RecipePatch::default()
             },
             creative_layers: vec![
@@ -2577,6 +3322,7 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                         },
                     );
                     l.opacity = 0.52;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.04, 0.15, 0.88, 0.99));
                     l
                 },
                 CreativeLayer::new(
@@ -2593,15 +3339,34 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     },
                 ),
             ],
-            macros: default_standard_macros(),
+            macros: vec![
+                macro_spec(
+                    "color",
+                    "Prussian Ink",
+                    "Scales Prussian blue cyanotype gradient map opacity.",
+                    LookMacroTarget::ColorStrength,
+                ),
+                macro_spec(
+                    "texture",
+                    "Cotton Paper",
+                    "Scales hand-coated cotton rag paper tooth.",
+                    LookMacroTarget::TextureStrength,
+                ),
+                macro_spec(
+                    "border",
+                    "Deckled Edge",
+                    "Adjusts rough deckled cotton border width.",
+                    LookMacroTarget::BorderWidth,
+                ),
+            ],
         },
-        // 14. Lo-Fi Analog — Expired 1998 Foggy 35mm
+        // 14. Lo-Fi Analog — Expired 1998 Foggy 35mm (edge streak after LUT)
         CreativeLook {
             schema_version: LOOK_SCHEMA_VERSION,
             id: s("expired_fog_35mm"),
             name: s("Expired 1998 35mm Fog"),
             description: s(
-                "Heat-aged color negative roll with prismatic edge dispersion, vertical micro-ribbed emulsion patina, dramatic edge-streak light leak, and fogged matte toe.",
+                "Heat-aged color negative roll with prismatic edge dispersion, Blend-If micro-ribbed emulsion patina, fogged matte toe, and post-LUT film-back edge streak light leak.",
             ),
             author: default_author(),
             tags: sv(&["expired", "lofi", "light-leak", "dispersion", "analog"]),
@@ -2616,11 +3381,19 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
             seed_policy: SeedPolicy::PerPhotoDeterministic { salt: 1414 },
             recipe_patch: RecipePatch {
                 contrast: Some(ScalarOp::Set(-0.06)),
-                shadows: Some(ScalarOp::Set(0.24)),
                 wb_preset: Some(WbPreset::Custom),
                 temperature: Some(ScalarOp::Set(0.10)),
                 tint: Some(ScalarOp::Set(0.12)),
                 saturation: Some(ScalarOp::Set(-0.12)),
+                curves: Some(ToneCurvesPatch {
+                    luma: Some(CurveChannelPatch::Set(vec![
+                        [0.0, 0.06],
+                        [0.35, 0.36],
+                        [0.75, 0.76],
+                        [1.0, 0.93],
+                    ])),
+                    ..ToneCurvesPatch::default()
+                }),
                 ..RecipePatch::default()
             },
             creative_layers: vec![
@@ -2653,8 +3426,20 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     );
                     l.opacity = 0.48;
                     l.fill_opacity = 0.60;
+                    l.blend_if_underlying = Some(BlendIfRange::new(0.04, 0.16, 0.85, 0.97));
                     l
                 },
+                CreativeLayer::new(
+                    "film_lut",
+                    "Fogged Matte Print LUT",
+                    CreativeLayerKind::FilmLut {
+                        profile_id: s("editorial_neutral"),
+                        strength: 0.80,
+                        shadow_toe_crush: 0.02,
+                        matte_white_cap: 0.90,
+                        dither: 0.005,
+                    },
+                ),
                 {
                     let mut l = CreativeLayer::new(
                         "edge_leak",
@@ -2673,19 +3458,27 @@ pub fn builtin_looks() -> Vec<CreativeLook> {
                     l.opacity = 0.58;
                     l
                 },
-                CreativeLayer::new(
-                    "film_lut",
-                    "Fogged Matte Print LUT",
-                    CreativeLayerKind::FilmLut {
-                        profile_id: s("editorial_neutral"),
-                        strength: 0.80,
-                        shadow_toe_crush: 0.02,
-                        matte_white_cap: 0.90,
-                        dither: 0.005,
-                    },
+            ],
+            macros: vec![
+                macro_spec(
+                    "leak",
+                    "Edge Leak",
+                    "Scales film-back edge streak light leak intensity.",
+                    LookMacroTarget::HalationBloom,
+                ),
+                macro_spec(
+                    "grain",
+                    "Expired Grain",
+                    "Scales aged heavy emulsion grain and micro-ribbing.",
+                    LookMacroTarget::GrainAmount,
+                ),
+                macro_spec(
+                    "matte",
+                    "Fogged Matte",
+                    "Adjusts fogged shadow toe and matte paper white cap.",
+                    LookMacroTarget::MatteLift,
                 ),
             ],
-            macros: default_standard_macros(),
         },
     ]
 }
@@ -2994,5 +3787,126 @@ mod tests {
         let unique = unique_user_look_id_in_dir(&tmp, "portra_400_cotton").unwrap();
         assert_eq!(unique, "portra_400_cotton_custom");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn core_macros_cover_grain_texture_stacks_never_disable_headroom_and_roundtrip() {
+        // 1. CineStill 800T puts grain in TextureStack(grain_high_iso): GrainAmount MUST scale it!
+        let cinestill = resolve_look("cinestill_800t_halation", None).unwrap();
+        let mut r = DevelopRecipe::default();
+        apply_look_to_recipe(&mut r, &cinestill, 1.0, Some("night.dng"), true).unwrap();
+        let baseline = r.creative_layers.clone();
+        let orig_grain_op = baseline
+            .iter()
+            .find(|l| l.id == "iso800_stack")
+            .unwrap()
+            .opacity;
+        apply_look_macro(&mut r, &baseline, LookMacroTarget::GrainAmount, 0.5);
+        let scaled_op = r
+            .creative_layers
+            .iter()
+            .find(|l| l.id == "iso800_stack")
+            .unwrap()
+            .opacity;
+        assert!((scaled_op - orig_grain_op * 0.5).abs() < 1e-5);
+        let computed = compute_macro_value_from_layers(
+            &r.creative_layers,
+            &baseline,
+            LookMacroTarget::GrainAmount,
+        );
+        assert!((computed - 0.5).abs() < 1e-4);
+
+        // 2. MatteLift MUST drive ONLY FilmLut and NEVER touch TonalHeadroom!
+        let portra = resolve_look("portra_400_cotton", None).unwrap();
+        let mut rp = DevelopRecipe::default();
+        apply_look_to_recipe(&mut rp, &portra, 1.0, Some("portrait.dng"), true).unwrap();
+        let base_p = rp.creative_layers.clone();
+        let orig_headroom = base_p
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::TonalHeadroom { .. }))
+            .unwrap()
+            .clone();
+        apply_look_macro(&mut rp, &base_p, LookMacroTarget::MatteLift, 0.0);
+        let after_headroom = rp
+            .creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::TonalHeadroom { .. }))
+            .unwrap();
+        assert_eq!(after_headroom, &orig_headroom);
+        let lut_after = rp
+            .creative_layers
+            .iter()
+            .find(|l| matches!(l.kind, CreativeLayerKind::FilmLut { .. }))
+            .unwrap();
+        if let CreativeLayerKind::FilmLut {
+            shadow_toe_crush,
+            matte_white_cap,
+            ..
+        } = lut_after.kind
+        {
+            assert!(shadow_toe_crush.abs() < 1e-6);
+            assert!((matte_white_cap - 1.0).abs() < 1e-6);
+        } else {
+            panic!("expected FilmLut");
+        }
+
+        // 3. LookMacro::sanitized guards against NaN / inverted min..max.
+        let bad_macro = LookMacro {
+            id: "".to_owned(),
+            label: "".to_owned(),
+            description: "bad".to_owned(),
+            target: LookMacroTarget::BorderWidth,
+            default_value: f32::NAN,
+            min: 2.0,
+            max: 1.0,
+            affected_layer_ids: Vec::new(),
+        }
+        .sanitized();
+        assert!(bad_macro.min < bad_macro.max);
+        assert!(
+            bad_macro.default_value >= bad_macro.min && bad_macro.default_value <= bad_macro.max
+        );
+
+        // 4. All 6 macro targets appear across the 14 built-in looks, and Blend-If is actively used.
+        let builtins = builtin_looks();
+        let targets: std::collections::HashSet<LookMacroTarget> = builtins
+            .iter()
+            .flat_map(|l| l.macros.iter().map(|m| m.target))
+            .collect();
+        assert_eq!(targets.len(), 6);
+        let blend_if_count = builtins
+            .iter()
+            .filter(|l| {
+                l.creative_layers
+                    .iter()
+                    .any(|cl| cl.blend_if_underlying.is_some())
+            })
+            .count();
+        assert!(blend_if_count >= 10);
+
+        // 5. User texture dependency discovery.
+        let mut custom = portra.clone();
+        custom.creative_layers.push(CreativeLayer::new(
+            "u",
+            "User Tex",
+            CreativeLayerKind::TextureStack {
+                texture_id: "user:linen_canvas".to_owned(),
+                secondary_texture_id: Some("user:silver_grit".to_owned()),
+                mode: TextureStackMode::Single,
+                pass_count: 1,
+                scale: 1.0,
+                contrast: 0.0,
+                randomize_passes: false,
+                tint: [1.0; 3],
+                tint_strength: 0.0,
+            },
+        ));
+        assert_eq!(
+            look_user_texture_dependencies(&custom),
+            vec![
+                "user:linen_canvas".to_owned(),
+                "user:silver_grit".to_owned()
+            ]
+        );
     }
 }

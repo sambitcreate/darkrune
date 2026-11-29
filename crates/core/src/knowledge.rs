@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::ImageAnalysis;
+use crate::creative::{BlendIfRange, CreativeLayerKind, CreativeLayerOp, CreativeLayerUpdate};
+use crate::patch::{RecipePatch, ScalarOp};
 use crate::textures::TextureLuminanceClass;
 
 /// Filter category for [`search_knowledge`].
@@ -118,7 +120,7 @@ impl KnowledgeSearchResult {
     }
 }
 
-/// Tailored recommendation produced by [`suggest_looks_for_analysis`].
+/// Tailored, actionable recommendation produced by [`suggest_looks_for_analysis`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LookSuggestion {
     pub look_id: String,
@@ -130,6 +132,16 @@ pub struct LookSuggestion {
     pub rationale: String,
     pub suggested_layers: Vec<String>,
     pub guardrails: Vec<String>,
+    /// Ready-to-apply built-in Look ID for one-click Studio/CLI/MCP application.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_look_id: Option<String>,
+    /// Optional guardrail-driven [`CreativeLayerOp`] refinements to apply after loading the Look
+    /// (e.g., strengthening `TonalHeadroom` or tightening Blend-If on clipped/portrait frames).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creative_ops: Vec<CreativeLayerOp>,
+    /// Optional gentle creative-grade [`RecipePatch`] delta tailored to the photo's metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_patch: Option<RecipePatch>,
 }
 
 /// Returns the process-wide static [`CreativeKnowledgeBase`].
@@ -1251,174 +1263,390 @@ pub fn search_knowledge(
     }
 }
 
-/// Recommends tailored Creative Looks, stocks, paper substrates, and safety guardrails
-/// based on quantitative [`ImageAnalysis`] metrics (tone key, clipping, skin coverage, chroma).
+/// Recommends tailored, actionable Creative Looks across ALL 14 built-in looks based on
+/// quantitative [`ImageAnalysis`] metrics (tone key, contrast span, clipping, HDR headroom,
+/// skin coverage, saturation, and neutral warm/cool Lab cast).
+///
+/// Every returned [`LookSuggestion`] includes a ready-to-apply `suggested_look_id`, aligned
+/// guardrails, and concrete guardrail-driven `creative_ops` / `recipe_patch` deltas.
 pub fn suggest_looks_for_analysis(analysis: &ImageAnalysis) -> Vec<LookSuggestion> {
     let key = analysis.tone.key.to_ascii_lowercase();
     let dr = analysis.tone.dynamic_range_stops_p01_p99;
     let hi_clip = analysis.tone.clip_pct.highlight_any;
     let sh_clip = analysis.tone.clip_pct.shadow_all;
+    let hdr_headroom = analysis.tone.hdr_headroom_pct;
     let skin_pct = analysis.color.skin_tones.coverage_pct;
     let sat_mean = analysis.color.saturation_mean_pct;
     let luma_p50 = analysis.tone.luma_srgb_percentiles.p50;
+    let contrast_span = (analysis.tone.luma_srgb_percentiles.p95
+        - analysis.tone.luma_srgb_percentiles.p05)
+        .max(0.0);
+    let warmth_b = analysis.color.cast_by_tone_ab.midtones[1];
 
     let mut base_guardrails = Vec::new();
     if skin_pct >= 12.0 {
         base_guardrails.push(format!(
-            "Portrait skin detected ({skin_pct:.1}% coverage): avoid heavy Xerox grit or over-saturated red shifts; keep coarse texture opacity <= 0.35."
+            "Portrait skin detected ({skin_pct:.1}% coverage): avoid heavy Xerox grit or strong red shifts; use Blend-If protected fine paper texture (opacity <= 0.42)."
         ));
     }
     if hi_clip >= 2.0 {
         base_guardrails.push(format!(
-            "Highlight clipping present ({hi_clip:.1}%): engage TonalHeadroom highlight_pull >= 0.18 before textures and keep Bloom/Halation threshold >= 1.1."
+            "Highlight clipping present ({hi_clip:.1}%): engage TonalHeadroom highlight_pull >= 0.20 before textures and keep Bloom/Halation threshold >= 1.1."
         ));
     }
     if sh_clip >= 4.0 {
         base_guardrails.push(format!(
-            "Shadow clipping present ({sh_clip:.1}%): engage TonalHeadroom shadow_lift >= 0.22 so textures bite in blacks and keep FilmLut shadow_toe_crush <= 0.05."
+            "Shadow clipping present ({sh_clip:.1}%): engage TonalHeadroom shadow_lift >= 0.24 so textures bite in blacks and keep FilmLut shadow_toe_crush <= 0.05."
         ));
     }
 
-    let mut recs = Vec::new();
+    // Score every one of the 14 built-in looks deterministically against the scene metrics.
+    let all_looks = crate::looks::builtin_looks();
+    let mut recs: Vec<LookSuggestion> = Vec::with_capacity(all_looks.len());
 
-    // 1. Portrait / warm editorial candidate
-    if skin_pct >= 10.0 || key.contains("normal") || key.contains("high") {
-        let mut g = base_guardrails.clone();
-        if skin_pct >= 10.0 {
-            g.push("Portra 400 + Cotton Rag protects warm-peach skin continuity.".to_owned());
+    for look in all_looks {
+        let mut score: f32 = 0.55;
+        let mut intensity: f32 = 0.88;
+        let mut extra_guardrails = base_guardrails.clone();
+        let mut ops: Vec<CreativeLayerOp> = Vec::new();
+        let mut patch_delta: Option<RecipePatch> = None;
+
+        let rationale = match look.id.as_str() {
+            "portra_400_cotton" => {
+                if skin_pct >= 12.0 {
+                    score = 0.96;
+                    intensity = if skin_pct >= 20.0 { 0.82 } else { 0.90 };
+                    extra_guardrails.push(
+                        "Portra 400 + Blend-If protected Cotton Rag preserves peach skin continuity."
+                            .to_owned(),
+                    );
+                } else if (0.35..=0.68).contains(&luma_p50) && warmth_b >= -2.0 {
+                    score = 0.78;
+                } else {
+                    score = 0.62;
+                }
+                format!(
+                    "Balanced {key} exposure (p50={luma_p50:.2}, skin={skin_pct:.1}%) pairs with warm Portra latitude and Blend-If protected cotton tooth."
+                )
+            }
+            "cinestill_800t_halation" => {
+                if key.contains("low") || luma_p50 < 0.34 {
+                    score = 0.95;
+                } else if hdr_headroom > 2.0 && warmth_b < 2.0 {
+                    score = 0.86;
+                } else if luma_p50 < 0.42 {
+                    score = 0.74;
+                } else {
+                    score = 0.48;
+                }
+                extra_guardrails.push(
+                    "Keep Halation threshold >= 1.0 in linear space so specular lamps glow without fogging midtones."
+                        .to_owned(),
+                );
+                format!(
+                    "Darker {key} balance (p50={luma_p50:.2}, HDR headroom={hdr_headroom:.1}%) showcases pre-tonemap red backing halation and tungsten 800T grain."
+                )
+            }
+            "ilford_hp5_baryta" => {
+                if sat_mean < 16.0 {
+                    score = 0.93;
+                    intensity = 0.95;
+                } else if dr >= 6.5 && contrast_span >= 0.55 {
+                    score = 0.84;
+                    intensity = 0.92;
+                } else {
+                    score = 0.64;
+                }
+                format!(
+                    "Wide tonal separation ({dr:.1} stops, sat={sat_mean:.1}%) translates cleanly into silver-gelatin baryta print depth."
+                )
+            }
+            "trix_400_xerox_zine" => {
+                if skin_pct < 6.0 && contrast_span >= 0.68 && sat_mean < 26.0 {
+                    score = 0.89;
+                    intensity = 0.90;
+                } else if skin_pct < 8.0 && (sh_clip >= 2.0 || contrast_span >= 0.60) {
+                    score = 0.76;
+                } else if skin_pct >= 12.0 {
+                    score = 0.32;
+                } else {
+                    score = 0.54;
+                }
+                format!(
+                    "High-contrast graphic frame (span={contrast_span:.2}, skin={skin_pct:.1}%) carries pushed Tri-X Xerox reticulation and Hard-Mix halftone punch."
+                )
+            }
+            "kodak_gold_sunburst" => {
+                if warmth_b >= 4.0 && (0.40..=0.72).contains(&luma_p50) {
+                    score = 0.91;
+                } else if warmth_b >= 1.5 && sat_mean >= 18.0 {
+                    score = 0.81;
+                } else {
+                    score = 0.58;
+                }
+                format!(
+                    "Warm sunlit palette (b*={warmth_b:.1}, p50={luma_p50:.2}) matches Kodak Gold bloom, fine 35mm grain, and corner amber leak."
+                )
+            }
+            "velvia_50_slide_chrome" => {
+                if skin_pct < 8.0 && sat_mean >= 26.0 && luma_p50 >= 0.34 {
+                    score = 0.92;
+                } else if skin_pct < 10.0 && sat_mean >= 20.0 {
+                    score = 0.79;
+                } else if skin_pct >= 14.0 {
+                    score = 0.38;
+                } else {
+                    score = 0.55;
+                }
+                format!(
+                    "Colorful non-portrait scene (sat={sat_mean:.1}%, skin={skin_pct:.1}%) handles Velvia slide punch, prismatic dispersion, and 35mm rebate cleanly."
+                )
+            }
+            "polaroid_sx70_instant" => {
+                if contrast_span <= 0.52 && luma_p50 >= 0.42 && warmth_b >= 0.0 {
+                    score = 0.87;
+                    intensity = 0.85;
+                } else if skin_pct >= 8.0 && luma_p50 >= 0.45 {
+                    score = 0.77;
+                    intensity = 0.82;
+                } else {
+                    score = 0.57;
+                }
+                format!(
+                    "Gentle contrast (span={contrast_span:.2}, p50={luma_p50:.2}) complements dreamy Polaroid SX-70 bloom, mottled pulp weave, and instant mount."
+                )
+            }
+            "classic_chrome_editorial" => {
+                if (14.0..=32.0).contains(&sat_mean) && (0.34..=0.62).contains(&luma_p50) {
+                    score = 0.85;
+                } else {
+                    score = 0.72;
+                }
+                format!(
+                    "Documentary tonal profile (sat={sat_mean:.1}%, DR={dr:.1} stops) pairs naturally with restrained Classic Chrome slate blues and laid paper."
+                )
+            }
+            "dreamy_promist_pastel" => {
+                if key.contains("high") || luma_p50 >= 0.62 {
+                    score = 0.94;
+                    intensity = 0.85;
+                } else if luma_p50 >= 0.54 && skin_pct >= 10.0 {
+                    score = 0.83;
+                    intensity = 0.82;
+                } else {
+                    score = 0.50;
+                }
+                format!(
+                    "Bright {key} frame (p50={luma_p50:.2}) shines with Black Pro-Mist highlight bloom, vintage edge blur, and Soft Astia pastel tones."
+                )
+            }
+            "risograph_duotone_print" => {
+                if skin_pct < 6.0 && contrast_span >= 0.50 && luma_p50 >= 0.44 {
+                    score = 0.82;
+                    intensity = 0.86;
+                } else if skin_pct >= 12.0 {
+                    score = 0.35;
+                } else {
+                    score = 0.56;
+                }
+                format!(
+                    "Bold mid-to-high key structure (p50={luma_p50:.2}, span={contrast_span:.2}) translates graphically into 2-ink indigo/coral Risograph stencil print."
+                )
+            }
+            "bleached_cine_noir" => {
+                if luma_p50 < 0.38 && sat_mean < 24.0 && warmth_b <= 1.0 {
+                    score = 0.91;
+                    intensity = 0.90;
+                } else if key.contains("low") {
+                    score = 0.80;
+                } else {
+                    score = 0.52;
+                }
+                format!(
+                    "Moody low-key cool scene (p50={luma_p50:.2}, sat={sat_mean:.1}%) fits silver-retention bleach bypass, emerald-slate shadows, and brushed fibers."
+                )
+            }
+            "distressed_darkroom_print" => {
+                if sat_mean < 18.0 && (luma_p50 < 0.42 || sh_clip >= 3.0) {
+                    score = 0.88;
+                    intensity = 0.88;
+                } else if sat_mean < 20.0 && skin_pct < 8.0 {
+                    score = 0.74;
+                } else {
+                    score = 0.46;
+                }
+                format!(
+                    "Low-chroma darkroom tone (sat={sat_mean:.1}%, p50={luma_p50:.2}) carries distressed contact-sheet wear, dust/scratches, and sepia-shadow split toning."
+                )
+            }
+            "cyanotype_sunprint" => {
+                if warmth_b <= -4.0 && skin_pct < 8.0 {
+                    score = 0.90;
+                    intensity = 0.88;
+                } else if warmth_b <= -1.5 && dr >= 5.0 && skin_pct < 8.0 {
+                    score = 0.78;
+                } else if skin_pct >= 12.0 {
+                    score = 0.34;
+                } else {
+                    score = 0.50;
+                }
+                format!(
+                    "Cool chromatic bias (b*={warmth_b:.1}, DR={dr:.1} stops) suits hand-coated Prussian blue cyanotype sunprint on deckled cotton rag."
+                )
+            }
+            "expired_fog_35mm" => {
+                if contrast_span <= 0.48 && (0.35..=0.58).contains(&luma_p50) {
+                    score = 0.86;
+                    intensity = 0.84;
+                } else if warmth_b >= 2.0 && luma_p50 < 0.48 {
+                    score = 0.75;
+                } else {
+                    score = 0.56;
+                }
+                format!(
+                    "Soft atmospheric mid-key frame (span={contrast_span:.2}, p50={luma_p50:.2}) pairs with expired 1998 fogged toe, plastic lens dispersion, and edge streak leak."
+                )
+            }
+            _ => format!("Curated analog look matched to {key} tone key (p50={luma_p50:.2})."),
+        };
+
+        // Attach concrete guardrail-driven creative_ops so agents/UI can apply recommendations directly.
+        if hi_clip >= 2.0 || sh_clip >= 4.0 {
+            if let Some(hl) = look
+                .creative_layers
+                .iter()
+                .find(|l| matches!(l.kind, CreativeLayerKind::TonalHeadroom { .. }))
+            {
+                let (cur_sl, cur_slo, cur_shi, cur_hp, cur_hlo, cur_hhi) = match hl.kind {
+                    CreativeLayerKind::TonalHeadroom {
+                        shadow_lift,
+                        shadow_range_lo,
+                        shadow_range_hi,
+                        highlight_pull,
+                        highlight_range_lo,
+                        highlight_range_hi,
+                    } => (
+                        shadow_lift,
+                        shadow_range_lo,
+                        shadow_range_hi,
+                        highlight_pull,
+                        highlight_range_lo,
+                        highlight_range_hi,
+                    ),
+                    _ => (0.22, 0.0, 71.0 / 255.0, 0.18, 61.0 / 255.0, 1.0),
+                };
+                let new_sl = if sh_clip >= 4.0 {
+                    cur_sl.max(0.24)
+                } else {
+                    cur_sl
+                };
+                let new_hp = if hi_clip >= 2.0 {
+                    cur_hp.max(0.20)
+                } else {
+                    cur_hp
+                };
+                if (new_sl - cur_sl).abs() > 1e-4 || (new_hp - cur_hp).abs() > 1e-4 {
+                    ops.push(CreativeLayerOp::Update {
+                        id: hl.id.clone(),
+                        update: CreativeLayerUpdate {
+                            kind: Some(CreativeLayerKind::TonalHeadroom {
+                                shadow_lift: new_sl,
+                                shadow_range_lo: cur_slo,
+                                shadow_range_hi: cur_shi,
+                                highlight_pull: new_hp,
+                                highlight_range_lo: cur_hlo,
+                                highlight_range_hi: cur_hhi,
+                            }),
+                            ..Default::default()
+                        },
+                    });
+                }
+            }
+            if hi_clip >= 2.0 {
+                for l in &look.creative_layers {
+                    if let CreativeLayerKind::Halation {
+                        amount,
+                        threshold,
+                        radius,
+                        scatter,
+                        red_shift,
+                        tint,
+                    } = l.kind
+                        && threshold < 1.1
+                    {
+                        ops.push(CreativeLayerOp::Update {
+                            id: l.id.clone(),
+                            update: CreativeLayerUpdate {
+                                kind: Some(CreativeLayerKind::Halation {
+                                    amount,
+                                    threshold: 1.15,
+                                    radius,
+                                    scatter,
+                                    red_shift,
+                                    tint,
+                                }),
+                                ..Default::default()
+                            },
+                        });
+                    }
+                }
+            }
         }
+        if skin_pct >= 12.0 {
+            if let Some(tex) = look
+                .creative_layers
+                .iter()
+                .find(|l| matches!(l.kind, CreativeLayerKind::TextureStack { .. }))
+            {
+                let safe_op = tex.opacity.min(0.42);
+                ops.push(CreativeLayerOp::Update {
+                    id: tex.id.clone(),
+                    update: CreativeLayerUpdate {
+                        opacity: Some(safe_op),
+                        blend_if_underlying: Some(Some(BlendIfRange::new(0.04, 0.16, 0.84, 0.96))),
+                        ..Default::default()
+                    },
+                });
+            }
+            if sat_mean > 34.0 {
+                patch_delta = Some(RecipePatch {
+                    saturation: Some(ScalarOp::Add(-0.06)),
+                    ..RecipePatch::default()
+                });
+            }
+        }
+
+        let suggested_layers: Vec<String> = look
+            .creative_layers
+            .iter()
+            .map(|l| l.kind.type_slug().to_owned())
+            .collect();
+        let look_id = look.id.clone();
+
         recs.push(LookSuggestion {
-            look_id: "portra_400_cotton".to_owned(),
-            look_name: "Portra 400 Cotton Print".to_owned(),
-            score: if skin_pct >= 12.0 { 0.96 } else { 0.84 },
-            suggested_intensity: if skin_pct >= 18.0 { 0.80 } else { 0.90 },
-            recommended_stock_id: "portra_400".to_owned(),
-            recommended_substrate_id: "cotton_rag_fine_art".to_owned(),
-            rationale: format!(
-                "Balanced {key} exposure (p50={luma_p50:.2}, skin={skin_pct:.1}%) pairs naturally with warm Portra highlight latitude and matte cotton tooth."
-            ),
-            suggested_layers: vec![
-                "tonal_headroom".to_owned(),
-                "base_substrate".to_owned(),
-                "texture_stack".to_owned(),
-                "film_lut".to_owned(),
-            ],
-            guardrails: g,
+            look_id: look_id.clone(),
+            look_name: look.name,
+            score,
+            suggested_intensity: intensity,
+            recommended_stock_id: look.dna.stock_id.unwrap_or_else(|| "portra_400".to_owned()),
+            recommended_substrate_id: look
+                .dna
+                .substrate_id
+                .unwrap_or_else(|| "cotton_rag_fine_art".to_owned()),
+            rationale,
+            suggested_layers,
+            guardrails: extra_guardrails,
+            suggested_look_id: Some(look_id),
+            creative_ops: ops,
+            recipe_patch: patch_delta,
         });
     }
 
-    // 2. Low-key / nocturnal / high HDR headroom candidate -> CineStill 800T Halation
-    if key.contains("low") || luma_p50 < 0.36 || analysis.tone.hdr_headroom_pct > 2.0 {
-        let mut g = base_guardrails.clone();
-        g.push("Keep Halation threshold >= 1.0 in linear space so specular lamps glow without fogging midtones.".to_owned());
-        recs.push(LookSuggestion {
-            look_id: "cinestill_800t_halation".to_owned(),
-            look_name: "CineStill 800T Halation".to_owned(),
-            score: if luma_p50 < 0.34 { 0.95 } else { 0.78 },
-            suggested_intensity: 0.90,
-            recommended_stock_id: "cinestill_800t".to_owned(),
-            recommended_substrate_id: "high_iso_negative_base".to_owned(),
-            rationale: format!(
-                "Darker {key} tonal balance (p50={luma_p50:.2}, HDR headroom={:.1}%) showcases pre-tonemap red/amber halation and high-ISO tungsten grain.",
-                analysis.tone.hdr_headroom_pct
-            ),
-            suggested_layers: vec![
-                "halation".to_owned(),
-                "bloom".to_owned(),
-                "texture_stack".to_owned(),
-                "film_lut".to_owned(),
-            ],
-            guardrails: g,
-        });
-    }
-
-    // 3. High-key / airy pastel candidate -> Pro-Mist Pastel
-    if key.contains("high") || luma_p50 > 0.62 {
-        recs.push(LookSuggestion {
-            look_id: "dreamy_promist_pastel".to_owned(),
-            look_name: "Pro-Mist Pastel Astia".to_owned(),
-            score: 0.92,
-            suggested_intensity: 0.85,
-            recommended_stock_id: "pro_400h".to_owned(),
-            recommended_substrate_id: "cotton_rag_fine_art".to_owned(),
-            rationale: format!(
-                "Bright {key} frame (p50={luma_p50:.2}) shines with Pro-Mist optical highlight diffusion and airy pastel cotton substrate."
-            ),
-            suggested_layers: vec![
-                "bloom".to_owned(),
-                "lens_blur".to_owned(),
-                "base_substrate".to_owned(),
-                "film_lut".to_owned(),
-            ],
-            guardrails: base_guardrails.clone(),
-        });
-    }
-
-    // 4. High dynamic range / strong structure -> Silver-Gelatin Baryta B&W
-    if dr >= 6.5 || sat_mean < 22.0 {
-        recs.push(LookSuggestion {
-            look_id: "ilford_hp5_baryta".to_owned(),
-            look_name: "HP5+ Silver Baryta".to_owned(),
-            score: if sat_mean < 18.0 { 0.93 } else { 0.82 },
-            suggested_intensity: 0.95,
-            recommended_stock_id: "hp5_plus_400".to_owned(),
-            recommended_substrate_id: "silver_gelatin_baryta".to_owned(),
-            rationale: format!(
-                "Wide tonal range ({dr:.1} stops, mean sat {sat_mean:.1}%) translates into rich silver-gelatin separation on baryta paper."
-            ),
-            suggested_layers: vec![
-                "tonal_headroom".to_owned(),
-                "base_substrate".to_owned(),
-                "texture_stack".to_owned(),
-                "film_lut".to_owned(),
-            ],
-            guardrails: base_guardrails.clone(),
-        });
-    }
-
-    // 5. Vivid landscape / low skin coverage -> Velvia 50 Slide Chrome
-    if skin_pct < 8.0 && sat_mean >= 24.0 {
-        recs.push(LookSuggestion {
-            look_id: "velvia_50_slide_chrome".to_owned(),
-            look_name: "Velvia 50 Slide Chrome".to_owned(),
-            score: 0.88,
-            suggested_intensity: 0.85,
-            recommended_stock_id: "velvia_50".to_owned(),
-            recommended_substrate_id: "velvet_matte_haze".to_owned(),
-            rationale: format!(
-                "Colorful non-portrait scene (sat={sat_mean:.1}%, skin={skin_pct:.1}%) handles Velvia slide punch and velvet matte micro-grain cleanly."
-            ),
-            suggested_layers: vec![
-                "chromatic_dispersion".to_owned(),
-                "texture_stack".to_owned(),
-                "film_lut".to_owned(),
-                "border_frame".to_owned(),
-            ],
-            guardrails: base_guardrails.clone(),
-        });
-    }
-
-    // Always ensure at least 3 versatile options by adding Classic Chrome Editorial if needed.
-    if recs.len() < 3 {
-        recs.push(LookSuggestion {
-            look_id: "classic_chrome_editorial".to_owned(),
-            look_name: "Classic Chrome Laid Print".to_owned(),
-            score: 0.80,
-            suggested_intensity: 0.85,
-            recommended_stock_id: "kodachrome_64".to_owned(),
-            recommended_substrate_id: "archival_laid_roller".to_owned(),
-            rationale: "Versatile documentary film response with restrained slate blues and tactile laid-paper weave.".to_owned(),
-            suggested_layers: vec![
-                "tonal_headroom".to_owned(),
-                "texture_stack".to_owned(),
-                "analog_grain".to_owned(),
-                "film_lut".to_owned(),
-            ],
-            guardrails: base_guardrails,
-        });
-    }
-
-    recs.sort_by(|a, b| b.score.total_cmp(&a.score));
+    recs.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.look_id.cmp(&b.look_id))
+    });
     recs.truncate(4);
     recs
 }
@@ -1502,6 +1730,30 @@ mod tests {
             suggestions
                 .iter()
                 .any(|s| s.look_id == "cinestill_800t_halation")
+        );
+        // Every suggestion includes a concrete ready-to-apply suggested_look_id.
+        for s in &suggestions {
+            assert_eq!(s.suggested_look_id.as_deref(), Some(s.look_id.as_str()));
+        }
+
+        // Cool blue-biased non-portrait scene surfaces Cyanotype or Velvia (beyond the legacy 6 looks).
+        let cool_proxy = vec![[0.10_f32, 0.22, 0.42]; 256];
+        let cool_analysis = analyze_linear_proxy(&cool_proxy, &DevelopRecipe::default(), None);
+        let cool_suggestions = suggest_looks_for_analysis(&cool_analysis);
+        assert!(
+            cool_suggestions
+                .iter()
+                .any(|s| s.look_id == "cyanotype_sunprint")
+        );
+
+        // Warm sunlit mid-key scene surfaces Kodak Gold Sunburst or Polaroid.
+        let warm_proxy = vec![[0.52_f32, 0.40, 0.18]; 256];
+        let warm_analysis = analyze_linear_proxy(&warm_proxy, &DevelopRecipe::default(), None);
+        let warm_suggestions = suggest_looks_for_analysis(&warm_analysis);
+        assert!(
+            warm_suggestions
+                .iter()
+                .any(|s| s.look_id == "kodak_gold_sunburst" || s.look_id == "polaroid_sx70_instant")
         );
     }
 }

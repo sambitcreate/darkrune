@@ -1455,7 +1455,12 @@ impl<'de> Deserialize<'de> for CreativeLayerOp {
     }
 }
 
-/// Provenance metadata recording the currently active Creative Look (or remix).
+const fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Provenance metadata recording the currently active Creative Look (or remix),
+/// persisted macro slider positions, and manual-edit state for Studio/CLI/MCP rehydration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ActiveLookMeta {
     pub id: String,
@@ -1464,10 +1469,48 @@ pub struct ActiveLookMeta {
     pub intensity: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remixed_from: Vec<String>,
+    /// Persisted macro slider values `(macro_id_or_target, value)` for clean rehydration
+    /// across photo switches, undo/redo, and MCP edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macro_values: Vec<(String, f32)>,
+    /// Set to `true` once manual layer or grade edits diverge from the clean applied Look.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edited: bool,
 }
 
 impl ActiveLookMeta {
+    /// Constructs a fresh unedited [`ActiveLookMeta`] with empty persisted `macro_values`.
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        intensity: f32,
+        remixed_from: Vec<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            intensity,
+            remixed_from,
+            macro_values: Vec::new(),
+            edited: false,
+        }
+        .sanitized()
+    }
+
     pub fn sanitized(&self) -> Self {
+        let mut clean_macros: Vec<(String, f32)> = Vec::new();
+        for (k, v) in self.macro_values.iter().take(16) {
+            let key = k.trim();
+            if key.is_empty() || !v.is_finite() {
+                continue;
+            }
+            let clamped = v.clamp(0.0, 10.0);
+            if let Some(existing) = clean_macros.iter_mut().find(|(ek, _)| ek == key) {
+                existing.1 = clamped;
+            } else {
+                clean_macros.push((key.to_owned(), clamped));
+            }
+        }
         Self {
             id: self.id.trim().to_owned(),
             name: self.name.trim().to_owned(),
@@ -1479,8 +1522,246 @@ impl ActiveLookMeta {
                 .filter(|s| !s.is_empty())
                 .take(8)
                 .collect(),
+            macro_values: clean_macros,
+            edited: self.edited,
         }
     }
+}
+
+/// Returns the authoritative single-source parameter schema for all 14 [`CreativeLayerKind`]
+/// variants, all 17 [`BlendMode`]s (including Special-8 classification and uniform discriminants),
+/// `blend_if_underlying`, and stack limits.
+///
+/// Consumed by `rune://creative/schema` (MCP), `rd fx schema` (CLI), and Studio UI inspectors.
+pub fn creative_kind_param_schema() -> serde_json::Value {
+    use serde_json::json;
+
+    let blend_modes: Vec<serde_json::Value> = BlendMode::ALL
+        .iter()
+        .map(|m| {
+            json!({
+                "slug": m.cli_slug(),
+                "label": m.label(),
+                "is_special_eight": m.is_special_eight(),
+                "uniform_u32": m.to_uniform_u32(),
+            })
+        })
+        .collect();
+
+    let kinds = json!([
+        {
+            "type": "halation",
+            "stage": "pre_tonemap_linear",
+            "description": "Emulsion backing reflection red/orange halation evaluated in HDR linear light.",
+            "params": [
+                {"name": "amount", "type": "f32", "min": 0.0, "max": 2.0, "default": 0.5},
+                {"name": "threshold", "type": "f32", "min": 0.1, "max": 4.0, "default": 1.0},
+                {"name": "radius", "type": "f32", "min": 0.05, "max": 2.0, "default": 0.5},
+                {"name": "scatter", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5},
+                {"name": "red_shift", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5},
+                {"name": "tint", "type": "rgb", "min": 0.0, "max": 1.0, "default": [1.0, 0.28, 0.10]}
+            ]
+        },
+        {
+            "type": "bloom",
+            "stage": "pre_tonemap_linear",
+            "description": "Pro-Mist / optical highlight diffusion bloom evaluated in HDR linear light.",
+            "params": [
+                {"name": "amount", "type": "f32", "min": 0.0, "max": 2.0, "default": 0.5},
+                {"name": "threshold", "type": "f32", "min": 0.05, "max": 4.0, "default": 1.0},
+                {"name": "radius", "type": "f32", "min": 0.05, "max": 2.0, "default": 0.5},
+                {"name": "warmth", "type": "f32", "min": -1.0, "max": 1.0, "default": 0.0},
+                {"name": "contrast_preserve", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5}
+            ]
+        },
+        {
+            "type": "lens_blur",
+            "stage": "pre_tonemap_linear",
+            "description": "Optical shallow depth-of-field / tilt-shift / vintage edge falloff blur in linear light.",
+            "params": [
+                {"name": "amount", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5},
+                {"name": "focus_center", "type": "vec2", "min": 0.0, "max": 1.0, "default": [0.5, 0.5]},
+                {"name": "focus_radius", "type": "f32", "min": 0.02, "max": 1.5, "default": 0.35},
+                {"name": "feather", "type": "f32", "min": 0.02, "max": 1.0, "default": 0.5},
+                {"name": "tilt_deg", "type": "f32", "min": -180.0, "max": 180.0, "default": 0.0},
+                {"name": "linear_band", "type": "bool", "default": false}
+            ]
+        },
+        {
+            "type": "chromatic_dispersion",
+            "stage": "pre_tonemap_linear",
+            "description": "Lateral spectral dispersion / vintage glass prismatic fringing in linear light.",
+            "params": [
+                {"name": "amount", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.25},
+                {"name": "radial_falloff", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5},
+                {"name": "angle_deg", "type": "f32", "min": -180.0, "max": 180.0, "default": 0.0},
+                {"name": "cyan_red_balance", "type": "f32", "min": -1.0, "max": 1.0, "default": 0.0}
+            ]
+        },
+        {
+            "type": "tonal_headroom",
+            "stage": "post_tonemap_display",
+            "description": "Underlying-luminance Blend-If tonal headroom guard lifting dead blacks and pulling blown whites before textures.",
+            "params": [
+                {"name": "shadow_lift", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.22},
+                {"name": "shadow_range_lo", "type": "f32", "min": 0.0, "max": 0.9, "default": 0.0},
+                {"name": "shadow_range_hi", "type": "f32", "min": 0.01, "max": 1.0, "default": 0.2784},
+                {"name": "highlight_pull", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.18},
+                {"name": "highlight_range_lo", "type": "f32", "min": 0.0, "max": 0.99, "default": 0.2392},
+                {"name": "highlight_range_hi", "type": "f32", "min": 0.1, "max": 1.0, "default": 1.0}
+            ]
+        },
+        {
+            "type": "base_substrate",
+            "stage": "post_tonemap_display",
+            "description": "Dual-scale neutral-50% Soft Light substrate combining organic grain, halftone screen, and orthogonal paper tooth.",
+            "params": [
+                {"name": "grain_texture_id", "type": "texture_id", "default": "base_organic_grain"},
+                {"name": "grain_opacity", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.45},
+                {"name": "halftone_texture_id", "type": "texture_id", "default": "base_halftone_screen"},
+                {"name": "halftone_opacity", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.15},
+                {"name": "paper_texture_id", "type": "texture_id", "default": "paper_cotton_rag"},
+                {"name": "paper_opacity", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.30},
+                {"name": "scale", "type": "f32", "min": 0.25, "max": 8.0, "default": 1.0},
+                {"name": "orthogonal_weave", "type": "bool", "default": true}
+            ]
+        },
+        {
+            "type": "texture_stack",
+            "stage": "post_tonemap_display",
+            "description": "Multi-pass analog texture interference stack with Special-8 fill opacity and deterministic dihedral randomization.",
+            "params": [
+                {"name": "texture_id", "type": "texture_id", "default": "paper_cotton_rag"},
+                {"name": "secondary_texture_id", "type": "optional_texture_id", "default": null},
+                {"name": "mode", "type": "enum", "values": ["screen_diff", "paper_burn", "soft_weave", "single", "custom"], "default": "screen_diff"},
+                {"name": "pass_count", "type": "u8", "min": 1, "max": MAX_TEXTURE_PASSES, "default": 3},
+                {"name": "scale", "type": "f32", "min": 0.25, "max": 8.0, "default": 1.0},
+                {"name": "contrast", "type": "f32", "min": -1.0, "max": 1.0, "default": 0.0},
+                {"name": "randomize_passes", "type": "bool", "default": true},
+                {"name": "tint", "type": "rgb", "min": 0.0, "max": 1.0, "default": [1.0, 1.0, 1.0]},
+                {"name": "tint_strength", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.0}
+            ]
+        },
+        {
+            "type": "analog_grain",
+            "stage": "post_tonemap_display",
+            "description": "Resolution-independent procedural multi-octave analog film grain with shadow weighting.",
+            "params": [
+                {"name": "amount", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.30},
+                {"name": "size", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5},
+                {"name": "roughness", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5},
+                {"name": "color_chroma", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.25},
+                {"name": "shadow_weight", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5},
+                {"name": "highlight_rolloff", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5}
+            ]
+        },
+        {
+            "type": "dust_and_scratches",
+            "stage": "post_tonemap_display",
+            "description": "Non-tiling procedural sparse SDF dust specks, curved emulsion hairs, and micro-scratches.",
+            "params": [
+                {"name": "dust_density", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.25},
+                {"name": "hair_density", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.12},
+                {"name": "scratch_density", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.10},
+                {"name": "brightness", "type": "f32", "min": 0.0, "max": 1.0, "default": 1.0},
+                {"name": "size", "type": "f32", "min": 0.1, "max": 2.0, "default": 0.5},
+                {"name": "contrast", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5}
+            ]
+        },
+        {
+            "type": "light_leak",
+            "stage": "post_tonemap_display",
+            "description": "Non-tiling procedural film-back / shutter light leaks and corner edge burns.",
+            "params": [
+                {"name": "style", "type": "enum", "values": ["corner_glow", "edge_streak", "dual_edge", "burn_strip"], "default": "corner_glow"},
+                {"name": "amount", "type": "f32", "min": 0.0, "max": 1.5, "default": 0.5},
+                {"name": "position", "type": "vec2", "min": -0.5, "max": 1.5, "default": [0.08, 0.15]},
+                {"name": "angle_deg", "type": "f32", "min": -180.0, "max": 180.0, "default": 0.0},
+                {"name": "spread", "type": "f32", "min": 0.05, "max": 1.5, "default": 0.5},
+                {"name": "color_a", "type": "rgb", "min": 0.0, "max": 1.0, "default": [1.0, 0.36, 0.08]},
+                {"name": "color_b", "type": "rgb", "min": 0.0, "max": 1.0, "default": [1.0, 0.72, 0.22]}
+            ]
+        },
+        {
+            "type": "film_lut",
+            "stage": "post_tonemap_display",
+            "description": "Post-texture 3D Film LUT + shadow-toe crush + matte paper white cap + optional triangular dither.",
+            "params": [
+                {"name": "profile_id", "type": "profile_id", "default": "warm_portra"},
+                {"name": "strength", "type": "f32", "min": 0.0, "max": 1.0, "default": 1.0},
+                {"name": "shadow_toe_crush", "type": "f32", "min": 0.0, "max": 0.25, "default": 0.06},
+                {"name": "matte_white_cap", "type": "f32", "min": 0.75, "max": 1.0, "default": 0.96},
+                {"name": "dither", "type": "f32", "min": 0.0, "max": 0.03, "default": 0.004}
+            ]
+        },
+        {
+            "type": "gradient_map",
+            "stage": "post_tonemap_display",
+            "description": "Multi-stop tonal gradient map (up to 8 stops) for duotone, cyanotype, Risograph, and split-tone prints.",
+            "params": [
+                {"name": "stops", "type": "gradient_stops", "min_len": 2, "max_len": MAX_GRADIENT_MAP_STOPS},
+                {"name": "preserve_luma", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.0}
+            ]
+        },
+        {
+            "type": "halftone",
+            "stage": "post_tonemap_display",
+            "description": "Procedural periodic offset halftone dot / line / crosshatch print screen.",
+            "params": [
+                {"name": "pattern", "type": "enum", "values": ["dot", "line", "crosshatch"], "default": "dot"},
+                {"name": "frequency", "type": "f32", "min": 16.0, "max": 400.0, "default": 120.0},
+                {"name": "angle_deg", "type": "f32", "min": -180.0, "max": 180.0, "default": 45.0},
+                {"name": "contrast", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5},
+                {"name": "dot_gain", "type": "f32", "min": -0.5, "max": 0.5, "default": 0.0},
+                {"name": "ink_color", "type": "rgb", "min": 0.0, "max": 1.0, "default": [0.05, 0.05, 0.05]},
+                {"name": "paper_color", "type": "rgb", "min": 0.0, "max": 1.0, "default": [1.0, 1.0, 1.0]},
+                {"name": "color_mix", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.5}
+            ]
+        },
+        {
+            "type": "border_frame",
+            "stage": "post_tonemap_display",
+            "description": "Aspect-correct physical print border, 35mm film rebate, Polaroid instant mount, or rough deckled paper edge.",
+            "params": [
+                {"name": "style", "type": "enum", "values": ["clean_frame", "film_rebate", "polaroid", "deckled_paper"], "default": "clean_frame"},
+                {"name": "width", "type": "f32", "min": 0.005, "max": 0.25, "default": 0.045},
+                {"name": "aspect_inner", "type": "f32", "min": 0.0, "max": 4.0, "default": 0.0},
+                {"name": "roughness", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.2},
+                {"name": "corner_radius", "type": "f32", "min": 0.0, "max": 0.15, "default": 0.0},
+                {"name": "color", "type": "rgb", "min": 0.0, "max": 1.0, "default": [0.95, 0.94, 0.91]},
+                {"name": "inner_shadow", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.15}
+            ]
+        }
+    ]);
+
+    json!({
+        "schema_version": 1,
+        "limits": {
+            "max_creative_layers": MAX_CREATIVE_LAYERS,
+            "max_texture_passes": MAX_TEXTURE_PASSES,
+            "max_gradient_map_stops": MAX_GRADIENT_MAP_STOPS,
+            "max_masks_per_layer": MAX_MASKS_PER_LAYER
+        },
+        "layer_common_fields": [
+            {"name": "id", "type": "string"},
+            {"name": "name", "type": "string"},
+            {"name": "enabled", "type": "bool", "default": true},
+            {"name": "opacity", "type": "f32", "min": 0.0, "max": 1.0, "default": 1.0},
+            {"name": "fill_opacity", "type": "f32", "min": 0.0, "max": 1.0, "default": 1.0, "note": "Distinct from opacity on Special-8 blend modes"},
+            {"name": "blend_mode", "type": "blend_mode", "default": "normal"},
+            {"name": "blend_if_underlying", "type": "optional_blend_if_range", "default": null, "note": "Send null in update op to clear; applies to both pre-tonemap (Reinhard luma) and post-tonemap layers"},
+            {"name": "seed", "type": "u64", "default": 0},
+            {"name": "masks", "type": "array<LayerMaskItem>", "default": []},
+            {"name": "mask_inverted", "type": "bool", "default": false}
+        ],
+        "blend_if_underlying": {
+            "fields": ["black_lo", "black_hi", "white_lo", "white_hi"],
+            "range": [0.0, 1.0],
+            "invariant": "0 <= black_lo <= black_hi <= white_lo <= white_hi <= 1"
+        },
+        "blend_modes": blend_modes,
+        "kinds": kinds
+    })
 }
 
 /// Applies an ordered slice of [`CreativeLayerOp`]s to `layers` and `look_seed`.
@@ -1773,5 +2054,21 @@ mod tests {
         assert_eq!(dup[0].id, "grain");
         assert_eq!(dup[1].id, "grain_2");
         assert_eq!(dup[2].id, "grain_3");
+    }
+
+    #[test]
+    fn creative_kind_param_schema_covers_all_14_kinds_and_17_blend_modes() {
+        let schema = creative_kind_param_schema();
+        let kinds = schema["kinds"].as_array().expect("kinds array");
+        assert_eq!(kinds.len(), 14);
+        let blend_modes = schema["blend_modes"].as_array().expect("blend_modes array");
+        assert_eq!(blend_modes.len(), 17);
+        assert_eq!(
+            blend_modes
+                .iter()
+                .filter(|b| b["is_special_eight"] == true)
+                .count(),
+            8
+        );
     }
 }
