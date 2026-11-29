@@ -1,0 +1,2 @@
+# Allow committed procedural R8 texture tiles (overrides root *.png rule)
+!*.png
