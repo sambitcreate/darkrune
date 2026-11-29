@@ -257,25 +257,7 @@ fn decode_raster_image(path: &Path, max_edge: Option<u32>) -> Result<LinearImage
         dyn_img = dyn_img.resize(limit, limit, image::imageops::FilterType::Triangle);
     }
 
-    let rgba32f = dyn_img.to_rgba32f();
-    let (width, height) = rgba32f.dimensions();
-    if width == 0 || height == 0 {
-        return Err(DecodeError::EmptyDimensions(width, height));
-    }
-
-    let raw_samples = rgba32f.as_raw();
-    let pixel_count = (width as usize) * (height as usize);
-    let mut rgba16f = vec![f16::ZERO; pixel_count * 4];
-
-    rgba16f
-        .par_chunks_exact_mut(4)
-        .zip(raw_samples.par_chunks_exact(4))
-        .for_each(|(dst, src)| {
-            dst[0] = f16::from_f32(srgb_to_linear(src[0]));
-            dst[1] = f16::from_f32(srgb_to_linear(src[1]));
-            dst[2] = f16::from_f32(srgb_to_linear(src[2]));
-            dst[3] = f16::from_f32(src[3].clamp(0.0, 1.0));
-        });
+    let (width, height, rgba16f) = dynamic_image_to_linear_rgba16f(dyn_img)?;
 
     let histogram_proxy = build_histogram_proxy(&rgba16f, width, height);
     let display_name = file_display_name(path);
@@ -293,6 +275,248 @@ fn decode_raster_image(path: &Path, max_edge: Option<u32>) -> Result<LinearImage
         exif,
         camera_calibration: None,
     })
+}
+
+fn srgb_u8_to_linear_f16_lut() -> &'static [f16; 256] {
+    static LUT: std::sync::OnceLock<[f16; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| f16::from_f32(srgb_to_linear(i as f32 / 255.0))))
+}
+
+fn u8_to_alpha_f16_lut() -> &'static [f16; 256] {
+    static LUT: std::sync::OnceLock<[f16; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| f16::from_f32(i as f32 / 255.0)))
+}
+
+/// Converts any `image::DynamicImage` directly into scene-referred linear `Rgba16Float` row-by-row
+/// in parallel without allocating an intermediate full-resolution `Rgba32F` buffer (`-960 MB` @ 60MP).
+fn dynamic_image_to_linear_rgba16f(
+    dyn_img: image::DynamicImage,
+) -> Result<(u32, u32, Vec<f16>), DecodeError> {
+    use image::{DynamicImage, GenericImageView};
+
+    let (width, height) = (dyn_img.width(), dyn_img.height());
+    if width == 0 || height == 0 {
+        return Err(DecodeError::EmptyDimensions(width, height));
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let elem_count = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| DecodeError::InvalidBuffer("Raster image dimensions overflow".to_owned()))?;
+    let mut rgba16f = vec![f16::ZERO; elem_count];
+    let dst_row_stride = w * 4;
+
+    match dyn_img {
+        DynamicImage::ImageRgb8(img) => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 3))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<3>().0)
+                    {
+                        dst[0] = lin[src[0] as usize];
+                        dst[1] = lin[src[1] as usize];
+                        dst[2] = lin[src[2] as usize];
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageRgba8(img) => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            let alpha = u8_to_alpha_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 4))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<4>().0)
+                    {
+                        dst[0] = lin[src[0] as usize];
+                        dst[1] = lin[src[1] as usize];
+                        dst[2] = lin[src[2] as usize];
+                        dst[3] = alpha[src[3] as usize];
+                    }
+                });
+        }
+        DynamicImage::ImageLuma8(img) => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, &v) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.iter())
+                    {
+                        let l = lin[v as usize];
+                        dst[0] = l;
+                        dst[1] = l;
+                        dst[2] = l;
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageLumaA8(img) => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            let alpha = u8_to_alpha_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 2))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<2>().0)
+                    {
+                        let l = lin[src[0] as usize];
+                        dst[0] = l;
+                        dst[1] = l;
+                        dst[2] = l;
+                        dst[3] = alpha[src[1] as usize];
+                    }
+                });
+        }
+        DynamicImage::ImageRgb16(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 3))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<3>().0)
+                    {
+                        dst[0] = f16::from_f32(srgb_to_linear(src[0] as f32 / 65535.0));
+                        dst[1] = f16::from_f32(srgb_to_linear(src[1] as f32 / 65535.0));
+                        dst[2] = f16::from_f32(srgb_to_linear(src[2] as f32 / 65535.0));
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageRgba16(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 4))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<4>().0)
+                    {
+                        dst[0] = f16::from_f32(srgb_to_linear(src[0] as f32 / 65535.0));
+                        dst[1] = f16::from_f32(srgb_to_linear(src[1] as f32 / 65535.0));
+                        dst[2] = f16::from_f32(srgb_to_linear(src[2] as f32 / 65535.0));
+                        dst[3] = f16::from_f32(src[3] as f32 / 65535.0);
+                    }
+                });
+        }
+        DynamicImage::ImageLuma16(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, &v) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.iter())
+                    {
+                        let l = f16::from_f32(srgb_to_linear(v as f32 / 65535.0));
+                        dst[0] = l;
+                        dst[1] = l;
+                        dst[2] = l;
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageLumaA16(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 2))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<2>().0)
+                    {
+                        let l = f16::from_f32(srgb_to_linear(src[0] as f32 / 65535.0));
+                        dst[0] = l;
+                        dst[1] = l;
+                        dst[2] = l;
+                        dst[3] = f16::from_f32(src[1] as f32 / 65535.0);
+                    }
+                });
+        }
+        DynamicImage::ImageRgb32F(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 3))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<3>().0)
+                    {
+                        dst[0] = f16::from_f32(srgb_to_linear(src[0]));
+                        dst[1] = f16::from_f32(srgb_to_linear(src[1]));
+                        dst[2] = f16::from_f32(srgb_to_linear(src[2]));
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageRgba32F(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 4))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<4>().0)
+                    {
+                        dst[0] = f16::from_f32(srgb_to_linear(src[0]));
+                        dst[1] = f16::from_f32(srgb_to_linear(src[1]));
+                        dst[2] = f16::from_f32(srgb_to_linear(src[2]));
+                        dst[3] = f16::from_f32(src[3].clamp(0.0, 1.0));
+                    }
+                });
+        }
+        other => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            let alpha = u8_to_alpha_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .enumerate()
+                .for_each(|(y, dst_row)| {
+                    for (x, dst) in dst_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let px = other.get_pixel(x as u32, y as u32);
+                        dst[0] = lin[px[0] as usize];
+                        dst[1] = lin[px[1] as usize];
+                        dst[2] = lin[px[2] as usize];
+                        dst[3] = alpha[px[3] as usize];
+                    }
+                });
+        }
+    }
+
+    Ok((width, height, rgba16f))
 }
 
 /// Extracts dual-illuminant [`CameraCalibration`] metadata (`make`, `model`, `D65` & `StdA`
@@ -490,8 +714,8 @@ pub(crate) fn decode_rawler_linear(
         return Err(DecodeError::EmptyDimensions(width, height));
     }
 
-    // Apply EXIF orientation so the decoded RAW stands upright.
-    let (ow, oh, oriented) = apply_orientation_rgb(width, height, &linear_rgb, raw_img.orientation);
+    // Apply EXIF orientation so the decoded RAW stands upright (zero-copy for Normal/Unknown).
+    let (ow, oh, oriented) = apply_orientation_rgb(width, height, linear_rgb, raw_img.orientation);
     width = ow;
     height = oh;
     linear_rgb = oriented;
@@ -690,13 +914,13 @@ pub(crate) fn bilinear_demosaic_plane(
 fn apply_orientation_rgb(
     width: u32,
     height: u32,
-    pixels: &[[f32; 3]],
+    pixels: Vec<[f32; 3]>,
     orientation: rawler::Orientation,
 ) -> (u32, u32, Vec<[f32; 3]>) {
     use rawler::Orientation;
 
     if matches!(orientation, Orientation::Normal | Orientation::Unknown) {
-        return (width, height, pixels.to_vec());
+        return (width, height, pixels);
     }
 
     let w = width as usize;
@@ -1185,5 +1409,141 @@ mod tests {
     fn clear_core_image_caches_is_safe_and_idempotent() {
         clear_core_image_caches();
         clear_core_image_caches();
+    }
+
+    #[test]
+    fn dynamic_image_to_linear_rgba16f_matches_rgba32f_reference_for_all_formats() {
+        use image::{DynamicImage, ImageBuffer, Luma, LumaA, Rgb, Rgba};
+
+        let cases: Vec<(&str, DynamicImage)> = vec![
+            (
+                "rgb8",
+                DynamicImage::ImageRgb8(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgb([(x * 37) as u8, (y * 51) as u8, ((x + y) * 23) as u8])
+                })),
+            ),
+            (
+                "rgba8",
+                DynamicImage::ImageRgba8(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgba([
+                        (x * 37) as u8,
+                        (y * 51) as u8,
+                        ((x + y) * 23) as u8,
+                        (x * 30 + 15) as u8,
+                    ])
+                })),
+            ),
+            (
+                "luma8",
+                DynamicImage::ImageLuma8(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Luma([(x * 29 + y * 17) as u8])
+                })),
+            ),
+            (
+                "lumaa8",
+                DynamicImage::ImageLumaA8(ImageBuffer::from_fn(7, 5, |x, y| {
+                    LumaA([(x * 29 + y * 17) as u8, (y * 60 + 10) as u8])
+                })),
+            ),
+            (
+                "rgb16",
+                DynamicImage::ImageRgb16(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgb([
+                        (x * 9000) as u16,
+                        (y * 13000) as u16,
+                        ((x + y) * 5500) as u16,
+                    ])
+                })),
+            ),
+            (
+                "rgba16",
+                DynamicImage::ImageRgba16(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgba([
+                        (x * 9000) as u16,
+                        (y * 13000) as u16,
+                        ((x + y) * 5500) as u16,
+                        (x * 8000 + 4000) as u16,
+                    ])
+                })),
+            ),
+            (
+                "luma16",
+                DynamicImage::ImageLuma16(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Luma([(x * 7000 + y * 4000) as u16])
+                })),
+            ),
+            (
+                "lumaa16",
+                DynamicImage::ImageLumaA16(ImageBuffer::from_fn(7, 5, |x, y| {
+                    LumaA([(x * 7000 + y * 4000) as u16, (y * 15000) as u16])
+                })),
+            ),
+            (
+                "rgb32f",
+                DynamicImage::ImageRgb32F(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgb([x as f32 * 0.14, y as f32 * 0.22, (x + y) as f32 * 0.08])
+                })),
+            ),
+            (
+                "rgba32f",
+                DynamicImage::ImageRgba32F(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgba([
+                        x as f32 * 0.14,
+                        y as f32 * 0.22,
+                        (x + y) as f32 * 0.08,
+                        (x as f32 * 0.2 - 0.1),
+                    ])
+                })),
+            ),
+        ];
+
+        for (label, dyn_img) in cases {
+            let ref_rgba32f = dyn_img.to_rgba32f();
+            let expected: Vec<f16> = ref_rgba32f
+                .as_raw()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|src| {
+                    [
+                        f16::from_f32(srgb_to_linear(src[0])),
+                        f16::from_f32(srgb_to_linear(src[1])),
+                        f16::from_f32(srgb_to_linear(src[2])),
+                        f16::from_f32(src[3].clamp(0.0, 1.0)),
+                    ]
+                })
+                .collect();
+
+            let (w, h, actual) = dynamic_image_to_linear_rgba16f(dyn_img).expect(label);
+            assert_eq!((w, h), (7, 5), "{label} dims");
+            assert_eq!(actual, expected, "{label} pixel parity vs to_rgba32f()");
+        }
+    }
+
+    #[test]
+    fn apply_orientation_rgb_is_zero_copy_for_normal_and_rotates_non_normal() {
+        use rawler::Orientation;
+
+        let pixels = vec![
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        let orig_ptr = pixels.as_ptr();
+        let (w, h, out) = apply_orientation_rgb(3, 2, pixels, Orientation::Normal);
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(
+            out.as_ptr(),
+            orig_ptr,
+            "Orientation::Normal must return the original Vec without reallocating"
+        );
+
+        let (rw, rh, rotated) = apply_orientation_rgb(3, 2, out, Orientation::Rotate90);
+        assert_eq!((rw, rh), (2, 3));
+        assert_eq!(rotated.len(), 6);
+        assert_ne!(rotated[0], [1.0, 0.0, 0.0]);
     }
 }
