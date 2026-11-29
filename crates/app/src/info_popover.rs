@@ -149,6 +149,8 @@ pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
     let anchor_key = info_badge_anchor_key(tip.title);
     let boundary_key = if s.show_settings {
         "settings-scroll"
+    } else if s.show_export {
+        "export-scroll"
     } else {
         "workspace-body"
     };

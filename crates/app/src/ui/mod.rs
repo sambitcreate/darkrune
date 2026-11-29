@@ -13,6 +13,7 @@ pub mod rail;
 pub mod scrub_field;
 pub mod segmented;
 pub mod slider;
+pub mod spectral_slider;
 pub mod switch;
 pub mod theme;
 
@@ -32,8 +33,8 @@ pub use rail::{HoverActionRow, RailItem, VERTICAL_RAIL_W, VerticalIconRail};
 pub use scrub_field::{ProofMarginBoxModel, ScrubNumericPill};
 pub use segmented::{StudioSegment, StudioSegmented};
 pub use slider::{
-    EyeOpacitySlider, SliderCallback, SpectralSlider, StudioSlider, slider_fine_drag_value,
-    slider_kbd_step, slider_value_from_norm,
+    SliderCallback, StudioSlider, slider_fine_drag_value, slider_kbd_step, slider_value_from_norm,
 };
+pub use spectral_slider::{EyeOpacitySlider, SpectralSlider};
 pub use switch::{AccentSwatchPicker, StudioSwitch};
 pub use theme::{StudioTheme, studio_theme};

@@ -37,26 +37,15 @@ fn curve_pick_channel(ch: CurveChannel) -> CurvePickChannel {
 }
 
 impl AppState {
-    /// Disarms every other eyedropper / crop mode before arming a wave-3 picker.
-    fn disarm_other_pickers(&mut self) {
-        self.smart.levels_picker = None;
-        self.normalize.picker = None;
-        self.wb_eyedropper_active = false;
-        self.film_base_picker_active = false;
-        self.color_slice_picker_active = false;
-        self.skin_picker_active = false;
-        self.readout_picker_active = false;
-        self.camera.crop_mode = false;
-        self.crop_drag = None;
-    }
-
     /// Arms / disarms the Tone Curve "Pick Curve Point" eyedropper.
     pub fn toggle_curve_picker_tx(&mut self, tx: &mut Tx) {
         if self.pickers.armed == Some(PickTarget::CurvePoint) {
-            self.pickers.armed = None;
+            self.clear_all_pickers();
             self.status_message = Some("Cancelled Curve Point picker".to_owned());
         } else {
-            self.disarm_other_pickers();
+            self.clear_all_pickers();
+            self.camera.crop_mode = false;
+            self.crop_drag = None;
             self.pickers.armed = Some(PickTarget::CurvePoint);
             self.curve_open = true;
             self.status_message = Some(format!(
@@ -64,6 +53,7 @@ impl AppState {
                 self.curve_channel.label()
             ));
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
@@ -198,7 +188,7 @@ mod tests {
         assert!(!s.pick_wave3_at_viewport(400.0, 300.0), "not armed");
         s.curve_channel = CurveChannel::Green;
         s.smart.levels_picker = Some(true);
-        s.disarm_other_pickers();
+        s.clear_all_pickers();
         s.pickers.armed = Some(PickTarget::CurvePoint);
         assert!(s.smart.levels_picker.is_none(), "other pickers disarmed");
         assert!(

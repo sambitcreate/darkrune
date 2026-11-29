@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use rune::{AppHandle, ChromeInsets, Haptic, LiveRegion, Mods, Pixels, TextEdit, Tx};
+use rune::{AppHandle, ChromeInsets, LiveRegion, Mods, Pixels, TextEdit, Tx};
 use rune_editor_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, AdjustmentLayer, AiModelConfig, BrushDab,
     CameraProfileDescriptor, ChannelLevels, ClarityMethod, ColorTag, CompiledRecipe, CropAspect,
@@ -42,10 +42,7 @@ use rune_editor_decode::{
 use rune_editor_mcp::{ActiveCanvasSnapshot, LocalMcpServer, McpService, McpSettings};
 
 use crate::mcp_bridge::GuiMcpBridge;
-use crate::ui::appearance::{
-    AccentPreset, AmbientLightingMode, CanvasMat, CardSurface, CornerRoundness, InspectorNavStyle,
-    SliderStyle, ThemeMode, UiAppearanceConfig,
-};
+use crate::ui::appearance::UiAppearanceConfig;
 
 const SAMPLE_PORTRAIT_BYTES: &[u8] =
     include_bytes!("../../../assets/samples/editorial_portrait.jpg");
@@ -1022,6 +1019,20 @@ impl ShortcutBindings {
         if !(c.is_ascii_alphanumeric() || matches!(c, '\\' | '[' | ']' | '/' | '.' | ',' | ';')) {
             return Err(format!("Unsupported shortcut key '{c}'"));
         }
+        if let Some(conflict) = ShortcutAction::ALL
+            .into_iter()
+            .find(|&other| other != action && self.key_for(other).eq_ignore_ascii_case(&norm))
+        {
+            let display = if norm == "\\" {
+                "\\".to_owned()
+            } else {
+                norm.to_ascii_uppercase()
+            };
+            return Err(format!(
+                "Key '{display}' is already bound to {}",
+                conflict.label()
+            ));
+        }
         if norm == action.default_key() {
             self.overrides.remove(action.id());
         } else {
@@ -1309,7 +1320,6 @@ pub struct InfoTip {
 }
 
 /// Default hover-intent delay (`180 ms`) before revealing floating info popovers.
-#[allow(dead_code)]
 pub const HOVER_INTENT_DELAY_MS: u64 = 180;
 
 /// Hover-intent timing state used to gate floating `ⓘ` popovers cleanly.
@@ -1366,7 +1376,6 @@ pub const MAX_VISIBLE_TOASTS: usize = 4;
 #[derive(Clone, Debug)]
 pub struct CommandPaletteState {
     pub open: bool,
-    pub query: String,
     pub selected: usize,
     pub query_edit: TextEdit,
 }
@@ -1375,7 +1384,6 @@ impl Default for CommandPaletteState {
     fn default() -> Self {
         Self {
             open: false,
-            query: String::new(),
             selected: 0,
             query_edit: TextEdit::new(""),
         }
@@ -1581,6 +1589,7 @@ pub struct AppState {
     pub hot_folder_ingested_count: usize,
     pub shortcuts: ShortcutBindings,
     pub recording_shortcut: Option<ShortcutAction>,
+    pub recording_shortcut_error: Option<String>,
 
     // Folder / session catalog & filmstrip culling state
     pub catalog: SessionCatalog,
@@ -1878,6 +1887,7 @@ impl Default for AppState {
             hot_folder_ingested_count: 0,
             shortcuts: persisted.shortcuts,
             recording_shortcut: None,
+            recording_shortcut_error: None,
             catalog,
             demo_mode: true,
             thumbnails,
@@ -2052,7 +2062,11 @@ impl AppState {
             .map(std::mem::discriminant)
             .hash(&mut h);
         self.catalog.search_query.hash(&mut h);
-        self.catalog.album_filter.is_some().hash(&mut h);
+        self.catalog
+            .album_filter
+            .as_ref()
+            .map(|(label, members)| (label.as_str(), members.len()))
+            .hash(&mut h);
         self.thumbnails.len().hash(&mut h);
         self.assist.enabled.hash(&mut h);
         self.assist.computing.hash(&mut h);
@@ -2061,7 +2075,9 @@ impl AppState {
         self.similar.enabled.hash(&mut h);
         self.similar.computing.hash(&mut h);
         self.similar.generation.hash(&mut h);
-        self.similar.expanded.len().hash(&mut h);
+        let mut expanded: Vec<usize> = self.similar.expanded.iter().copied().collect();
+        expanded.sort_unstable();
+        expanded.hash(&mut h);
         self.catalog.entries.len().hash(&mut h);
         for entry in &self.catalog.entries {
             entry.path.hash(&mut h);
@@ -2170,22 +2186,69 @@ impl AppState {
         self.ai_select_points.len().hash(&mut h);
         self.ai_select_bbox.is_some().hash(&mut h);
         self.ai_segmenting_label.hash(&mut h);
-        self.clipboard_groups.len().hash(&mut h);
+        self.hovered_info.map(|t| t.title).hash(&mut h);
+        if self.active_tab == InspectorTab::Light && self.curve_open {
+            self.cursor_readout.map(|c| c.rgb8).hash(&mut h);
+        }
+        self.masks_ui.hash_ui_state(&mut h);
+        if let Some(st) = &self.last_ai_mask_status {
+            true.hash(&mut h);
+            std::mem::discriminant(&st.engine).hash(&mut h);
+            st.backend_label.hash(&mut h);
+            st.elapsed_ms.hash(&mut h);
+            st.iou_score.map(f32::to_bits).hash(&mut h);
+            st.instance_count.hash(&mut h);
+            st.fallback_note.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        std::mem::discriminant(&self.ai_engine_summary.configured_engine).hash(&mut h);
+        std::mem::discriminant(&self.ai_engine_summary.effective_auto_engine).hash(&mut h);
+        std::mem::discriminant(&self.ai_engine_summary.effective_interactive_engine).hash(&mut h);
+        self.ai_engine_summary.apple_vision_available.hash(&mut h);
+        self.ai_engine_summary.apple_vision_label.hash(&mut h);
+        self.ai_engine_summary.installed_models.len().hash(&mut h);
+        self.catalog.entries.len().hash(&mut h);
+        self.dust_copy_targets().len().hash(&mut h);
+        self.normalize
+            .target
+            .map(|rgb| rgb.map(f32::to_bits))
+            .hash(&mut h);
+        self.catalog.has_clipboard().hash(&mut h);
+        let mut clip_groups: Vec<&str> = self.clipboard_groups.iter().map(String::as_str).collect();
+        clip_groups.sort_unstable();
+        clip_groups.hash(&mut h);
         self.user_styles.len().hash(&mut h);
         self.user_profiles.len().hash(&mut h);
         self.active_variant_count().hash(&mut h);
         self.active_variant_index().hash(&mut h);
-        self.style_name_edit.text.hash(&mut h);
-        self.style_name_edit.focused.hash(&mut h);
-        self.crop_ratio_edit.text.hash(&mut h);
-        self.crop_ratio_edit.focused.hash(&mut h);
+        hash_text_edit(&self.style_name_edit, &mut h);
+        hash_text_edit(&self.crop_ratio_edit, &mut h);
         self.tool_presets.curve_open.hash(&mut h);
         self.tool_presets.levels_open.hash(&mut h);
-        self.tool_presets.curve_name_edit.text.hash(&mut h);
-        self.tool_presets.curve_name_edit.focused.hash(&mut h);
-        self.albums.name_edit.text.hash(&mut h);
-        self.albums.name_edit.focused.hash(&mut h);
-        self.meta_editor.any_focused().hash(&mut h);
+        self.tool_presets.user_curves.len().hash(&mut h);
+        hash_text_edit(&self.tool_presets.curve_name_edit, &mut h);
+        self.albums.hash_ui_state(&mut h);
+        self.catalog
+            .album_filter
+            .as_ref()
+            .map(|(l, m)| (l.as_str(), m.len()))
+            .hash(&mut h);
+        self.meta_editor.for_path.hash(&mut h);
+        for field in &self.meta_editor.fields {
+            hash_text_edit(field, &mut h);
+        }
+        hash_text_edit(&self.meta_editor.keyword_edit, &mut h);
+        hash_text_edit(&self.meta_editor.rename_edit, &mut h);
+        self.meta_editor.keywords.hash(&mut h);
+        self.meta_editor.clipboard.is_some().hash(&mut h);
+        self.meta_editor.write_xmp.hash(&mut h);
+        self.meta_editor.status.hash(&mut h);
+        self.meta_editor.rename_preview.hash(&mut h);
+        self.catalog
+            .active_meta()
+            .map(|m| self.meta_editor.is_dirty(&m.iptc))
+            .hash(&mut h);
         self.recipe.layers.len().hash(&mut h);
         self.recipe.heal_spots.len().hash(&mut h);
         self.recipe.camera_profile.hash(&mut h);
@@ -2205,13 +2268,21 @@ impl AppState {
     }
 
     /// Exact hash input for `rune::region_with("right-inspector", ...)` in Wave 1A.
-    /// Includes `ui_cursor_rev` / quantized `cursor_readout` RGB so the pinned histogram color probe
-    /// updates live on photo hover, while skipping rebuilds on unrelated chrome/loupe-only updates.
+    /// Includes `ui_cursor_rev` / quantized `cursor_readout` RGB, `hovered_info`, and pinned
+    /// readout coordinates so the pinned histogram color probe & `ⓘ` badge update live.
     pub fn inspector_region_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.inspector_controls_region_key().hash(&mut h);
+        self.hovered_info.map(|t| t.title).hash(&mut h);
         self.ui_cursor_rev.hash(&mut h);
         self.cursor_readout.map(|c| c.rgb8).hash(&mut h);
+        self.pinned_readouts.len().hash(&mut h);
+        for pin in &self.pinned_readouts {
+            pin.source_uv[0].to_bits().hash(&mut h);
+            pin.source_uv[1].to_bits().hash(&mut h);
+            pin.slot_uv[0].to_bits().hash(&mut h);
+            pin.slot_uv[1].to_bits().hash(&mut h);
+        }
         h.finish()
     }
 
@@ -2327,6 +2398,31 @@ impl AppState {
         self.toasts.len() != before
     }
 
+    fn toast_ttl(tone: ToastTone) -> Duration {
+        match tone {
+            ToastTone::Info | ToastTone::Success => Duration::from_millis(5500),
+            ToastTone::Warning | ToastTone::Error => Duration::from_millis(8500),
+        }
+    }
+
+    /// Returns the shortest remaining lifetime across active toasts (`Duration::ZERO` if expired).
+    pub fn next_toast_expiry_delay(&self, now: Instant) -> Option<Duration> {
+        self.toasts
+            .iter()
+            .map(|t| {
+                Self::toast_ttl(t.tone).saturating_sub(now.saturating_duration_since(t.created_at))
+            })
+            .min()
+    }
+
+    /// Schedules a Rune poll wakeup at the earliest active toast expiry so toasts auto-dismiss
+    /// cleanly even while the user is completely idle.
+    pub fn schedule_toast_wakeup(&self, tx: &mut Tx) {
+        if let Some(delay) = self.next_toast_expiry_delay(Instant::now()) {
+            tx.wake_after(delay);
+        }
+    }
+
     /// Prunes toasts older than their severity TTL (`5.5s` info/success, `8.5s` warning/error).
     pub fn prune_expired_toasts(&mut self) -> bool {
         self.prune_expired_toasts_at(Instant::now())
@@ -2335,13 +2431,8 @@ impl AppState {
     /// Deterministic clock variant of [`Self::prune_expired_toasts`] for unit testing.
     pub fn prune_expired_toasts_at(&mut self, now: Instant) -> bool {
         let before = self.toasts.len();
-        self.toasts.retain(|t| {
-            let ttl = match t.tone {
-                ToastTone::Info | ToastTone::Success => Duration::from_millis(5500),
-                ToastTone::Warning | ToastTone::Error => Duration::from_millis(8500),
-            };
-            now.saturating_duration_since(t.created_at) < ttl
-        });
+        self.toasts
+            .retain(|t| now.saturating_duration_since(t.created_at) < Self::toast_ttl(t.tone));
         self.toasts.len() != before
     }
 
@@ -2392,12 +2483,10 @@ impl AppState {
     /// Opens the `⌘K` Command Palette with a clean search query.
     pub fn open_command_palette(&mut self) {
         self.command_palette.open = true;
-        self.command_palette.query.clear();
         self.command_palette.query_edit.clear();
         self.command_palette.selected = 0;
         self.overlays_popover_open = false;
-        self.hovered_info = None;
-        self.clear_hover_intent();
+        self.dismiss_hovered_info();
     }
 
     /// Opens the `⌘K` Command Palette and focuses its search field immediately.
@@ -2409,17 +2498,8 @@ impl AppState {
     /// Closes the `⌘K` Command Palette.
     pub fn close_command_palette(&mut self) {
         self.command_palette.open = false;
-        self.command_palette.query.clear();
         self.command_palette.query_edit.clear();
-        self.command_palette.selected = 0;
-    }
-
-    /// Updates the `⌘K` Command Palette search query and resets list selection to `0`.
-    #[allow(dead_code)]
-    pub fn set_command_palette_query(&mut self, query: impl Into<String>) {
-        let q = query.into();
-        self.command_palette.query = q.clone();
-        self.command_palette.query_edit = TextEdit::new(&q);
+        self.command_palette.query_edit.focused = false;
         self.command_palette.selected = 0;
     }
 
@@ -2467,22 +2547,15 @@ impl AppState {
     }
 
     /// Idle memory reclaim hook (`App::on_rest`): trims non-adjacent full-res FP16 frames from
-    /// `prefetch_cache` (retaining only active photo ± 2 neighbors) and prunes expired toasts.
-    /// Returns `true` only when visible UI state changed (e.g. an expired toast was removed).
+    /// `prefetch_cache` (retaining only active ± 1 neighbors up to `MAX_PREFETCH_CACHE_ENTRIES`)
+    /// and prunes expired toasts. Returns `true` only when visible UI state changed.
     pub fn on_rest_reclaim(&mut self) -> bool {
-        let keep: HashSet<PathBuf> = if let Some(active) = self.catalog.active_index {
-            let start = active.saturating_sub(2);
-            let end = (active + 2).min(self.catalog.entries.len().saturating_sub(1));
-            self.catalog
-                .entries
-                .get(start..=end)
-                .into_iter()
-                .flatten()
-                .map(|e| e.path.clone())
-                .collect()
-        } else {
-            HashSet::new()
-        };
+        let keep: HashSet<PathBuf> = self
+            .catalog
+            .neighbor_paths()
+            .into_iter()
+            .take(MAX_PREFETCH_CACHE_ENTRIES)
+            .collect();
 
         if let Ok(mut cache) = self.prefetch_cache.lock() {
             cache.retain(|path, _| keep.contains(path));
@@ -2539,10 +2612,29 @@ impl AppState {
         self.pickers.armed = None;
     }
 
+    /// Clears any active or pending `ⓘ` hover info popover and refreshes inspector badge styling.
+    pub fn dismiss_hovered_info(&mut self) {
+        let had_any = self.hovered_info.is_some()
+            || self.hover_intent.hovered_info_since.is_some()
+            || self.hover_intent.hover_info_ready;
+        self.hovered_info = None;
+        self.clear_hover_intent();
+        if had_any {
+            self.bump_inspector_rev();
+        }
+    }
+
+    /// Toggles the right develop inspector panel and dismisses any anchored `ⓘ` popover.
+    pub fn toggle_inspector(&mut self) {
+        self.show_inspector = !self.show_inspector;
+        self.dismiss_hovered_info();
+        self.bump_chrome_rev();
+    }
+
     pub fn set_show_export_tx(&mut self, show: bool, tx: &mut Tx) {
         self.show_export = show;
         self.overlays_popover_open = false;
-        self.hovered_info = None;
+        self.dismiss_hovered_info();
         if show {
             self.show_settings = false;
         }
@@ -2568,7 +2660,7 @@ impl AppState {
     pub fn toggle_overlays_popover(&mut self) {
         self.overlays_popover_open = !self.overlays_popover_open;
         if self.overlays_popover_open {
-            self.hovered_info = None;
+            self.dismiss_hovered_info();
         }
     }
 
@@ -2600,6 +2692,7 @@ impl AppState {
 
     pub fn toggle_grid_browser_tx(&mut self, tx: &mut Tx) {
         self.show_grid_browser = !self.show_grid_browser;
+        self.dismiss_hovered_info();
         if self.show_grid_browser {
             self.camera.crop_mode = false;
             self.camera.loupe_enabled = false;
@@ -2611,6 +2704,7 @@ impl AppState {
         }
         self.bump_all_ui_revs();
         self.sync_window_state(tx);
+        crate::browser::reveal_active_photo_tx(self, tx);
     }
 
     pub fn is_mcp_running(&self) -> bool {
@@ -2646,7 +2740,7 @@ impl AppState {
         }
     }
 
-    fn start_mcp_server(&mut self) {
+    pub(crate) fn start_mcp_server(&mut self) {
         let Some(handle) = self.app_handle.clone() else {
             self.mcp_error = Some("AppHandle unavailable in headless mode".to_owned());
             return;
@@ -2675,7 +2769,7 @@ impl AppState {
         }
     }
 
-    fn stop_mcp_server(&mut self) {
+    pub(crate) fn stop_mcp_server(&mut self) {
         if let Some(mut srv) = self.mcp_server.take() {
             srv.stop();
         }
@@ -2686,10 +2780,13 @@ impl AppState {
     pub fn set_show_settings_tx(&mut self, show: bool, tx: &mut Tx) {
         self.show_settings = show;
         self.overlays_popover_open = false;
-        self.hovered_info = None;
+        self.dismiss_hovered_info();
         if show {
             self.show_export = false;
             self.refresh_ai_models();
+        } else {
+            self.recording_shortcut = None;
+            self.recording_shortcut_error = None;
         }
         self.mcp_copied_tag = None;
         self.sync_window_state(tx);
@@ -3091,164 +3188,6 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
-    pub fn save_app_settings(&self) {
-        let persisted = PersistedAppSettings {
-            mcp: self.mcp_settings.clone(),
-            proof_margin: self.proof_margin,
-            hot_folder_style: self.hot_folder_style.clone(),
-            shortcuts: self.shortcuts.clone(),
-            auto_adjust: self.smart.auto_settings.clone(),
-            appearance: self.appearance,
-        };
-        let _ = persisted.save();
-    }
-
-    fn persist_appearance_if_live(&self) {
-        if !cfg!(test) {
-            let _ = self.appearance.save();
-        }
-    }
-
-    fn finish_appearance_change(&mut self, tx: &mut Tx) {
-        tx.set_color_scheme(self.appearance.window_color_scheme());
-        if self.appearance.haptics {
-            tx.haptic(Haptic::Selection);
-        }
-        self.persist_appearance_if_live();
-        self.bump_all_ui_revs();
-        self.sync_window_state(tx);
-    }
-
-    pub fn set_theme_mode_tx(&mut self, mode: ThemeMode, tx: &mut Tx) {
-        if self.appearance.theme_mode == mode {
-            return;
-        }
-        self.appearance.theme_mode = mode;
-        self.resolved_dark = mode.resolve_dark(crate::tokens::last_resolved_dark());
-        self.finish_appearance_change(tx);
-    }
-
-    /// Quick Light <-> Dark toggle for the toolbar Sun/Moon button and `⌘⇧L` shortcut.
-    pub fn toggle_light_dark_tx(&mut self, current_dark: bool, tx: &mut Tx) {
-        let next = if current_dark {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
-        self.set_theme_mode_tx(next, tx);
-    }
-
-    pub fn set_accent_tx(&mut self, accent: AccentPreset, tx: &mut Tx) {
-        if self.appearance.accent == accent {
-            return;
-        }
-        self.appearance.accent = accent;
-        self.finish_appearance_change(tx);
-    }
-
-    pub fn set_roundness_tx(&mut self, roundness: CornerRoundness, tx: &mut Tx) {
-        if self.appearance.roundness == roundness {
-            return;
-        }
-        self.appearance.roundness = roundness;
-        self.finish_appearance_change(tx);
-    }
-
-    pub fn set_card_surface_tx(&mut self, surface: CardSurface, tx: &mut Tx) {
-        if self.appearance.card_surface == surface {
-            return;
-        }
-        self.appearance.card_surface = surface;
-        self.finish_appearance_change(tx);
-    }
-
-    pub fn set_slider_style_tx(&mut self, style: SliderStyle, tx: &mut Tx) {
-        if self.appearance.slider_style == style {
-            return;
-        }
-        self.appearance.slider_style = style;
-        self.finish_appearance_change(tx);
-    }
-
-    pub fn set_canvas_mat_tx(&mut self, mat: CanvasMat, tx: &mut Tx) {
-        if self.appearance.canvas_mat == mat {
-            return;
-        }
-        self.appearance.canvas_mat = mat;
-        self.finish_appearance_change(tx);
-    }
-
-    pub fn set_inspector_nav_tx(&mut self, nav: InspectorNavStyle, tx: &mut Tx) {
-        if self.appearance.inspector_nav == nav {
-            return;
-        }
-        self.appearance.inspector_nav = nav;
-        self.finish_appearance_change(tx);
-    }
-
-    pub fn set_ambient_lighting_tx(&mut self, mode: AmbientLightingMode, tx: &mut Tx) {
-        if self.appearance.ambient_lighting == mode {
-            return;
-        }
-        self.appearance.ambient_lighting = mode;
-        self.finish_appearance_change(tx);
-    }
-
-    pub fn toggle_haptics_tx(&mut self, tx: &mut Tx) {
-        self.appearance.haptics = !self.appearance.haptics;
-        self.finish_appearance_change(tx);
-    }
-
-    pub fn reset_appearance_tx(&mut self, tx: &mut Tx) {
-        self.appearance = UiAppearanceConfig::default();
-        self.resolved_dark = self
-            .appearance
-            .resolve_dark(crate::tokens::last_resolved_dark());
-        self.finish_appearance_change(tx);
-    }
-
-    pub fn toggle_mcp_server_tx(&mut self, tx: &mut Tx) {
-        if self.mcp_server.is_some() {
-            self.stop_mcp_server();
-            self.mcp_settings.enabled = false;
-        } else {
-            self.mcp_settings.enabled = true;
-            self.start_mcp_server();
-            if self.mcp_server.is_none() {
-                self.mcp_settings.enabled = false;
-            }
-        }
-        self.save_app_settings();
-        self.sync_window_state(tx);
-    }
-
-    pub fn toggle_mcp_live_edits_tx(&mut self, tx: &mut Tx) {
-        self.mcp_settings.allow_live_canvas_edits = !self.mcp_settings.allow_live_canvas_edits;
-        self.mcp_allow_live
-            .store(self.mcp_settings.allow_live_canvas_edits, Ordering::SeqCst);
-        self.save_app_settings();
-        self.sync_window_state(tx);
-    }
-
-    pub fn set_mcp_port_tx(&mut self, port: u16, tx: &mut Tx) {
-        if self.mcp_settings.port == port {
-            return;
-        }
-        let was_running = self.mcp_server.is_some();
-        if was_running {
-            self.stop_mcp_server();
-        }
-        self.mcp_settings.port = port;
-        if was_running {
-            self.start_mcp_server();
-            if self.mcp_server.is_none() {
-                self.mcp_settings.enabled = false;
-            }
-        }
-        self.save_app_settings();
-        self.sync_window_state(tx);
-    }
-
     pub fn apply_external_mcp_recipe(&mut self, new_recipe: DevelopRecipe) -> (bool, bool) {
         let sanitized = new_recipe.sanitized();
         let changed = self.recipe != sanitized;
@@ -3325,6 +3264,7 @@ impl AppState {
     /// Clears in-flight pointer/keyboard interaction state so menu actions, undo/redo,
     /// or photo switches never leak stale undo snapshots or stuck drags.
     pub fn clear_transient_interactions(&mut self) {
+        self.cancel_rail_resize();
         self.speed_edit = None;
         self.speed_edit_snapshot = None;
         self.crop_drag = None;
@@ -3336,10 +3276,11 @@ impl AppState {
     }
 
     /// Syncs macOS `NSWindow.documentEdited`, live native menu enabled/checked states,
-    /// and the shared MCP canvas snapshot.
+    /// pending toast expiry wakeups, and the shared MCP canvas snapshot.
     pub fn sync_window_state(&self, tx: &mut Tx) {
         self.sync_mcp_canvas_snapshot();
         tx.set_document_edited(self.is_dirty());
+        self.schedule_toast_wakeup(tx);
         self.sync_native_menu();
     }
 
@@ -3671,14 +3612,14 @@ impl AppState {
 
     pub fn set_active_tab(&mut self, tab: InspectorTab) {
         self.active_tab = tab;
+        self.dismiss_hovered_info();
         if tab == InspectorTab::Metadata {
             crate::metadata_view::on_tab_opened(self);
         }
         if tab != InspectorTab::Color {
             self.camera.view_color_range = -1;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
         }
+        self.clear_all_pickers();
     }
 
     pub fn set_color_editor_mode(&mut self, mode: ColorEditorMode) {
@@ -3954,15 +3895,9 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
-    /// O(1) live cursor color probe (`RGB • HSL • Lab`). Never recomputes the histogram
-    /// and bumps ONLY `ui_cursor_rev` when the sampled readout actually changes.
-    #[allow(dead_code)]
-    pub fn update_cursor_readout(&mut self, local_x: f32, local_y: f32) {
-        let _ = self.update_cursor_readout_changed(local_x, local_y);
-    }
-
-    /// Variant of [`Self::update_cursor_readout`] returning `true` only when `cursor_readout`
-    /// changed so pointer-move handlers can call `tx.live_only()` on identical samples.
+    /// O(1) live cursor color probe (`RGB • HSL • Lab`). Never recomputes the histogram,
+    /// bumps ONLY `ui_cursor_rev`, and returns `true` only when `cursor_readout` changed
+    /// so pointer-move handlers can call `tx.live_only()` on identical samples.
     pub fn update_cursor_readout_changed(&mut self, local_x: f32, local_y: f32) -> bool {
         let prev = self.cursor_readout;
         let w = self.viewport_rect_pts[0];
@@ -6190,49 +6125,6 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
-    pub fn set_shortcut_binding(
-        &mut self,
-        action: ShortcutAction,
-        key: &str,
-    ) -> Result<(), String> {
-        self.shortcuts.set_key(action, key)?;
-        self.recording_shortcut = None;
-        self.save_app_settings();
-        self.status_message = Some(format!(
-            "Bound '{}' → {}",
-            action.label(),
-            self.shortcuts.display_key(action)
-        ));
-        Ok(())
-    }
-
-    pub fn set_shortcut_binding_tx(
-        &mut self,
-        action: ShortcutAction,
-        key: &str,
-        tx: &mut Tx,
-    ) -> Result<(), String> {
-        let res = self.set_shortcut_binding(action, key);
-        if res.is_ok() {
-            self.sync_window_state(tx);
-        } else if let Err(ref err) = res {
-            self.status_message = Some(err.clone());
-        }
-        res
-    }
-
-    pub fn reset_shortcut_defaults(&mut self) {
-        self.shortcuts.reset_defaults();
-        self.recording_shortcut = None;
-        self.save_app_settings();
-        self.status_message = Some("Reset keyboard shortcuts to Capture One defaults".to_owned());
-    }
-
-    pub fn reset_shortcut_defaults_tx(&mut self, tx: &mut Tx) {
-        self.reset_shortcut_defaults();
-        self.sync_window_state(tx);
-    }
-
     pub fn clear_compare_variant_tx(&mut self, tx: &mut Tx) {
         if self.compare_reference.take().is_some() {
             self.status_message = Some("Cleared Compare Variant reference".to_owned());
@@ -6374,11 +6266,6 @@ impl AppState {
             self.status_message = Some("GPU Loupe OFF".to_owned());
         }
         self.sync_window_state(tx);
-    }
-
-    #[allow(dead_code)]
-    pub fn update_loupe_uv(&mut self, local_x: f32, local_y: f32) {
-        let _ = self.update_loupe_uv_changed(local_x, local_y);
     }
 
     /// Updates `camera.loupe_uv` and returns `true` only when the UV moved measurably.
@@ -6573,6 +6460,7 @@ impl AppState {
                 let err_str = err.to_string();
                 self.status_message = Some(format!("Multi-recipe export failed: {err_str}"));
                 self.push_toast("Export failed", Some(err_str), ToastTone::Error, None);
+                self.schedule_toast_wakeup(tx);
             }
         }
     }
@@ -6694,6 +6582,7 @@ impl AppState {
                 let err_str = err.to_string();
                 self.status_message = Some(format!("Sidecar save failed: {err_str}"));
                 self.push_toast("Sidecar save failed", Some(err_str), ToastTone::Error, None);
+                self.schedule_toast_wakeup(tx);
             }
         }
     }
@@ -6926,6 +6815,7 @@ impl AppState {
             tx.set_represented_file(None);
             tx.set_title(format!("{name} — Rune Darkroom"));
             self.sync_window_state(tx);
+            crate::browser::reveal_active_photo_tx(self, tx);
             return;
         }
 
@@ -6968,6 +6858,7 @@ impl AppState {
                 tx.set_represented_file(Some(path));
                 tx.set_title(format!("{name} — Rune Darkroom"));
                 self.sync_window_state(tx);
+                crate::browser::reveal_active_photo_tx(self, tx);
                 self.spawn_prefetch_neighbors();
             }
             Err(err) => {
@@ -7104,6 +6995,7 @@ impl AppState {
             let msg = format!("Refusing to overwrite RAW/camera file '{}'", dest.display());
             self.status_message = Some(format!("Export blocked: {msg}"));
             self.push_toast("Export blocked", Some(msg), ToastTone::Error, None);
+            self.schedule_toast_wakeup(tx);
             return;
         }
         if let Some(src) = self.image.source_path.as_deref()
@@ -7112,6 +7004,7 @@ impl AppState {
             let msg = err.to_string();
             self.status_message = Some(format!("Export blocked: {msg}"));
             self.push_toast("Export blocked", Some(msg), ToastTone::Error, None);
+            self.schedule_toast_wakeup(tx);
             return;
         }
         let ext = dest
@@ -7144,6 +7037,7 @@ impl AppState {
                     ToastTone::Success,
                     Some(("Reveal in Finder".to_owned(), ToastAction::RevealPath(dest))),
                 );
+                self.schedule_toast_wakeup(tx);
                 self.bump_status_rev();
                 tx.announce(msg, LiveRegion::Polite);
             }
@@ -7151,6 +7045,7 @@ impl AppState {
                 let err_str = err.to_string();
                 self.status_message = Some(format!("Export failed: {err_str}"));
                 self.push_toast("Export failed", Some(err_str), ToastTone::Error, None);
+                self.schedule_toast_wakeup(tx);
                 self.bump_status_rev();
             }
         }
@@ -7224,6 +7119,16 @@ impl AppState {
             }
         });
     }
+}
+
+/// Hashes full editable state of a `TextEdit` (text, caret/selection, focus, IME preedit)
+/// so `region_with` keys never go stale while typing or moving the cursor.
+pub(crate) fn hash_text_edit(edit: &TextEdit, h: &mut impl Hasher) {
+    edit.text.hash(h);
+    edit.anchor.hash(h);
+    edit.focus.hash(h);
+    edit.focused.hash(h);
+    edit.preedit().hash(h);
 }
 
 /// Inserts `img` into `cache`, evicting stale non-neighbor entries so at most
@@ -7480,12 +7385,12 @@ mod tests {
             ..AppState::default()
         };
         let hist_before = s.histogram.clone();
-        s.update_cursor_readout(400.0, 300.0);
+        assert!(s.update_cursor_readout_changed(400.0, 300.0));
         let probe = s.cursor_readout.expect("center pixel should sample");
         assert!(probe.hsl[0].is_finite() && probe.lab[0].is_finite());
         assert_eq!(s.histogram.luma, hist_before.luma);
         // Outside photo frame clears readout cleanly
-        s.update_cursor_readout(2.0, 2.0);
+        assert!(s.update_cursor_readout_changed(2.0, 2.0));
         assert!(s.cursor_readout.is_none());
     }
 
@@ -7871,7 +7776,7 @@ mod tests {
 
         // Loupe camera UV & Pinned Color Readouts (#1..#4)
         s.camera.loupe_enabled = true;
-        s.update_loupe_uv(600.0, 300.0);
+        assert!(s.update_loupe_uv_changed(600.0, 300.0));
         assert!((s.camera.loupe_uv[0] - 0.75).abs() < 1e-5);
         assert!((s.camera.loupe_uv[1] - 0.5).abs() < 1e-5);
 

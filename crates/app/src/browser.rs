@@ -4,15 +4,17 @@
 //! virtualization for 1,500+ photo shoots, and native macOS right-click context menus.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
+use std::cell::Cell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{Color, El, GrowthSpec, ScrollSpec, SurfaceFit, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_editor_core::{ColorTag, CullFilter, CullFlag};
 use rune_kit::{Kit, TextInput};
 use rune_theme_opencode::icons;
 
-use crate::list_view::{open_photo_context_menu_by_path, resolve_catalog_index};
+use crate::context_menu::{open_photo_context_menu_by_path, resolve_catalog_index};
 use crate::menu::{trigger_open_folder, trigger_watch_hot_folder};
 use crate::state::AppState;
 use crate::tokens::{self, border, color, radius, size, space, ty};
@@ -24,7 +26,15 @@ use crate::ui::{
 /// Estimated vertical height of one grid card row (padding + preview + 2 text lines + stars).
 const GRID_ROW_ESTIMATE_H: f32 = 220.0;
 
-/// Computes responsive grid columns (`3..=6`) from the scroll viewport's laid-out width,
+thread_local! {
+    static LAST_GRID_COLS: Cell<usize> = const { Cell::new(4) };
+}
+
+pub(crate) fn last_grid_cols() -> usize {
+    LAST_GRID_COLS.with(Cell::get).clamp(1, 6)
+}
+
+/// Computes responsive grid columns (`1..=6`) from the scroll viewport's laid-out width,
 /// defaulting cleanly to `4` on initial layout or headless snapshots.
 fn grid_column_count(viewport_width: Option<f32>) -> usize {
     let Some(w) = viewport_width else {
@@ -36,7 +46,78 @@ fn grid_column_count(viewport_width: Option<f32>) -> usize {
     let usable = (w - space::HUD_X * 2.0).max(size::GRID_CARD_W);
     let step = size::GRID_CARD_W + space::XXL;
     let cols = ((usable + space::XXL) / step).floor() as usize;
-    cols.clamp(3, 6)
+    cols.clamp(1, 6)
+}
+
+/// Stable path-hashed virtual-row key so switching folders never reuses stale row state.
+fn grid_row_key(s: &AppState, cols: usize, row_idx: usize, row_indices: &[usize]) -> String {
+    let mut hasher = DefaultHasher::new();
+    for &idx in row_indices {
+        idx.hash(&mut hasher);
+        if let Some(entry) = s.catalog.entries.get(idx) {
+            entry.path.hash(&mut hasher);
+        }
+    }
+    let path_hash = hasher.finish();
+    format!("gr-{cols}-{row_idx}-{path_hash:016x}")
+}
+
+/// Computes the exact `virtual_rows` key for the grid row containing `active_idx`.
+pub(crate) fn grid_row_key_for_index(s: &AppState, active_idx: usize) -> Option<String> {
+    let visible = crate::assist_ui::sort_visible(
+        s,
+        crate::similar::collapse_visible(s, s.catalog.filtered_indices()),
+    );
+    let pos = visible.iter().position(|&idx| idx == active_idx)?;
+    let cols = last_grid_cols();
+    let row_idx = pos / cols;
+    let start = row_idx * cols;
+    let end = (start + cols).min(visible.len());
+    Some(grid_row_key(s, cols, row_idx, &visible[start..end]))
+}
+
+/// Reveals the currently active photo inside the visible Grid Browser, List View, or Filmstrip.
+pub(crate) fn reveal_active_photo_tx(s: &AppState, tx: &mut Tx) {
+    let Some(active_idx) = s.catalog.active_index else {
+        return;
+    };
+    if s.show_grid_browser {
+        if s.browser_list_view {
+            tx.scroll_into_view_in(
+                "grid-browser-scroll",
+                crate::list_view::list_row_key(s, active_idx),
+            );
+        } else if let Some(row_key) = grid_row_key_for_index(s, active_idx) {
+            tx.scroll_into_view_in("grid-browser-scroll", row_key);
+        }
+    } else if s.show_filmstrip {
+        tx.scroll_into_view_in("filmstrip-scroll", format!("filmstrip-card-{active_idx}"));
+    }
+}
+
+/// Steps vertically across rows in Grid View (`Up` / `Down`) and keeps the active row in view.
+pub(crate) fn step_grid_browser_row_tx(s: &mut AppState, delta_rows: isize, tx: &mut Tx) {
+    let visible = crate::assist_ui::sort_visible(
+        s,
+        crate::similar::collapse_visible(s, s.catalog.filtered_indices()),
+    );
+    if visible.is_empty() {
+        return;
+    }
+    let step = last_grid_cols() as isize;
+    let cur_pos = s
+        .catalog
+        .active_index
+        .and_then(|active| visible.iter().position(|&idx| idx == active))
+        .unwrap_or(0) as isize;
+    let target_pos =
+        (cur_pos + delta_rows * step).clamp(0, visible.len().saturating_sub(1) as isize) as usize;
+    let target_idx = visible[target_pos];
+    if s.catalog.active_index == Some(target_idx) {
+        reveal_active_photo_tx(s, tx);
+    } else {
+        s.switch_catalog_index_tx(target_idx, tx);
+    }
 }
 
 pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
@@ -309,6 +390,12 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
 
     let cols = rune::memo::layout_with("grid-browser-scroll", |r| grid_column_count(Some(r[2])))
         .unwrap_or(4);
+    LAST_GRID_COLS.with(|c| c.set(cols));
+    let list_layout = rune::memo::layout_with("grid-browser-scroll", |r| {
+        crate::list_view::list_view_columns(Some(r[2]))
+    })
+    .unwrap_or_else(|| crate::list_view::list_view_columns(None));
+    let show_list_header = s.browser_list_view && !visible.is_empty();
 
     let content = if visible.is_empty() {
         col()
@@ -324,7 +411,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                 ),
             )
     } else if s.browser_list_view {
-        crate::list_view::list_body(s, k, &visible)
+        crate::list_view::list_body(s, k, &visible, list_layout)
     } else {
         let visible_rc = Rc::new(visible);
         let row_count = visible_rc.len().div_ceil(cols);
@@ -340,14 +427,10 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
             .virtual_rows(
                 row_count,
                 GRID_ROW_ESTIMATE_H,
-                move |_s: &AppState, row_idx: usize| {
+                move |s: &AppState, row_idx: usize| {
                     let start = row_idx * cols;
                     let end = (start + cols).min(vis_for_key.len());
-                    let mut key = format!("gr-{cols}");
-                    for &idx in &vis_for_key[start..end] {
-                        let _ = write!(key, "-{idx}");
-                    }
-                    Cow::Owned(key)
+                    Cow::Owned(grid_row_key(s, cols, row_idx, &vis_for_key[start..end]))
                 },
                 move |s: &AppState, row_idx: usize| {
                     let theme = crate::tokens::studio_theme(s.appearance, s.resolved_dark);
@@ -377,7 +460,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
         .scroll_margin(size::SCROLL_FADE)
         .child(content);
 
-    col()
+    let mut root = col()
         .key("grid-browser-view")
         .role("region")
         .label("Grid browser")
@@ -387,8 +470,11 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .fill(k.c.page)
-        .child(header)
-        .child(k.scroll_bar(scroll_vp))
+        .child(header);
+    if show_list_header {
+        root = root.child(crate::list_view::list_header(k, list_layout));
+    }
+    root.child(k.scroll_bar(scroll_vp))
 }
 
 fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
@@ -587,10 +673,24 @@ mod tests {
     fn responsive_grid_columns_clamp_and_default_to_four() {
         assert_eq!(grid_column_count(None), 4);
         assert_eq!(grid_column_count(Some(0.0)), 4);
+        assert_eq!(grid_column_count(Some(260.0)), 1);
+        assert_eq!(grid_column_count(Some(484.0)), 2);
         assert_eq!(grid_column_count(Some(720.0)), 3);
         assert_eq!(grid_column_count(Some(972.0)), 4);
         assert_eq!(grid_column_count(Some(1280.0)), 5);
         assert_eq!(grid_column_count(Some(1640.0)), 6);
         assert_eq!(grid_column_count(Some(2400.0)), 6);
+    }
+
+    #[test]
+    fn grid_row_keys_change_when_folder_paths_change() {
+        let mut s = AppState::default();
+        assert!(!s.catalog.entries.is_empty());
+        let row_indices = vec![0usize];
+        let k1 = grid_row_key(&s, 4, 0, &row_indices);
+        assert!(k1.starts_with("gr-4-0-"));
+        s.catalog.entries[0].path = std::path::PathBuf::from("/other_shoot/DSC0001.ARW");
+        let k2 = grid_row_key(&s, 4, 0, &row_indices);
+        assert_ne!(k1, k2, "switching folders must change virtual_rows key");
     }
 }

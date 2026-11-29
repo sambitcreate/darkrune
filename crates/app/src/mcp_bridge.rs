@@ -189,6 +189,7 @@ impl McpHostBridge for GuiMcpBridge {
                     entry.meta.active_variant_index = disk_meta.active_variant_index;
                     entry.meta.variants = disk_meta.variants;
                 }
+                s.bump_all_ui_revs();
                 s.sync_window_state(tx);
             } else {
                 let mut mutated = false;
@@ -207,6 +208,7 @@ impl McpHostBridge for GuiMcpBridge {
                     {
                         let _ = s.catalog.save_entry_sidecar_mut(idx);
                     }
+                    s.bump_all_ui_revs();
                     s.sync_window_state(tx);
                 }
             }
@@ -224,6 +226,7 @@ impl McpHostBridge for GuiMcpBridge {
         let changed = self.ask_ui(move |s, tx| {
             let changed = crate::metadata_view::reload_entry_metadata(s, &target, &disk);
             if changed {
+                s.bump_all_ui_revs();
                 s.sync_window_state(tx);
             }
             (changed, changed)
@@ -239,6 +242,7 @@ impl McpHostBridge for GuiMcpBridge {
         let changed = self.ask_ui(move |s, tx| {
             let changed = crate::metadata_view::apply_renames(s, &pairs);
             if changed {
+                s.bump_all_ui_revs();
                 s.sync_window_state(tx);
             }
             (changed, changed)

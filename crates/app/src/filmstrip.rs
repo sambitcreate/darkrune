@@ -8,12 +8,12 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
-use rune::{Color, El, ScrollPos, SurfaceFit, col, el, icon, row, text};
+use rune::{Color, El, ScrollPos, ScrollSource, SurfaceFit, TextStyle, col, el, icon, row, text};
 use rune_editor_core::{ColorTag, CullFilter, CullFlag};
 use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
-use crate::list_view::{open_photo_context_menu_by_path, resolve_catalog_index};
+use crate::context_menu::{open_photo_context_menu_by_path, resolve_catalog_index};
 use crate::menu::trigger_open_folder;
 use crate::state::AppState;
 use crate::tokens::{self, border, color, radius, size, space, ty};
@@ -30,19 +30,164 @@ const FILMSTRIP_WINDOW_THRESHOLD: usize = 80;
 const FILMSTRIP_OVERSCAN_CARDS: usize = 40;
 /// Minimum buffer before horizontal scrolling triggers a window slide re-mount.
 const FILMSTRIP_REWINDOW_EDGE: usize = 16;
+/// Filmstrip height threshold above which thumbnail cards render the star-rating row.
+const FILMSTRIP_STARS_MIN_H: f32 = 136.0;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FilmstripLayoutMetrics {
+    body_h: f32,
+    strip_py: f32,
+    show_stars: bool,
+    preview_h: f32,
+    empty_h: f32,
+    card_chrome_h: f32,
+}
+
+/// Derives responsive vertical metrics from the current filmstrip height (`116pt..=240pt`)
+/// so cards never clip at `FILMSTRIP_MIN_H`, stay sharp at `160pt`, and scale up to `240pt`.
+fn filmstrip_layout_metrics(bar_h: f32) -> FilmstripLayoutMetrics {
+    let clamped_h = bar_h.clamp(size::FILMSTRIP_MIN_H, size::FILMSTRIP_MAX_H);
+    let body_h = (clamped_h - size::FILMSTRIP_HEADER_H).max(40.0);
+    let show_stars = clamped_h >= FILMSTRIP_STARS_MIN_H;
+    let strip_py = if show_stars { space::SM } else { space::XS };
+    // Card vertical chrome: padding (2*TIGHT=10) + active border (2*ACTIVE=3) + gap (XS=4) +
+    // filename line (14) + optional (XXS=2 + stars line 14) + 1pt bar top border margin.
+    let card_chrome_h = if show_stars { 50.0 } else { 32.0 };
+    let preview_h = (body_h - strip_py * 2.0 - card_chrome_h).clamp(36.0, 140.0);
+    let empty_h = size::THUMB_EMPTY_H.min((body_h - 16.0).max(40.0));
+    FilmstripLayoutMetrics {
+        body_h,
+        strip_py,
+        show_stars,
+        preview_h,
+        empty_h,
+        card_chrome_h,
+    }
+}
+
+#[derive(Debug, Default)]
 struct FilmstripWindowTracker {
     scroll_x: f32,
     viewport_w: f32,
     mounted: Range<usize>,
     last_active_pos: Option<usize>,
     follow_scroll: bool,
+    rewindow_pending: bool,
+    scroll_to_active_pending: bool,
 }
 
 thread_local! {
     static FILMSTRIP_WINDOW: RefCell<FilmstripWindowTracker> =
         RefCell::new(FilmstripWindowTracker::default());
+}
+
+fn expected_scroll_x_for_pos(total: usize, pos: usize, viewport_w: f32) -> f32 {
+    let pitch = size::THUMB_CARD_W + space::LG;
+    let vw = viewport_w.max(pitch * 6.0);
+    let total_w = space::XL * 2.0 + (total as f32) * pitch - space::LG;
+    let max_x = (total_w - vw).max(0.0);
+    let card_center = space::XL + (pos as f32) * pitch + size::THUMB_CARD_W * 0.5;
+    (card_center - vw * 0.5).clamp(0.0, max_x)
+}
+
+fn viewport_near_window_edge(
+    total: usize,
+    mounted: &Range<usize>,
+    scroll_x: f32,
+    viewport_w: f32,
+) -> bool {
+    let pitch = size::THUMB_CARD_W + space::LG;
+    let x = (scroll_x - space::XL).max(0.0);
+    let vw = viewport_w.max(pitch * 6.0);
+    let vis_first = (x / pitch).floor() as usize;
+    let vis_last = ((x + vw) / pitch).ceil().min(total as f32) as usize;
+    let near_left = mounted.start > 0 && vis_first < mounted.start + FILMSTRIP_REWINDOW_EDGE;
+    let near_right = mounted.end < total && vis_last + FILMSTRIP_REWINDOW_EDGE > mounted.end;
+    near_left || near_right
+}
+
+impl FilmstripWindowTracker {
+    fn prepare_window(
+        &mut self,
+        visible_len: usize,
+        active_pos: Option<usize>,
+    ) -> (Range<usize>, f32, f32) {
+        self.rewindow_pending = false;
+        if visible_len <= FILMSTRIP_WINDOW_THRESHOLD {
+            self.scroll_x = 0.0;
+            self.follow_scroll = false;
+            self.mounted = 0..visible_len;
+            self.scroll_to_active_pending = false;
+            self.last_active_pos = active_pos;
+            return (0..visible_len, 0.0, 0.0);
+        }
+
+        let active_changed = self.last_active_pos != active_pos;
+        if active_changed {
+            self.last_active_pos = active_pos;
+            self.follow_scroll = false;
+        }
+        let pitch = size::THUMB_CARD_W + space::LG;
+        let (anchor_start, anchor_end) = if self.follow_scroll {
+            let x = (self.scroll_x - space::XL).max(0.0);
+            let vw = self.viewport_w.max(pitch * 6.0);
+            let first = (x / pitch).floor() as usize;
+            let last = ((x + vw) / pitch).ceil() as usize;
+            (first, last.max(first + 1))
+        } else {
+            let pos = active_pos.unwrap_or(0);
+            (pos, pos + 1)
+        };
+        let res = compute_filmstrip_window(visible_len, anchor_start, anchor_end);
+        self.mounted = res.0.clone();
+
+        if active_changed {
+            if viewport_near_window_edge(visible_len, &res.0, self.scroll_x, self.viewport_w) {
+                let pos = active_pos.unwrap_or(0);
+                self.scroll_x = expected_scroll_x_for_pos(visible_len, pos, self.viewport_w);
+                self.scroll_to_active_pending = true;
+            } else {
+                self.scroll_to_active_pending = false;
+            }
+        }
+        res
+    }
+
+    fn on_scroll(
+        &mut self,
+        visible_len: usize,
+        scroll_x: f32,
+        viewport_w: f32,
+        source: ScrollSource,
+        has_handle: bool,
+    ) -> bool {
+        let near_edge = viewport_near_window_edge(visible_len, &self.mounted, scroll_x, viewport_w);
+
+        if self.scroll_to_active_pending {
+            if matches!(source, ScrollSource::Direct | ScrollSource::Momentum) {
+                self.scroll_to_active_pending = false;
+            } else if !near_edge {
+                self.scroll_to_active_pending = false;
+                self.scroll_x = scroll_x;
+                self.viewport_w = viewport_w;
+                return false;
+            } else {
+                // Suppress snap-back while programmatic scroll-to-active settles.
+                self.viewport_w = viewport_w;
+                return false;
+            }
+        }
+
+        self.scroll_x = scroll_x;
+        self.viewport_w = viewport_w;
+        if near_edge && !self.rewindow_pending && has_handle {
+            self.follow_scroll = true;
+            self.rewindow_pending = true;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// Computes `(mounted_range, left_spacer_w, right_spacer_w)` for `total` cards with card width
@@ -261,23 +406,30 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
                 ),
         );
 
+    let bar_h = s
+        .filmstrip_h
+        .clamp(size::FILMSTRIP_MIN_H, size::FILMSTRIP_MAX_H);
+    let layout = filmstrip_layout_metrics(bar_h);
+
     let mut strip = row()
         .key("filmstrip-items")
         .items_center()
         .gap(space::LG)
         .px(space::XL)
-        .py(space::MD);
+        .py(layout.strip_py);
 
     let visible_len = visible.len();
     let active_pos = s
         .catalog
         .active_index
         .and_then(|active| visible.iter().position(|&idx| idx == active));
+    let (window, left_w, right_w) =
+        FILMSTRIP_WINDOW.with_borrow_mut(|tr| tr.prepare_window(visible_len, active_pos));
 
     if visible.is_empty() {
         strip = strip.child(
             row()
-                .h(size::THUMB_EMPTY_H)
+                .h(layout.empty_h)
                 .px(space::HUD_Y)
                 .items_center()
                 .child(
@@ -287,28 +439,6 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
                 ),
         );
     } else {
-        let (window, left_w, right_w) = FILMSTRIP_WINDOW.with_borrow_mut(|tr| {
-            if tr.last_active_pos != active_pos {
-                tr.last_active_pos = active_pos;
-                tr.follow_scroll = false;
-            }
-            let pitch = size::THUMB_CARD_W + space::LG;
-            let (anchor_start, anchor_end) =
-                if visible_len > FILMSTRIP_WINDOW_THRESHOLD && tr.follow_scroll {
-                    let x = (tr.scroll_x - space::XL).max(0.0);
-                    let vw = tr.viewport_w.max(pitch * 6.0);
-                    let first = (x / pitch).floor() as usize;
-                    let last = ((x + vw) / pitch).ceil() as usize;
-                    (first, last.max(first + 1))
-                } else {
-                    let pos = active_pos.unwrap_or(0);
-                    (pos, pos + 1)
-                };
-            let res = compute_filmstrip_window(visible_len, anchor_start, anchor_end);
-            tr.mounted = res.0.clone();
-            res
-        });
-
         if left_w > 0.0 {
             strip = strip.child(
                 el().key("filmstrip-spacer-left")
@@ -318,7 +448,13 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
             );
         }
         for &idx in &visible[window] {
-            strip = strip.child(thumbnail_card(s, k, idx));
+            strip = strip.child(thumbnail_card(
+                s,
+                k,
+                idx,
+                layout.preview_h,
+                layout.show_stars,
+            ));
         }
         if right_w > 0.0 {
             strip = strip.child(
@@ -344,35 +480,23 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
     if visible_len > FILMSTRIP_WINDOW_THRESHOLD {
         let handle = s.app_handle.clone();
         scroll_strip = scroll_strip.on_scroll_offset(move |pos: ScrollPos| {
-            let pitch = size::THUMB_CARD_W + space::LG;
-            let x = (pos.offset[0] - space::XL).max(0.0);
-            let vw = pos.viewport[0].max(pitch * 6.0);
-            let vis_first = (x / pitch).floor() as usize;
-            let vis_last = ((x + vw) / pitch).ceil().min(visible_len as f32) as usize;
-
             let needs_rewindow = FILMSTRIP_WINDOW.with_borrow_mut(|tr| {
-                tr.scroll_x = pos.offset[0];
-                tr.viewport_w = pos.viewport[0];
-                let m = &tr.mounted;
-                let near_left = m.start > 0 && vis_first < m.start + FILMSTRIP_REWINDOW_EDGE;
-                let near_right = m.end < visible_len && vis_last + FILMSTRIP_REWINDOW_EDGE > m.end;
-                if near_left || near_right {
-                    tr.follow_scroll = true;
-                    true
-                } else {
-                    false
-                }
+                tr.on_scroll(
+                    visible_len,
+                    pos.offset[0],
+                    pos.viewport[0],
+                    pos.source,
+                    handle.is_some(),
+                )
             });
-
             if needs_rewindow && let Some(h) = &handle {
-                h.update(|_, tx| tx.instant());
+                h.update(|s, tx| {
+                    s.bump_filmstrip_rev();
+                    tx.instant();
+                });
             }
         });
     }
-
-    let bar_h = s
-        .filmstrip_h
-        .clamp(size::FILMSTRIP_MIN_H, size::FILMSTRIP_MAX_H);
 
     col()
         .key("filmstrip-bar")
@@ -389,7 +513,7 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
         .child(scroll_strip)
 }
 
-fn thumbnail_card(s: &AppState, k: &Kit, idx: usize) -> El {
+fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars: bool) -> El {
     let entry = &s.catalog.entries[idx];
     let active = s.catalog.active_index == Some(idx);
     let rejected = entry.meta.flag == CullFlag::Reject;
@@ -407,7 +531,7 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize) -> El {
 
     let mut preview = el()
         .w(size::THUMB_PREVIEW_W)
-        .h(size::THUMB_PREVIEW_H)
+        .h(preview_h)
         .radius(k.radius.sm)
         .fill(k.c.layer_01)
         .border(border::HAIRLINE, k.c.border_muted);
@@ -450,79 +574,68 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize) -> El {
     }
 
     let theme = tokens::active_theme();
-    if picked {
+    if picked || rejected {
+        let (bg, glyph, fg) = if picked {
+            (theme.green, &icons::CHECK, Color::WHITE)
+        } else {
+            (theme.danger, &icons::CLOSE, Color::WHITE)
+        };
         preview = preview.child(
             row()
                 .pin(None, Some(space::XS), Some(space::XS), None)
                 .size(size::FLAG_BADGE, size::FLAG_BADGE)
                 .center()
                 .radius(radius::circle(size::FLAG_BADGE))
-                .fill(theme.green)
-                .child(
-                    icon(&icons::CHECK, size::ICON_XS)
-                        .color(Color::WHITE)
-                        .a11y_hidden(),
-                ),
-        );
-    } else if rejected {
-        preview = preview.child(
-            row()
-                .pin(None, Some(space::XS), Some(space::XS), None)
-                .size(size::FLAG_BADGE, size::FLAG_BADGE)
-                .center()
-                .radius(radius::circle(size::FLAG_BADGE))
-                .fill(theme.danger)
-                .child(
-                    icon(&icons::CLOSE, size::ICON_XS)
-                        .color(Color::WHITE)
-                        .a11y_hidden(),
-                ),
+                .fill(bg)
+                .child(icon(glyph, size::ICON_XS).color(fg).a11y_hidden()),
         );
     }
 
-    let mut stars = row().items_center().gap(space::MICRO);
-    for star in 1..=5u8 {
-        let filled = star <= rating;
-        let star_path = entry_path.clone();
-        stars = stars.child(
-            el().key(format!("thumb-{idx}-star-{star}"))
-                .role("button")
-                .label(format!("Rate {name} {star} stars"))
-                .px(space::MICRO)
-                .child(
-                    text(if filled { "★" } else { "☆" })
-                        .font(ty::caption(k))
-                        .color(if filled {
-                            k.c.warning.fg
-                        } else {
-                            k.c.text_faint
-                        }),
-                )
-                .on_press_tx(move |s: &mut AppState, tx| {
-                    if let Some(target) = resolve_catalog_index(s, &star_path, idx) {
-                        let cur = s.catalog.entries[target].meta.rating;
-                        let next = if cur == star { 0 } else { star };
-                        s.set_entry_rating_tx(target, next, tx);
-                    }
-                }),
-        );
+    let card_caption = TextStyle {
+        line_height: 14.0,
+        ..ty::caption(k)
+    };
+    let mut footer = col().w_full().gap(space::XXS).child(
+        text(&name)
+            .w_full()
+            .font(card_caption)
+            .color(if active {
+                k.c.text_base
+            } else {
+                k.c.text_muted
+            })
+            .truncate_fade(),
+    );
+    if show_stars {
+        let mut stars = row().items_center().gap(space::MICRO);
+        for star in 1..=5u8 {
+            let filled = star <= rating;
+            let star_path = entry_path.clone();
+            stars = stars.child(
+                el().key(format!("thumb-{idx}-star-{star}"))
+                    .role("button")
+                    .label(format!("Rate {name} {star} stars"))
+                    .px(space::MICRO)
+                    .child(
+                        text(if filled { "★" } else { "☆" })
+                            .font(card_caption)
+                            .color(if filled {
+                                k.c.warning.fg
+                            } else {
+                                k.c.text_faint
+                            }),
+                    )
+                    .on_press_tx(move |s: &mut AppState, tx| {
+                        if let Some(target) = resolve_catalog_index(s, &star_path, idx) {
+                            let cur = s.catalog.entries[target].meta.rating;
+                            let next = if cur == star { 0 } else { star };
+                            s.set_entry_rating_tx(target, next, tx);
+                        }
+                    }),
+            );
+        }
+        footer = footer.child(stars);
     }
-
-    let footer = col()
-        .w_full()
-        .gap(space::XXS)
-        .child(
-            text(&name)
-                .w_full()
-                .font(ty::caption(k))
-                .color(if active {
-                    k.c.text_base
-                } else {
-                    k.c.text_muted
-                })
-                .truncate_fade(),
-        )
-        .child(stars);
 
     let press_path = entry_path.clone();
     let menu_path = entry_path;
@@ -597,24 +710,79 @@ mod tests {
         for pos in [0, 20, 40, 500, 1470, 1499] {
             let (win, left_w, right_w) = compute_filmstrip_window(total, pos, pos + 1);
             assert!(win.contains(&pos), "active photo {pos} must be mounted");
-            assert!(
-                win.len() <= FILMSTRIP_OVERSCAN_CARDS * 2 + 1,
-                "window must bound mounted cards, got {}",
-                win.len()
-            );
-
-            let mounted_w = (win.len() as f32) * pitch - space::LG;
-            let mut sum = mounted_w;
+            assert!(win.len() <= FILMSTRIP_OVERSCAN_CARDS * 2 + 1);
+            let mut sum = (win.len() as f32) * pitch - space::LG;
             if left_w > 0.0 {
                 sum += left_w + space::LG;
             }
             if right_w > 0.0 {
                 sum += right_w + space::LG;
             }
-            assert!(
-                (sum - exact_total_w).abs() < 1e-3,
-                "pos={pos}: windowed width {sum} != exact {exact_total_w}"
-            );
+            assert!((sum - exact_total_w).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn filmstrip_layout_never_clips_across_height_range() {
+        for bar_h in [
+            size::FILMSTRIP_MIN_H,
+            135.0,
+            136.0,
+            size::FILMSTRIP_H,
+            200.0,
+            size::FILMSTRIP_MAX_H,
+        ] {
+            let m = filmstrip_layout_metrics(bar_h);
+            assert_eq!(m.show_stars, bar_h >= FILMSTRIP_STARS_MIN_H);
+            let total_h = m.strip_py * 2.0 + m.card_chrome_h + m.preview_h;
+            assert!(
+                total_h <= m.body_h + 1e-3,
+                "bar_h={bar_h}: total {total_h} exceeds body_h {}",
+                m.body_h
+            );
+            assert!(m.empty_h + m.strip_py * 2.0 <= m.body_h);
+        }
+        let min_m = filmstrip_layout_metrics(size::FILMSTRIP_MIN_H);
+        let def_m = filmstrip_layout_metrics(size::FILMSTRIP_H);
+        let max_m = filmstrip_layout_metrics(size::FILMSTRIP_MAX_H);
+        assert!(min_m.preview_h < def_m.preview_h && def_m.preview_h < max_m.preview_h);
+    }
+
+    #[test]
+    fn filmstrip_window_resets_on_filter_drop_and_handles_active_jump() {
+        let mut tr = FilmstripWindowTracker::default();
+        let (win0, _, _) = tr.prepare_window(1500, Some(0));
+        assert_eq!(win0, 0..41);
+
+        // Scrolling near right edge triggers one debounced rewindow until prepare_window clears it.
+        let pitch = size::THUMB_CARD_W + space::LG;
+        let edge_x = space::XL + 30.0 * pitch;
+        assert!(tr.on_scroll(1500, edge_x, 960.0, ScrollSource::Direct, true));
+        assert!(tr.rewindow_pending);
+        assert!(!tr.on_scroll(1500, edge_x + 40.0, 960.0, ScrollSource::Direct, true));
+        let (win1, _, _) = tr.prepare_window(1500, Some(0));
+        assert!(!tr.rewindow_pending);
+        assert!(win1.start == 0 && win1.end > 41);
+
+        // Filter shrinkage (90+ -> 10 -> 0) resets stale scroll state cleanly.
+        assert_eq!(tr.prepare_window(10, Some(2)).0, 0..10);
+        assert_eq!(tr.scroll_x, 0.0);
+        assert!(!tr.follow_scroll && !tr.rewindow_pending && !tr.scroll_to_active_pending);
+        assert_eq!(tr.prepare_window(0, None).0, 0..0);
+        assert_eq!(tr.mounted, 0..0);
+
+        // Clearing filter and jumping 0 -> 1400 mounts 1400 and suppresses stale scroll=0 snap-back.
+        let (win_start, _, _) = tr.prepare_window(1500, Some(0));
+        assert!(win_start.contains(&0));
+        let (win_jump, _, _) = tr.prepare_window(1500, Some(1400));
+        assert!(win_jump.contains(&1400));
+        assert!(tr.scroll_to_active_pending);
+        assert!(!tr.on_scroll(1500, 0.0, 960.0, ScrollSource::None, true));
+        assert!(!tr.follow_scroll && tr.scroll_to_active_pending);
+
+        // Once programmatic scroll lands near 1400, pending clears and direct scrolling works again.
+        let landed_x = expected_scroll_x_for_pos(1500, 1400, 960.0);
+        assert!(!tr.on_scroll(1500, landed_x, 960.0, ScrollSource::Programmatic, true));
+        assert!(!tr.scroll_to_active_pending);
     }
 }

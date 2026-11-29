@@ -13,7 +13,7 @@ use rune_theme_opencode::icons;
 
 use crate::menu::trigger_export_dialog;
 use crate::state::AppState;
-use crate::tokens::{self, border, color, size, space, ty};
+use crate::tokens::{self, border, color, size, space, ty, with_disabled_cursor};
 use crate::ui::{
     StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
     StudioSegmented, StudioSwitch, studio_hairline,
@@ -671,10 +671,6 @@ fn export_action_bar(s: &AppState, k: &Kit, enabled_count: usize) -> El {
                 .disabled(export_disabled)
                 .on_press_tx(|_: &mut AppState, tx| trigger_multi_recipe_folder_export(tx))
                 .build(theme);
-            if export_disabled {
-                btn.cursor(Cursor::NotAllowed)
-            } else {
-                btn
-            }
+            with_disabled_cursor(btn, export_disabled)
         })
 }

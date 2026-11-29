@@ -10,42 +10,43 @@
 //! - WAI-ARIA `role("slider")`, `range_value`, `range_step`, `a11y_value`
 
 use std::cell::Cell;
-use std::f32::consts::FRAC_PI_2;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use rune::{
-    Color, Cursor, Drag, El, Haptic, ImpactStrength, Key, KeyEvent, Phase, Shadow, Tx, col, el,
-    icon, row, text,
+    Color, Cursor, Drag, El, Haptic, ImpactStrength, Key, KeyEvent, Phase, Tx, col, el, icon, row,
+    text,
 };
-use rune_theme_opencode::icons;
 
+use crate::capsule_slider::{
+    CapsuleDragState, capsule_value_from_norm_detent, click1_begin, click1_coalesce_double_click,
+    click1_commit_if_unmoved, step_capsule_drag,
+};
 use crate::state::AppState;
-use crate::tokens::{border, radius, size, space, srgb, ty};
+use crate::tokens::{border, radius, size, space, ty};
 use crate::ui::appearance::{CardSurface, SliderStyle};
 use crate::ui::button::ICON_SCRUB_LR;
 use crate::ui::theme::StudioTheme;
 
 thread_local! {
-    /// Drag anchor for `⌥`-drag `0.2×` fine precision delta scrubbing:
-    /// `(anchor_val, anchor_dx, alt_active, was_at_detent)`.
-    static SLIDER_DRAG_ANCHOR: Cell<(f32, f32, bool, bool)> = const { Cell::new((0.0, 0.0, false, false)) };
+    /// Active drag state for `⌥`-drag `0.2×` fine precision, smooth post-`⌥`-release continuation,
+    /// and zero-detent haptic tracking.
+    static SLIDER_DRAG_STATE: Cell<CapsuleDragState> = const { Cell::new(CapsuleDragState {
+        anchor_val: 0.0,
+        anchor_dx: 0.0,
+        last_dx: 0.0,
+        alt_active: false,
+        alt_used: false,
+        moved: false,
+        at_detent: false,
+    }) };
 }
 
 /// Maps normalized `[0, 1]` scrub position into `min..=max` with a magnetic zero detent
 /// around `reset_val`. Returns `(value, snapped_to_detent)`.
 #[inline]
 pub fn slider_value_from_norm(norm: f32, min: f32, max: f32, reset_val: f32) -> (f32, bool) {
-    let span = max - min;
-    if !span.is_finite() || span <= 0.0 {
-        return (min, false);
-    }
-    let n = norm.clamp(0.0, 1.0);
-    let reset_norm = ((reset_val - min) / span).clamp(0.0, 1.0);
-    if reset_norm > 0.02 && reset_norm < 0.98 && (n - reset_norm).abs() < 0.016 {
-        return (reset_val, true);
-    }
-    ((min + n * span).clamp(min, max), false)
+    capsule_value_from_norm_detent(norm, min, max, reset_val, true)
 }
 
 /// Fine `⌥`-drag delta scrub (`0.2×` sensitivity around the drag anchor value,
@@ -77,19 +78,23 @@ pub fn slider_kbd_step(span: f32, shift: bool, alt: bool) -> f32 {
 /// Callback invoked whenever a slider value changes (`done = true` on release/reset/keyboard).
 pub type SliderCallback = Rc<dyn Fn(&mut AppState, f32, bool, &mut Tx)>;
 
-/// Attaches the unified drag + `⌥`-fine + double-click reset + zero-detent haptic + keyboard
-/// interaction engine to any slider track element.
+/// Attaches the unified drag + `⌥`-fine + smooth post-`⌥`-release continuation + double-click
+/// reset (with click-1 undo coalescing) + zero-detent haptic + keyboard interaction engine.
 #[allow(clippy::too_many_arguments)]
-fn attach_slider_handlers(
+pub(crate) fn attach_slider_handlers(
     el_in: El,
+    key_for_drag: String,
     value: f32,
     min: f32,
     max: f32,
     reset_val: f32,
     relative_scrub: bool,
+    coalesce_recipe_undo: bool,
     on_change: SliderCallback,
 ) -> El {
     let span = (max - min).max(1e-6);
+    let reset_norm = ((reset_val - min) / span).clamp(0.0, 1.0);
+    let bipolar = reset_norm > 0.02 && reset_norm < 0.98;
     let cb_drag = on_change.clone();
     let cb_key = on_change;
 
@@ -100,60 +105,106 @@ fn attach_slider_handlers(
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Impact(ImpactStrength::Light));
                     }
+                    if coalesce_recipe_undo
+                        && click1_coalesce_double_click(&key_for_drag, reset_val, s, tx)
+                    {
+                        return;
+                    }
                     cb_drag(s, reset_val, true, tx);
                 }
                 return;
             }
-            let w = d.w.max(1.0);
-            let alt = s.current_mods.alt;
-            let (next, snapped) = match d.phase {
-                Phase::Down => {
-                    let (initial, snapped) = if alt || relative_scrub {
-                        (value.clamp(min, max), false)
-                    } else {
-                        slider_value_from_norm(d.x / w, min, max, reset_val)
-                    };
-                    d.data = initial;
-                    SLIDER_DRAG_ANCHOR.set((initial, d.dx, alt, snapped));
-                    (initial, snapped)
-                }
-                Phase::Move | Phase::Up => {
-                    let (mut anchor_val, mut anchor_dx, was_alt, was_detent) =
-                        SLIDER_DRAG_ANCHOR.get();
-                    if alt && !was_alt {
-                        anchor_val = d.data;
-                        anchor_dx = d.dx;
-                        SLIDER_DRAG_ANCHOR.set((anchor_val, anchor_dx, true, was_detent));
+            if coalesce_recipe_undo && d.phase == Phase::Down {
+                click1_begin(&key_for_drag, value, s);
+            }
+
+            let mut drag_state = SLIDER_DRAG_STATE.get();
+            let was_detent = drag_state.at_detent;
+            let next = if relative_scrub {
+                let w = d.w.max(1.0);
+                let alt = s.current_mods.alt;
+                match d.phase {
+                    Phase::Down => {
+                        let initial = value.clamp(min, max);
+                        drag_state = CapsuleDragState {
+                            anchor_val: initial,
+                            anchor_dx: d.dx,
+                            last_dx: d.dx,
+                            alt_active: alt,
+                            alt_used: alt,
+                            moved: false,
+                            at_detent: false,
+                        };
+                        initial
                     }
-                    let (v, snapped) = if alt {
-                        (
-                            slider_fine_drag_value(anchor_val, d.dx - anchor_dx, w, min, max),
-                            false,
-                        )
-                    } else if relative_scrub {
-                        let scale = (span / 140.0).max(1e-4);
-                        let raw = (anchor_val + (d.dx - anchor_dx) * scale).clamp(min, max);
-                        let norm = (raw - min) / span;
-                        slider_value_from_norm(norm, min, max, reset_val)
-                    } else {
-                        let res = slider_value_from_norm(d.x / w, min, max, reset_val);
-                        if was_alt {
-                            SLIDER_DRAG_ANCHOR.set((res.0, d.dx, false, res.1));
+                    Phase::Move => {
+                        if d.dx.abs() > 3.0 {
+                            drag_state.moved = true;
                         }
-                        res
-                    };
-                    if snapped && !was_detent && s.appearance.haptics {
-                        tx.haptic(Haptic::Impact(ImpactStrength::Light));
+                        if alt != drag_state.alt_active {
+                            drag_state.anchor_val = d.data.clamp(min, max);
+                            drag_state.anchor_dx = drag_state.last_dx;
+                            drag_state.alt_active = alt;
+                            if alt {
+                                drag_state.alt_used = true;
+                            }
+                        }
+                        let (v, snapped) = if alt {
+                            (
+                                slider_fine_drag_value(
+                                    drag_state.anchor_val,
+                                    d.dx - drag_state.anchor_dx,
+                                    w,
+                                    min,
+                                    max,
+                                ),
+                                false,
+                            )
+                        } else {
+                            let scale = (span / 140.0).max(1e-4);
+                            let raw = (drag_state.anchor_val
+                                + (d.dx - drag_state.anchor_dx) * scale)
+                                .clamp(min, max);
+                            slider_value_from_norm((raw - min) / span, min, max, reset_val)
+                        };
+                        drag_state.last_dx = d.dx;
+                        drag_state.at_detent = snapped;
+                        v
                     }
-                    SLIDER_DRAG_ANCHOR.set((anchor_val, anchor_dx, alt, snapped));
-                    d.data = v;
-                    (v, snapped)
+                    Phase::Up => d.data.clamp(min, max),
                 }
+            } else {
+                step_capsule_drag(
+                    &mut drag_state,
+                    d.phase,
+                    d.x,
+                    d.dx,
+                    d.w,
+                    s.current_mods.alt,
+                    value,
+                    d.data,
+                    min,
+                    max,
+                    reset_val,
+                    bipolar,
+                )
             };
-            let _ = snapped;
+
+            if d.phase == Phase::Move && drag_state.at_detent && !was_detent && s.appearance.haptics
+            {
+                tx.haptic(Haptic::Impact(ImpactStrength::Light));
+            }
+            d.data = next;
+            SLIDER_DRAG_STATE.set(drag_state);
+
             match d.phase {
                 Phase::Down | Phase::Move => cb_drag(s, next, false, tx),
-                Phase::Up => cb_drag(s, next, true, tx),
+                Phase::Up => {
+                    cb_drag(s, next, true, tx);
+                    if coalesce_recipe_undo {
+                        click1_commit_if_unmoved(&key_for_drag, drag_state.moved, s);
+                    }
+                }
             }
         })
         .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
@@ -199,6 +250,7 @@ pub struct StudioSlider {
     width: f32,
     capsule_height: f32,
     style_override: Option<SliderStyle>,
+    coalesce_recipe_undo: bool,
     on_change: Option<SliderCallback>,
 }
 
@@ -226,6 +278,7 @@ impl StudioSlider {
             width: size::CARD_INNER_W,
             capsule_height: size::CAPSULE_SLIDER_H,
             style_override: None,
+            coalesce_recipe_undo: false,
             on_change: None,
         }
     }
@@ -255,8 +308,18 @@ impl StudioSlider {
         self
     }
 
+    pub fn coalesce_recipe_undo(mut self, enabled: bool) -> Self {
+        self.coalesce_recipe_undo = enabled;
+        self
+    }
+
     pub fn on_change(mut self, f: impl Fn(&mut AppState, f32, bool, &mut Tx) + 'static) -> Self {
         self.on_change = Some(Rc::new(f));
+        self
+    }
+
+    pub(crate) fn on_change_rc(mut self, cb: SliderCallback) -> Self {
+        self.on_change = Some(cb);
         self
     }
 
@@ -325,6 +388,7 @@ impl StudioSlider {
                     .color(if modified { theme.ink } else { theme.ink_muted }),
             );
 
+        let key_for_drag = self.key.clone();
         let mut capsule = el()
             .key(self.key)
             .role("slider")
@@ -382,11 +446,13 @@ impl StudioSlider {
 
         attach_slider_handlers(
             capsule.child(content_row),
+            key_for_drag,
             self.value,
             min,
             max,
             self.reset_val,
             false,
+            self.coalesce_recipe_undo,
             cb,
         )
     }
@@ -461,18 +527,21 @@ impl StudioSlider {
         track = track.child(paddle);
         let track = attach_slider_handlers(
             track,
+            self.key.clone(),
             self.value,
             min,
             max,
             self.reset_val,
             false,
+            self.coalesce_recipe_undo,
             cb.clone(),
         );
 
         // Adjacent `<->` scrubbable numeric pill
+        let scrub_key = format!("{}-scrub", self.key);
         let scrub_pill = theme.apply_recessed_field(
             row()
-                .key(format!("{}-scrub", self.key))
+                .key(scrub_key.clone())
                 .w(pill_w)
                 .h(track_h)
                 .px(space::SM)
@@ -493,8 +562,17 @@ impl StudioSlider {
                         .color(if modified { theme.ink } else { theme.ink_muted }),
                 ),
         );
-        let scrub_pill =
-            attach_slider_handlers(scrub_pill, self.value, min, max, self.reset_val, true, cb);
+        let scrub_pill = attach_slider_handlers(
+            scrub_pill,
+            scrub_key,
+            self.value,
+            min,
+            max,
+            self.reset_val,
+            true,
+            self.coalesce_recipe_undo,
+            cb,
+        );
 
         let mut container = col().w(self.width).gap(3.0);
         if !self.label.is_empty() {
@@ -545,6 +623,7 @@ impl StudioSlider {
         let thumb_y = (hit_h - thumb_d) * 0.5;
         let label_el = self.label_cluster(theme, modified);
 
+        let key_for_drag = self.key.clone();
         let mut track_area = el()
             .key(self.key)
             .role("slider")
@@ -596,8 +675,17 @@ impl StudioSlider {
         );
         track_area = track_area.child(ring_thumb);
 
-        let track_area =
-            attach_slider_handlers(track_area, self.value, min, max, self.reset_val, false, cb);
+        let track_area = attach_slider_handlers(
+            track_area,
+            key_for_drag,
+            self.value,
+            min,
+            max,
+            self.reset_val,
+            false,
+            self.coalesce_recipe_undo,
+            cb,
+        );
 
         let header = row()
             .w_full()
@@ -614,297 +702,11 @@ impl StudioSlider {
     }
 }
 
-/// Multi-stop spectral linear-gradient slider (Image 1) for Temperature, Tint, and Hue.
-pub struct SpectralSlider {
-    key: String,
-    label: String,
-    value: f32,
-    range: RangeInclusive<f32>,
-    reset_val: f32,
-    value_fmt: String,
-    width: f32,
-    stops: Vec<(f32, Color)>,
-    on_change: Option<SliderCallback>,
-}
-
-impl SpectralSlider {
-    pub fn new(
-        key: impl Into<String>,
-        label: impl Into<String>,
-        value: f32,
-        range: RangeInclusive<f32>,
-        value_fmt: impl Into<String>,
-        stops: Vec<(f32, Color)>,
-    ) -> Self {
-        let reset_val = if *range.start() <= 0.0 && *range.end() >= 0.0 {
-            0.0
-        } else {
-            *range.start()
-        };
-        Self {
-            key: key.into(),
-            label: label.into(),
-            value,
-            range,
-            reset_val,
-            value_fmt: value_fmt.into(),
-            width: size::CARD_INNER_W,
-            stops,
-            on_change: None,
-        }
-    }
-
-    pub fn reset_val(mut self, reset_val: f32) -> Self {
-        self.reset_val = reset_val;
-        self
-    }
-
-    pub fn width(mut self, width: f32) -> Self {
-        self.width = width.max(110.0);
-        self
-    }
-
-    pub fn on_change(mut self, f: impl Fn(&mut AppState, f32, bool, &mut Tx) + 'static) -> Self {
-        self.on_change = Some(Rc::new(f));
-        self
-    }
-
-    /// Cool Kelvin blue -> neutral daylight -> warm amber tungsten gradient stops.
-    pub fn temperature_stops() -> Vec<(f32, Color)> {
-        vec![
-            (0.00, srgb(0.26, 0.56, 0.96)),
-            (0.28, srgb(0.58, 0.78, 0.96)),
-            (0.50, srgb(0.88, 0.89, 0.91)),
-            (0.72, srgb(0.96, 0.80, 0.46)),
-            (1.00, srgb(0.95, 0.56, 0.18)),
-        ]
-    }
-
-    /// Cool fluorescent green -> neutral -> warm magenta tint gradient stops.
-    pub fn tint_stops() -> Vec<(f32, Color)> {
-        vec![
-            (0.00, srgb(0.22, 0.78, 0.46)),
-            (0.28, srgb(0.60, 0.86, 0.70)),
-            (0.50, srgb(0.88, 0.88, 0.90)),
-            (0.72, srgb(0.88, 0.62, 0.84)),
-            (1.00, srgb(0.88, 0.28, 0.76)),
-        ]
-    }
-
-    /// Full 360° perceptual hue spectrum gradient stops.
-    pub fn hue_stops() -> Vec<(f32, Color)> {
-        vec![
-            (0.00, srgb(0.94, 0.28, 0.28)),
-            (0.17, srgb(0.95, 0.78, 0.22)),
-            (0.33, srgb(0.26, 0.82, 0.40)),
-            (0.50, srgb(0.20, 0.80, 0.88)),
-            (0.67, srgb(0.30, 0.50, 0.96)),
-            (0.83, srgb(0.82, 0.30, 0.88)),
-            (1.00, srgb(0.94, 0.28, 0.28)),
-        ]
-    }
-
-    pub fn build(self, theme: &StudioTheme) -> El {
-        let k = &theme.kit;
-        let min = *self.range.start();
-        let max = *self.range.end();
-        let span = (max - min).max(1e-6);
-        let norm = ((self.value - min) / span).clamp(0.0, 1.0);
-        let modified = (self.value - self.reset_val).abs() > (span * 0.0025);
-        let kbd_step = (f64::from(span) / 40.0).max(1e-4);
-
-        let bar_h = 10.0;
-        let hit_h = 22.0;
-        let thumb_d = 16.0;
-        let travel = (self.width - thumb_d).max(1.0);
-        let thumb_x = norm * travel;
-        let bar_y = (hit_h - bar_h) * 0.5;
-        let thumb_y = (hit_h - thumb_d) * 0.5;
-
-        let bar = el()
-            .absolute(0.0, bar_y)
-            .size(self.width, bar_h)
-            .radius(radius::circle(bar_h))
-            .linear_gradient(FRAC_PI_2, &self.stops)
-            .border(0.5, Color::BLACK.alpha(0.18))
-            .a11y_hidden();
-
-        let thumb = el()
-            .absolute(thumb_x, thumb_y)
-            .size(thumb_d, thumb_d)
-            .radius(radius::circle(thumb_d))
-            .fill(Color::WHITE)
-            .border(2.5, srgb(0.09, 0.10, 0.12))
-            .box_shadow(Shadow {
-                x: 0.0,
-                y: 1.0,
-                blur: 4.0,
-                spread: 0.0,
-                color: Color::BLACK.alpha(0.32),
-                inset: false,
-            })
-            .a11y_hidden();
-
-        let cb: SliderCallback = self.on_change.unwrap_or_else(|| Rc::new(|_, _, _, _| {}));
-
-        let track_area = attach_slider_handlers(
-            el().key(self.key)
-                .role("slider")
-                .label(self.label.clone())
-                .help("Drag spectral slider • ⌥-drag for 0.2× fine • Double-click to reset")
-                .range_value(f64::from(self.value), f64::from(min), f64::from(max))
-                .range_step(kbd_step)
-                .a11y_value(self.value_fmt.clone())
-                .focusable(true)
-                .cursor(Cursor::ResizeEw)
-                .w(self.width)
-                .h(hit_h)
-                .child(bar)
-                .child(thumb),
-            self.value,
-            min,
-            max,
-            self.reset_val,
-            false,
-            cb,
-        );
-
-        let header = row()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .child(
-                text(self.label)
-                    .font(ty::control_label(k))
-                    .color(if modified { theme.ink } else { theme.ink_muted }),
-            )
-            .child(
-                text(self.value_fmt)
-                    .font(ty::mono_compact(k))
-                    .color(if modified { theme.ink } else { theme.ink_muted }),
-            );
-
-        col().w(self.width).gap(3.0).child(header).child(track_area)
-    }
-}
-
-/// Callback invoked whenever a toggle icon inside a slider row is pressed.
-pub type ToggleCallback = Rc<dyn Fn(&mut AppState, &mut Tx)>;
-
-/// Image 1 inline Effect row: leading Eye visibility toggle + compact label + inline opacity slider.
-pub struct EyeOpacitySlider {
-    key: String,
-    label: String,
-    enabled: bool,
-    opacity: f32,
-    width: f32,
-    on_toggle: Option<ToggleCallback>,
-    on_change: Option<SliderCallback>,
-}
-
-impl EyeOpacitySlider {
-    pub fn new(
-        key: impl Into<String>,
-        label: impl Into<String>,
-        enabled: bool,
-        opacity: f32,
-    ) -> Self {
-        Self {
-            key: key.into(),
-            label: label.into(),
-            enabled,
-            opacity: opacity.clamp(0.0, 1.0),
-            width: size::CARD_INNER_W,
-            on_toggle: None,
-            on_change: None,
-        }
-    }
-
-    pub fn width(mut self, width: f32) -> Self {
-        self.width = width.max(160.0);
-        self
-    }
-
-    pub fn on_toggle(mut self, f: impl Fn(&mut AppState, &mut Tx) + 'static) -> Self {
-        self.on_toggle = Some(Rc::new(f));
-        self
-    }
-
-    pub fn on_change(mut self, f: impl Fn(&mut AppState, f32, bool, &mut Tx) + 'static) -> Self {
-        self.on_change = Some(Rc::new(f));
-        self
-    }
-
-    pub fn build(self, theme: &StudioTheme) -> El {
-        let k = &theme.kit;
-        let eye_ic = if self.enabled {
-            &icons::EYE
-        } else {
-            &icons::OUTLINE_EYE_SLASH
-        };
-
-        let mut eye_btn = row()
-            .key(format!("{}-eye", self.key))
-            .role("button")
-            .label(format!("Toggle {}", self.label))
-            .checked(self.enabled)
-            .focusable(true)
-            .press_scale(0.94)
-            .size(24.0, 24.0)
-            .center()
-            .radius(theme.thumb_radius)
-            .continuous_corners()
-            .hover(theme.recessed_hover)
-            .child(
-                icon(eye_ic, size::ICON_MD)
-                    .color(if self.enabled {
-                        theme.ink
-                    } else {
-                        theme.ink_faint
-                    })
-                    .a11y_hidden(),
-            );
-
-        if let Some(cb) = self.on_toggle {
-            eye_btn = eye_btn.on_press_tx(move |s: &mut AppState, tx| {
-                if s.appearance.haptics {
-                    tx.haptic(Haptic::Selection);
-                }
-                cb(s, tx);
-            });
-        }
-
-        let pct = (self.opacity * 100.0).round() as i32;
-        let slider_w = (self.width - 32.0).max(110.0);
-        let mut sl = StudioSlider::new(
-            self.key,
-            self.label,
-            self.opacity,
-            0.0..=1.0,
-            format!("{pct}%"),
-        )
-        .reset_val(1.0)
-        .width(slider_w)
-        .capsule_height(26.0);
-        if let Some(cb) = self.on_change {
-            sl.on_change = Some(cb);
-        }
-
-        let _ = k;
-        row()
-            .w(self.width)
-            .items_center()
-            .gap(space::SM)
-            .opacity(if self.enabled { 1.0 } else { 0.55 })
-            .child(eye_btn)
-            .child(sl.build(theme))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::appearance::UiAppearanceConfig;
+    use crate::ui::spectral_slider::{EyeOpacitySlider, SpectralSlider};
     use crate::ui::theme::studio_theme;
 
     #[test]

@@ -4,8 +4,7 @@
 use std::cell::Cell;
 
 use rune::{
-    Color, Cursor, Drag, El, Haptic, Icon, Key, KeyEvent, LineCap, Phase, Shape, Tx, col, el, icon,
-    row, text,
+    Color, Cursor, Drag, El, Haptic, Icon, LineCap, Phase, Shape, Tx, col, el, icon, row, text,
 };
 use rune_editor_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, BUILTIN_CAMERA_PROFILES, BlackAndWhiteParams,
@@ -21,6 +20,7 @@ use rune_kit::{
 };
 use rune_theme_opencode::icons;
 
+use crate::capsule_slider::capsule_slider_el;
 use crate::color_wheel_tex::{
     hsv_to_rgb, pointer_to_wheel_xy, wheel_pixels, wheel_puck_color, wheel_xy_to_point,
 };
@@ -32,8 +32,7 @@ use crate::state::{
 use crate::tokens::{self, border, color, radius, size, space, ty};
 use crate::ui::{
     ICON_SUN, InspectorNavStyle, RailItem, SpectralSlider, StudioSegment, StudioSegmented,
-    StudioSlider, VERTICAL_RAIL_W, VerticalIconRail, collapsible_studio_card,
-    slider_fine_drag_value, slider_kbd_step, slider_value_from_norm, studio_card,
+    StudioSlider, VERTICAL_RAIL_W, VerticalIconRail, collapsible_studio_card, studio_card,
     studio_disclosure_row,
 };
 
@@ -69,9 +68,6 @@ thread_local! {
     /// subtracting the right-edge `VerticalIconRail` width when `InspectorNavStyle::Rail` is active
     /// so sliders, histogram, levels strip, color wheels, and tone curve fit cleanly with zero overflow.
     static ACTIVE_INSPECTOR_DELTA: Cell<f32> = const { Cell::new(0.0) };
-
-    /// Drag anchor for `⌥`-drag `0.2×` fine precision delta scrubbing: `(anchor_val, anchor_dx, alt_active)`.
-    static CAPSULE_DRAG_ANCHOR: Cell<(f32, f32, bool)> = const { Cell::new((0.0, 0.0, false)) };
 }
 
 struct InspectorDeltaGuard(f32);
@@ -89,9 +85,17 @@ impl Drop for InspectorDeltaGuard {
     }
 }
 
+/// Inner content width of a standard inspector card for the active `inspector_w`.
 #[inline]
 pub(crate) fn active_card_inner_w() -> f32 {
     (size::CARD_INNER_W + ACTIVE_INSPECTOR_DELTA.get()).max(180.0)
+}
+
+/// Responsive 3-way color wheel diameter scaled to `active_card_inner_w()`:
+/// fits 3 wheels cleanly at `320pt` (`84pt` without rail, `65pt` with rail) and grows to `128pt` at `540pt`.
+#[inline]
+fn three_way_wheel_diameter() -> f32 {
+    ((active_card_inner_w() - space::SM * 2.0) / 3.0).clamp(64.0, 128.0)
 }
 
 #[inline]
@@ -294,11 +298,14 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             .h(size::PROBE_FOOTER_H)
             .items_center()
             .justify_between()
+            .gap(space::XS)
             .child(crate::color_probe::readout_mode_toggle(s, k))
             .child(
                 text("Hover photo to sample")
+                    .shrink()
                     .font(ty::caption(k))
-                    .color(theme.ink_faint),
+                    .color(theme.ink_faint)
+                    .truncate_fade(),
             )
     };
 
@@ -504,194 +511,6 @@ fn mini_auto_btn(
         })
 }
 
-/// Maps a normalized `[0, 1]` scrub position into `min..=max` with a subtle
-/// magnetic zero detent around `reset_val` for effortless neutral resets.
-#[inline]
-fn capsule_value_from_norm(norm: f32, min: f32, max: f32, reset_val: f32) -> f32 {
-    slider_value_from_norm(norm, min, max, reset_val).0
-}
-
-/// Fine `⌥`-drag delta scrub (`0.2×` sensitivity around the drag anchor value,
-/// without magnetic zero snapping so `0.01` micro-adjustments near zero work cleanly).
-#[inline]
-fn capsule_fine_drag_value(anchor_val: f32, dx: f32, width: f32, min: f32, max: f32) -> f32 {
-    slider_fine_drag_value(anchor_val, dx, width, min, max)
-}
-
-/// Keyboard nudge step for focused Scrubbable Capsules:
-/// `Shift+Arrow` = `5×` coarse, `Option+Arrow` = `0.2×` fine, plain `Arrow` = standard (`1/40` span).
-#[inline]
-fn capsule_kbd_step(span: f32, shift: bool, alt: bool) -> f32 {
-    slider_kbd_step(span, shift, alt)
-}
-
-/// Compact token-driven monochrome Scrubbable Capsule slider (used for miniature 3-Way color
-/// wheel luminance bars where a full Paddle+pill wouldn't fit inside an ~88pt wheel column).
-#[allow(clippy::too_many_arguments)]
-fn capsule_slider_el(
-    _k: &Kit,
-    key: String,
-    a11y_label: String,
-    height: f32,
-    width: f32,
-    value: f32,
-    range: std::ops::RangeInclusive<f32>,
-    value_fmt: String,
-    reset_val: f32,
-    content_row: El,
-    refresh_histogram: bool,
-    setter: impl Fn(&mut DevelopRecipe, f32) + Copy + 'static,
-) -> El {
-    let theme = tokens::active_theme();
-    let min = *range.start();
-    let max = *range.end();
-    let span = (max - min).max(1e-6);
-    let norm = ((value - min) / span).clamp(0.0, 1.0);
-    let reset_norm = ((reset_val - min) / span).clamp(0.0, 1.0);
-    let bipolar = reset_norm > 0.02 && reset_norm < 0.98;
-    let modified = (value - reset_val).abs() > (span * 0.0025);
-
-    let origin_norm = if bipolar { reset_norm } else { 0.0 };
-    let fill_left = norm.min(origin_norm) * width;
-    let fill_w = ((norm - origin_norm).abs() * width).max(0.0);
-    let edge_x = (norm * width - size::CAPSULE_EDGE_W * 0.5)
-        .clamp(0.0, (width - size::CAPSULE_EDGE_W).max(0.0));
-    let kbd_step = (f64::from(span) / 40.0).max(1e-4);
-
-    let mut capsule = el()
-        .key(key)
-        .role("slider")
-        .label(a11y_label)
-        .help(
-            "Drag horizontally to adjust • ⌥-drag for 0.2× fine precision • Double-click to reset",
-        )
-        .range_value(f64::from(value), f64::from(min), f64::from(max))
-        .range_step(kbd_step)
-        .a11y_value(value_fmt)
-        .focusable(true)
-        .cursor(Cursor::ResizeColumn)
-        .w(width)
-        .h(height)
-        .radius(theme.pill_radius)
-        .continuous_corners()
-        .fill(theme.capsule_bg)
-        .hover(theme.capsule_hover)
-        .border(border::HAIRLINE, theme.border)
-        .clip_rounded(theme.pill_radius);
-
-    if bipolar {
-        let center_x = (reset_norm * width - size::CAPSULE_ZERO_TICK_W * 0.5).max(0.0);
-        capsule = capsule.child(
-            el().absolute(center_x, space::XS)
-                .size(size::CAPSULE_ZERO_TICK_W, (height - space::MD).max(2.0))
-                .fill(theme.capsule_zero_tick)
-                .a11y_hidden(),
-        );
-    }
-
-    if fill_w >= 0.75 && (bipolar || modified) {
-        capsule = capsule
-            .child(
-                el().absolute(fill_left, 0.0)
-                    .size(fill_w, height)
-                    .fill(theme.capsule_fill)
-                    .a11y_hidden(),
-            )
-            .child(
-                el().absolute(edge_x, 0.0)
-                    .size(size::CAPSULE_EDGE_W, height)
-                    .fill(theme.capsule_edge)
-                    .a11y_hidden(),
-            );
-    }
-
-    let apply = move |s: &mut AppState, tx: &mut Tx, v: f32, done: bool| {
-        if refresh_histogram {
-            s.update_slider_tx(done, tx, |r| setter(r, v));
-        } else {
-            s.update_geometry_slider_tx(done, tx, |r| setter(r, v));
-        }
-    };
-
-    capsule
-        .child(content_row)
-        .on_drag(move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
-            if d.clicks >= 2 {
-                if d.phase == Phase::Down {
-                    apply(s, tx, reset_val, true);
-                }
-                return;
-            }
-            let w = d.w.max(1.0);
-            let alt = s.current_mods.alt;
-            let next = match d.phase {
-                Phase::Down => {
-                    let initial = if alt {
-                        value.clamp(min, max)
-                    } else {
-                        capsule_value_from_norm(d.x / w, min, max, reset_val)
-                    };
-                    d.data = initial;
-                    CAPSULE_DRAG_ANCHOR.set((initial, d.dx, alt));
-                    initial
-                }
-                Phase::Move | Phase::Up => {
-                    let (mut anchor_val, mut anchor_dx, was_alt) = CAPSULE_DRAG_ANCHOR.get();
-                    if alt && !was_alt {
-                        anchor_val = d.data;
-                        anchor_dx = d.dx;
-                        CAPSULE_DRAG_ANCHOR.set((anchor_val, anchor_dx, true));
-                    }
-                    let v = if alt {
-                        capsule_fine_drag_value(anchor_val, d.dx - anchor_dx, w, min, max)
-                    } else {
-                        let abs_v = capsule_value_from_norm(d.x / w, min, max, reset_val);
-                        if was_alt {
-                            CAPSULE_DRAG_ANCHOR.set((abs_v, d.dx, false));
-                        }
-                        abs_v
-                    };
-                    d.data = v;
-                    v
-                }
-            };
-            match d.phase {
-                Phase::Down | Phase::Move => apply(s, tx, next, false),
-                Phase::Up => apply(s, tx, next, true),
-            }
-        })
-        .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
-            let step = capsule_kbd_step(
-                span,
-                ev.mods.shift || s.current_mods.shift,
-                ev.mods.alt || s.current_mods.alt,
-            );
-            match &ev.key {
-                Key::Left | Key::Down => {
-                    apply(s, tx, (value - step).clamp(min, max), true);
-                    true
-                }
-                Key::Right | Key::Up => {
-                    apply(s, tx, (value + step).clamp(min, max), true);
-                    true
-                }
-                Key::Backspace | Key::Delete => {
-                    apply(s, tx, reset_val, true);
-                    true
-                }
-                Key::Home => {
-                    apply(s, tx, min, true);
-                    true
-                }
-                Key::End => {
-                    apply(s, tx, max, true);
-                    true
-                }
-                _ => false,
-            }
-        })
-}
-
 /// Unified Studio photographic slider adapting live to `SliderStyle` (`Capsule`, `Paddle`, `ThinRing`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn develop_slider_inner(
@@ -742,6 +561,7 @@ pub(crate) fn develop_slider_sized(
         .dot_color(dot_color)
         .reset_val(reset_val)
         .width(scaled_card_w(width))
+        .coalesce_recipe_undo(true)
         .on_change(move |s, v, done, tx| {
             if refresh_histogram {
                 s.update_slider_tx(done, tx, |r| setter(r, v));
@@ -1559,8 +1379,7 @@ fn color_wheel_disc(k: &Kit, slot: WheelSlot, wheel: ColorWheel, diameter: f32) 
 }
 
 fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
-    let diameter =
-        ((active_card_inner_w() - space::SM * 2.0) / 3.0).clamp(64.0, size::WHEEL_DIAMETER);
+    let diameter = three_way_wheel_diameter();
     let wheel = slot.get(&s.recipe);
     let modified = !wheel.is_neutral();
     let disc = color_wheel_disc(k, slot, wheel, diameter);
@@ -1579,7 +1398,8 @@ fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
                     k.c.text_base
                 } else {
                     k.c.text_muted
-                }),
+                })
+                .truncate_fade(),
         )
         .on_press_tx(move |s: &mut AppState, tx| {
             s.update_slider_tx(true, tx, |r| {
@@ -5216,7 +5036,6 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
             .build(tokens::active_theme()),
         );
 
-    let strength_w = active_card_inner_w();
     let strength_val = s.style_strength.clamp(0.0, 1.0);
     let strength_capsule = StudioSlider::new(
         "sl-style-strength",
@@ -5226,7 +5045,7 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
         format!("{:.0}%", strength_val * 100.0),
     )
     .reset_val(1.0)
-    .width(strength_w)
+    .width(active_card_inner_w())
     .on_change(|s, v, _done, _tx| {
         s.style_strength = v.clamp(0.0, 1.0);
     })
@@ -5678,28 +5497,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capsule_fine_drag_and_keyboard_precision() {
-        // 0.2× fine delta scrub around anchor value without snapping near zero
-        let v = capsule_fine_drag_value(0.0, 16.6, 332.0, -5.0, 5.0);
-        assert!((v - 0.1).abs() < 1e-4, "expected +0.10 EV, got {v}");
-        let micro = capsule_fine_drag_value(0.0, 1.66, 332.0, -5.0, 5.0);
-        assert!(
-            (micro - 0.01).abs() < 1e-4,
-            "expected +0.01 EV micro step, got {micro}"
-        );
-        // Clamps cleanly to bounds
-        assert_eq!(capsule_fine_drag_value(4.95, 200.0, 332.0, -5.0, 5.0), 5.0);
-        assert_eq!(
-            capsule_fine_drag_value(-4.95, -200.0, 332.0, -5.0, 5.0),
-            -5.0
-        );
-
-        // Keyboard step ratios: Shift = 5×, Option = 0.2×, plain = 1×
-        let plain = capsule_kbd_step(10.0, false, false);
-        let coarse = capsule_kbd_step(10.0, true, false);
-        let fine = capsule_kbd_step(10.0, false, true);
-        assert!((plain - 0.25).abs() < 1e-6);
-        assert!((coarse - plain * 5.0).abs() < 1e-6);
-        assert!((fine - plain * 0.2).abs() < 1e-6);
+    fn three_way_wheel_diameter_fits_320pt_min_inspector_and_scales_at_540pt() {
+        {
+            let _g = InspectorDeltaGuard::enter(size::INSPECTOR_MIN_W, 0.0);
+            let inner_w = active_card_inner_w();
+            let d = three_way_wheel_diameter();
+            assert!(
+                (76.0..=128.0).contains(&d),
+                "expected 3-way wheel diameter in [76, 128], got {d}"
+            );
+            assert!(
+                3.0 * d + 2.0 * space::SM <= inner_w + 1e-3,
+                "3 wheels ({d}) + 2 gaps ({}) must fit inside 320pt inner_w ({inner_w})",
+                2.0 * space::SM
+            );
+        }
+        {
+            let _g = InspectorDeltaGuard::enter(size::INSPECTOR_MIN_W, VERTICAL_RAIL_W);
+            let inner_w = active_card_inner_w();
+            let d = three_way_wheel_diameter();
+            assert!(
+                3.0 * d + 2.0 * space::SM <= inner_w + 1e-3,
+                "3 wheels ({d}) + 2 gaps must fit inside 320pt inspector with icon rail ({inner_w})"
+            );
+        }
+        {
+            let _g = InspectorDeltaGuard::enter(size::INSPECTOR_MAX_W, 0.0);
+            let d = three_way_wheel_diameter();
+            assert_eq!(d, 128.0, "540pt inspector should cap 3-way wheels at 128pt");
+        }
     }
 }

@@ -68,16 +68,12 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
         .role("button")
         .label("Add adjustment layer")
         .help(if at_cap {
-            "Maximum 8 adjustment layers reached"
+            "Maximum 8 adjustment layers reached — open menu for Interactive AI Select (W)"
         } else {
             "Add adjustment layer (Empty, Filled, Linear, Radial, Luma, AI)"
         })
-        .focusable(!at_cap)
-        .cursor(if at_cap {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Default
-        })
+        .focusable(true)
+        .cursor(Cursor::Default)
         .grow(1.25)
         .min_w(0.0)
         .h(size::PILL_COMPACT_H)
@@ -85,39 +81,22 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
         .center()
         .gap(space::XS)
         .radius(k.radius.sm)
-        .fill(if at_cap { k.c.bg_base } else { k.c.layer_02 })
-        .hover(if at_cap { k.c.bg_base } else { k.c.layer_03 })
-        .border(
-            border::HAIRLINE,
-            if at_cap {
-                k.c.border_muted
-            } else {
-                k.c.border_strong
-            },
-        )
+        .fill(k.c.layer_02)
+        .hover(k.c.layer_03)
+        .border(border::HAIRLINE, k.c.border_strong)
         .child(
             text("+ Add Layer")
                 .font(ty::control_label_medium(k))
-                .color(if at_cap {
-                    k.c.text_faint
-                } else {
-                    k.c.text_base
-                })
+                .color(k.c.text_base)
                 .truncate_fade(),
         )
         .child(
             icon(&icons::CHEVRON_DOWN, size::ICON_XS)
-                .color(if at_cap {
-                    k.c.text_faint
-                } else {
-                    k.c.icon_muted
-                })
+                .color(k.c.icon_muted)
                 .a11y_hidden(),
         )
         .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
-            if s.recipe.layers.len() < MAX_ADJUSTMENT_LAYERS {
-                crate::context_menu::show_add_layer_menu(s, "layer-add-menu", tx);
-            }
+            crate::context_menu::show_add_layer_menu(s, "layer-add-menu", tx);
         });
 
     let ai_add_btn = |key: &'static str,

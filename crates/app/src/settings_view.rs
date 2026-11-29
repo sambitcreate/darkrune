@@ -4,12 +4,14 @@
 //! Custom Studio UI library (`crate::ui::*`).
 
 mod appearance;
-mod system;
-mod workflow_shortcuts;
+mod cli_security;
+mod mcp;
+mod models;
+mod shortcuts;
+mod workflow;
 
 use rune::{
-    Color, Cursor, El, Haptic, Icon, ScrollSpec, Spring, TextEdit, col, el, icon, row, text,
-    text_input,
+    Color, El, Haptic, Icon, ScrollSpec, Spring, TextEdit, col, el, icon, row, text, text_input,
 };
 use rune_editor_core::ModelId;
 use rune_editor_mcp::MCP_PROTOCOL_LATEST;
@@ -17,6 +19,7 @@ use rune_kit::{Kit, ScrollBar as _, ScrollBarStyle};
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, SettingsSection, ShortcutAction};
+pub(crate) use crate::tokens::with_disabled_cursor;
 use crate::tokens::{self, border, radius, size, space, ty};
 use crate::ui::{
     ICON_MOON, ICON_SUN, StudioBadge, StudioBadgeTone, StudioIconButton, StudioKeycap, StudioTheme,
@@ -108,12 +111,12 @@ pub fn settings_view(s: &AppState, k: &Kit) -> El {
     let sidebar = settings_sidebar(s, theme);
     let content = match s.settings_section {
         SettingsSection::Appearance => appearance::appearance_section(s, theme),
-        SettingsSection::Workflow => workflow_shortcuts::workflow_section(s, theme),
-        SettingsSection::Shortcuts => workflow_shortcuts::shortcuts_section(s, theme),
-        SettingsSection::AiModels => system::ai_models_section(s, theme),
-        SettingsSection::AgentMcp => system::agent_mcp_section(s, theme),
-        SettingsSection::CliAndSkill => system::cli_and_skill_section(s, theme),
-        SettingsSection::Security => system::security_section(s, theme),
+        SettingsSection::Workflow => workflow::workflow_section(s, theme),
+        SettingsSection::Shortcuts => shortcuts::shortcuts_section(s, theme),
+        SettingsSection::AiModels => models::ai_models_section(s, theme),
+        SettingsSection::AgentMcp => mcp::agent_mcp_section(s, theme),
+        SettingsSection::CliAndSkill => cli_security::cli_and_skill_section(s, theme),
+        SettingsSection::Security => cli_security::security_section(s, theme),
     };
 
     let scroll_content = col().w_full().px(28.0).py(22.0).items_center().child(
@@ -372,7 +375,11 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                     tx.haptic(Haptic::Selection);
                 }
                 s.settings_section = sec;
-                s.hovered_info = None;
+                if sec != SettingsSection::Shortcuts {
+                    s.recording_shortcut = None;
+                    s.recording_shortcut_error = None;
+                }
+                s.dismiss_hovered_info();
             })
         };
 
@@ -445,8 +452,12 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                                 tx.haptic(Haptic::Selection);
                             }
                             s.settings_section = target_sec;
+                            if target_sec != SettingsSection::Shortcuts {
+                                s.recording_shortcut = None;
+                                s.recording_shortcut_error = None;
+                            }
                             s.settings_search = TextEdit::new("");
-                            s.hovered_info = None;
+                            s.dismiss_hovered_info();
                         }),
                 );
             }
@@ -632,14 +643,6 @@ pub(crate) fn recessed_code_block(theme: &StudioTheme, code: &str) -> El {
         .fill(theme.code_bg)
         .border(border::HAIRLINE, theme.divider)
         .child(text(code).font(ty::mono_compact(k)).color(theme.ink))
-}
-
-pub(crate) fn with_disabled_cursor(el: El, disabled: bool) -> El {
-    if disabled {
-        el.cursor(Cursor::NotAllowed)
-    } else {
-        el
-    }
 }
 
 pub(crate) fn status_dot(theme: &StudioTheme, active: bool) -> El {

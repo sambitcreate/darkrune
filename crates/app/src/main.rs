@@ -14,6 +14,7 @@
 mod albums_view;
 mod assist_ui;
 mod browser;
+mod capsule_slider;
 mod color_probe;
 mod color_wheel_tex;
 mod command_palette;
@@ -42,6 +43,7 @@ mod similar;
 mod slideshow;
 mod smart_ui;
 mod state;
+mod state_settings;
 mod styles_interop;
 mod toast_view;
 mod tokens;
@@ -74,9 +76,9 @@ use crate::menu::{
 };
 use crate::settings_view::settings_view;
 use crate::state::{
-    AppState, CanvasTool, ColorBalanceView, ColorEditorMode, CompareReference, CursorColorReadout,
-    CurveChannel, InspectorTab, LevelsChannel, PHOTO_VIEWPORT_MARK, PinnedReadout, ProofMargin,
-    RailResizeState, SettingsSection, ShortcutAction, SpeedEditParam,
+    ActivePickerKind, AppState, CanvasTool, ColorBalanceView, ColorEditorMode, CompareReference,
+    CursorColorReadout, CurveChannel, InspectorTab, LevelsChannel, PHOTO_VIEWPORT_MARK,
+    PinnedReadout, ProofMargin, RailResizeState, SettingsSection, ShortcutAction, SpeedEditParam,
 };
 use crate::tokens::{DialogSize, border, color, radius, size, space, ty};
 use crate::toolbar::{overlays_popover_overlay, top_toolbar};
@@ -104,18 +106,52 @@ fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Colo
     )
 }
 
+/// Returns `true` when the photo viewport renders overlays (pinned readout markers, crop /
+/// straighten / keystone guides, or gradient / heal / AI Select vector guides) whose screen
+/// coordinates depend on `viewport_rect_pts`.
+fn has_viewport_guides_or_pins(s: &AppState) -> bool {
+    if !s.pinned_readouts.is_empty() || s.camera.crop_mode {
+        return true;
+    }
+    if s.active_tab == InspectorTab::Crop
+        && (s.recipe.geometry.straighten_deg.abs() > 1e-4
+            || s.recipe.geometry.keystone_vertical.abs() > 1e-4
+            || s.recipe.geometry.keystone_horizontal.abs() > 1e-4)
+    {
+        return true;
+    }
+    let show_layer_guides = s.active_tab == InspectorTab::Layers
+        || matches!(
+            s.active_tool,
+            CanvasTool::LinearGradient | CanvasTool::RadialGradient
+        );
+    let has_gradient_guide = show_layer_guides
+        && s.active_layer_index
+            .and_then(|i| s.recipe.layers.get(i))
+            .is_some_and(|l| {
+                l.masks.iter().any(|m| {
+                    m.enabled
+                        && matches!(
+                            m.shape,
+                            MaskShape::LinearGradient { .. } | MaskShape::RadialGradient { .. }
+                        )
+                })
+            });
+    let show_heal_guides = !s.recipe.heal_spots.is_empty()
+        && (s.active_tab == InspectorTab::Layers
+            || matches!(s.active_tool, CanvasTool::Heal | CanvasTool::Clone));
+    let show_ai_guides = s.active_tool == CanvasTool::AiSelect
+        && (!s.ai_select_points.is_empty()
+            || s.ai_select_bbox_preview.is_some()
+            || s.ai_select_bbox.is_some());
+    has_gradient_guide || show_heal_guides || show_ai_guides
+}
+
 /// Central color-accurate GPU photo viewport surrounded by opaque neutral `#121212` matte
 /// (`k.c.page`), strictly obeying Apple HIG's rule against vibrancy/translucency behind
 /// color-critical canvases.
 fn photo_viewport(s: &AppState, k: &Kit) -> El {
-    let cursor = if s.wb_eyedropper_active
-        || s.normalize.picker.is_some()
-        || s.smart.levels_picker.is_some()
-        || s.pickers.armed.is_some()
-        || s.film_base_picker_active
-        || s.color_slice_picker_active
-        || s.skin_picker_active
-        || s.readout_picker_active
+    let cursor = if s.active_picker_kind().is_some()
         || s.camera.crop_mode
         || s.active_tool.is_retouch_or_mask()
     {
@@ -134,9 +170,14 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
         .h_full()
         .cursor(cursor)
         .on_layout_tx(|s: &mut AppState, rect, tx| {
-            s.viewport_rect_pts = [rect[2], rect[3]];
+            let prev = s.viewport_rect_pts;
+            let next = [rect[2], rect[3]];
+            let resized = (next[0] - prev[0]).abs() >= 0.5 || (next[1] - prev[1]).abs() >= 0.5;
+            s.viewport_rect_pts = next;
             s.viewport_scale = tx.scale();
-            tx.live_only();
+            if !resized || !has_viewport_guides_or_pins(s) {
+                tx.live_only();
+            }
         })
         .on_pointer_move_local(|s: &mut AppState, p: PointerEvent, tx| {
             let readout_changed = s.update_cursor_readout_changed(p.x, p.y);
@@ -625,15 +666,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .mark(MARK_VIEWPORT_HUD)
                 .child(pill),
         );
-    } else if s.wb_eyedropper_active
-        || s.normalize.picker.is_some()
-        || s.smart.levels_picker.is_some()
-        || s.pickers.armed.is_some()
-        || s.film_base_picker_active
-        || s.color_slice_picker_active
-        || s.skin_picker_active
-        || s.readout_picker_active
-    {
+    } else if s.active_picker_kind().is_some() {
         let (badge, hint) = if let Some(hud) = s.normalize_picker_hud() {
             hud
         } else if let Some(hud) = s.pickers_hud() {
@@ -1318,7 +1351,9 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     // `⌘⇧L` quick-toggles Light / Dark appearance cleanly from any workspace view.
-    if s.recording_shortcut.is_none()
+    if !s.show_about
+        && !s.confirm_close
+        && s.recording_shortcut.is_none()
         && cmd
         && ev.mods.shift
         && !ev.mods.alt
@@ -1329,22 +1364,20 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
 
-    // `⌘K` toggles the Darkroom Command Palette cleanly from any state (except active shortcut capture).
-    if s.recording_shortcut.is_none()
-        && cmd
-        && !ev.mods.alt
-        && matches!(&ev.key, Key::Text(ch) if ch.eq_ignore_ascii_case("k"))
-    {
-        if s.command_palette.open {
-            s.close_command_palette();
-        } else {
-            s.open_command_palette_tx(tx);
+    // `⌘K` toggles the Darkroom Command Palette cleanly (blocked by blocking dialogs or shortcut capture).
+    if !s.show_about && !s.confirm_close && s.recording_shortcut.is_none() {
+        if command_palette::is_toggle_shortcut(ev) {
+            if s.command_palette.open {
+                s.close_command_palette();
+                tx.instant();
+            } else {
+                s.open_command_palette_tx(tx);
+            }
+            return true;
         }
-        return true;
-    }
-
-    if s.command_palette.open {
-        return command_palette::handle_key(s, ev, tx);
+        if s.command_palette.open {
+            return command_palette::handle_key(s, ev, tx);
+        }
     }
 
     // Interactive shortcut recording inside Settings → Shortcuts & Workflow
@@ -1352,14 +1385,20 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         match &ev.key {
             Key::Escape => {
                 s.recording_shortcut = None;
+                s.recording_shortcut_error = None;
                 s.status_message = Some("Cancelled shortcut rebind".to_owned());
                 return true;
             }
-            Key::Text(ch) if !cmd && !ev.mods.alt => {
+            Key::Text(ch) if !cmd && !ev.mods.alt && !ch.trim().is_empty() => {
                 let _ = s.set_shortcut_binding_tx(action, ch, tx);
                 return true;
             }
-            _ => return false,
+            _ => {
+                let msg = "Press a single letter or punctuation key (Esc to cancel)".to_owned();
+                s.recording_shortcut_error = Some(msg.clone());
+                s.status_message = Some(msg);
+                return true;
+            }
         }
     }
 
@@ -1393,41 +1432,26 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.end_speed_edit_tx(tx);
                 return true;
             }
-            if s.normalize.picker.take().is_some() {
-                s.status_message = Some("Cancelled Normalize eyedropper".to_owned());
-                return true;
-            }
-            if s.smart.levels_picker.take().is_some() {
-                s.status_message = Some("Cancelled Levels eyedropper".to_owned());
-                return true;
-            }
-            if s.pickers.armed.take().is_some() {
-                s.status_message = Some("Cancelled picker".to_owned());
-                return true;
-            }
-            if s.wb_eyedropper_active {
-                s.wb_eyedropper_active = false;
-                s.status_message = Some("Cancelled WB Eyedropper".to_owned());
-                return true;
-            }
-            if s.film_base_picker_active {
-                s.film_base_picker_active = false;
-                s.status_message = Some("Cancelled Film Base Picker".to_owned());
-                return true;
-            }
-            if s.color_slice_picker_active {
-                s.color_slice_picker_active = false;
-                s.status_message = Some("Cancelled Color Picker".to_owned());
-                return true;
-            }
-            if s.skin_picker_active {
-                s.skin_picker_active = false;
-                s.status_message = Some("Cancelled Skin Tone Picker".to_owned());
-                return true;
-            }
-            if s.readout_picker_active {
-                s.readout_picker_active = false;
-                s.status_message = Some("Pin Readout tool OFF".to_owned());
+            if let Some(picker) = s.active_picker_kind() {
+                s.clear_all_pickers();
+                s.status_message = Some(
+                    match picker {
+                        ActivePickerKind::NormalizeSource | ActivePickerKind::NormalizeTarget => {
+                            "Cancelled Normalize eyedropper"
+                        }
+                        ActivePickerKind::LevelsBlack | ActivePickerKind::LevelsWhite => {
+                            "Cancelled Levels eyedropper"
+                        }
+                        ActivePickerKind::CurvePoint => "Cancelled picker",
+                        ActivePickerKind::WhiteBalance => "Cancelled WB Eyedropper",
+                        ActivePickerKind::FilmBase => "Cancelled Film Base Picker",
+                        ActivePickerKind::ColorSlice => "Cancelled Color Picker",
+                        ActivePickerKind::SkinTone => "Cancelled Skin Tone Picker",
+                        ActivePickerKind::ColorReadout => "Pin Readout tool OFF",
+                    }
+                    .to_owned(),
+                );
+                s.bump_all_ui_revs();
                 return true;
             }
             if s.camera.view_color_range >= 0 {
@@ -1489,6 +1513,22 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Right if !cmd => {
             s.select_next_photo_tx(tx);
+            true
+        }
+        Key::Up if !cmd && s.show_grid_browser => {
+            if s.browser_list_view {
+                s.select_prev_photo_tx(tx);
+            } else {
+                browser::step_grid_browser_row_tx(s, -1, tx);
+            }
+            true
+        }
+        Key::Down if !cmd && s.show_grid_browser => {
+            if s.browser_list_view {
+                s.select_next_photo_tx(tx);
+            } else {
+                browser::step_grid_browser_row_tx(s, 1, tx);
+            }
             true
         }
         Key::Text(ch)
@@ -1591,7 +1631,7 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(ch)
             if !cmd && !ev.mods.alt && s.shortcuts.matches(ShortcutAction::Inspector, ch) =>
         {
-            s.show_inspector = !s.show_inspector;
+            s.toggle_inspector();
             s.sync_window_state(tx);
             true
         }
@@ -1890,7 +1930,13 @@ fn filmstrip_resize_handle(k: &Kit) -> El {
                 s.drag_filmstrip_resize(d.dy);
                 tx.instant();
             }
-            Phase::Up => s.end_rail_resize(),
+            Phase::Up => {
+                if d.cancelled() {
+                    s.cancel_rail_resize();
+                } else {
+                    s.end_rail_resize();
+                }
+            }
         })
         .a11y_hidden()
 }
@@ -1913,7 +1959,13 @@ fn inspector_resize_handle(k: &Kit) -> El {
                 s.drag_inspector_resize(d.dx);
                 tx.instant();
             }
-            Phase::Up => s.end_rail_resize(),
+            Phase::Up => {
+                if d.cancelled() {
+                    s.cancel_rail_resize();
+                } else {
+                    s.end_rail_resize();
+                }
+            }
         })
         .a11y_hidden()
 }
@@ -1992,7 +2044,8 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 let filmstrip_rail = col()
                     .key("filmstrip-rail")
                     .w_full()
-                    .h(s.filmstrip_h)
+                    .h(s.filmstrip_h
+                        .clamp(size::FILMSTRIP_MIN_H, size::FILMSTRIP_MAX_H))
                     .motion(filmstrip_motion)
                     .child(filmstrip_el)
                     .child(filmstrip_resize_handle(k));
@@ -2019,7 +2072,8 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 });
             let inspector_rail = row()
                 .key("inspector-rail")
-                .w(s.inspector_w)
+                .w(s.inspector_w
+                    .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W))
                 .h_full()
                 .min_h(0.0)
                 .motion(inspector_motion)
@@ -2851,6 +2905,9 @@ fn poll_app(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.prune_expired_toasts_at(now);
+    if let Some(delay) = s.next_toast_expiry_delay(now) {
+        tx.wake_after(delay);
+    }
     changed
 }
 
@@ -2959,6 +3016,7 @@ fn main() {
         .on_focus(|s, focused, tx| {
             if !focused {
                 s.current_mods = Mods::default();
+                s.cancel_rail_resize();
                 s.end_speed_edit_tx(tx);
             }
         })
@@ -3028,5 +3086,7 @@ fn main() {
 
 #[cfg(test)]
 mod scroll_tests;
+#[cfg(test)]
+mod studio_layout_tests;
 #[cfg(test)]
 mod wave1a_tests;

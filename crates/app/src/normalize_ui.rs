@@ -45,17 +45,11 @@ impl AppState {
     /// Arms / disarms a Normalize eyedropper (disarming every other picker).
     pub fn toggle_normalize_picker_tx(&mut self, pick: NormalizePick, tx: &mut Tx) {
         if self.normalize.picker == Some(pick) {
-            self.normalize.picker = None;
+            self.clear_all_pickers();
             self.status_message = Some("Cancelled Normalize eyedropper".to_owned());
         } else {
+            self.clear_all_pickers();
             self.normalize.picker = Some(pick);
-            self.smart.levels_picker = None;
-            self.pickers.armed = None;
-            self.wb_eyedropper_active = false;
-            self.film_base_picker_active = false;
-            self.color_slice_picker_active = false;
-            self.skin_picker_active = false;
-            self.readout_picker_active = false;
             self.camera.crop_mode = false;
             self.crop_drag = None;
             self.status_message = Some(match pick {
@@ -63,12 +57,15 @@ impl AppState {
                 NormalizePick::Target => "Normalize — click the target colour".to_owned(),
             });
         }
+        self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
     pub fn clear_normalize_target_tx(&mut self, tx: &mut Tx) {
         self.normalize.target = None;
         self.status_message = Some("Normalize target: neutral grey".to_owned());
+        self.bump_inspector_rev();
+        self.bump_status_rev();
         self.sync_window_state(tx);
     }
 
