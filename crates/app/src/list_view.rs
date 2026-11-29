@@ -14,10 +14,11 @@ use rune::{
 };
 use rune_editor_core::registry::modified_recipe_groups;
 use rune_editor_core::{ColorTag, CullFlag};
-use rune_kit::{Kit, SegmentedControl};
+use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{border, color, radius, size, space, ty};
+use crate::tokens::{self, border, color, radius, size, space, ty};
+use crate::ui::{StudioSegment, StudioSegmented};
 
 const THUMB_W: f32 = 56.0;
 const THUMB_H: f32 = 38.0;
@@ -27,16 +28,25 @@ const COL_FLAG_W: f32 = 64.0;
 const COL_TAG_W: f32 = 84.0;
 const COL_EDITS_W: f32 = 72.0;
 
-/// `Grid | List` layout switch for the browser header.
-pub fn layout_toggle(s: &AppState, k: &Kit) -> El {
-    SegmentedControl::new(&["Grid", "List"], Some(usize::from(s.browser_list_view)))
-        .label("Browser layout")
-        .fit()
-        .on_pick(|s: &mut AppState, i, tx| {
-            s.browser_list_view = i == 1;
-            s.sync_window_state(tx);
-        })
-        .build(k)
+/// `Grid | List` sliding layout switch for the browser header.
+pub fn layout_toggle(s: &AppState, _k: &Kit) -> El {
+    let theme = tokens::active_theme();
+    StudioSegmented::new(
+        "browser-layout-seg",
+        s.browser_list_view,
+        vec![
+            StudioSegment::new(false, "Grid"),
+            StudioSegment::new(true, "List"),
+        ],
+    )
+    .compact(true)
+    .equal_width(false)
+    .aria_label("Browser layout")
+    .on_select(|s: &mut AppState, is_list, tx| {
+        s.browser_list_view = is_list;
+        s.sync_window_state(tx);
+    })
+    .build(theme)
 }
 
 fn header_cell(k: &Kit, label: &str, w: Option<f32>) -> El {
@@ -169,6 +179,7 @@ fn list_row(s: &AppState, k: &Kit, idx: usize) -> El {
     let press_path = entry_path.clone();
     let menu_path = entry_path;
 
+    let theme = tokens::active_theme();
     let r = row()
         .key(format!("list-row-{idx}"))
         .role("button")
@@ -180,15 +191,20 @@ fn list_row(s: &AppState, k: &Kit, idx: usize) -> El {
         .gap(space::LG)
         .px(space::MD)
         .py(space::XS)
-        .radius(k.radius.sm)
-        .fill(if active { k.c.layer_02 } else { k.c.bg_base })
-        .hover(k.c.hover)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(if active {
+            theme.accent_soft
+        } else {
+            theme.card_bg
+        })
+        .hover(theme.recessed_hover)
         .border(
             border::HAIRLINE,
             if active {
-                k.c.border_focus
+                theme.accent.alpha(0.45)
             } else {
-                k.c.border_muted
+                theme.divider
             },
         )
         .child(thumb)
@@ -278,7 +294,9 @@ pub fn list_body(_s: &AppState, k: &Kit, visible: &[usize]) -> El {
                 }
             },
             move |s: &AppState, i: usize| {
-                let k = crate::tokens::kit();
+                let theme = crate::tokens::studio_theme(s.appearance, s.resolved_dark);
+                crate::tokens::set_active_theme(theme);
+                let k = &theme.kit;
                 let idx = vis_for_build[i];
                 if idx < s.catalog.entries.len() {
                     list_row(s, k, idx)

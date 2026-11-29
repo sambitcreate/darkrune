@@ -1,24 +1,31 @@
-//! Unified Apple macOS Tahoe HIG titlebar — Concept A Minimal Pro + `Overlays ▾` Popover.
+//! Unified dual Light/Dark Apple macOS Tahoe HIG titlebar & `Overlays ▾` Studio Popover.
 //!
 //! Respects `Cx::chrome_insets()` so macOS traffic lights (`[16, 17, 14, 14]`) never collide
 //! with titlebar controls, enables native `.window_drag()` on empty bar area, and keeps
-//! diagnostic overlays tucked inside a crisp frosted `Overlays ▾` popover.
+//! diagnostic overlays plus quick Appearance/Canvas Mat controls tucked inside a crisp
+//! frosted `Overlays ▾` popover.
+
+use std::f32::consts::PI;
 
 use rune::{
-    Align, ChromeInsets, Color, Curve, Easing, El, Side, Transition, Tx, Vec2, col, el, icon, row,
-    text,
+    Align, ChromeInsets, Color, Curve, Easing, El, Haptic, Side, Spring, Transition, Tx, Vec2, col,
+    el, icon, row, text,
 };
 use rune_editor_core::CompositionGrid;
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, Kit, SegmentedControl,
-    scrim_tx,
-};
+use rune_kit::{Kit, scrim_tx};
 use rune_theme_opencode::icons;
 
 use crate::state::AppState;
-use crate::tokens::{POPOVER_OPEN_SECS, border, color, radius, size, space, ty};
+use crate::tokens::{self, POPOVER_OPEN_SECS, border, color, radius, size, space, ty};
+use crate::ui::lighting::MARK_PILL;
+use crate::ui::{
+    AmbientLightingMode, CanvasMat, ICON_MOON, ICON_SUN, StudioBadge, StudioBadgeTone,
+    StudioButton, StudioButtonVariant, StudioIconButton, StudioKeycap, StudioSegment,
+    StudioSegmented, StudioTheme, ThemeMode, studio_hairline, studio_v_divider,
+};
 
 pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
+    let theme = tokens::active_theme();
     let left_pad = insets.leading + space::XXL;
     let right_pad = insets.trailing + space::XXL;
     let band_h = insets.height.max(size::TITLEBAR_H);
@@ -38,29 +45,33 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
                 .help("Rune Darkroom — Command Palette (⌘K)")
                 .child(
                     icon(&icons::PHOTO, size::ICON_LG)
-                        .color(k.c.icon_base)
+                        .color(theme.ink)
                         .a11y_hidden(),
                 )
                 .child(
                     text("Rune Darkroom")
                         .font(ty::brand_title(k))
-                        .color(k.c.text_base),
+                        .color(theme.ink),
                 ),
         )
-        .child(el_v_divider(k))
+        .child(studio_v_divider(theme, size::DIVIDER_TOOLBAR_H))
         .child(
             text(s.image.display_name.as_str())
                 .font(ty::control_label(k))
-                .color(k.c.text_muted)
+                .color(theme.ink_muted)
                 .truncate_fade(),
         );
 
     if s.is_dirty() {
-        left = left.child(Badge::new("Edited").variant(BadgeVariant::Accent).build(k));
+        left = left.child(
+            StudioBadge::new("Edited")
+                .tone(StudioBadgeTone::Accent)
+                .build(theme),
+        );
     }
 
-    // Center cluster: Fit | 150% | 200% zoom control + Compare button
-    let zoom_sel = if (s.camera.zoom - 1.0).abs() < 0.03 {
+    // Center cluster: sliding-pill Fit | 150% | 200% zoom control + Compare button
+    let zoom_sel: Option<u8> = if (s.camera.zoom - 1.0).abs() < 0.03 {
         Some(0)
     } else if (s.camera.zoom - 1.5).abs() < 0.15 {
         Some(1)
@@ -70,34 +81,37 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         None
     };
 
-    let zoom_seg = SegmentedControl::new(&["Fit", "150%", "200%"], zoom_sel)
-        .label("Viewport zoom")
-        .fit()
-        .shortcut(0, "cmd+0")
-        .shortcut(1, "cmd+1")
-        .shortcut(2, "cmd+2")
-        .on_pick(|s: &mut AppState, i, _| match i {
-            0 => s.camera.reset(),
-            1 => s.camera.zoom = 1.5,
-            _ => s.camera.zoom = 2.0,
-        })
-        .build(k);
+    let zoom_seg = StudioSegmented::new(
+        "toolbar-zoom-seg",
+        zoom_sel,
+        vec![
+            StudioSegment::new(Some(0), "Fit"),
+            StudioSegment::new(Some(1), "150%"),
+            StudioSegment::new(Some(2), "200%"),
+        ],
+    )
+    .compact(true)
+    .equal_width(false)
+    .aria_label("Viewport zoom")
+    .on_select(|s: &mut AppState, val, _tx| match val {
+        Some(0) => s.camera.reset(),
+        Some(1) => s.camera.zoom = 1.5,
+        Some(2) => s.camera.zoom = 2.0,
+        _ => {}
+    })
+    .build(theme);
 
-    let split_btn = Button::new("Compare")
-        .variant(if s.camera.split_compare {
-            ButtonVariant::Contrast
-        } else {
-            ButtonVariant::Neutral
-        })
-        .control_size(ControlSize::Regular)
+    let split_btn = StudioButton::new("Compare")
+        .key("btn-toolbar-compare")
+        .variant(StudioButtonVariant::Secondary)
         .icon(&icons::SPLIT)
-        .help("Toggle Before / After split compare")
-        .shortcut("\\")
+        .active(s.camera.split_compare)
+        .help("Toggle Before / After split compare (\\)")
         .on_press_tx(|s: &mut AppState, tx| {
             s.camera.split_compare = !s.camera.split_compare;
             s.sync_window_state(tx);
         })
-        .build(k);
+        .build(theme);
 
     let center = row()
         .key("toolbar-center")
@@ -107,56 +121,81 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .child(zoom_seg)
         .child(split_btn);
 
-    // Right cluster: Overlays ▾ popover trigger, Grid, Settings (with live MCP green dot), Export
+    // Right cluster: Sun/Moon theme quick toggle, Overlays ▾, Grid, Settings (with MCP dot), Export CTA
+    let current_dark = theme.dark;
+    let theme_btn = StudioIconButton::new(
+        if current_dark { &ICON_SUN } else { &ICON_MOON },
+        if current_dark {
+            "Switch to Light Mode"
+        } else {
+            "Switch to Dark Mode"
+        },
+    )
+    .key("btn-toolbar-theme")
+    .variant(StudioButtonVariant::Secondary)
+    .size_pt(size::ACTION_PILL_H, size::ICON_MD)
+    .help("Toggle Light / Dark appearance (⌘⇧L)")
+    .on_press_tx(move |s: &mut AppState, tx| {
+        s.toggle_light_dark_tx(current_dark, tx);
+    })
+    .build(theme);
+
     let active_overlays = s.active_overlay_count();
     let overlays_open = s.overlays_popover_open;
     let mut overlays_btn = row()
         .key("btn-overlays-popover")
         .role("button")
         .label("Overlays and diagnostic toggles")
-        .help("Toggle Exposure Clipping, Focus Mask, Mask Overlay, Loupe & Composition Grid")
+        .help("Toggle Overlays, Theme Mode, Canvas Mat & Proof Margin")
         .expanded(overlays_open)
         .focusable(true)
+        .press_scale(0.97)
         .h(size::ACTION_PILL_H)
         .px(space::LG)
         .items_center()
         .gap(space::SM)
-        .radius(k.radius.md)
+        .radius(theme.pill_radius)
         .continuous_corners()
         .fill(if overlays_open {
-            k.c.layer_03
-        } else if active_overlays > 0 {
-            k.c.layer_02
+            theme.accent_soft
         } else {
-            k.c.layer_01
+            theme.elevated_bg
         })
-        .hover(k.c.layer_02)
+        .hover(if overlays_open {
+            theme.accent_soft
+        } else {
+            theme.recessed_hover
+        })
         .border(
             border::HAIRLINE,
             if overlays_open {
-                k.c.border_focus
+                theme.accent.alpha(0.45)
             } else if active_overlays > 0 {
                 color::mask_guide_primary()
             } else {
-                k.c.border_base
+                theme.border
             },
         )
         .child(
             icon(&icons::EYE, size::ICON_MD)
-                .color(if overlays_open || active_overlays > 0 {
-                    k.c.text_base
+                .color(if overlays_open {
+                    theme.accent
+                } else if active_overlays > 0 {
+                    theme.ink
                 } else {
-                    k.c.icon_muted
+                    theme.ink_muted
                 })
                 .a11y_hidden(),
         )
-        .child(text("Overlays").font(ty::control_label_medium(k)).color(
-            if overlays_open || active_overlays > 0 {
-                k.c.text_base
-            } else {
-                k.c.text_muted
-            },
-        ));
+        .child(
+            text("Overlays")
+                .font(ty::control_label_medium(k))
+                .color(if overlays_open {
+                    theme.accent
+                } else {
+                    theme.ink
+                }),
+        );
 
     if active_overlays > 0 {
         overlays_btn = overlays_btn.child(
@@ -165,7 +204,7 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
                 .h(16.0)
                 .center()
                 .radius(radius::circle(16.0))
-                .fill(color::mask_guide_primary().alpha(0.22))
+                .fill(color::mask_guide_primary().alpha(0.20))
                 .child(
                     text(format!("{active_overlays}"))
                         .font(ty::mono_probe(k))
@@ -178,60 +217,75 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .child(
             icon(&icons::CHEVRON_DOWN, size::ICON_XS)
                 .color(if overlays_open {
-                    k.c.text_base
+                    theme.accent
                 } else {
-                    k.c.icon_muted
+                    theme.ink_muted
                 })
+                .icon_rotation(if overlays_open { PI } else { 0.0 })
+                .motion(Spring::new(0.20, 0.06))
                 .a11y_hidden(),
         )
-        .on_press(|s: &mut AppState| s.toggle_overlays_popover());
+        .on_press_tx(|s: &mut AppState, tx| {
+            if s.appearance.haptics {
+                tx.haptic(Haptic::Selection);
+            }
+            s.toggle_overlays_popover();
+        });
+    let overlays_btn = if overlays_open {
+        overlays_btn.mark(MARK_PILL)
+    } else {
+        StudioTheme::apply_shadows(overlays_btn, &theme.pill_shadows).mark(MARK_PILL)
+    };
 
-    let grid_btn = Button::new("Grid")
-        .variant(if s.show_grid_browser {
-            ButtonVariant::Contrast
-        } else {
-            ButtonVariant::Neutral
-        })
-        .control_size(ControlSize::Regular)
+    let grid_btn = StudioButton::new("Grid")
+        .key("btn-toolbar-grid")
+        .variant(StudioButtonVariant::Secondary)
         .icon(&icons::GRID_PLUS)
-        .help("Toggle multi-column Grid Browser view")
-        .shortcut("G")
+        .active(s.show_grid_browser)
+        .help("Toggle multi-column Grid Browser view (G)")
         .on_press_tx(|s: &mut AppState, tx| s.toggle_grid_browser_tx(tx))
-        .build(k);
+        .build(theme);
 
     let mcp_running = s.is_mcp_running();
     let mut settings_btn = row()
         .key("btn-toolbar-settings")
         .role("button")
         .label("Settings and Local MCP")
-        .help("Open Settings & Local MCP Server controls (⌘,)")
+        .help("Open Settings, Style Lab & Local MCP controls (⌘,)")
         .focusable(true)
+        .press_scale(0.97)
         .h(size::ACTION_PILL_H)
         .px(space::LG)
         .items_center()
         .gap(space::SM)
-        .radius(k.radius.md)
+        .radius(theme.pill_radius)
         .continuous_corners()
         .fill(if s.show_settings {
-            k.c.layer_03
+            theme.accent_soft
         } else {
-            k.c.layer_01
+            theme.elevated_bg
         })
-        .hover(k.c.layer_02)
+        .hover(if s.show_settings {
+            theme.accent_soft
+        } else {
+            theme.recessed_hover
+        })
         .border(
             border::HAIRLINE,
             if s.show_settings {
-                k.c.border_focus
+                theme.accent.alpha(0.45)
             } else {
-                k.c.border_base
+                theme.border
             },
         )
         .child(
-            icon(&icons::MCP, size::ICON_MD)
-                .color(if s.show_settings || mcp_running {
-                    k.c.text_base
+            icon(&icons::SETTINGS_GEAR, size::ICON_MD)
+                .color(if s.show_settings {
+                    theme.accent
+                } else if mcp_running {
+                    theme.ink
                 } else {
-                    k.c.icon_muted
+                    theme.ink_muted
                 })
                 .a11y_hidden(),
         )
@@ -239,9 +293,9 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
             text("Settings")
                 .font(ty::control_label_medium(k))
                 .color(if s.show_settings {
-                    k.c.text_base
+                    theme.accent
                 } else {
-                    k.c.text_muted
+                    theme.ink
                 }),
         );
 
@@ -249,33 +303,41 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         settings_btn = settings_btn.child(
             el().size(size::STATUS_DOT, size::STATUS_DOT)
                 .radius(radius::circle(size::STATUS_DOT))
-                .fill(color::mcp_running())
+                .fill(theme.green)
                 .a11y_hidden(),
         );
     }
 
     let settings_btn = settings_btn.on_press_tx(|s: &mut AppState, tx| {
+        if s.appearance.haptics {
+            tx.haptic(Haptic::Selection);
+        }
         let next = !s.show_settings;
         s.set_show_settings_tx(next, tx);
     });
+    let settings_btn = if s.show_settings {
+        settings_btn.mark(MARK_PILL)
+    } else {
+        StudioTheme::apply_shadows(settings_btn, &theme.pill_shadows).mark(MARK_PILL)
+    };
 
-    let export_btn = Button::new("Export")
-        .variant(ButtonVariant::Contrast)
-        .control_size(ControlSize::Regular)
+    let export_btn = StudioButton::new("Export")
+        .key("btn-toolbar-export")
+        .variant(StudioButtonVariant::PrimaryCta)
         .icon(&icons::SHARE)
         .help("Open Multi-Recipe Export view (⌘⇧E)")
-        .shortcut("cmd+shift+e")
         .on_press_tx(|s: &mut AppState, tx| {
             let next = !s.show_export;
             s.set_show_export_tx(next, tx);
         })
-        .build(k);
+        .build(theme);
 
     let right = row()
         .key("toolbar-right")
         .items_center()
         .gap(space::PILL_GAP)
         .no_window_drag()
+        .child(theme_btn)
         .child(overlays_btn)
         .child(grid_btn)
         .child(settings_btn)
@@ -292,10 +354,10 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .gap(space::LG)
         .center_y()
         .justify_between()
-        .fill(k.c.bg_deep)
+        .fill(theme.chrome_bg)
         .border_sides(
             [border::NONE, border::NONE, border::REGULAR, border::NONE],
-            k.c.border_base,
+            theme.divider,
         )
         .window_drag()
         .child(left)
@@ -303,8 +365,10 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .child(right)
 }
 
-/// Crisp floating macOS popover anchored cleanly below the Concept A titlebar `Overlays ▾` button.
+/// Crisp floating dual-theme macOS popover anchored cleanly below the titlebar `Overlays ▾` button.
 pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
+
     let toggle_row = |key: &'static str,
                       label: &'static str,
                       shortcut: &'static str,
@@ -321,13 +385,14 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
             .px(space::MD)
             .items_center()
             .justify_between()
-            .radius(k.radius.md)
+            .radius(theme.pill_radius)
+            .continuous_corners()
             .fill(if active {
-                k.c.layer_02
+                theme.accent_soft
             } else {
                 Color::TRANSPARENT
             })
-            .hover(k.c.layer_02)
+            .hover(theme.recessed_hover)
             .child(
                 row()
                     .items_center()
@@ -335,7 +400,7 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                     .child(
                         el().size(size::STATUS_DOT, size::STATUS_DOT)
                             .radius(radius::circle(size::STATUS_DOT))
-                            .fill(if active { accent } else { k.c.border_strong })
+                            .fill(if active { accent } else { theme.border_strong })
                             .a11y_hidden(),
                     )
                     .child(
@@ -345,24 +410,14 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                             } else {
                                 ty::control_label(k)
                             })
-                            .color(if active {
-                                k.c.text_base
-                            } else {
-                                k.c.text_muted
-                            }),
+                            .color(if active { theme.ink } else { theme.ink_muted }),
                     ),
             )
             .child(
-                el().px(space::SM)
-                    .py(space::MICRO)
-                    .radius(k.radius.xs)
-                    .fill(k.c.bg_deep)
-                    .border(border::HAIRLINE, k.c.border_muted)
-                    .child(text(shortcut).font(ty::mono_probe(k)).color(if active {
-                        accent
-                    } else {
-                        k.c.text_faint
-                    })),
+                StudioKeycap::new(shortcut)
+                    .compact(true)
+                    .accent(active)
+                    .build(theme),
             )
             .on_press_tx(on_press)
     };
@@ -370,7 +425,59 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
     let grid_label = s.recipe.geometry.grid.label();
     let grid_active = s.recipe.geometry.grid != CompositionGrid::None;
 
-    let card = k.elevate(
+    let theme_seg = StudioSegmented::new(
+        "overlays-theme-mode",
+        s.appearance.theme_mode,
+        vec![
+            StudioSegment::new(ThemeMode::System, "System"),
+            StudioSegment::new(ThemeMode::Light, "Light"),
+            StudioSegment::new(ThemeMode::Dark, "Dark"),
+        ],
+    )
+    .compact(true)
+    .full_width(true)
+    .aria_label("Theme mode")
+    .on_select(|s: &mut AppState, mode, tx| {
+        s.set_theme_mode_tx(mode, tx);
+    })
+    .build(theme);
+
+    let mat_seg = StudioSegmented::new(
+        "overlays-canvas-mat",
+        s.appearance.canvas_mat,
+        vec![
+            StudioSegment::new(CanvasMat::Dark, "Dark"),
+            StudioSegment::new(CanvasMat::Neutral18, "18% Gray"),
+            StudioSegment::new(CanvasMat::MatchUi, "Match UI"),
+        ],
+    )
+    .compact(true)
+    .full_width(true)
+    .aria_label("Photo canvas mat")
+    .on_select(|s: &mut AppState, mat, tx| {
+        s.set_canvas_mat_tx(mat, tx);
+    })
+    .build(theme);
+
+    let ambient_seg = StudioSegmented::new(
+        "overlays-ambient-lighting",
+        s.appearance.ambient_lighting,
+        vec![
+            StudioSegment::new(AmbientLightingMode::Off, "Off"),
+            StudioSegment::new(AmbientLightingMode::Subtle, "Subtle"),
+            StudioSegment::new(AmbientLightingMode::Balanced, "Balanced"),
+            StudioSegment::new(AmbientLightingMode::Studio, "Studio"),
+        ],
+    )
+    .compact(true)
+    .full_width(true)
+    .aria_label("Ambient image lighting")
+    .on_select(|s: &mut AppState, mode, tx| {
+        s.set_ambient_lighting_tx(mode, tx);
+    })
+    .build(theme);
+
+    let card = StudioTheme::apply_shadows(
         col()
             .key("overlays-popover-card")
             .role("menu")
@@ -390,11 +497,11 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
             .w(size::OVERLAYS_POPOVER_W)
             .padding(space::CARD_PAD)
             .gap(space::ROW_GAP)
-            .radius(k.radius.lg)
+            .radius(theme.card_radius)
             .continuous_corners()
             .backdrop_blur(size::HUD_BLUR_STRONG)
-            .fill(color::popover_bg())
-            .border(border::HAIRLINE, k.c.border_strong)
+            .fill(theme.popover_bg)
+            .border(border::HAIRLINE, theme.border_strong)
             .child(
                 row()
                     .w_full()
@@ -403,15 +510,15 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                     .child(
                         text("OVERLAYS & DIAGNOSTICS")
                             .font(ty::section_header(k))
-                            .color(k.c.text_muted),
+                            .color(theme.ink_muted),
                     )
                     .child(
                         text(format!("{} active", s.active_overlay_count()))
                             .font(ty::mono_probe(k))
-                            .color(k.c.text_faint),
+                            .color(theme.ink_faint),
                     ),
             )
-            .child(el().w_full().h(border::HAIRLINE).fill(k.c.border_muted))
+            .child(studio_hairline(theme))
             .child(
                 col()
                     .w_full()
@@ -421,7 +528,7 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                         "Exposure Clipping",
                         "⌘E",
                         s.camera.exposure_warning,
-                        k.c.danger.fg,
+                        theme.danger,
                         |s, tx| s.toggle_exposure_warning_tx(tx),
                     ))
                     .child(toggle_row(
@@ -429,7 +536,7 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                         "Focus Mask",
                         "⌘M",
                         s.camera.focus_mask,
-                        k.c.success.fg,
+                        theme.green,
                         |s, tx| s.toggle_focus_mask_tx(tx),
                     ))
                     .child(toggle_row(
@@ -453,7 +560,7 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                         "GPU Loupe",
                         "O",
                         s.camera.loupe_enabled,
-                        k.c.text_accent,
+                        theme.accent,
                         |s, tx| s.toggle_loupe_tx(tx),
                     ))
                     .child(toggle_row(
@@ -476,7 +583,7 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                         "Soft Proof",
                         s.camera.soft_proof.profile.short_label(),
                         s.camera.soft_proof.is_active(),
-                        k.c.text_accent,
+                        theme.accent,
                         |s, tx| s.toggle_soft_proof_tx(tx),
                     ))
                     .child(toggle_row(
@@ -489,7 +596,28 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                     ))
                     .child(crate::proof_ui::proof_space_row(s, k)),
             )
-            .child(el().w_full().h(border::HAIRLINE).fill(k.c.border_muted))
+            .child(studio_hairline(theme))
+            .child(
+                col()
+                    .w_full()
+                    .gap(space::SM)
+                    .child(
+                        row()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                text("APPEARANCE & MAT")
+                                    .font(ty::section_header(k))
+                                    .color(theme.ink_muted),
+                            )
+                            .child(StudioKeycap::new("⌘⇧L").compact(true).build(theme)),
+                    )
+                    .child(theme_seg)
+                    .child(mat_seg)
+                    .child(ambient_seg),
+            )
+            .child(studio_hairline(theme))
             .child(
                 row()
                     .w_full()
@@ -497,21 +625,22 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                     .justify_between()
                     .px(space::MD)
                     .h(size::PILL_H)
-                    .radius(k.radius.md)
-                    .hover(k.c.layer_02)
+                    .radius(theme.pill_radius)
+                    .continuous_corners()
+                    .hover(theme.recessed_hover)
                     .child(
                         text("Proof Margin")
                             .font(ty::control_label(k))
-                            .color(k.c.text_muted),
+                            .color(theme.ink_muted),
                     )
                     .child(
                         text(format!("{} · ⌘⇧M", s.proof_margin.label()))
                             .font(ty::mono_probe(k))
-                            .color(k.c.text_base),
+                            .color(theme.ink),
                     )
                     .on_press_tx(|s: &mut AppState, tx| s.cycle_proof_margin_tx(tx)),
             ),
-        &k.elevation.overlay,
+        &theme.card_shadows,
     );
 
     scrim_tx("overlays-popover-scrim", |s: &mut AppState, _| {
@@ -519,12 +648,4 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
     })
     .fill(Color::TRANSPARENT)
     .child(card)
-}
-
-fn el_v_divider(k: &Kit) -> El {
-    row()
-        .px(space::XXS)
-        .h(size::DIVIDER_TOOLBAR_H)
-        .items_center()
-        .child(Divider::vertical().build(k))
 }

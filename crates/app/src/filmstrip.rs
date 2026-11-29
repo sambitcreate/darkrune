@@ -10,16 +10,18 @@ use std::ops::Range;
 
 use rune::{Color, El, ScrollPos, SurfaceFit, col, el, icon, row, text};
 use rune_editor_core::{ColorTag, CullFilter, CullFlag};
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    SegmentedControl,
-};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::list_view::{open_photo_context_menu_by_path, resolve_catalog_index};
 use crate::menu::trigger_open_folder;
 use crate::state::AppState;
-use crate::tokens::{border, color, radius, size, space, ty};
+use crate::tokens::{self, border, color, radius, size, space, ty};
+use crate::ui::lighting::{MARK_FLAT, MARK_THUMB};
+use crate::ui::{
+    StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioIconButton,
+    StudioSegment, StudioSegmented,
+};
 
 /// Catalog size threshold above which offscreen filmstrip cards are window-culled
 /// with exact-width left/right spacers. Small/medium shoots mount every card seamlessly.
@@ -76,6 +78,7 @@ fn compute_filmstrip_window(
 }
 
 pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let (total, picks, _rejects) = s.catalog.counts();
     let visible = crate::assist_ui::sort_visible(
         s,
@@ -91,24 +94,33 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
         "Demo Session".to_owned()
     };
 
-    let filter_sel = match s.catalog.filter {
-        CullFilter::All => Some(0),
-        CullFilter::PicksOnly => Some(1),
-        CullFilter::MinRating(_) => Some(2),
+    let filter_sel: u8 = match s.catalog.filter {
+        CullFilter::All => 0,
+        CullFilter::PicksOnly => 1,
+        CullFilter::MinRating(_) => 2,
     };
 
-    let filter_ctrl = SegmentedControl::new(&["All", "Picks", "★3+"], filter_sel)
-        .label("Filmstrip filter")
-        .fit()
-        .on_pick(|s: &mut AppState, i, tx| {
-            let next = match i {
-                0 => CullFilter::All,
-                1 => CullFilter::PicksOnly,
-                _ => CullFilter::MinRating(3),
-            };
-            s.set_filter_tx(next, tx);
-        })
-        .build(k);
+    let filter_ctrl = StudioSegmented::new(
+        "filmstrip-filter-seg",
+        filter_sel,
+        vec![
+            StudioSegment::new(0u8, "All"),
+            StudioSegment::new(1u8, "Picks"),
+            StudioSegment::new(2u8, "★3+"),
+        ],
+    )
+    .compact(true)
+    .equal_width(false)
+    .aria_label("Filmstrip filter")
+    .on_select(|s: &mut AppState, i, tx| {
+        let next = match i {
+            0 => CullFilter::All,
+            1 => CullFilter::PicksOnly,
+            _ => CullFilter::MinRating(3),
+        };
+        s.set_filter_tx(next, tx);
+    })
+    .build(theme);
 
     let active_tag = s
         .catalog
@@ -167,19 +179,16 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
         );
     }
 
-    let auto_adv_btn = Button::new("Auto-Adv")
-        .variant(if s.auto_advance {
-            ButtonVariant::Contrast
-        } else {
-            ButtonVariant::GhostMuted
-        })
-        .control_size(ControlSize::Small)
+    let auto_adv_btn = StudioButton::new("Auto-Adv")
+        .variant(StudioButtonVariant::Secondary)
+        .compact(true)
+        .active(s.auto_advance)
         .help("Advance to next frame automatically after rating, flagging, or tagging")
         .on_press_tx(|s: &mut AppState, tx| {
             s.auto_advance = !s.auto_advance;
             s.sync_window_state(tx);
         })
-        .build(k);
+        .build(theme);
 
     let header = row()
         .key("filmstrip-header")
@@ -190,7 +199,7 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
         .justify_between()
         .border_sides(
             [border::NONE, border::NONE, border::REGULAR, border::NONE],
-            k.c.border_muted,
+            theme.divider,
         )
         .child(
             row()
@@ -198,23 +207,24 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
                 .gap(space::MD)
                 .child(
                     icon(&icons::FOLDER, size::ICON_MD)
-                        .color(k.c.icon_muted)
+                        .color(theme.ink_muted)
                         .a11y_hidden(),
                 )
                 .child(
                     text(title_str)
                         .font(ty::control_label_medium(k))
-                        .color(k.c.text_base),
+                        .color(theme.ink),
                 )
                 .child(
-                    Badge::new(format!("{}/{}", visible.len(), total))
-                        .variant(BadgeVariant::Subtle)
-                        .build(k),
+                    StudioBadge::new(format!("{}/{}", visible.len(), total))
+                        .tone(StudioBadgeTone::Neutral)
+                        .mono(true)
+                        .build(theme),
                 )
                 .child(
-                    Badge::new(format!("{picks} Picks"))
-                        .variant(BadgeVariant::Neutral)
-                        .build(k),
+                    StudioBadge::new(format!("{picks} Picks"))
+                        .tone(StudioBadgeTone::Accent)
+                        .build(theme),
                 ),
         )
         .child(
@@ -230,26 +240,24 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
                 .gap(space::SM)
                 .child(auto_adv_btn)
                 .child(
-                    Button::new("Open Folder…")
-                        .variant(ButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Small)
+                    StudioButton::new("Open Folder…")
+                        .variant(StudioButtonVariant::Ghost)
+                        .compact(true)
                         .icon(&icons::FOLDER_ADD_LEFT)
-                        .shortcut("cmd+shift+o")
+                        .help("Open Folder (⌘⇧O)")
                         .on_press_tx(|_: &mut AppState, tx| trigger_open_folder(tx))
-                        .build(k),
+                        .build(theme),
                 )
                 .child(
-                    IconButton::new(&icons::CLOSE)
-                        .variant(IconButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Small)
-                        .label("Hide Filmstrip")
-                        .help("Close filmstrip")
-                        .shortcut("F")
+                    StudioIconButton::new(&icons::CLOSE, "Hide Filmstrip")
+                        .variant(StudioButtonVariant::Ghost)
+                        .compact()
+                        .help("Close filmstrip (F)")
                         .on_press_tx(|s: &mut AppState, tx| {
                             s.show_filmstrip = false;
                             s.sync_window_state(tx);
                         })
-                        .build(k),
+                        .build(theme),
                 ),
         );
 
@@ -372,10 +380,10 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
         .label("Photo filmstrip")
         .w_full()
         .h(bar_h)
-        .fill(k.c.bg_deep)
+        .fill(theme.chrome_bg)
         .border_sides(
             [border::REGULAR, border::NONE, border::NONE, border::NONE],
-            k.c.border_base,
+            theme.divider,
         )
         .child(header)
         .child(scroll_strip)
@@ -441,6 +449,7 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize) -> El {
         );
     }
 
+    let theme = tokens::active_theme();
     if picked {
         preview = preview.child(
             row()
@@ -448,10 +457,10 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize) -> El {
                 .size(size::FLAG_BADGE, size::FLAG_BADGE)
                 .center()
                 .radius(radius::circle(size::FLAG_BADGE))
-                .fill(k.c.success.fg)
+                .fill(theme.green)
                 .child(
                     icon(&icons::CHECK, size::ICON_XS)
-                        .color(k.c.black)
+                        .color(Color::WHITE)
                         .a11y_hidden(),
                 ),
         );
@@ -462,10 +471,10 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize) -> El {
                 .size(size::FLAG_BADGE, size::FLAG_BADGE)
                 .center()
                 .radius(radius::circle(size::FLAG_BADGE))
-                .fill(k.c.danger.fg)
+                .fill(theme.danger)
                 .child(
                     icon(&icons::CLOSE, size::ICON_XS)
-                        .color(k.c.white)
+                        .color(Color::WHITE)
                         .a11y_hidden(),
                 ),
         );
@@ -524,22 +533,28 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize) -> El {
         .label(format!("Select photo {name}"))
         .focusable(true)
         .focus_ring(border::FOCUS_RING, -border::FOCUS_RING, k.c.border_focus)
+        .press_scale(0.98)
         .w(size::THUMB_CARD_W)
         .gap(space::XS)
         .padding(space::TIGHT)
-        .radius(k.radius.md)
-        .fill(if active { k.c.layer_02 } else { k.c.bg_base })
-        .hover(k.c.hover)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(if active {
+            theme.accent_soft
+        } else {
+            theme.card_bg
+        })
+        .hover(theme.recessed_hover)
         .border(
             if active {
                 border::ACTIVE
             } else {
                 border::HAIRLINE
             },
-            color::pill_border(k, active),
+            if active { theme.accent } else { theme.border },
         )
-        .child(preview)
-        .child(footer)
+        .child(preview.mark(MARK_FLAT))
+        .child(footer.mark(MARK_FLAT))
         .on_press_tx(move |s: &mut AppState, tx| {
             if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
                 s.switch_catalog_index_tx(target, tx);
@@ -552,7 +567,7 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize) -> El {
     if rejected && !active {
         card.layer_opacity(color::REJECT_CARD_OPACITY)
     } else {
-        card
+        card.mark(MARK_THUMB)
     }
 }
 

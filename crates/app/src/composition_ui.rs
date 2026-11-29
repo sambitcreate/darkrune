@@ -8,10 +8,11 @@ use rune_editor_core::CompositionGrid;
 use rune_editor_core::geometry::{
     GRID_ORIENT_FLIP_H, GRID_ORIENT_FLIP_V, GRID_ORIENT_TRANSPOSE, rotate_grid_orientation,
 };
-use rune_kit::{Kit, SegmentedControl};
+use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{border, color, space, ty};
+use crate::tokens::{self, border, space, ty};
+use crate::ui::{StudioSegment, StudioSegmented};
 
 const CLASSIC: [CompositionGrid; 4] = [
     CompositionGrid::None,
@@ -35,28 +36,38 @@ fn orient_btn(
     active: bool,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    let theme = tokens::active_theme();
     row()
         .key(key)
         .role("button")
         .label(label)
         .focusable(true)
+        .press_scale(0.97)
         .grow(1.0)
         .min_w(0.0)
         .justify_center()
         .px(space::SM)
         .py(space::SM)
-        .radius(k.radius.sm)
-        .fill(color::pill_fill(k, active))
-        .hover(k.c.hover)
-        .border(border::HAIRLINE, color::pill_border(k, active))
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(if active {
+            theme.accent_soft
+        } else {
+            theme.recessed_bg
+        })
+        .hover(theme.recessed_hover)
+        .border(
+            border::HAIRLINE,
+            if active {
+                theme.accent.alpha(0.45)
+            } else {
+                theme.border
+            },
+        )
         .child(
             text(label)
                 .font(ty::control_label_medium(k))
-                .color(if active {
-                    k.c.text_accent
-                } else {
-                    k.c.text_base
-                })
+                .color(if active { theme.accent } else { theme.ink })
                 .truncate_fade(),
         )
         .on_press_tx(on_press)
@@ -64,31 +75,34 @@ fn orient_btn(
 
 /// Body of the inspector's COMPOSITION GRID card.
 pub fn composition_grid_body(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let geo = &s.recipe.geometry;
-    let classic_labels = CLASSIC.map(CompositionGrid::label);
-    let golden_labels = GOLDEN.map(CompositionGrid::label);
-    let classic =
-        SegmentedControl::new(&classic_labels, CLASSIC.iter().position(|&g| g == geo.grid))
-            .label("Composition grid overlay")
-            .width(None)
-            .on_pick(|s: &mut AppState, i, tx| {
-                set_grid(s, tx, CLASSIC.get(i).copied().unwrap_or_default());
-            })
-            .build(k);
-    let golden = SegmentedControl::new(&golden_labels, GOLDEN.iter().position(|&g| g == geo.grid))
-        .label("Golden composition guide")
-        .width(None)
-        .on_pick(|s: &mut AppState, i, tx| {
-            set_grid(
-                s,
-                tx,
-                GOLDEN
-                    .get(i)
-                    .copied()
-                    .unwrap_or(CompositionGrid::GoldenSpiral),
-            );
-        })
-        .build(k);
+    let classic = StudioSegmented::new(
+        "comp-grid-classic",
+        geo.grid,
+        CLASSIC
+            .iter()
+            .map(|&g| StudioSegment::new(g, g.label()))
+            .collect(),
+    )
+    .compact(true)
+    .full_width(true)
+    .aria_label("Composition grid overlay")
+    .on_select(|s: &mut AppState, g, tx| set_grid(s, tx, g))
+    .build(theme);
+    let golden = StudioSegmented::new(
+        "comp-grid-golden",
+        geo.grid,
+        GOLDEN
+            .iter()
+            .map(|&g| StudioSegment::new(g, g.label()))
+            .collect(),
+    )
+    .compact(true)
+    .full_width(true)
+    .aria_label("Golden composition guide")
+    .on_select(|s: &mut AppState, g, tx| set_grid(s, tx, g))
+    .build(theme);
     let mut body = col()
         .key("composition-grid-body")
         .w_full()

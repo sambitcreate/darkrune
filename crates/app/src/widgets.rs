@@ -4,7 +4,8 @@
 use std::cell::Cell;
 
 use rune::{
-    Color, Cursor, Drag, El, Key, KeyEvent, LineCap, Phase, Shape, Tx, col, el, icon, row, text,
+    Color, Cursor, Drag, El, Haptic, Icon, Key, KeyEvent, LineCap, Phase, Shape, Tx, col, el, icon,
+    row, text,
 };
 use rune_editor_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, BUILTIN_CAMERA_PROFILES, BlackAndWhiteParams,
@@ -29,11 +30,44 @@ use crate::state::{
     LevelsChannel, descriptor_default, descriptor_range, scalar_default, scalar_range,
 };
 use crate::tokens::{self, border, color, radius, size, space, ty};
+use crate::ui::{
+    ICON_SUN, InspectorNavStyle, RailItem, SpectralSlider, StudioSegment, StudioSegmented,
+    StudioSlider, VERTICAL_RAIL_W, VerticalIconRail, collapsible_studio_card,
+    slider_fine_drag_value, slider_kbd_step, slider_value_from_norm, studio_card,
+    studio_disclosure_row,
+};
+
+/// Bespoke 16×16 vector icons for the right-edge `VerticalIconRail` inspector tabs.
+static ICON_RAIL_COLOR: Icon = Icon {
+    name: "rail-color",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="5.5" r="3.2" stroke="currentColor" stroke-width="1.35" fill="none"/><circle cx="5.7" cy="9.8" r="3.2" stroke="currentColor" stroke-width="1.35" fill="none"/><circle cx="10.3" cy="9.8" r="3.2" stroke="currentColor" stroke-width="1.35" fill="none"/>"#,
+};
+static ICON_RAIL_DETAIL: Icon = Icon {
+    name: "rail-detail",
+    view: 16.0,
+    body: r#"<path d="M8 2.2 13.8 13H2.2L8 2.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/><path d="M8 6.4v4.2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
+static ICON_RAIL_CROP: Icon = Icon {
+    name: "rail-crop",
+    view: 16.0,
+    body: r#"<path d="M4.5 2v9.5H14M2 4.5h9.5V14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+static ICON_RAIL_LAYERS: Icon = Icon {
+    name: "rail-layers",
+    view: 16.0,
+    body: r#"<path d="M8 2.4 13.8 5.6 8 8.8 2.2 5.6 8 2.4Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/><path d="M2.2 8.4 8 11.6 13.8 8.4M2.2 11 8 14.2 13.8 11" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+static ICON_RAIL_STYLE: Icon = Icon {
+    name: "rail-style",
+    view: 16.0,
+    body: r#"<path d="M8 2.2 9.4 6.2 13.6 7.5 9.4 8.8 8 12.8 6.6 8.8 2.4 7.5 6.6 6.2 8 2.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/>"#,
+};
 
 thread_local! {
-    /// Width delta (`clamped_inspector_w - size::INSPECTOR_W`) while building `right_inspector`,
-    /// so sliders, levels strip, and tone curve stretch smoothly with resizable inspector width
-    /// without changing `pub(crate)` helper signatures.
+    /// Width delta (`content_col_w - size::INSPECTOR_W`) while building `right_inspector`,
+    /// subtracting the right-edge `VerticalIconRail` width when `InspectorNavStyle::Rail` is active
+    /// so sliders, histogram, levels strip, color wheels, and tone curve fit cleanly with zero overflow.
     static ACTIVE_INSPECTOR_DELTA: Cell<f32> = const { Cell::new(0.0) };
 
     /// Drag anchor for `⌥`-drag `0.2×` fine precision delta scrubbing: `(anchor_val, anchor_dx, alt_active)`.
@@ -43,8 +77,8 @@ thread_local! {
 struct InspectorDeltaGuard(f32);
 
 impl InspectorDeltaGuard {
-    fn enter(inspector_w: f32) -> Self {
-        let prev = ACTIVE_INSPECTOR_DELTA.replace(inspector_w - size::INSPECTOR_W);
+    fn enter(inspector_w: f32, rail_w: f32) -> Self {
+        let prev = ACTIVE_INSPECTOR_DELTA.replace(inspector_w - rail_w - size::INSPECTOR_W);
         Self(prev)
     }
 }
@@ -56,22 +90,20 @@ impl Drop for InspectorDeltaGuard {
 }
 
 #[inline]
-fn active_card_inner_w() -> f32 {
+pub(crate) fn active_card_inner_w() -> f32 {
     (size::CARD_INNER_W + ACTIVE_INSPECTOR_DELTA.get()).max(180.0)
 }
 
 #[inline]
-fn scaled_card_w(base_w: f32) -> f32 {
+pub(crate) fn scaled_card_w(base_w: f32) -> f32 {
     (base_w + ACTIVE_INSPECTOR_DELTA.get()).max(120.0)
 }
 
 /// Pinned live RGB + Luminance histogram with shadow/highlight clipping telemetry
 /// and a fixed-height live cursor `RGB • HSL • Lab` color readout footer.
 pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
-    let inspector_w = s
-        .inspector_w
-        .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W);
-    let w = (size::HISTOGRAM_W + (inspector_w - size::INSPECTOR_W)).max(180.0);
+    let theme = tokens::active_theme();
+    let w = active_card_inner_w();
     let h = size::HISTOGRAM_H;
     let step = w / (HISTOGRAM_BINS.saturating_sub(1).max(1)) as f32;
 
@@ -102,31 +134,31 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             [gx, h],
             border::HAIRLINE,
             LineCap::Butt,
-            k.c.border_muted,
+            theme.divider,
         );
     }
 
     shape = shape
-        .fill(l_poly, color::hist_luma_fill())
+        .fill(l_poly, theme.hist_luma_fill)
         .fill(r_poly, color::hist_r_fill())
         .fill(g_poly, color::hist_g_fill())
         .fill(b_poly, color::hist_b_fill())
         .stroke(r_line, border::REGULAR, color::hist_r_stroke())
         .stroke(g_line, border::REGULAR, color::hist_g_stroke())
         .stroke(b_line, border::REGULAR, color::hist_b_stroke())
-        .stroke(l_line, border::REGULAR, color::hist_luma_stroke());
+        .stroke(l_line, border::REGULAR, theme.hist_luma_stroke);
 
     let shadow_clip = s.histogram.shadow_clip_pct;
     let highlight_clip = s.histogram.highlight_clip_pct;
     let blk_color = if shadow_clip > 0.5 {
         k.c.info.fg
     } else {
-        k.c.text_muted
+        theme.ink_muted
     };
     let wht_color = if highlight_clip > 0.5 {
-        k.c.danger.fg
+        theme.danger
     } else {
-        k.c.text_muted
+        theme.ink_muted
     };
 
     let pin_btn = IconButton::new(&icons::SELECT_ELEMENT)
@@ -160,7 +192,7 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
                 .child(
                     text("HISTOGRAM")
                         .font(ty::section_header(k))
-                        .color(k.c.text_muted),
+                        .color(theme.ink_muted),
                 )
                 .child(info_badge(
                     k,
@@ -189,7 +221,10 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
         .key("histogram-canvas")
         .w_full()
         .h(h)
-        .radius(k.radius.sm)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.divider)
         .shape(shape);
 
     // Fixed-height 1-line color probe footer so hovering never causes layout jitter.
@@ -202,8 +237,34 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
                 c.rgb8[1] as f32 / 255.0,
                 c.rgb8[2] as f32 / 255.0,
             ))
-            .border(border::HAIRLINE, k.c.border_strong)
+            .border(border::HAIRLINE, theme.border_strong)
             .a11y_hidden();
+        let probe_font = if w < 305.0 {
+            rune::TextStyle {
+                size: 9.5,
+                line_height: 14.0,
+                ..ty::mono_probe(k)
+            }
+        } else {
+            ty::mono_probe(k)
+        };
+        let secondary_readout = if s.probe_cmyk {
+            crate::color_probe::cmyk_label(c.rgb8)
+        } else {
+            let lab_a = if c.lab[1].abs() < 0.5 { 0.0 } else { c.lab[1] };
+            let lab_b = if c.lab[2].abs() < 0.5 { 0.0 } else { c.lab[2] };
+            if w < 305.0 {
+                format!(
+                    "H {:.0}° {:.0} {:.0} · L {:.0} {:+.0} {:+.0}",
+                    c.hsl[0], c.hsl[1], c.hsl[2], c.lab[0], lab_a, lab_b
+                )
+            } else {
+                format!(
+                    "HSL {:.0}° {:.0} {:.0} · Lab {:.0} {:+.0} {:+.0}",
+                    c.hsl[0], c.hsl[1], c.hsl[2], c.lab[0], lab_a, lab_b
+                )
+            }
+        };
         row()
             .key("color-probe-footer")
             .w_full()
@@ -213,30 +274,18 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             .gap(space::XS)
             .child(
                 row().items_center().gap(space::XS).child(swatch).child(
-                    text(format!(
-                        "RGB {:>3} {:>3} {:>3}",
-                        c.rgb8[0], c.rgb8[1], c.rgb8[2]
-                    ))
-                    .font(ty::mono_probe(k))
-                    .color(k.c.text_base),
+                    text(format!("RGB {} {} {}", c.rgb8[0], c.rgb8[1], c.rgb8[2]))
+                        .font(probe_font)
+                        .color(theme.ink),
                 ),
             )
             .child(
-                text(if s.probe_cmyk {
-                    crate::color_probe::cmyk_label(c.rgb8)
-                } else {
-                    format!(
-                        "HSL {:.0}° {:.0} {:.0} · Lab {:.0} {:+.0} {:+.0}",
-                        c.hsl[0],
-                        c.hsl[1],
-                        c.hsl[2],
-                        c.lab[0],
-                        if c.lab[1].abs() < 0.5 { 0.0 } else { c.lab[1] },
-                        if c.lab[2].abs() < 0.5 { 0.0 } else { c.lab[2] }
-                    )
-                })
-                .font(ty::mono_probe(k))
-                .color(k.c.text_muted),
+                text(secondary_readout)
+                    .font(probe_font)
+                    .color(theme.ink_muted)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate_fade(),
             )
     } else {
         row()
@@ -249,18 +298,12 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             .child(
                 text("Hover photo to sample")
                     .font(ty::caption(k))
-                    .color(k.c.text_faint),
+                    .color(theme.ink_faint),
             )
     };
 
-    let mut card = col()
-        .key("histogram-card")
-        .w_full()
+    let mut card = studio_card(theme, "histogram-card")
         .gap(space::ROW_GAP)
-        .padding(space::CARD_PAD)
-        .radius(k.radius.lg)
-        .fill(k.c.bg_deep)
-        .border(border::HAIRLINE, k.c.border_base)
         .child(header)
         .child(plot)
         .child(probe_footer);
@@ -359,19 +402,11 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
     card
 }
 
-/// Subtle 0.5pt hairline divider separating a Capture One tool card header from its controls.
-fn card_header_divider(k: &Kit) -> El {
-    el().w_full()
-        .h(border::HAIRLINE)
-        .fill(k.c.border_muted)
-        .a11y_hidden()
-}
-
 /// Reusable inline Tier 1 `Advanced ▸` progressive disclosure toggle row.
 /// Displays an accent modified-count pill whenever hidden Tier 1 controls are non-default.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn advanced_disclosure_row(
-    k: &Kit,
+    _k: &Kit,
     key: &'static str,
     label: &'static str,
     is_open: bool,
@@ -379,87 +414,19 @@ pub(crate) fn advanced_disclosure_row(
     total_count: usize,
     on_toggle: fn(&mut AppState),
 ) -> El {
-    let chevron = if is_open {
-        &icons::CHEVRON_DOWN
-    } else {
-        &icons::CHEVRON_RIGHT
-    };
-
-    let mut right_el = row().items_center().gap(space::XS);
-    if modified_count > 0 {
-        right_el = right_el.child(
-            row()
-                .items_center()
-                .gap(space::XS)
-                .px(space::SM)
-                .h(18.0)
-                .radius(radius::circle(18.0))
-                .fill(k.c.text_accent.alpha(0.16))
-                .border(border::HAIRLINE, k.c.text_accent.alpha(0.45))
-                .child(
-                    el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
-                        .radius(radius::circle(size::MODIFIED_DOT))
-                        .fill(k.c.text_accent)
-                        .a11y_hidden(),
-                )
-                .child(
-                    text(format!("{modified_count} active"))
-                        .font(ty::mono_probe(k))
-                        .color(k.c.text_accent),
-                ),
-        );
-    } else if total_count > 0 {
-        right_el = right_el.child(
-            text(format!("{total_count}"))
-                .font(ty::mono_probe(k))
-                .color(k.c.text_faint),
-        );
-    }
-
-    row()
-        .key(key)
-        .role("button")
-        .label(format!("Toggle {label}"))
-        .expanded(is_open)
-        .focusable(true)
-        .w_full()
-        .h(size::PILL_H)
-        .px(space::MD)
-        .items_center()
-        .justify_between()
-        .radius(k.radius.md)
-        .fill(if is_open { k.c.layer_02 } else { k.c.bg_base })
-        .hover(k.c.layer_02)
-        .border(
-            border::HAIRLINE,
-            if is_open || modified_count > 0 {
-                k.c.border_base
-            } else {
-                k.c.border_muted
-            },
-        )
-        .child(
-            row()
-                .items_center()
-                .gap(space::SM)
-                .child(
-                    icon(chevron, size::ICON_XS)
-                        .color(k.c.icon_muted)
-                        .a11y_hidden(),
-                )
-                .child(text(label).font(ty::control_label(k)).color(
-                    if is_open || modified_count > 0 {
-                        k.c.text_base
-                    } else {
-                        k.c.text_muted
-                    },
-                )),
-        )
-        .child(right_el)
-        .on_press(on_toggle)
+    let theme = tokens::active_theme();
+    studio_disclosure_row(
+        theme,
+        key,
+        label,
+        is_open,
+        modified_count,
+        total_count,
+        on_toggle,
+    )
 }
 
-/// Collapsible Capture One / OpenCode `Studio Airy` tool card with disclosure chevron,
+/// Collapsible dual Light/Dark Studio tool card with spring-rotating disclosure chevron,
 /// uppercase title, subtle modified indicator dot, trailing `ⓘ` hover info badge, and
 /// compact right-aligned actions.
 #[allow(clippy::too_many_arguments)]
@@ -475,72 +442,19 @@ pub(crate) fn collapsible_section_card(
     header_actions: Option<El>,
     content: El,
 ) -> El {
-    let chevron = if open {
-        &icons::CHEVRON_DOWN
-    } else {
-        &icons::CHEVRON_RIGHT
-    };
-
-    let mut toggle = row()
-        .role("button")
-        .label(format!("Toggle {title}"))
-        .expanded(open)
-        .focusable(true)
-        .radius(k.radius.xs)
-        .items_center()
-        .gap(space::SM)
-        .child(
-            icon(chevron, size::ICON_SM)
-                .color(k.c.icon_muted)
-                .a11y_hidden(),
-        )
-        .child(text(title).font(ty::section_header(k)).color(if modified {
-            k.c.text_base
-        } else {
-            k.c.text_muted
-        }));
-    if modified {
-        toggle = toggle.child(
-            el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
-                .radius(radius::circle(size::MODIFIED_DOT))
-                .fill(color::tool_modified_dot(k))
-                .a11y_hidden(),
-        );
-    }
-    let toggle = toggle.on_press(on_toggle);
-
-    let title_cluster = row()
-        .items_center()
-        .gap(space::SM)
-        .child(toggle)
-        .child(info_badge(
-            k,
-            info,
-            hovered_info.is_some_and(|h| h.title == info.title),
-        ));
-
-    let mut header = row()
-        .w_full()
-        .justify_between()
-        .items_center()
-        .child(title_cluster);
-    if let Some(actions) = header_actions {
-        header = header.child(actions);
-    }
-
-    let mut card = col()
-        .key(key)
-        .w_full()
-        .gap(space::CARD_HEADER_GAP)
-        .padding(space::CARD_PAD)
-        .radius(k.radius.lg)
-        .fill(k.c.layer_01)
-        .border(border::HAIRLINE, k.c.border_base)
-        .child(header);
-    if open {
-        card = card.child(card_header_divider(k)).child(content);
-    }
-    card
+    let theme = tokens::active_theme();
+    let badge = info_badge(k, info, hovered_info.is_some_and(|h| h.title == info.title));
+    collapsible_studio_card(
+        theme,
+        key,
+        title,
+        open,
+        modified,
+        on_toggle,
+        Some(badge),
+        header_actions,
+        content,
+    )
 }
 
 pub(crate) fn mini_reset_btn(
@@ -566,70 +480,56 @@ fn mini_auto_btn(
     help: &'static str,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    let theme = tokens::active_theme();
     row()
         .key(key)
         .role("button")
         .label(help)
         .help(help)
         .focusable(true)
+        .press_scale(0.94)
         .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
         .center()
-        .radius(k.radius.sm)
-        .fill(k.c.bg_base)
-        .hover(k.c.hover)
-        .border(border::HAIRLINE, k.c.border_base)
-        .child(text("A").font(ty::mono_compact(k)).color(k.c.text_muted))
-        .on_press_tx(on_press)
+        .radius(theme.thumb_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .hover(theme.recessed_hover)
+        .border(border::HAIRLINE, theme.border)
+        .child(text("A").font(ty::mono_compact(k)).color(theme.ink_muted))
+        .on_press_tx(move |s: &mut AppState, tx| {
+            if s.appearance.haptics {
+                tx.haptic(Haptic::Selection);
+            }
+            on_press(s, tx);
+        })
 }
 
 /// Maps a normalized `[0, 1]` scrub position into `min..=max` with a subtle
 /// magnetic zero detent around `reset_val` for effortless neutral resets.
 #[inline]
 fn capsule_value_from_norm(norm: f32, min: f32, max: f32, reset_val: f32) -> f32 {
-    let span = max - min;
-    if !span.is_finite() || span <= 0.0 {
-        return min;
-    }
-    let n = norm.clamp(0.0, 1.0);
-    let reset_norm = ((reset_val - min) / span).clamp(0.0, 1.0);
-    if reset_norm > 0.02 && reset_norm < 0.98 && (n - reset_norm).abs() < 0.016 {
-        return reset_val;
-    }
-    (min + n * span).clamp(min, max)
+    slider_value_from_norm(norm, min, max, reset_val).0
 }
 
 /// Fine `⌥`-drag delta scrub (`0.2×` sensitivity around the drag anchor value,
 /// without magnetic zero snapping so `0.01` micro-adjustments near zero work cleanly).
 #[inline]
 fn capsule_fine_drag_value(anchor_val: f32, dx: f32, width: f32, min: f32, max: f32) -> f32 {
-    let span = max - min;
-    if !span.is_finite() || span <= 0.0 {
-        return anchor_val.clamp(min, max);
-    }
-    let w = width.max(1.0);
-    (anchor_val + (dx / w) * span * 0.2).clamp(min, max)
+    slider_fine_drag_value(anchor_val, dx, width, min, max)
 }
 
 /// Keyboard nudge step for focused Scrubbable Capsules:
 /// `Shift+Arrow` = `5×` coarse, `Option+Arrow` = `0.2×` fine, plain `Arrow` = standard (`1/40` span).
 #[inline]
 fn capsule_kbd_step(span: f32, shift: bool, alt: bool) -> f32 {
-    let base = (span / 40.0).max(1e-4);
-    if shift {
-        base * 5.0
-    } else if alt {
-        base * 0.2
-    } else {
-        base
-    }
+    slider_kbd_step(span, shift, alt)
 }
 
-/// Core token-driven monochrome Scrubbable Capsule slider (no protruding knob;
-/// entire row is horizontally scrubbable, `⌥`-drag enables `0.2×` fine precision,
-/// double-click resets to `reset_val`).
+/// Compact token-driven monochrome Scrubbable Capsule slider (used for miniature 3-Way color
+/// wheel luminance bars where a full Paddle+pill wouldn't fit inside an ~88pt wheel column).
 #[allow(clippy::too_many_arguments)]
 fn capsule_slider_el(
-    k: &Kit,
+    _k: &Kit,
     key: String,
     a11y_label: String,
     height: f32,
@@ -642,6 +542,7 @@ fn capsule_slider_el(
     refresh_histogram: bool,
     setter: impl Fn(&mut DevelopRecipe, f32) + Copy + 'static,
 ) -> El {
+    let theme = tokens::active_theme();
     let min = *range.start();
     let max = *range.end();
     let span = (max - min).max(1e-6);
@@ -650,8 +551,6 @@ fn capsule_slider_el(
     let bipolar = reset_norm > 0.02 && reset_norm < 0.98;
     let modified = (value - reset_val).abs() > (span * 0.0025);
 
-    // Bipolar sliders grow strictly from center `reset_norm` (clean empty capsule at 0);
-    // unipolar sliders grow cleanly from the left edge (`0.0`).
     let origin_norm = if bipolar { reset_norm } else { 0.0 };
     let fill_left = norm.min(origin_norm) * width;
     let fill_w = ((norm - origin_norm).abs() * width).max(0.0);
@@ -673,36 +572,35 @@ fn capsule_slider_el(
         .cursor(Cursor::ResizeColumn)
         .w(width)
         .h(height)
-        .radius(k.radius.lg)
-        .fill(color::capsule_bg(k))
-        .hover(color::capsule_hover(k))
-        .border(border::HAIRLINE, k.c.border_base)
-        .clip_rounded(k.radius.lg);
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(theme.capsule_bg)
+        .hover(theme.capsule_hover)
+        .border(border::HAIRLINE, theme.border)
+        .clip_rounded(theme.pill_radius);
 
-    // Subtle vertical center detent tick for bipolar sliders.
     if bipolar {
         let center_x = (reset_norm * width - size::CAPSULE_ZERO_TICK_W * 0.5).max(0.0);
         capsule = capsule.child(
             el().absolute(center_x, space::XS)
                 .size(size::CAPSULE_ZERO_TICK_W, (height - space::MD).max(2.0))
-                .fill(color::capsule_zero_tick(k))
+                .fill(theme.capsule_zero_tick)
                 .a11y_hidden(),
         );
     }
 
-    // Internal monochrome fill bar + crisp leading edge highlight when non-empty.
     if fill_w >= 0.75 && (bipolar || modified) {
         capsule = capsule
             .child(
                 el().absolute(fill_left, 0.0)
                     .size(fill_w, height)
-                    .fill(color::capsule_fill(k))
+                    .fill(theme.capsule_fill)
                     .a11y_hidden(),
             )
             .child(
                 el().absolute(edge_x, 0.0)
                     .size(size::CAPSULE_EDGE_W, height)
-                    .fill(color::capsule_edge(k))
+                    .fill(theme.capsule_edge)
                     .a11y_hidden(),
             );
     }
@@ -718,7 +616,6 @@ fn capsule_slider_el(
     capsule
         .child(content_row)
         .on_drag(move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
-            // Native AppKit double-click resets cleanly to default value.
             if d.clicks >= 2 {
                 if d.phase == Phase::Down {
                     apply(s, tx, reset_val, true);
@@ -795,7 +692,7 @@ fn capsule_slider_el(
         })
 }
 
-/// Unified OpenCode Scrubbable Capsule photographic slider with tabular mono readout.
+/// Unified Studio photographic slider adapting live to `SliderStyle` (`Capsule`, `Paddle`, `ThinRing`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn develop_slider_inner(
     k: &Kit,
@@ -824,10 +721,11 @@ pub(crate) fn develop_slider_inner(
     )
 }
 
-/// Width-parameterized Scrubbable Capsule slider for nested sub-cards (e.g. Combine Masks).
+/// Width-parameterized Studio slider for nested sub-cards (e.g. Combine Masks) adapting live
+/// to `SliderStyle` (`Capsule`, `Paddle`, `ThinRing`) and active inspector/rail width.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn develop_slider_sized(
-    k: &Kit,
+    _k: &Kit,
     key: impl Into<String>,
     label: &'static str,
     dot_color: Option<Color>,
@@ -839,51 +737,19 @@ pub(crate) fn develop_slider_sized(
     refresh_histogram: bool,
     setter: impl Fn(&mut DevelopRecipe, f32) + Copy + 'static,
 ) -> El {
-    let key_str = key.into();
-    let modified = (value - reset_val).abs() > 0.005;
-
-    let mut label_row = row().items_center().gap(space::SM);
-    if let Some(col_dot) = dot_color {
-        label_row = label_row.child(
-            el().size(size::CHANNEL_DOT, size::CHANNEL_DOT)
-                .radius(radius::circle(size::CHANNEL_DOT))
-                .fill(col_dot)
-                .a11y_hidden(),
-        );
-    }
-    label_row = label_row.child(text(label).font(ty::control_label(k)).color(if modified {
-        k.c.text_base
-    } else {
-        k.c.text_muted
-    }));
-
-    let content_row = row()
-        .w_full()
-        .h_full()
-        .px(space::XL)
-        .items_center()
-        .justify_between()
-        .child(label_row)
-        .child(text(&value_fmt).font(ty::mono_value(k)).color(if modified {
-            k.c.text_base
-        } else {
-            k.c.text_muted
-        }));
-
-    capsule_slider_el(
-        k,
-        key_str,
-        label.to_owned(),
-        size::CAPSULE_SLIDER_H,
-        scaled_card_w(width),
-        value,
-        range,
-        value_fmt,
-        reset_val,
-        content_row,
-        refresh_histogram,
-        setter,
-    )
+    let theme = tokens::active_theme();
+    StudioSlider::new(key, label, value, range, value_fmt)
+        .dot_color(dot_color)
+        .reset_val(reset_val)
+        .width(scaled_card_w(width))
+        .on_change(move |s, v, done, tx| {
+            if refresh_histogram {
+                s.update_slider_tx(done, tx, |r| setter(r, v));
+            } else {
+                s.update_geometry_slider_tx(done, tx, |r| setter(r, v));
+            }
+        })
+        .build(theme)
 }
 
 /// Registry-backed Scrubbable Capsule slider whose bounds and default come directly from
@@ -1693,7 +1559,8 @@ fn color_wheel_disc(k: &Kit, slot: WheelSlot, wheel: ColorWheel, diameter: f32) 
 }
 
 fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
-    let diameter = size::WHEEL_DIAMETER;
+    let diameter =
+        ((active_card_inner_w() - space::SM * 2.0) / 3.0).clamp(64.0, size::WHEEL_DIAMETER);
     let wheel = slot.get(&s.recipe);
     let modified = !wheel.is_neutral();
     let disc = color_wheel_disc(k, slot, wheel, diameter);
@@ -1773,7 +1640,8 @@ fn master_color_wheel_view(s: &AppState, k: &Kit) -> El {
 /// `Highlight` tabs): one large disc, hue/sat telemetry and a full-width Lightness slider.
 fn large_color_wheel_view(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
     let wheel = slot.get(&s.recipe);
-    let disc = color_wheel_disc(k, slot, wheel, size::MASTER_WHEEL_DIAMETER);
+    let diameter = size::MASTER_WHEEL_DIAMETER.min((active_card_inner_w() - 16.0).max(110.0));
+    let disc = color_wheel_disc(k, slot, wheel, diameter);
     let mag = wheel.hue_x.hypot(wheel.hue_y).clamp(0.0, 1.0);
     let telemetry = if mag > 0.01 {
         let deg = wheel
@@ -1836,91 +1704,33 @@ fn large_color_wheel_view(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
         .child(luma_slider)
 }
 
-/// Capture One-style Color Balance card with `3-Way | Master` view switcher.
+/// Capture One-style Color Balance card with `3-Way | Master | Shadow | Mid | High` sliding switcher.
 fn color_wheels_section(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let three_way_modified = !s.recipe.shadows_wheel.is_neutral()
         || !s.recipe.midtones_wheel.is_neutral()
         || !s.recipe.highlights_wheel.is_neutral();
     let master_modified = !s.recipe.master_wheel.is_neutral();
     let all_neutral = !three_way_modified && !master_modified;
 
-    let mode_tab = |view: ColorBalanceView, label: &'static str, modified: bool| {
-        let active = s.color_balance_view == view;
-        let mut pill = row()
-            .key(format!("cb-mode-{label}"))
-            .role("radio")
-            .label(format!("{label} color balance view"))
-            .checked(active)
-            .focusable(true)
-            .grow(1.0)
-            .min_w(0.0)
-            .h(size::PILL_H)
-            .center()
-            .gap(space::TIGHT)
-            .radius(k.radius.sm)
-            .fill(color::pill_fill(k, active))
-            .hover(k.c.hover)
-            .border(
-                if active {
-                    border::REGULAR
-                } else {
-                    border::HAIRLINE
-                },
-                if active {
-                    k.c.border_strong
-                } else {
-                    k.c.border_muted
-                },
-            )
-            .child(text(label).font(ty::section_header(k)).color(if active {
-                k.c.text_base
-            } else {
-                k.c.text_muted
-            }));
-        if modified {
-            pill = pill.child(
-                el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
-                    .radius(radius::circle(size::MODIFIED_DOT))
-                    .fill(color::tool_modified_dot(k))
-                    .a11y_hidden(),
-            );
-        }
-        pill.on_press(move |s: &mut AppState| {
-            s.color_balance_view = view;
-        })
-    };
-
-    let mode_switcher = row()
-        .key("cb-mode-switcher")
-        .role("radiogroup")
-        .label("Color balance mode")
-        .w_full()
-        .gap(space::XS)
-        .child(mode_tab(
-            ColorBalanceView::ThreeWay,
-            "3-Way",
-            three_way_modified,
-        ))
-        .child(mode_tab(
-            ColorBalanceView::Master,
-            "Master",
-            master_modified,
-        ))
-        .child(mode_tab(
-            ColorBalanceView::Shadows,
-            "Shadow",
-            !s.recipe.shadows_wheel.is_neutral(),
-        ))
-        .child(mode_tab(
-            ColorBalanceView::Midtones,
-            "Mid",
-            !s.recipe.midtones_wheel.is_neutral(),
-        ))
-        .child(mode_tab(
-            ColorBalanceView::Highlights,
-            "High",
-            !s.recipe.highlights_wheel.is_neutral(),
-        ));
+    let mode_switcher = StudioSegmented::new(
+        "cb-mode-switcher",
+        s.color_balance_view,
+        vec![
+            StudioSegment::new(ColorBalanceView::ThreeWay, "3-Way"),
+            StudioSegment::new(ColorBalanceView::Master, "Master"),
+            StudioSegment::new(ColorBalanceView::Shadows, "Shadow"),
+            StudioSegment::new(ColorBalanceView::Midtones, "Mid"),
+            StudioSegment::new(ColorBalanceView::Highlights, "High"),
+        ],
+    )
+    .compact(true)
+    .full_width(true)
+    .aria_label("Color balance mode")
+    .on_select(|s: &mut AppState, view, _tx| {
+        s.color_balance_view = view;
+    })
+    .build(theme);
 
     let content = match s.color_balance_view {
         ColorBalanceView::ThreeWay => row()
@@ -3852,34 +3662,49 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
             .child(build_wb_row(&wb_presets_row2));
     }
 
+    let theme = tokens::active_theme();
     let wb_controls = col()
         .w_full()
         .gap(space::ROW_GAP)
         .child(wb_preset_block)
-        .child(develop_scalar_slider(
-            k,
-            "sl-temp",
-            "temperature",
-            "Temperature",
-            r.temperature,
-            format!("{kelvin} K"),
-            |rec, v| {
-                rec.temperature = v;
-                rec.wb_preset = WbPreset::Custom;
-            },
-        ))
-        .child(develop_scalar_slider(
-            k,
-            "sl-tint",
-            "tint",
-            "Tint",
-            r.tint,
-            format!("{:+.0}", r.tint * 100.0),
-            |rec, v| {
-                rec.tint = v;
-                rec.wb_preset = WbPreset::Custom;
-            },
-        ));
+        .child(
+            SpectralSlider::new(
+                "sl-temp",
+                "Temperature",
+                r.temperature,
+                scalar_range("temperature"),
+                format!("{kelvin} K"),
+                SpectralSlider::temperature_stops(),
+            )
+            .reset_val(scalar_default("temperature"))
+            .width(active_card_inner_w())
+            .on_change(|s, v, done, tx| {
+                s.update_slider_tx(done, tx, |rec| {
+                    rec.temperature = v;
+                    rec.wb_preset = WbPreset::Custom;
+                });
+            })
+            .build(theme),
+        )
+        .child(
+            SpectralSlider::new(
+                "sl-tint",
+                "Tint",
+                r.tint,
+                scalar_range("tint"),
+                format!("{:+.0}", r.tint * 100.0),
+                SpectralSlider::tint_stops(),
+            )
+            .reset_val(scalar_default("tint"))
+            .width(active_card_inner_w())
+            .on_change(|s, v, done, tx| {
+                s.update_slider_tx(done, tx, |rec| {
+                    rec.tint = v;
+                    rec.wb_preset = WbPreset::Custom;
+                });
+            })
+            .build(theme),
+        );
     let wb_picker = IconButton::new(&icons::SELECT_ELEMENT)
         .variant(if s.wb_eyedropper_active {
             IconButtonVariant::Contrast
@@ -4632,36 +4457,56 @@ pub(crate) fn crop_pill_btn(
     rest_text_color: Color,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    let theme = tokens::active_theme();
     let mut pill = row()
         .key(key.into())
         .role(role)
         .label(aria_label.into())
         .focusable(true)
+        .press_scale(0.97)
         .grow(1.0)
         .min_w(0.0)
         .h(height)
         .center()
-        .radius(k.radius.sm)
-        .fill(color::pill_fill(k, active))
-        .hover(k.c.hover)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(if active {
+            theme.accent_soft
+        } else {
+            theme.recessed_bg
+        })
+        .hover(if active {
+            theme.accent_soft
+        } else {
+            theme.recessed_hover
+        })
         .border(
             if active {
                 border::REGULAR
             } else {
                 border::HAIRLINE
             },
-            color::pill_border(k, active),
+            if active {
+                theme.accent.alpha(0.45)
+            } else {
+                theme.border
+            },
         )
         .child(
             text(text_label)
                 .font(ty::section_header(k))
                 .color(if active {
-                    k.c.text_accent
+                    theme.accent
                 } else {
                     rest_text_color
                 }),
         )
-        .on_press_tx(on_press);
+        .on_press_tx(move |s: &mut AppState, tx| {
+            if s.appearance.haptics {
+                tx.haptic(Haptic::Selection);
+            }
+            on_press(s, tx);
+        });
     if role == "radio" {
         pill = pill.checked(active);
     }
@@ -5362,127 +5207,30 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                 }),
         )
         .child(
-            Switch::new(s.stack_styles)
-                .label("Stack Styles cumulatively")
-                .hide_label()
-                .on_toggle(|s: &mut AppState| s.stack_styles = !s.stack_styles)
-                .build(k),
+            crate::ui::StudioSwitch::new(
+                "sw-stack-styles",
+                "Stack Styles cumulatively",
+                s.stack_styles,
+            )
+            .on_toggle(|s: &mut AppState, _tx| s.stack_styles = !s.stack_styles)
+            .build(tokens::active_theme()),
         );
 
     let strength_w = active_card_inner_w();
     let strength_val = s.style_strength.clamp(0.0, 1.0);
-    let strength_fill = (strength_val * strength_w).max(0.0);
-    let strength_capsule = el()
-        .key("sl-style-strength")
-        .role("slider")
-        .label("Style strength")
-        .help(
-            "Drag horizontally to adjust • ⌥-drag for 0.2× fine precision • Double-click to reset",
-        )
-        .focusable(true)
-        .cursor(Cursor::ResizeColumn)
-        .w(strength_w)
-        .h(size::CAPSULE_SLIDER_H)
-        .radius(k.radius.lg)
-        .fill(color::capsule_bg(k))
-        .hover(color::capsule_hover(k))
-        .border(border::HAIRLINE, k.c.border_base)
-        .clip_rounded(k.radius.lg)
-        .child(
-            el().absolute(0.0, 0.0)
-                .size(strength_fill, size::CAPSULE_SLIDER_H)
-                .fill(color::capsule_fill(k))
-                .a11y_hidden(),
-        )
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(space::LG)
-                .items_center()
-                .justify_between()
-                .child(
-                    text("Strength")
-                        .font(ty::control_label(k))
-                        .color(k.c.text_muted),
-                )
-                .child(
-                    text(format!("{:.0}%", strength_val * 100.0))
-                        .font(ty::mono_value(k))
-                        .color(k.c.text_base),
-                ),
-        )
-        .on_drag(move |s: &mut AppState, d: &mut Drag, _| {
-            if d.clicks >= 2 {
-                if d.phase == Phase::Down {
-                    s.style_strength = 1.0;
-                }
-                return;
-            }
-            let w = d.w.max(1.0);
-            let alt = s.current_mods.alt;
-            match d.phase {
-                Phase::Down => {
-                    let initial = if alt {
-                        strength_val
-                    } else {
-                        (d.x / w).clamp(0.0, 1.0)
-                    };
-                    d.data = initial;
-                    CAPSULE_DRAG_ANCHOR.set((initial, d.dx, alt));
-                    s.style_strength = initial;
-                }
-                Phase::Move | Phase::Up => {
-                    let (mut anchor_val, mut anchor_dx, was_alt) = CAPSULE_DRAG_ANCHOR.get();
-                    if alt && !was_alt {
-                        anchor_val = d.data;
-                        anchor_dx = d.dx;
-                        CAPSULE_DRAG_ANCHOR.set((anchor_val, anchor_dx, true));
-                    }
-                    let v = if alt {
-                        capsule_fine_drag_value(anchor_val, d.dx - anchor_dx, w, 0.0, 1.0)
-                    } else {
-                        let abs_v = (d.x / w).clamp(0.0, 1.0);
-                        if was_alt {
-                            CAPSULE_DRAG_ANCHOR.set((abs_v, d.dx, false));
-                        }
-                        abs_v
-                    };
-                    d.data = v;
-                    s.style_strength = v;
-                }
-            }
-        })
-        .on_key(move |s: &mut AppState, ev: &KeyEvent, _| {
-            let step = capsule_kbd_step(
-                1.0,
-                ev.mods.shift || s.current_mods.shift,
-                ev.mods.alt || s.current_mods.alt,
-            );
-            match &ev.key {
-                Key::Left | Key::Down => {
-                    s.style_strength = (strength_val - step).clamp(0.0, 1.0);
-                    true
-                }
-                Key::Right | Key::Up => {
-                    s.style_strength = (strength_val + step).clamp(0.0, 1.0);
-                    true
-                }
-                Key::Backspace | Key::Delete => {
-                    s.style_strength = 1.0;
-                    true
-                }
-                Key::Home => {
-                    s.style_strength = 0.0;
-                    true
-                }
-                Key::End => {
-                    s.style_strength = 1.0;
-                    true
-                }
-                _ => false,
-            }
-        });
+    let strength_capsule = StudioSlider::new(
+        "sl-style-strength",
+        "Strength",
+        strength_val,
+        0.0..=1.0,
+        format!("{:.0}%", strength_val * 100.0),
+    )
+    .reset_val(1.0)
+    .width(strength_w)
+    .on_change(|s, v, _done, _tx| {
+        s.style_strength = v.clamp(0.0, 1.0);
+    })
+    .build(tokens::active_theme());
 
     let styles_body = col().w_full().gap(space::SM).child(grid_rows);
 
@@ -5759,93 +5507,48 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
         ))
 }
 
-/// Complete tabbed Capture One / OpenCode right inspector with pinned Histogram,
-/// sub-region memoized scrollable controls, and native OpenCode scroll bar.
+/// Complete dual Light/Dark Studio right inspector supporting BOTH right-edge
+/// `InspectorNavStyle::Rail` (`VerticalIconRail` with `matched_in_place` sliding active tile)
+/// and top `InspectorNavStyle::Tabs` (`StudioSegmented`), keeping total `develop-inspector`
+/// width equal to `s.inspector_w` with accurate inner card widths and zero horizontal overflow.
 pub fn right_inspector(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let inspector_w = s
         .inspector_w
         .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W);
-    let _width_guard = InspectorDeltaGuard::enter(inspector_w);
+    let use_rail = s.appearance.inspector_nav == InspectorNavStyle::Rail;
+    let rail_w = if use_rail { VERTICAL_RAIL_W } else { 0.0 };
+    let _width_guard = InspectorDeltaGuard::enter(inspector_w, rail_w);
 
-    let mut tabs = row()
-        .key("inspector-tabs")
-        .role("tablist")
-        .label("Inspector tabs")
-        .w_full()
-        .padding(space::XXS)
-        .gap(space::XXS)
-        .radius(k.radius.md)
-        .fill(k.c.bg_deep)
-        .border(border::HAIRLINE, k.c.border_base);
-    for (idx, &label) in InspectorTab::LABELS.iter().enumerate() {
-        let active = s.active_tab.index() == idx;
-        tabs = tabs.child(
-            row()
-                .key(format!("inspector-tab-{idx}"))
-                .role("tab")
-                .label(label)
-                .checked(active)
-                .controls("inspector-tabpanel")
-                .focusable(true)
-                .focus_ring(
-                    border::FOCUS_RING,
-                    -border::FOCUS_OFFSET_TIGHT,
-                    k.c.border_focus,
-                )
-                .grow(1.0)
-                .min_w(0.0)
-                .h(size::PILL_H)
-                .px(space::XXS)
-                .center()
-                .radius(k.radius.sm)
-                .fill(if active {
-                    k.c.layer_03
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(if active { k.c.layer_03 } else { k.c.hover })
-                .border(
-                    if active {
-                        border::HAIRLINE
-                    } else {
-                        border::NONE
-                    },
-                    if active {
-                        k.c.border_strong
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                )
-                .child(
-                    text(label)
-                        .font(if active {
-                            ty::control_label_medium(k)
-                        } else {
-                            ty::control_label(k)
-                        })
-                        .color(if active {
-                            k.c.text_base
-                        } else {
-                            k.c.text_muted
-                        }),
-                )
-                .on_press(move |s: &mut AppState| {
-                    s.set_active_tab(InspectorTab::from_index(idx));
-                }),
-        );
-    }
-
-    let pinned_header = col()
+    let mut pinned_header = col()
         .key("inspector-pinned")
         .w_full()
         .gap(space::CARD_HEADER_GAP)
         .padding(space::CARD_PAD)
         .border_sides(
             [border::NONE, border::NONE, border::REGULAR, border::NONE],
-            k.c.border_base,
+            theme.divider,
         )
-        .child(histogram_panel(s, k))
-        .child(tabs);
+        .child(histogram_panel(s, k));
+
+    if !use_rail {
+        let segments = InspectorTab::LABELS
+            .iter()
+            .enumerate()
+            .map(|(idx, &label)| StudioSegment::new(InspectorTab::from_index(idx), label))
+            .collect();
+        let tabs = StudioSegmented::new("inspector-tabs", s.active_tab, segments)
+            .compact(true)
+            .full_width(true)
+            .equal_width(true)
+            .as_tablist()
+            .aria_label("Inspector tabs")
+            .on_select(|s: &mut AppState, tab, _tx| {
+                s.set_active_tab(tab);
+            })
+            .build(theme);
+        pinned_header = pinned_header.child(tabs);
+    }
 
     let controls_region = rune::region_with(
         "inspector-controls",
@@ -5883,18 +5586,91 @@ pub fn right_inspector(s: &AppState, k: &Kit) -> El {
         controls_region,
     );
 
-    col()
-        .key("develop-inspector")
-        .w(inspector_w)
-        .h_full()
-        .min_h(0.0)
-        .fill(k.c.bg_base)
-        .border_sides(
-            [border::NONE, border::NONE, border::NONE, border::REGULAR],
-            k.c.border_base,
+    if use_rail {
+        let content_col = col()
+            .key("inspector-content-col")
+            .grow(1.0)
+            .h_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(pinned_header)
+            .child(scroll_viewport);
+        let r = &s.recipe;
+        let light_mod = r.exposure.abs() > 0.005
+            || r.contrast.abs() > 0.005
+            || r.temperature.abs() > 0.005
+            || r.tint.abs() > 0.005
+            || r.highlights.abs() > 0.005
+            || r.shadows.abs() > 0.005
+            || !r.levels.is_identity()
+            || !r.curves.is_identity();
+        let color_mod = !r.shadows_wheel.is_neutral()
+            || !r.midtones_wheel.is_neutral()
+            || !r.highlights_wheel.is_neutral()
+            || !r.master_wheel.is_neutral()
+            || r.vibrance.abs() > 0.005
+            || r.saturation.abs() > 0.005
+            || r.bw.enabled
+            || r.hsl.iter().any(|b| !b.is_neutral());
+        let detail_mod = r.clarity.abs() > 0.005
+            || r.structure.abs() > 0.005
+            || r.dehaze.abs() > 0.005
+            || r.sharpen > 0.005
+            || r.noise_reduction > 0.005
+            || r.vignette.abs() > 0.005
+            || r.grain > 0.005;
+        let crop_mod = !r.geometry.is_identity() || !r.lens.is_identity();
+        let layers_mod = !r.layers.is_empty() || !r.heal_spots.is_empty();
+        let style_mod = r.preset_name.is_some();
+        let meta_mod = !s.meta_editor.keywords.is_empty();
+
+        let rail = VerticalIconRail::new(
+            "inspector-icon-rail",
+            s.active_tab,
+            vec![
+                RailItem::new(InspectorTab::Light, "Light", &ICON_SUN).with_dot(light_mod),
+                RailItem::new(InspectorTab::Color, "Color", &ICON_RAIL_COLOR).with_dot(color_mod),
+                RailItem::new(InspectorTab::Detail, "Detail", &ICON_RAIL_DETAIL)
+                    .with_dot(detail_mod),
+                RailItem::new(InspectorTab::Crop, "Crop", &ICON_RAIL_CROP).with_dot(crop_mod),
+                RailItem::new(InspectorTab::Layers, "Layers", &ICON_RAIL_LAYERS)
+                    .with_dot(layers_mod),
+                RailItem::new(InspectorTab::Presets, "Style", &ICON_RAIL_STYLE).with_dot(style_mod),
+                RailItem::new(InspectorTab::Metadata, "Info", &icons::INFO).with_dot(meta_mod),
+            ],
         )
-        .child(pinned_header)
-        .child(scroll_viewport)
+        .width(VERTICAL_RAIL_W)
+        .on_select(|s: &mut AppState, tab, _tx| {
+            s.set_active_tab(tab);
+        })
+        .build(theme);
+
+        row()
+            .key("develop-inspector")
+            .w(inspector_w)
+            .h_full()
+            .min_h(0.0)
+            .fill(theme.canvas_bg)
+            .border_sides(
+                [border::NONE, border::NONE, border::NONE, border::REGULAR],
+                theme.divider,
+            )
+            .child(content_col)
+            .child(rail)
+    } else {
+        col()
+            .key("develop-inspector")
+            .w(inspector_w)
+            .h_full()
+            .min_h(0.0)
+            .fill(theme.canvas_bg)
+            .border_sides(
+                [border::NONE, border::NONE, border::NONE, border::REGULAR],
+                theme.divider,
+            )
+            .child(pinned_header)
+            .child(scroll_viewport)
+    }
 }
 
 #[cfg(test)]

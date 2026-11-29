@@ -9,16 +9,17 @@ use std::rc::Rc;
 
 use rune::{Color, El, GrowthSpec, ScrollSpec, SurfaceFit, col, el, icon, row, text};
 use rune_editor_core::{ColorTag, CullFilter, CullFlag};
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch,
-    TextInput,
-};
+use rune_kit::{Kit, TextInput};
 use rune_theme_opencode::icons;
 
 use crate::list_view::{open_photo_context_menu_by_path, resolve_catalog_index};
 use crate::menu::{trigger_open_folder, trigger_watch_hot_folder};
 use crate::state::AppState;
-use crate::tokens::{border, color, radius, size, space, ty};
+use crate::tokens::{self, border, color, radius, size, space, ty};
+use crate::ui::{
+    StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
+    StudioSegmented, StudioSwitch,
+};
 
 /// Estimated vertical height of one grid card row (padding + preview + 2 text lines + stars).
 const GRID_ROW_ESTIMATE_H: f32 = 220.0;
@@ -39,6 +40,7 @@ fn grid_column_count(viewport_width: Option<f32>) -> usize {
 }
 
 pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let (total, picks, _rejects) = s.catalog.counts();
     let visible = crate::assist_ui::sort_visible(
         s,
@@ -53,23 +55,32 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Session Browser".to_owned());
 
-    let filter_sel = match s.catalog.filter {
-        CullFilter::All => Some(0),
-        CullFilter::PicksOnly => Some(1),
-        CullFilter::MinRating(_) => Some(2),
+    let filter_sel: u8 = match s.catalog.filter {
+        CullFilter::All => 0,
+        CullFilter::PicksOnly => 1,
+        CullFilter::MinRating(_) => 2,
     };
-    let filter_ctrl = SegmentedControl::new(&["All", "Picks", "★3+"], filter_sel)
-        .label("Grid browser filter")
-        .fit()
-        .on_pick(|s: &mut AppState, i, tx| {
-            let next = match i {
-                0 => CullFilter::All,
-                1 => CullFilter::PicksOnly,
-                _ => CullFilter::MinRating(3),
-            };
-            s.set_filter_tx(next, tx);
-        })
-        .build(k);
+    let filter_ctrl = StudioSegmented::new(
+        "grid-filter-seg",
+        filter_sel,
+        vec![
+            StudioSegment::new(0u8, "All"),
+            StudioSegment::new(1u8, "Picks"),
+            StudioSegment::new(2u8, "★3+"),
+        ],
+    )
+    .compact(true)
+    .equal_width(false)
+    .aria_label("Grid browser filter")
+    .on_select(|s: &mut AppState, i, tx| {
+        let next = match i {
+            0 => CullFilter::All,
+            1 => CullFilter::PicksOnly,
+            _ => CullFilter::MinRating(3),
+        };
+        s.set_filter_tx(next, tx);
+    })
+    .build(theme);
 
     // 7 Capture One Color Tag filter dots (+ Clear dot)
     let mut tag_filter_row = row()
@@ -155,20 +166,22 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
             text("Auto-Advance")
                 .font(ty::caption(k))
                 .color(if s.auto_advance {
-                    k.c.text_base
+                    theme.ink
                 } else {
-                    k.c.text_muted
+                    theme.ink_muted
                 }),
         )
         .child(
-            Switch::new(s.auto_advance)
-                .label("Auto-Advance on rate, flag, or tag")
-                .hide_label()
-                .on_toggle_tx(|s: &mut AppState, tx| {
-                    s.auto_advance = !s.auto_advance;
-                    s.sync_window_state(tx);
-                })
-                .build(k),
+            StudioSwitch::new(
+                "grid-auto-advance",
+                "Auto-Advance on rate, flag, or tag",
+                s.auto_advance,
+            )
+            .on_toggle(|s: &mut AppState, tx| {
+                s.auto_advance = !s.auto_advance;
+                s.sync_window_state(tx);
+            })
+            .build(theme),
         );
 
     let hot_watching = s.hot_folder_watcher.is_some();
@@ -177,26 +190,27 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
             .items_center()
             .gap(space::XS)
             .child(
-                Button::new("Hot Folder ●")
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                StudioButton::new("Hot Folder ●")
+                    .variant(StudioButtonVariant::Secondary)
+                    .compact(true)
+                    .active(true)
                     .help("Stop watching hot folder for new arrivals")
                     .on_press_tx(|s: &mut AppState, tx| s.stop_hot_folder_watch_tx(tx))
-                    .build(k),
+                    .build(theme),
             )
             .child(
-                Button::new("Poll")
-                    .variant(ButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
+                StudioButton::new("Poll")
+                    .variant(StudioButtonVariant::Ghost)
+                    .compact(true)
                     .help("Check hot folder for newly arrived photos")
                     .on_press_tx(|s: &mut AppState, tx| s.poll_hot_folder_tx(tx))
-                    .build(k),
+                    .build(theme),
             )
     } else {
         row().child(
-            Button::new("Hot Folder")
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Hot Folder")
+                .variant(StudioButtonVariant::Ghost)
+                .compact(true)
                 .help("Watch active folder (or pick a folder) for newly arrived photos")
                 .on_press_tx(|s: &mut AppState, tx| {
                     if let Some(dir) = s.catalog.folder.clone() {
@@ -205,7 +219,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                         trigger_watch_hot_folder(tx);
                     }
                 })
-                .build(k),
+                .build(theme),
         )
     };
 
@@ -215,10 +229,10 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
         .gap(space::MD)
         .px(space::HUD_X)
         .py(space::LG)
-        .fill(k.c.bg_deep)
+        .fill(theme.chrome_bg)
         .border_sides(
             [border::NONE, border::NONE, border::REGULAR, border::NONE],
-            k.c.border_base,
+            theme.divider,
         )
         .child(
             row()
@@ -232,23 +246,20 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                         .gap(space::MD)
                         .child(
                             icon(&icons::GRID_PLUS, size::ICON_MD)
-                                .color(k.c.text_base)
+                                .color(theme.ink)
                                 .a11y_hidden(),
                         )
+                        .child(text(title_str).font(ty::brand_title(k)).color(theme.ink))
                         .child(
-                            text(title_str)
-                                .font(ty::brand_title(k))
-                                .color(k.c.text_base),
+                            StudioBadge::new(format!("{}/{}", visible.len(), total))
+                                .tone(StudioBadgeTone::Neutral)
+                                .mono(true)
+                                .build(theme),
                         )
                         .child(
-                            Badge::new(format!("{}/{}", visible.len(), total))
-                                .variant(BadgeVariant::Subtle)
-                                .build(k),
-                        )
-                        .child(
-                            Badge::new(format!("{picks} Picks"))
-                                .variant(BadgeVariant::Neutral)
-                                .build(k),
+                            StudioBadge::new(format!("{picks} Picks"))
+                                .tone(StudioBadgeTone::Accent)
+                                .build(theme),
                         ),
                 )
                 .child(
@@ -260,21 +271,21 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                         .child(auto_adv_row)
                         .child(hot_btn)
                         .child(
-                            Button::new("Open Folder…")
-                                .variant(ButtonVariant::GhostMuted)
-                                .control_size(ControlSize::Small)
+                            StudioButton::new("Open Folder…")
+                                .variant(StudioButtonVariant::Ghost)
+                                .compact(true)
                                 .icon(&icons::FOLDER_ADD_LEFT)
                                 .on_press_tx(|_: &mut AppState, tx| trigger_open_folder(tx))
-                                .build(k),
+                                .build(theme),
                         )
                         .child(
-                            Button::new("Viewer")
-                                .variant(ButtonVariant::Contrast)
-                                .control_size(ControlSize::Small)
+                            StudioButton::new("Viewer")
+                                .variant(StudioButtonVariant::PrimaryCta)
+                                .compact(true)
                                 .icon(&icons::PHOTO)
-                                .shortcut("G")
+                                .help("Return to Darkroom Viewer (G)")
                                 .on_press_tx(|s: &mut AppState, tx| s.toggle_grid_browser_tx(tx))
-                                .build(k),
+                                .build(theme),
                         ),
                 ),
         )
@@ -339,7 +350,9 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                     Cow::Owned(key)
                 },
                 move |s: &AppState, row_idx: usize| {
-                    let k = crate::tokens::kit();
+                    let theme = crate::tokens::studio_theme(s.appearance, s.resolved_dark);
+                    crate::tokens::set_active_theme(theme);
+                    let k = &theme.kit;
                     let start = row_idx * cols;
                     let end = (start + cols).min(vis_for_build.len());
                     let mut r = row().w_full().gap(space::XXL);
@@ -449,10 +462,11 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
         preview = preview.child(badge);
     }
     if picked || rejected {
+        let theme = tokens::active_theme();
         let (bg, glyph, fg) = if picked {
-            (k.c.success.fg, &icons::CHECK, k.c.black)
+            (theme.green, &icons::CHECK, Color::WHITE)
         } else {
-            (k.c.danger.fg, &icons::CLOSE, k.c.white)
+            (theme.danger, &icons::CLOSE, Color::WHITE)
         };
         preview = preview.child(
             row()
@@ -504,42 +518,41 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
     let press_path = entry_path.clone();
     let menu_path = entry_path;
 
-    let card = col()
-        .key(format!("grid-card-{idx}"))
-        .role("button")
-        .label(format!("Select photo {name}"))
-        .focusable(true)
-        .w(size::GRID_CARD_W)
-        .gap(space::SM)
-        .padding(space::MD)
-        .radius(k.radius.lg)
-        .fill(if active { k.c.layer_02 } else { k.c.bg_base })
-        .hover(k.c.hover)
+    let theme = tokens::active_theme();
+    let card = theme
+        .apply_card_surface(
+            col()
+                .key(format!("grid-card-{idx}"))
+                .role("button")
+                .label(format!("Select photo {name}"))
+                .focusable(true)
+                .press_scale(0.99)
+                .w(size::GRID_CARD_W)
+                .gap(space::SM)
+                .padding(space::MD),
+        )
+        .hover(theme.recessed_hover)
         .border(
             if active {
                 border::ACTIVE
             } else {
                 border::HAIRLINE
             },
-            color::pill_border(k, active),
+            if active { theme.accent } else { theme.border },
         )
         .child(preview)
         .child(
             text(&name)
                 .w_full()
                 .font(ty::control_label_medium(k))
-                .color(if active {
-                    k.c.text_base
-                } else {
-                    k.c.text_muted
-                })
+                .color(if active { theme.ink } else { theme.ink_muted })
                 .truncate_fade(),
         )
         .child(
             text(meta_line)
                 .w_full()
                 .font(ty::mono_micro(k))
-                .color(k.c.text_faint)
+                .color(theme.ink_faint)
                 .truncate_fade(),
         )
         .child(

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use rune::{AppHandle, ChromeInsets, LiveRegion, Mods, Pixels, TextEdit, Tx};
+use rune::{AppHandle, ChromeInsets, Haptic, LiveRegion, Mods, Pixels, TextEdit, Tx};
 use rune_editor_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, AdjustmentLayer, AiModelConfig, BrushDab,
     CameraProfileDescriptor, ChannelLevels, ClarityMethod, ColorTag, CompiledRecipe, CropAspect,
@@ -42,6 +42,10 @@ use rune_editor_decode::{
 use rune_editor_mcp::{ActiveCanvasSnapshot, LocalMcpServer, McpService, McpSettings};
 
 use crate::mcp_bridge::GuiMcpBridge;
+use crate::ui::appearance::{
+    AccentPreset, AmbientLightingMode, CanvasMat, CardSurface, CornerRoundness, InspectorNavStyle,
+    SliderStyle, ThemeMode, UiAppearanceConfig,
+};
 
 const SAMPLE_PORTRAIT_BYTES: &[u8] =
     include_bytes!("../../../assets/samples/editorial_portrait.jpg");
@@ -49,7 +53,9 @@ const SAMPLE_PORTRAIT_BYTES: &[u8] =
 use crate::menu::build_menu_items;
 
 /// Effect slot mark ID for the central GPU photo viewport.
-pub const PHOTO_VIEWPORT_MARK: u32 = 1;
+/// Uses [`crate::ui::lighting::MARK_PHOTO_SLOT`] so `El::effect(PHOTO_VIEWPORT_MARK)` carries
+/// both the effect callback tag and the compositor's `LightRole::PhotoSlot` role without conflict.
+pub const PHOTO_VIEWPORT_MARK: u32 = crate::ui::lighting::MARK_PHOTO_SLOT;
 
 /// Maximum full-resolution linear images retained in the background neighbor prefetch cache.
 pub const MAX_PREFETCH_CACHE_ENTRIES: usize = 2;
@@ -738,6 +744,8 @@ impl Drop for ModelDownloadRegistry {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
     #[default]
+    Appearance,
+    Workflow,
     AgentMcp,
     AiModels,
     CliAndSkill,
@@ -1037,6 +1045,8 @@ pub struct PersistedAppSettings {
     pub shortcuts: ShortcutBindings,
     /// Configurable Auto Adjust (`⌘L`) checklist (`settings.json → auto_adjust`).
     pub auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings,
+    /// Studio UI Appearance & Style Lab preferences (`settings.json → appearance`).
+    pub appearance: UiAppearanceConfig,
 }
 
 impl Default for PersistedAppSettings {
@@ -1047,6 +1057,7 @@ impl Default for PersistedAppSettings {
             hot_folder_style: None,
             shortcuts: ShortcutBindings::default(),
             auto_adjust: Default::default(),
+            appearance: UiAppearanceConfig::default(),
         }
     }
 }
@@ -1196,6 +1207,10 @@ impl PersistedAppSettings {
             "  \"auto_adjust\": {},\n",
             self.auto_adjust.to_json_compact()
         ));
+        out.push_str(&format!(
+            "  \"appearance\": {},\n",
+            self.appearance.to_json_object_indented(2)
+        ));
         out.push_str("  \"shortcuts\": {");
         if !self.shortcuts.overrides.is_empty() {
             out.push('\n');
@@ -1235,6 +1250,7 @@ impl PersistedAppSettings {
             auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings::from_settings_json(
                 text,
             ),
+            appearance: UiAppearanceConfig::from_settings_json(text),
         }
     }
 
@@ -1461,8 +1477,18 @@ pub struct AppState {
     pub settings_mcp_snippets_open: bool,
     pub settings_mcp_tools_open: bool,
     pub settings_security_invariants_open: bool,
+    pub settings_security_json_open: bool,
     pub overlays_popover_open: bool,
     pub hovered_info: Option<InfoTip>,
+
+    // Custom Studio UI Appearance & Style Lab preferences + Settings UI interactive state
+    pub appearance: UiAppearanceConfig,
+    pub resolved_dark: bool,
+    pub settings_search: TextEdit,
+    pub settings_shortcut_filter: TextEdit,
+    pub settings_shortcut_cat: Option<ShortcutCategory>,
+    pub preview_exposure: f32,
+    pub preview_recovery: bool,
 
     // Interactive Capture One tools & live probe state
     pub active_tool: CanvasTool,
@@ -1764,8 +1790,16 @@ impl Default for AppState {
             settings_mcp_snippets_open: false,
             settings_mcp_tools_open: false,
             settings_security_invariants_open: false,
+            settings_security_json_open: false,
             overlays_popover_open: false,
             hovered_info: None,
+            appearance: UiAppearanceConfig::default(),
+            resolved_dark: true,
+            settings_search: TextEdit::new(""),
+            settings_shortcut_filter: TextEdit::new(""),
+            settings_shortcut_cat: None,
+            preview_exposure: 0.35,
+            preview_recovery: true,
             active_tool: CanvasTool::Hand,
             active_layer_index: None,
             current_mods: Mods::default(),
@@ -1856,7 +1890,7 @@ impl Default for AppState {
             show_about: false,
             confirm_close: false,
             show_settings: false,
-            settings_section: SettingsSection::AgentMcp,
+            settings_section: SettingsSection::Appearance,
             mcp_client_guide: McpClientGuide::StreamableHttp,
             mcp_settings,
             mcp_server: None,
@@ -1908,6 +1942,8 @@ impl AppState {
             || self.meta_editor.any_focused()
             || self.albums.name_edit.focused
             || self.tool_presets.curve_name_edit.focused
+            || self.settings_search.focused
+            || self.settings_shortcut_filter.focused
     }
 
     // -------------------------------------------------------------------------
@@ -1955,6 +1991,9 @@ impl AppState {
     pub fn toolbar_region_key(&self, insets: ChromeInsets) -> u64 {
         let mut h = DefaultHasher::new();
         self.ui_chrome_rev.hash(&mut h);
+        self.appearance.hash(&mut h);
+        self.resolved_dark.hash(&mut h);
+        crate::tokens::last_resolved_dark().hash(&mut h);
         insets.leading.to_bits().hash(&mut h);
         insets.trailing.to_bits().hash(&mut h);
         insets.height.to_bits().hash(&mut h);
@@ -1977,6 +2016,9 @@ impl AppState {
     pub fn status_region_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.ui_status_rev.hash(&mut h);
+        self.appearance.hash(&mut h);
+        self.resolved_dark.hash(&mut h);
+        crate::tokens::last_resolved_dark().hash(&mut h);
         self.image_generation.hash(&mut h);
         self.image.width.hash(&mut h);
         self.image.height.hash(&mut h);
@@ -1993,6 +2035,9 @@ impl AppState {
     pub fn filmstrip_region_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.ui_filmstrip_rev.hash(&mut h);
+        self.appearance.hash(&mut h);
+        self.resolved_dark.hash(&mut h);
+        crate::tokens::last_resolved_dark().hash(&mut h);
         self.filmstrip_h.to_bits().hash(&mut h);
         self.auto_advance.hash(&mut h);
         self.catalog.folder.hash(&mut h);
@@ -2034,6 +2079,9 @@ impl AppState {
     pub fn inspector_controls_region_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.ui_inspector_rev.hash(&mut h);
+        self.appearance.hash(&mut h);
+        self.resolved_dark.hash(&mut h);
+        crate::tokens::last_resolved_dark().hash(&mut h);
         self.inspector_w.to_bits().hash(&mut h);
         self.image_generation.hash(&mut h);
         self.active_tab.index().hash(&mut h);
@@ -3050,8 +3098,113 @@ impl AppState {
             hot_folder_style: self.hot_folder_style.clone(),
             shortcuts: self.shortcuts.clone(),
             auto_adjust: self.smart.auto_settings.clone(),
+            appearance: self.appearance,
         };
         let _ = persisted.save();
+    }
+
+    fn persist_appearance_if_live(&self) {
+        if !cfg!(test) {
+            let _ = self.appearance.save();
+        }
+    }
+
+    fn finish_appearance_change(&mut self, tx: &mut Tx) {
+        tx.set_color_scheme(self.appearance.window_color_scheme());
+        if self.appearance.haptics {
+            tx.haptic(Haptic::Selection);
+        }
+        self.persist_appearance_if_live();
+        self.bump_all_ui_revs();
+        self.sync_window_state(tx);
+    }
+
+    pub fn set_theme_mode_tx(&mut self, mode: ThemeMode, tx: &mut Tx) {
+        if self.appearance.theme_mode == mode {
+            return;
+        }
+        self.appearance.theme_mode = mode;
+        self.resolved_dark = mode.resolve_dark(crate::tokens::last_resolved_dark());
+        self.finish_appearance_change(tx);
+    }
+
+    /// Quick Light <-> Dark toggle for the toolbar Sun/Moon button and `⌘⇧L` shortcut.
+    pub fn toggle_light_dark_tx(&mut self, current_dark: bool, tx: &mut Tx) {
+        let next = if current_dark {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        self.set_theme_mode_tx(next, tx);
+    }
+
+    pub fn set_accent_tx(&mut self, accent: AccentPreset, tx: &mut Tx) {
+        if self.appearance.accent == accent {
+            return;
+        }
+        self.appearance.accent = accent;
+        self.finish_appearance_change(tx);
+    }
+
+    pub fn set_roundness_tx(&mut self, roundness: CornerRoundness, tx: &mut Tx) {
+        if self.appearance.roundness == roundness {
+            return;
+        }
+        self.appearance.roundness = roundness;
+        self.finish_appearance_change(tx);
+    }
+
+    pub fn set_card_surface_tx(&mut self, surface: CardSurface, tx: &mut Tx) {
+        if self.appearance.card_surface == surface {
+            return;
+        }
+        self.appearance.card_surface = surface;
+        self.finish_appearance_change(tx);
+    }
+
+    pub fn set_slider_style_tx(&mut self, style: SliderStyle, tx: &mut Tx) {
+        if self.appearance.slider_style == style {
+            return;
+        }
+        self.appearance.slider_style = style;
+        self.finish_appearance_change(tx);
+    }
+
+    pub fn set_canvas_mat_tx(&mut self, mat: CanvasMat, tx: &mut Tx) {
+        if self.appearance.canvas_mat == mat {
+            return;
+        }
+        self.appearance.canvas_mat = mat;
+        self.finish_appearance_change(tx);
+    }
+
+    pub fn set_inspector_nav_tx(&mut self, nav: InspectorNavStyle, tx: &mut Tx) {
+        if self.appearance.inspector_nav == nav {
+            return;
+        }
+        self.appearance.inspector_nav = nav;
+        self.finish_appearance_change(tx);
+    }
+
+    pub fn set_ambient_lighting_tx(&mut self, mode: AmbientLightingMode, tx: &mut Tx) {
+        if self.appearance.ambient_lighting == mode {
+            return;
+        }
+        self.appearance.ambient_lighting = mode;
+        self.finish_appearance_change(tx);
+    }
+
+    pub fn toggle_haptics_tx(&mut self, tx: &mut Tx) {
+        self.appearance.haptics = !self.appearance.haptics;
+        self.finish_appearance_change(tx);
+    }
+
+    pub fn reset_appearance_tx(&mut self, tx: &mut Tx) {
+        self.appearance = UiAppearanceConfig::default();
+        self.resolved_dark = self
+            .appearance
+            .resolve_dark(crate::tokens::last_resolved_dark());
+        self.finish_appearance_change(tx);
     }
 
     pub fn toggle_mcp_server_tx(&mut self, tx: &mut Tx) {

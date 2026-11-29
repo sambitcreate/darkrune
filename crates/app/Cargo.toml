@@ -11,12 +11,14 @@ categories.workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+half.workspace = true
 rune.workspace = true
 rune-editor-core.workspace = true
 rune-editor-decode.workspace = true
 rune-editor-engine.workspace = true
 rune-editor-mcp.workspace = true
 rune-kit.workspace = true
+rune-light.workspace = true
 rune-theme-opencode.workspace = true
 wgpu.workspace = true
 

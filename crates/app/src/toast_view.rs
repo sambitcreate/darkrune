@@ -1,36 +1,38 @@
-//! Floating bottom-right Studio Airy toast notification stack.
+//! Floating bottom-right dual Light/Dark Studio toast notification stack.
 //!
 //! Renders non-blocking confirmations and errors (exports, sidecar saves, AI mask warnings)
 //! cleanly above the status bar with semantic tone dots, optional action pills (`Reveal in Finder`
 //! / `Undo`), dismiss buttons, and critically-damped spring motion.
 
 use rune::{Color, Cursor, El, Transition, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, ToastItem, ToastTone};
-use crate::tokens::{self, border, color, radius, size, space, ty};
+use crate::tokens::{self, border, radius, size, space, ty};
+use crate::ui::{StudioButton, StudioButtonVariant, StudioTheme};
 
 const TOAST_W: f32 = 340.0;
 
-fn tone_dot_color(tone: ToastTone, k: &Kit) -> Color {
+fn tone_dot_color(tone: ToastTone, theme: &StudioTheme) -> Color {
     match tone {
-        ToastTone::Info => k.c.text_accent,
-        ToastTone::Success => k.c.success.fg,
-        ToastTone::Warning => color::ai_badge_warning(),
-        ToastTone::Error => k.c.danger.fg,
+        ToastTone::Info => theme.accent,
+        ToastTone::Success => theme.green,
+        ToastTone::Warning => theme.amber,
+        ToastTone::Error => theme.danger,
     }
 }
 
 fn toast_card(toast: &ToastItem, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let id = toast.id;
-    let dot_col = tone_dot_color(toast.tone, k);
+    let dot_col = tone_dot_color(toast.tone, theme);
 
     let mut body = col().grow(1.0).shrink().min_w(0.0).gap(space::XXS).child(
         text(toast.title.clone())
             .key(format!("toast-title-{id}"))
             .font(ty::control_label_medium(k))
-            .color(k.c.text_base)
+            .color(theme.ink)
             .truncate_fade(),
     );
 
@@ -41,7 +43,7 @@ fn toast_card(toast: &ToastItem, k: &Kit) -> El {
             text(detail.to_owned())
                 .key(format!("toast-detail-{id}"))
                 .font(ty::caption(k))
-                .color(k.c.text_muted)
+                .color(theme.ink_muted)
                 .wrap()
                 .w_full(),
         );
@@ -50,13 +52,13 @@ fn toast_card(toast: &ToastItem, k: &Kit) -> El {
     if let Some((action_label, _)) = toast.action.as_ref() {
         body = body.child(
             row().pt(space::XS).child(
-                Button::new(action_label.clone())
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                StudioButton::new(action_label.clone())
+                    .variant(StudioButtonVariant::Secondary)
+                    .compact(true)
                     .on_press_tx(move |s: &mut AppState, tx| {
                         s.run_toast_action_tx(id, tx);
                     })
-                    .build(k),
+                    .build(theme),
             ),
         );
     }
@@ -69,12 +71,13 @@ fn toast_card(toast: &ToastItem, k: &Kit) -> El {
         .cursor(Cursor::Default)
         .size(20.0, 20.0)
         .center()
-        .radius(k.radius.sm)
-        .hover(k.c.hover)
-        .press(k.c.pressed)
+        .radius(theme.thumb_radius)
+        .continuous_corners()
+        .hover(theme.recessed_hover)
+        .press_scale(0.92)
         .child(
             icon(&icons::CLOSE_SMALL, size::ICON_SM)
-                .color(k.c.icon_muted)
+                .color(theme.ink_muted)
                 .a11y_hidden(),
         )
         .on_press(move |s: &mut AppState| {
@@ -95,10 +98,11 @@ fn toast_card(toast: &ToastItem, k: &Kit) -> El {
         .w(TOAST_W)
         .gap(space::MD)
         .padding(space::XL)
-        .radius(k.radius.lg)
+        .radius(theme.card_radius)
         .continuous_corners()
-        .fill(k.c.layer_01)
-        .border(border::HAIRLINE, k.c.border_strong)
+        .backdrop_blur(size::HUD_BLUR)
+        .fill(theme.popover_bg)
+        .border(border::HAIRLINE, theme.border_strong)
         .transition(Transition::scale(0.96))
         .motion(tokens::PANEL_SPRING)
         .on_press(|_: &mut AppState| {})
@@ -106,7 +110,7 @@ fn toast_card(toast: &ToastItem, k: &Kit) -> El {
         .child(body)
         .child(dismiss_btn);
 
-    k.elevate(card, &k.elevation.floating)
+    StudioTheme::apply_shadows(card, &theme.card_shadows)
 }
 
 /// Renders the bottom-right floating toast stack above the status bar, or `None` when empty.

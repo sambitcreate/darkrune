@@ -3569,6 +3569,7 @@ name = "rune-editor"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "half",
  "image",
  "rune",
  "rune-editor-core",
@@ -3576,6 +3577,7 @@ dependencies = [
  "rune-editor-engine",
  "rune-editor-mcp",
  "rune-kit",
+ "rune-light",
  "rune-theme-opencode",
  "wgpu",
 ]
@@ -3718,6 +3720,16 @@ dependencies = [
  "rune-highlights",
  "rune-motion",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "rune-light"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=0d2cad27f83747120156c8406f6ecfd2a018bd39#0d2cad27f83747120156c8406f6ecfd2a018bd39"
+dependencies = [
+ "bytemuck",
+ "rune-staging",
+ "wgpu",
 ]
 
 [[package]]

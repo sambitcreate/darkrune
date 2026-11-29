@@ -31,6 +31,7 @@ mod mcp_bridge;
 mod menu;
 mod metadata_view;
 mod normalize_ui;
+mod photo_light;
 mod pickers_ui;
 mod proof_ui;
 mod scroller;
@@ -46,13 +47,14 @@ mod toast_view;
 mod tokens;
 mod tool_presets_ui;
 mod toolbar;
+mod ui;
 mod widgets;
 
 use rune::{
-    Anim, App, AppSpec, CloseResponse, Color, ColorScheme, Cursor, Cx, Drag, El, Key, KeyEvent,
-    LineCap, MacColorSpace, MacWindowOptions, MagnifyEvent, Mods, Phase, PointerEvent,
-    PrewarmEffects, RotateEvent, Shape, Spring, SurfaceFit, Titlebar, Transition, Tx, WheelEvent,
-    col, effect, el, row, text,
+    Anim, App, AppSpec, CloseResponse, Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap,
+    MacColorSpace, MacWindowOptions, MagnifyEvent, Mods, Phase, PointerEvent, PrewarmEffects,
+    RotateEvent, Shape, Spring, SurfaceFit, Titlebar, Transition, Tx, WheelEvent, col, effect, el,
+    row, text,
 };
 use rune_editor_core::{
     AdjustmentLayer, ClarityMethod, ColorTag, ColorWheel, CompositionGrid, CropAspect, CullFlag,
@@ -61,10 +63,7 @@ use rune_editor_core::{
     UserStyle, VignetteMethod, WbPreset, auto_levels,
 };
 use rune_editor_decode::{ExportColorSpace, WatermarkPosition};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Divider, Keybind, KeybindVariant, Kit, TooltipAppearance,
-    TooltipStyle,
-};
+use rune_kit::{Keybind, KeybindVariant, Kit, TooltipAppearance, TooltipStyle};
 
 use crate::browser::grid_browser_view;
 use crate::compositor::DarkroomCompositor;
@@ -81,21 +80,27 @@ use crate::state::{
 };
 use crate::tokens::{DialogSize, border, color, radius, size, space, ty};
 use crate::toolbar::{overlays_popover_overlay, top_toolbar};
+use crate::ui::lighting::{MARK_OVERLAY, MARK_VIEWPORT_HUD};
+use crate::ui::{
+    AmbientLightingMode, SliderStyle, StudioButton, StudioButtonVariant, StudioKeycap, StudioTheme,
+    ThemeMode, studio_v_divider,
+};
 use crate::widgets::{floating_info_popover, right_inspector};
 
-/// Compact translucent OpenCode pill for active viewer diagnostics (`CLIPPING`, `FOCUS MASK`, `CROP`).
+/// Compact translucent dual-theme pill for active viewer diagnostics (`CLIPPING`, `FOCUS MASK`, `CROP`).
 fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Color) -> El {
-    k.elevate(
+    let theme = tokens::active_theme();
+    StudioTheme::apply_shadows(
         el().key(key)
             .px(space::MD)
             .py(space::TINY)
-            .radius(k.radius.md)
+            .radius(theme.pill_radius)
             .continuous_corners()
             .backdrop_blur(size::HUD_BLUR)
-            .fill(color::hud_surface(k))
+            .fill(theme.hud_bg)
             .border(border::HAIRLINE, fg)
             .child(text(label).font(ty::section_header(k)).color(fg)),
-        &k.elevation.floating,
+        &theme.pill_shadows,
     )
 }
 
@@ -315,18 +320,19 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             }
         });
 
+    let theme = tokens::active_theme();
     let mat_pad = s.proof_margin.extra_padding_pts();
     let mat_fill = match s.proof_margin {
-        ProofMargin::Compact => k.c.page,
-        ProofMargin::Studio => color::proof_margin_studio(),
-        ProofMargin::Exhibition => color::proof_margin_exhibition(),
+        ProofMargin::Compact => theme.viewport_mat_bg,
+        ProofMargin::Studio => theme.proof_margin_studio,
+        ProofMargin::Exhibition => theme.proof_margin_exhibition,
     };
     let stage_child = if mat_pad > 0.0 {
         el().key("proof-margin-frame")
             .w_full()
             .h_full()
-            .fill(k.c.page)
-            .border(border::HAIRLINE, k.c.border_strong)
+            .fill(theme.viewport_mat_bg)
+            .border(border::HAIRLINE, theme.border_strong)
             .child(gpu_slot)
     } else {
         gpu_slot
@@ -401,7 +407,9 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 ),
             &k.elevation.floating,
         );
-        container = container.child(before_pill).child(after_pill);
+        container = container
+            .child(before_pill.mark(MARK_VIEWPORT_HUD))
+            .child(after_pill.mark(MARK_VIEWPORT_HUD));
     }
 
     if s.camera.exposure_warning
@@ -522,13 +530,13 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 color::color_range_hud(),
             ));
         }
-        container = container.child(diag_row);
+        container = container.child(diag_row.mark(MARK_VIEWPORT_HUD));
     }
 
     // Phase 4 vector canvas guides (Linear Gradient 3-line guide, Radial dashed ellipse,
     // and Heal/Clone target -> source circles & dashed connectors).
     if let Some(guides) = canvas_vector_guides(s) {
-        container = container.child(guides);
+        container = container.child(guides.mark(MARK_VIEWPORT_HUD));
     }
 
     // Pinned Color Readout markers (#1..#4) overlaid directly on the photo canvas.
@@ -556,13 +564,14 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                     .size(sz, sz)
                     .center()
                     .radius(radius::circle(sz))
-                    .fill(color::hud_surface_strong(k))
+                    .fill(theme.hud_bg)
                     .border(border::ACTIVE, color::pin_marker_ring())
                     .child(
                         text(format!("{}", idx + 1))
                             .font(ty::mono_micro(k))
-                            .color(k.c.white),
+                            .color(theme.ink),
                     )
+                    .mark(MARK_VIEWPORT_HUD)
                     .a11y_hidden(),
             );
         }
@@ -613,6 +622,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             row()
                 .pin(Some(0.0), None, Some(0.0), Some(space::HUD_X))
                 .justify_center()
+                .mark(MARK_VIEWPORT_HUD)
                 .child(pill),
         );
     } else if s.wb_eyedropper_active
@@ -690,6 +700,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             row()
                 .pin(Some(0.0), None, Some(0.0), Some(space::HUD_X))
                 .justify_center()
+                .mark(MARK_VIEWPORT_HUD)
                 .child(pill),
         );
     } else if s.active_tool == CanvasTool::AiSelect {
@@ -726,6 +737,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             row()
                 .pin(Some(0.0), None, Some(0.0), Some(space::HUD_X))
                 .justify_center()
+                .mark(MARK_VIEWPORT_HUD)
                 .child(pill),
         );
     }
@@ -1051,22 +1063,22 @@ fn canvas_vector_guides(s: &AppState) -> Option<El> {
     )
 }
 
-fn status_divider(k: &Kit) -> El {
-    row()
-        .h(size::DIVIDER_STATUS_H)
-        .items_center()
-        .child(Divider::vertical().build(k))
+fn status_divider(theme: &StudioTheme) -> El {
+    studio_v_divider(theme, size::DIVIDER_STATUS_H)
 }
 
-fn status_key_hint(k: &Kit, keys: &[&str], label: &'static str) -> El {
+fn status_key_hint(theme: &StudioTheme, keys: &[&str], label: &'static str) -> El {
+    let k = &theme.kit;
+    let joined = keys.join("");
     row()
         .items_center()
         .gap(space::XS)
-        .child(Keybind::new(keys).variant(KeybindVariant::Neutral).build(k))
-        .child(text(label).font(ty::caption(k)).color(k.c.text_faint))
+        .child(StudioKeycap::new(joined).compact(true).build(theme))
+        .child(text(label).font(ty::caption(k)).color(theme.ink_faint))
 }
 
 fn status_bar(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let mono = ty::mono_status(k);
 
     let zoom_label = if (s.camera.zoom - 1.0).abs() < 0.02 {
@@ -1092,7 +1104,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
                 s.image.width, s.image.height, s.image.format_label
             ))
             .font(mono)
-            .color(k.c.text_muted),
+            .color(theme.ink_muted),
         );
 
     if let Some(exif) = s.image.exif.as_ref() {
@@ -1108,10 +1120,10 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
             exif_parts.push(exp);
         }
         if !exif_parts.is_empty() {
-            left = left.child(status_divider(k)).child(
+            left = left.child(status_divider(theme)).child(
                 text(exif_parts.join("  ·  "))
                     .font(mono)
-                    .color(k.c.text_base)
+                    .color(theme.ink)
                     .truncate_fade(),
             );
         }
@@ -1120,10 +1132,10 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
     if let Some(msg) = s.status_message.as_deref()
         && !msg.is_empty()
     {
-        left = left.child(status_divider(k)).child(
+        left = left.child(status_divider(theme)).child(
             text(msg)
                 .font(ty::caption(k))
-                .color(k.c.text_muted)
+                .color(theme.ink_muted)
                 .truncate_fade(),
         );
     }
@@ -1134,21 +1146,21 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
             .child(
                 text(format!("Proof: {}", s.proof_margin.label()))
                     .font(mono)
-                    .color(k.c.text_base),
+                    .color(theme.ink),
             )
-            .child(status_divider(k));
+            .child(status_divider(theme));
     }
     let right = right
         .child(
             text(format!("{zoom_label}{rot_str}"))
                 .font(mono)
-                .color(k.c.text_muted),
+                .color(theme.ink_muted),
         )
-        .child(status_divider(k))
-        .child(status_key_hint(k, &["Q"], "Speed Edit"))
-        .child(status_key_hint(k, &["C"], "Crop"))
-        .child(status_key_hint(k, &["\\"], "Compare"))
-        .child(status_key_hint(k, &["⌘", "Z"], "Undo"));
+        .child(status_divider(theme))
+        .child(status_key_hint(theme, &["Q"], "Speed Edit"))
+        .child(status_key_hint(theme, &["C"], "Crop"))
+        .child(status_key_hint(theme, &["\\"], "Compare"))
+        .child(status_key_hint(theme, &["⌘", "Z"], "Undo"));
 
     row()
         .key("status-bar")
@@ -1159,18 +1171,19 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
         .items_center()
         .justify_between()
         .gap(space::XL)
-        .fill(k.c.bg_deep)
+        .fill(theme.chrome_bg)
         .border_sides(
             [border::REGULAR, border::NONE, border::NONE, border::NONE],
-            k.c.border_base,
+            theme.divider,
         )
         .child(left)
         .child(right)
 }
 
 fn about_dialog_overlay(k: &Kit, win_size: (f32, f32)) -> El {
+    let theme = tokens::active_theme();
     let dialog_w = DialogSize::Normal.width(win_size.0).max(280.0);
-    let card = k.elevate(
+    let card = StudioTheme::apply_shadows(
         col()
             .key("about-card")
             .role("dialog")
@@ -1178,10 +1191,10 @@ fn about_dialog_overlay(k: &Kit, win_size: (f32, f32)) -> El {
             .w(dialog_w)
             .gap(space::XL)
             .padding(space::MODAL_PAD)
-            .radius(k.radius.xl)
+            .radius(theme.card_radius)
             .continuous_corners()
-            .fill(k.c.bg_base)
-            .border(border::HAIRLINE, k.c.border_strong)
+            .fill(theme.card_bg)
+            .border(border::HAIRLINE, theme.border_strong)
             .transition(Transition::scale(0.97))
             .motion(tokens::PANEL_SPRING)
             .modal(true, |s: &mut AppState| s.show_about = false)
@@ -1189,24 +1202,23 @@ fn about_dialog_overlay(k: &Kit, win_size: (f32, f32)) -> El {
             .child(
                 text("Rune Darkroom")
                     .font(ty::dialog_title(k))
-                    .color(k.c.text_base),
+                    .color(theme.ink),
             )
             .child(
-                text("GPU-accelerated 16-bit linear FP16 photo darkroom powered by Rune, wgpu, and Anomaly OpenCode design tokens.")
+                text("GPU-accelerated 16-bit linear FP16 photo darkroom powered by Rune, wgpu, and Custom Studio UI tokens.")
                     .font(ty::dialog_body(k))
-                    .color(k.c.text_muted)
+                    .color(theme.ink_muted)
                     .wrap(),
             )
             .child(
                 row().w_full().justify_end().child(
-                    Button::new("Done")
-                        .variant(ButtonVariant::Contrast)
-                        .control_size(ControlSize::Regular)
+                    StudioButton::new("Done")
+                        .variant(StudioButtonVariant::PrimaryCta)
                         .on_press(|s: &mut AppState| s.show_about = false)
-                        .build(k),
+                        .build(theme),
                 ),
             ),
-        &k.elevation.overlay,
+        &theme.card_shadows,
     );
 
     el().key("about-scrim")
@@ -1220,8 +1232,9 @@ fn about_dialog_overlay(k: &Kit, win_size: (f32, f32)) -> El {
 }
 
 fn close_confirm_overlay(k: &Kit, win_size: (f32, f32)) -> El {
+    let theme = tokens::active_theme();
     let dialog_w = DialogSize::Normal.width(win_size.0).max(280.0);
-    let card = k.elevate(
+    let card = StudioTheme::apply_shadows(
         col()
             .key("close-confirm-card")
             .role("dialog")
@@ -1229,10 +1242,10 @@ fn close_confirm_overlay(k: &Kit, win_size: (f32, f32)) -> El {
             .w(dialog_w)
             .gap(space::XL)
             .padding(space::MODAL_PAD)
-            .radius(k.radius.xl)
+            .radius(theme.card_radius)
             .continuous_corners()
-            .fill(k.c.bg_base)
-            .border(border::HAIRLINE, k.c.border_strong)
+            .fill(theme.card_bg)
+            .border(border::HAIRLINE, theme.border_strong)
             .transition(Transition::scale(0.97))
             .motion(tokens::PANEL_SPRING)
             .modal(true, |s: &mut AppState| s.confirm_close = false)
@@ -1240,12 +1253,12 @@ fn close_confirm_overlay(k: &Kit, win_size: (f32, f32)) -> El {
             .child(
                 text("Save adjustments before closing?")
                     .font(ty::dialog_title(k))
-                    .color(k.c.text_base),
+                    .color(theme.ink),
             )
             .child(
                 text("Your develop adjustments have not been saved to a .rune-edit.json sidecar yet.")
                     .font(ty::dialog_body(k))
-                    .color(k.c.text_muted)
+                    .color(theme.ink_muted)
                     .wrap(),
             )
             .child(
@@ -1254,38 +1267,35 @@ fn close_confirm_overlay(k: &Kit, win_size: (f32, f32)) -> El {
                     .justify_end()
                     .gap(space::MD)
                     .child(
-                        Button::new("Cancel")
-                            .variant(ButtonVariant::Ghost)
-                            .control_size(ControlSize::Regular)
+                        StudioButton::new("Cancel")
+                            .variant(StudioButtonVariant::Ghost)
                             .on_press(|s: &mut AppState| s.confirm_close = false)
-                            .build(k),
+                            .build(theme),
                     )
                     .child(
-                        Button::new("Discard")
-                            .variant(ButtonVariant::Danger)
-                            .control_size(ControlSize::Regular)
+                        StudioButton::new("Discard")
+                            .variant(StudioButtonVariant::Danger)
                             .on_press_tx(|s: &mut AppState, tx| {
                                 s.confirm_close = false;
                                 s.saved_recipe = s.recipe.clone();
                                 s.cancel_all_model_downloads();
                                 tx.close_window();
                             })
-                            .build(k),
+                            .build(theme),
                     )
                     .child(
-                        Button::new("Save Sidecar")
-                            .variant(ButtonVariant::Contrast)
-                            .control_size(ControlSize::Regular)
+                        StudioButton::new("Save Sidecar")
+                            .variant(StudioButtonVariant::PrimaryCta)
                             .on_press_tx(|s: &mut AppState, tx| {
                                 s.save_sidecar_tx(tx);
                                 s.confirm_close = false;
                                 s.cancel_all_model_downloads();
                                 tx.close_window();
                             })
-                            .build(k),
+                            .build(theme),
                     ),
             ),
-        &k.elevation.overlay,
+        &theme.card_shadows,
     );
 
     el().key("close-scrim")
@@ -1305,6 +1315,18 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let cmd = ev.mods.cmd || ev.mods.ctrl;
     if (cmd || ev.mods.alt) && s.speed_edit.is_some() {
         s.end_speed_edit_tx(tx);
+    }
+
+    // `⌘⇧L` quick-toggles Light / Dark appearance cleanly from any workspace view.
+    if s.recording_shortcut.is_none()
+        && cmd
+        && ev.mods.shift
+        && !ev.mods.alt
+        && matches!(&ev.key, Key::Text(ch) if ch.eq_ignore_ascii_case("l"))
+    {
+        let current_dark = tokens::last_resolved_dark();
+        s.toggle_light_dark_tx(current_dark, tx);
+        return true;
     }
 
     // `⌘K` toggles the Darkroom Command Palette cleanly from any state (except active shortcut capture).
@@ -1711,12 +1733,13 @@ fn handle_key_up(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Slim Capture One-style Variant Strip rendered above the viewport when multiple variants
 /// exist or Compare Variant mode is active.
 fn variant_strip_bar(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let v_count = s.active_variant_count();
     let v_active = s.active_variant_index();
     let mut left = row().items_center().gap(space::XS).child(
         text("VARIANTS")
             .font(ty::section_header(k))
-            .color(k.c.text_faint),
+            .color(theme.ink_faint),
     );
     for idx in 0..v_count.min(6) {
         let active = idx == v_active;
@@ -1728,58 +1751,69 @@ fn variant_strip_bar(s: &AppState, k: &Kit) -> El {
                 .label(format!("Variant {label}"))
                 .checked(active)
                 .cursor(Cursor::Default)
+                .press_scale(0.97)
                 .h(size::PILL_COMPACT_H)
                 .px(space::MD)
                 .center()
-                .radius(k.radius.sm)
-                .fill(color::pill_fill(k, active))
-                .hover(k.c.hover)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if active {
+                    theme.accent_soft
+                } else {
+                    theme.recessed_bg
+                })
+                .hover(theme.recessed_hover)
                 .border(
                     if active {
                         border::REGULAR
                     } else {
                         border::HAIRLINE
                     },
-                    color::pill_border(k, active),
+                    if active {
+                        theme.accent.alpha(0.45)
+                    } else {
+                        theme.border
+                    },
                 )
                 .child(text(label).font(ty::mono_compact(k)).color(if active {
-                    k.c.text_accent
+                    theme.accent
                 } else {
-                    k.c.text_muted
+                    theme.ink_muted
                 }))
                 .on_press_tx(move |s: &mut AppState, tx| s.select_variant_tx(idx, tx)),
         );
     }
     left = left
         .child(
-            Button::new("+ New")
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
+            StudioButton::new("+ New")
+                .variant(StudioButtonVariant::Ghost)
+                .compact(true)
                 .on_press_tx(|s: &mut AppState, tx| s.new_variant_tx(None, tx))
-                .build(k),
+                .build(theme),
         )
         .child(
-            Button::new("Clone")
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Clone")
+                .variant(StudioButtonVariant::Ghost)
+                .compact(true)
                 .on_press_tx(|s: &mut AppState, tx| s.clone_variant_tx(None, tx))
-                .build(k),
+                .build(theme),
         );
 
     let cmp_btn = if s.compare_reference.is_some() {
-        Button::new("Clear Compare")
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .shortcut("cmd+enter")
+        StudioButton::new("Clear Compare")
+            .variant(StudioButtonVariant::Secondary)
+            .compact(true)
+            .active(true)
+            .help("Clear Compare Variant (⌘⏎)")
             .on_press_tx(|s: &mut AppState, tx| s.clear_compare_variant_tx(tx))
-            .build(k)
+            .build(theme)
     } else {
-        Button::new("Compare Variant")
-            .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .shortcut("cmd+enter")
+        StudioButton::new("Compare Variant")
+            .variant(StudioButtonVariant::Ghost)
+            .compact(true)
+            .help("Compare Variant side-by-side (⌘⏎)")
             .on_press_tx(|s: &mut AppState, tx| s.toggle_compare_variant_tx(tx))
-            .build(k)
+            .build(theme)
     };
 
     row()
@@ -1789,10 +1823,10 @@ fn variant_strip_bar(s: &AppState, k: &Kit) -> El {
         .px(space::XL)
         .items_center()
         .justify_between()
-        .fill(k.c.bg_deep)
+        .fill(theme.chrome_bg)
         .border_sides(
             [border::NONE, border::NONE, border::REGULAR, border::NONE],
-            k.c.border_muted,
+            theme.divider,
         )
         .child(left)
         .child(cmp_btn)
@@ -1800,7 +1834,8 @@ fn variant_strip_bar(s: &AppState, k: &Kit) -> El {
 
 /// Capture One Pro iconic orange-bordered Compare Variant Reference pane (`#E87A2A`).
 fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
-    let ref_badge = k.elevate(
+    let theme = tokens::active_theme();
+    let ref_badge = StudioTheme::apply_shadows(
         row()
             .key("hud-compare-ref")
             .pin(Some(space::HUD_X), Some(space::HUD_Y), None, None)
@@ -1808,7 +1843,7 @@ fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
             .gap(space::SM)
             .px(space::LG)
             .py(space::TINY)
-            .radius(k.radius.md)
+            .radius(theme.pill_radius)
             .continuous_corners()
             .backdrop_blur(size::HUD_BLUR)
             .fill(color::compare_reference_bg())
@@ -1818,7 +1853,7 @@ fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
                     .font(ty::section_header(k))
                     .color(color::compare_reference_border()),
             ),
-        &k.elevation.floating,
+        &theme.pill_shadows,
     );
 
     el().key("compare-reference-pane")
@@ -1827,14 +1862,14 @@ fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .padding(space::XXL)
-        .fill(k.c.page)
+        .fill(theme.viewport_mat_bg)
         .border(border::DROP_TARGET, color::compare_reference_border())
         .child(
             el().w_full()
                 .h_full()
                 .pixels_fit(&cmp.pixels, SurfaceFit::Fit),
         )
-        .child(ref_badge)
+        .child(ref_badge.mark(MARK_VIEWPORT_HUD))
 }
 
 fn filmstrip_resize_handle(k: &Kit) -> El {
@@ -1884,7 +1919,9 @@ fn inspector_resize_handle(k: &Kit) -> El {
 }
 
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let k = tokens::kit();
+    let theme = tokens::studio_theme(s.appearance, cx.system_dark());
+    tokens::set_active_theme(theme);
+    let k = &theme.kit;
     let insets = cx.chrome_insets();
     let win_size = cx
         .layout_size("root")
@@ -1934,7 +1971,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     .w_full()
                     .min_h(0.0)
                     .gap(space::XS)
-                    .fill(k.c.page)
+                    .fill(theme.viewport_mat_bg)
                     .child(compare_reference_panel(cmp, k))
                     .child(photo_viewport(s, k));
                 stage_col = stage_col.child(split_stage);
@@ -2030,6 +2067,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         overlays.push(close_confirm_overlay(k, win_size));
     }
 
+    let overlays: Vec<El> = overlays.into_iter().map(|o| o.mark(MARK_OVERLAY)).collect();
     rune_kit::root(base, overlays)
 }
 
@@ -2686,6 +2724,116 @@ fn scene_settings_shortcuts(s: &mut AppState) {
     s.status_message = Some("Settings — Keyboard Shortcuts & Hot Folder Auto-Ingest".to_owned());
 }
 
+fn scene_settings_appearance_light(s: &mut AppState) {
+    s.appearance.theme_mode = ThemeMode::Light;
+    s.resolved_dark = false;
+    s.show_settings = true;
+    s.settings_section = SettingsSection::Appearance;
+    s.status_message = Some("Settings — Appearance & Style Lab (Light)".to_owned());
+}
+
+fn scene_settings_appearance_dark(s: &mut AppState) {
+    s.appearance.theme_mode = ThemeMode::Dark;
+    s.resolved_dark = true;
+    s.show_settings = true;
+    s.settings_section = SettingsSection::Appearance;
+    s.status_message = Some("Settings — Appearance & Style Lab (Dark)".to_owned());
+}
+
+fn scene_settings_mcp_light(s: &mut AppState) {
+    s.appearance.theme_mode = ThemeMode::Light;
+    s.resolved_dark = false;
+    scene_settings(s);
+    s.status_message = Some("Settings — Local MCP Server (Light)".to_owned());
+}
+
+fn scene_editorial_light(s: &mut AppState) {
+    scene_editorial(s);
+    s.appearance.theme_mode = ThemeMode::Light;
+    s.resolved_dark = false;
+}
+
+fn scene_color_light(s: &mut AppState) {
+    scene_color(s);
+    s.appearance.theme_mode = ThemeMode::Light;
+    s.resolved_dark = false;
+}
+
+fn scene_editorial_paddle_light(s: &mut AppState) {
+    scene_editorial(s);
+    s.appearance.theme_mode = ThemeMode::Light;
+    s.appearance.slider_style = SliderStyle::Paddle;
+    s.resolved_dark = false;
+}
+
+fn scene_ambient_studio(s: &mut AppState) {
+    scene_editorial(s);
+    s.appearance.theme_mode = ThemeMode::Dark;
+    s.appearance.ambient_lighting = AmbientLightingMode::Studio;
+    s.resolved_dark = true;
+    s.show_filmstrip = true;
+    s.recipe.exposure = 0.25;
+    s.recipe.vibrance = 0.28;
+    s.recipe.temperature = 0.22;
+    s.recompute_histogram();
+    s.status_message = Some("Ambient Image Lighting · Studio (Dark)".to_owned());
+}
+
+fn scene_ambient_flipped(s: &mut AppState) {
+    scene_ambient_studio(s);
+    s.recipe.geometry.flip_h = true;
+    s.recipe.geometry.flip_v = true;
+    s.recompute_histogram();
+    s.status_message =
+        Some("Ambient Image Lighting · Flipped H+V (Light Direction Reversed)".to_owned());
+}
+
+fn scene_ambient_warm(s: &mut AppState) {
+    scene_ambient_studio(s);
+    s.recipe.temperature = 0.72;
+    s.recipe.tint = 0.14;
+    s.recipe.highlights_wheel = ColorWheel {
+        hue_x: 0.42,
+        hue_y: 0.26,
+        luma: 0.08,
+    };
+    s.recompute_histogram();
+    s.status_message = Some("Ambient Image Lighting · Golden Hour Warm Grade".to_owned());
+}
+
+fn scene_ambient_cool(s: &mut AppState) {
+    scene_ambient_studio(s);
+    s.recipe.temperature = -0.68;
+    s.recipe.tint = -0.10;
+    s.recipe.highlights_wheel = ColorWheel {
+        hue_x: -0.38,
+        hue_y: -0.28,
+        luma: 0.05,
+    };
+    s.recompute_histogram();
+    s.status_message = Some("Ambient Image Lighting · Arctic Cyan Cool Grade".to_owned());
+}
+
+fn scene_ambient_light_mode(s: &mut AppState) {
+    scene_editorial(s);
+    s.appearance.theme_mode = ThemeMode::Light;
+    s.appearance.ambient_lighting = AmbientLightingMode::Balanced;
+    s.resolved_dark = false;
+    s.show_filmstrip = true;
+    s.recipe.temperature = 0.28;
+    s.recipe.vibrance = 0.25;
+    s.recompute_histogram();
+    s.status_message = Some("Ambient Image Lighting · Balanced (Light Mode)".to_owned());
+}
+
+fn scene_ambient_off(s: &mut AppState) {
+    scene_editorial(s);
+    s.appearance.theme_mode = ThemeMode::Dark;
+    s.appearance.ambient_lighting = AmbientLightingMode::Off;
+    s.resolved_dark = true;
+    s.status_message = Some("Ambient Image Lighting · Off (Zero-Cost Bypass)".to_owned());
+}
+
 /// Frame poll handler: advances 180ms hover-intent popovers without requiring extra mouse
 /// movement and prunes expired floating toasts. Returns `true` only when visible state changed.
 fn poll_app(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
@@ -2746,6 +2894,18 @@ fn main() {
             ("proof-margin", scene_proof_margin),
             ("settings-ai-models", scene_settings_ai_models),
             ("settings-shortcuts", scene_settings_shortcuts),
+            ("settings-appearance-light", scene_settings_appearance_light),
+            ("settings-appearance-dark", scene_settings_appearance_dark),
+            ("settings-mcp-light", scene_settings_mcp_light),
+            ("editorial-light", scene_editorial_light),
+            ("color-light", scene_color_light),
+            ("editorial-paddle-light", scene_editorial_paddle_light),
+            ("ambient-studio", scene_ambient_studio),
+            ("ambient-flipped", scene_ambient_flipped),
+            ("ambient-warm", scene_ambient_warm),
+            ("ambient-cool", scene_ambient_cool),
+            ("ambient-light-mode", scene_ambient_light_mode),
+            ("ambient-off", scene_ambient_off),
             ("crop", scene_crop),
             ("crop-spiral", scene_crop_spiral),
             ("lens-keystone", scene_lens_keystone),
@@ -2775,11 +2935,17 @@ fn main() {
         )
     };
 
+    let headless_snap = std::env::args().any(|a| a == "--snap" || a.starts_with("--snap="));
+    let has_scene = std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="));
     let mut initial_state = AppState::default();
+    if !headless_snap && !has_scene {
+        initial_state.appearance = crate::ui::UiAppearanceConfig::load();
+    }
+    let initial_scheme = initial_state.appearance.window_color_scheme();
     let initial_menus = build_menu_items(&initial_state);
 
     let mut app = App::new(spec)
-        .color_scheme(ColorScheme::Dark)
+        .color_scheme(initial_scheme)
         .titlebar(Titlebar::new(size::TITLEBAR_H))
         .standard_menus()
         .tab_visits_controls(true)
@@ -2820,8 +2986,6 @@ fn main() {
     }
 
     let handle = app.handle();
-    let headless_snap = std::env::args().any(|a| a == "--snap" || a.starts_with("--snap="));
-    let has_scene = std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="));
     app.init(move || {
         initial_state.app_handle = Some(handle.clone());
         if !headless_snap {

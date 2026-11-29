@@ -1,12 +1,20 @@
-//! Centralized Anomaly OpenCode design tokens for Rune Darkroom.
+//! Centralized Anomaly OpenCode & Studio dual Light/Dark design tokens for Rune Darkroom.
 //!
 //! All UI modules (`main.rs`, `toolbar.rs`, `widgets.rs`, `filmstrip.rs`,
-//! `color_wheel_tex.rs`) pull surfaces, hairlines, radii, typography, spacing,
-//! and semantic scope/diagnostic colors exclusively from this module.
+//! `color_wheel_tex.rs`, `settings_view.rs`, `ui/*`) pull surfaces, hairlines, radii,
+//! typography, spacing, and semantic scope/diagnostic colors exclusively from this module.
+
+#![allow(dead_code)]
+
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::color::srgb_decode;
 use rune::{Color, Spring, TextStyle};
 use rune_kit::Kit;
+
+use crate::ui::appearance::UiAppearanceConfig;
+pub use crate::ui::theme::{StudioTheme, studio_theme};
 
 /// Standardized modal dialog footprints clamped to the active window (`opencode-rune` parity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,10 +73,75 @@ pub mod motion {
 #[allow(unused_imports)]
 pub use motion::{PANEL_SPRING, POPOVER_OPEN_SECS};
 
-/// Returns the canonical Anomaly OpenCode dark `Kit`.
+thread_local! {
+    /// Active `StudioTheme` for the current render frame (persists after `view()` returns so
+    /// lazy `.virtual_rows(...)` closures in `browser.rs` / `list_view.rs` see the live theme).
+    static ACTIVE_THEME: Cell<Option<&'static StudioTheme>> = const { Cell::new(None) };
+}
+
+static LAST_RESOLVED_DARK: AtomicBool = AtomicBool::new(true);
+
+/// Updates the active frame `StudioTheme` (and `last_resolved_dark()`).
+/// Persists across lazy virtual-row callbacks invoked after `view()` returns.
+#[inline]
+pub fn set_active_theme(theme: &'static StudioTheme) {
+    ACTIVE_THEME.set(Some(theme));
+    LAST_RESOLVED_DARK.store(theme.dark, Ordering::Relaxed);
+}
+
+/// RAII drop guard restoring the previous thread-local `StudioTheme` when leaving a scoped block.
+struct StudioThemeGuard {
+    prev_theme: Option<&'static StudioTheme>,
+    prev_dark: bool,
+}
+
+impl Drop for StudioThemeGuard {
+    fn drop(&mut self) {
+        ACTIVE_THEME.set(self.prev_theme);
+        LAST_RESOLVED_DARK.store(self.prev_dark, Ordering::Relaxed);
+    }
+}
+
+/// Runs `f` with `theme` installed as the thread-local active `StudioTheme`,
+/// restoring the prior theme cleanly on return or unwind.
+#[inline]
+pub fn with_studio_theme<R>(theme: &'static StudioTheme, f: impl FnOnce() -> R) -> R {
+    let _guard = StudioThemeGuard {
+        prev_theme: ACTIVE_THEME.replace(Some(theme)),
+        prev_dark: LAST_RESOLVED_DARK.swap(theme.dark, Ordering::Relaxed),
+    };
+    f()
+}
+
+/// Returns the active thread-local `&'static StudioTheme` (falling back to the default
+/// dark `StudioTheme` outside `view()` so unit tests remain deterministic).
+#[inline]
+pub fn active_theme() -> &'static StudioTheme {
+    ACTIVE_THEME
+        .get()
+        .unwrap_or_else(|| studio_theme(UiAppearanceConfig::default(), true))
+}
+
+/// Returns the most recently resolved Light/Dark boolean across frames (`true` = Dark).
+/// Safe to read from lazy `.virtual_rows(...)` closures and region cache keys.
+#[inline]
+pub fn last_resolved_dark() -> bool {
+    ACTIVE_THEME
+        .get()
+        .map_or_else(|| LAST_RESOLVED_DARK.load(Ordering::Relaxed), |t| t.dark)
+}
+
+/// Returns the cached customized `&'static Kit` for `(appearance, system_dark)`.
+#[inline]
+pub fn kit_for(appearance: UiAppearanceConfig, system_dark: bool) -> &'static Kit {
+    &studio_theme(appearance, system_dark).kit
+}
+
+/// Returns the active frame's customized `&'static Kit` (dual Light/Dark aware; falls back
+/// to the default dark `StudioTheme` kit in headless unit tests).
 #[inline]
 pub fn kit() -> &'static Kit {
-    rune_theme_opencode::kit(true)
+    &active_theme().kit
 }
 
 /// Converts sRGB `(r, g, b)` components (`0.0..=1.0`) to a linear `rune::Color`.
@@ -362,12 +435,20 @@ pub mod color {
 
     #[inline]
     pub fn hud_surface(k: &Kit) -> Color {
-        k.c.bg_base.alpha(HUD_ALPHA)
+        if k.dark {
+            srgb(0.086, 0.098, 0.118).alpha(HUD_ALPHA)
+        } else {
+            srgb(1.0, 1.0, 1.0).alpha(0.84)
+        }
     }
 
     #[inline]
     pub fn hud_surface_strong(k: &Kit) -> Color {
-        k.c.bg_base.alpha(HUD_STRONG_ALPHA)
+        if k.dark {
+            srgb(0.086, 0.098, 0.118).alpha(HUD_STRONG_ALPHA)
+        } else {
+            srgb(1.0, 1.0, 1.0).alpha(0.92)
+        }
     }
 
     #[inline]
@@ -384,7 +465,7 @@ pub mod color {
         }
     }
 
-    // Scrubbable Capsule slider tokens (monochrome neutral OpenCode discipline)
+    // Scrubbable Capsule slider tokens (dual Light/Dark aware)
     #[inline]
     pub fn capsule_bg(k: &Kit) -> Color {
         k.c.bg_base
@@ -397,32 +478,56 @@ pub mod color {
 
     #[inline]
     pub fn capsule_fill(k: &Kit) -> Color {
-        k.c.white.alpha(0.13)
+        if k.dark {
+            k.c.white.alpha(0.13)
+        } else {
+            srgb(0.086, 0.094, 0.114).alpha(0.12)
+        }
     }
 
     #[inline]
     pub fn capsule_edge(k: &Kit) -> Color {
-        k.c.white.alpha(0.24)
+        if k.dark {
+            k.c.white.alpha(0.24)
+        } else {
+            srgb(0.086, 0.094, 0.114).alpha(0.28)
+        }
     }
 
     #[inline]
     pub fn capsule_zero_tick(k: &Kit) -> Color {
-        k.c.white.alpha(0.10)
+        if k.dark {
+            k.c.white.alpha(0.12)
+        } else {
+            srgb(0.086, 0.094, 0.114).alpha(0.16)
+        }
     }
 
     #[inline]
     pub fn curve_bg_hist(k: &Kit) -> Color {
-        k.c.white.alpha(0.06)
+        if k.dark {
+            k.c.white.alpha(0.06)
+        } else {
+            srgb(0.118, 0.141, 0.188).alpha(0.08)
+        }
     }
 
     #[inline]
     pub fn levels_hist_fill(k: &Kit) -> Color {
-        k.c.white.alpha(0.16)
+        if k.dark {
+            k.c.white.alpha(0.16)
+        } else {
+            srgb(0.118, 0.141, 0.188).alpha(0.18)
+        }
     }
 
     #[inline]
     pub fn levels_hist_stroke(k: &Kit) -> Color {
-        k.c.white.alpha(0.38)
+        if k.dark {
+            k.c.white.alpha(0.38)
+        } else {
+            srgb(0.118, 0.141, 0.188).alpha(0.42)
+        }
     }
 
     /// Capture One-style active tool modified indicator dot.
@@ -485,7 +590,11 @@ pub mod color {
     /// Phase 4 Grayscale Mask Overlay HUD accent.
     #[inline]
     pub fn mask_overlay_gray() -> Color {
-        srgb(0.84, 0.86, 0.90)
+        if active_theme().dark {
+            srgb(0.84, 0.86, 0.90)
+        } else {
+            srgb(0.32, 0.36, 0.42)
+        }
     }
 
     /// Capture One warm-orange primary vector guide stroke for Linear & Radial gradient masks.
@@ -524,16 +633,16 @@ pub mod color {
         srgb(0.94, 0.95, 0.97).alpha(0.60)
     }
 
-    /// Phase 5 Studio Proof Margin neutral gallery mat (`#161616`).
+    /// Phase 5 Studio Proof Margin neutral gallery mat (adapts to Light/Dark StudioTheme).
     #[inline]
     pub fn proof_margin_studio() -> Color {
-        srgb(0.086, 0.086, 0.086)
+        active_theme().proof_margin_studio
     }
 
-    /// Phase 5 Exhibition Proof Margin gallery mat (`#1E1E1E`).
+    /// Phase 5 Exhibition Proof Margin gallery mat (adapts to Light/Dark StudioTheme).
     #[inline]
     pub fn proof_margin_exhibition() -> Color {
-        srgb(0.118, 0.118, 0.118)
+        active_theme().proof_margin_exhibition
     }
 
     /// Phase 5 Film Negative C-41 amber HUD & badge accent.
@@ -555,61 +664,101 @@ pub mod color {
     /// Combined RGB Tone Curve channel stroke/dot accent.
     #[inline]
     pub fn channel_rgb() -> Color {
-        srgb(0.84, 0.86, 0.90)
+        active_theme().channel_rgb
     }
 
     #[inline]
     pub fn wheel_crosshair(k: &Kit) -> Color {
-        k.c.white.alpha(0.28)
+        if k.dark {
+            k.c.white.alpha(0.28)
+        } else {
+            srgb(0.086, 0.094, 0.114).alpha(0.24)
+        }
     }
 
     #[inline]
     pub fn wheel_tether(k: &Kit) -> Color {
-        k.c.white.alpha(0.65)
+        if k.dark {
+            k.c.white.alpha(0.65)
+        } else {
+            srgb(0.086, 0.094, 0.114).alpha(0.55)
+        }
     }
 
     #[inline]
     pub fn swatch_rim(k: &Kit) -> Color {
-        k.c.white.alpha(0.25)
+        if k.dark {
+            k.c.white.alpha(0.25)
+        } else {
+            srgb(0.086, 0.094, 0.114).alpha(0.18)
+        }
     }
 
     #[inline]
     pub fn puck_shadow(k: &Kit) -> Color {
-        k.c.black.alpha(0.60)
+        if k.dark {
+            k.c.black.alpha(0.60)
+        } else {
+            srgb(0.059, 0.090, 0.165).alpha(0.30)
+        }
     }
 
-    // Calibrated scope / histogram channel palette
+    // Calibrated scope / histogram channel palette (dual Light/Dark aware)
     #[inline]
     pub fn hist_luma_fill() -> Color {
-        srgb(0.84, 0.85, 0.88).alpha(0.18)
+        active_theme().hist_luma_fill
     }
     #[inline]
     pub fn hist_luma_stroke() -> Color {
-        srgb(0.92, 0.92, 0.94).alpha(0.55)
+        active_theme().hist_luma_stroke
     }
     #[inline]
     pub fn hist_r_fill() -> Color {
-        srgb(0.95, 0.34, 0.34).alpha(0.28)
+        if active_theme().dark {
+            srgb(0.95, 0.34, 0.34).alpha(0.28)
+        } else {
+            srgb(0.86, 0.22, 0.22).alpha(0.24)
+        }
     }
     #[inline]
     pub fn hist_r_stroke() -> Color {
-        srgb(0.96, 0.40, 0.40).alpha(0.82)
+        if active_theme().dark {
+            srgb(0.96, 0.40, 0.40).alpha(0.82)
+        } else {
+            srgb(0.84, 0.20, 0.20).alpha(0.86)
+        }
     }
     #[inline]
     pub fn hist_g_fill() -> Color {
-        srgb(0.32, 0.86, 0.48).alpha(0.26)
+        if active_theme().dark {
+            srgb(0.32, 0.86, 0.48).alpha(0.26)
+        } else {
+            srgb(0.14, 0.66, 0.32).alpha(0.24)
+        }
     }
     #[inline]
     pub fn hist_g_stroke() -> Color {
-        srgb(0.38, 0.88, 0.52).alpha(0.78)
+        if active_theme().dark {
+            srgb(0.38, 0.88, 0.52).alpha(0.78)
+        } else {
+            srgb(0.12, 0.62, 0.30).alpha(0.84)
+        }
     }
     #[inline]
     pub fn hist_b_fill() -> Color {
-        srgb(0.34, 0.58, 0.98).alpha(0.30)
+        if active_theme().dark {
+            srgb(0.34, 0.58, 0.98).alpha(0.30)
+        } else {
+            srgb(0.18, 0.44, 0.90).alpha(0.26)
+        }
     }
     #[inline]
     pub fn hist_b_stroke() -> Color {
-        srgb(0.42, 0.64, 0.98).alpha(0.82)
+        if active_theme().dark {
+            srgb(0.42, 0.64, 0.98).alpha(0.82)
+        } else {
+            srgb(0.16, 0.42, 0.88).alpha(0.86)
+        }
     }
 
     // Tone curve & 6-channel B&W indicator dots
@@ -656,18 +805,18 @@ pub mod color {
     /// Neutral puck fill when a color wheel sits at center.
     #[inline]
     pub fn wheel_neutral_puck() -> Color {
-        srgb(0.85, 0.85, 0.88)
+        active_theme().wheel_neutral_puck
     }
 
     /// Live MCP server running status dot & subtle badge tint.
     #[inline]
     pub fn mcp_running() -> Color {
-        srgb(0.28, 0.84, 0.48)
+        active_theme().green
     }
 
     #[inline]
     pub fn mcp_running_bg() -> Color {
-        srgb(0.28, 0.84, 0.48).alpha(0.14)
+        active_theme().green_bg
     }
 
     /// Stopped / offline muted status indicator.
@@ -685,19 +834,19 @@ pub mod color {
     /// Subtle circular outline for Tier 2 `ⓘ` hover info badges.
     #[inline]
     pub fn info_badge_border() -> Color {
-        srgb(1.0, 1.0, 1.0).alpha(0.24)
+        active_theme().info_badge_border
     }
 
     /// Subtle neutral surface fill for Tier 2 `ⓘ` hover info badges at rest.
     #[inline]
     pub fn info_badge_bg() -> Color {
-        srgb(1.0, 1.0, 1.0).alpha(0.06)
+        active_theme().info_badge_bg
     }
 
-    /// Frosted darkroom floating popover surface (`Overlays ▾` & hover `ⓘ` info cards).
+    /// Frosted floating popover surface (`Overlays ▾` & hover `ⓘ` info cards).
     #[inline]
     pub fn popover_bg() -> Color {
-        srgb(0.115, 0.115, 0.125).alpha(0.95)
+        active_theme().popover_bg
     }
 
     /// Interactive AI Select positive (`+ Include`) prompt marker fill (`#47D67A`).
@@ -718,26 +867,26 @@ pub mod color {
         srgb(0.64, 0.74, 1.0)
     }
 
-    /// Warning / partial install badge accent (`#F2CF76`).
+    /// Warning / partial install badge accent.
     #[inline]
     pub fn ai_badge_warning() -> Color {
-        srgb(0.95, 0.81, 0.46)
+        active_theme().amber
     }
 
     #[inline]
     pub fn ai_badge_warning_bg() -> Color {
-        srgb(0.95, 0.81, 0.46).alpha(0.14)
+        active_theme().amber_bg
     }
 
     /// Danger / download error badge tint.
     #[inline]
     pub fn ai_badge_error_bg() -> Color {
-        srgb(0.95, 0.45, 0.44).alpha(0.14)
+        active_theme().danger_bg
     }
 
     /// Accent / downloading progress bar tint.
     #[inline]
     pub fn ai_progress_bg() -> Color {
-        srgb(0.64, 0.74, 1.0).alpha(0.16)
+        active_theme().accent_soft
     }
 }

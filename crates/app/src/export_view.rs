@@ -6,14 +6,18 @@ use rune::file_dialog::FileDialogOptions;
 use rune::{Cursor, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_editor_decode::{ExportColorSpace, ExportFormat, WatermarkPosition};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, ControlSize, Divider, Kit,
-    ScrollBar as _, ScrollBarStyle, SegmentedControl, Switch, TextInput,
+    Button, ButtonVariant, Checkbox, ControlSize, Divider, Kit, ScrollBar as _, ScrollBarStyle,
+    Switch, TextInput,
 };
 use rune_theme_opencode::icons;
 
 use crate::menu::trigger_export_dialog;
 use crate::state::AppState;
-use crate::tokens::{border, color, size, space, ty};
+use crate::tokens::{self, border, color, size, space, ty};
+use crate::ui::{
+    StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
+    StudioSegmented, StudioSwitch, studio_hairline,
+};
 
 const NAMING_TOKENS: [&str; 6] = [
     "{ImageName}",
@@ -79,18 +83,19 @@ pub fn export_view(s: &AppState, k: &Kit) -> El {
 }
 
 fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h: u32) -> El {
-    let back_btn = Button::new("← Back to Darkroom")
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Regular)
+    let theme = tokens::active_theme();
+    let back_btn = StudioButton::new("← Back to Darkroom")
+        .variant(StudioButtonVariant::Secondary)
+        .full_width(true)
         .on_press_tx(|s: &mut AppState, tx| s.set_show_export_tx(false, tx))
-        .build(k);
+        .build(theme);
 
-    let quick_single = Button::new("Quick Single File…")
-        .variant(ButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
+    let quick_single = StudioButton::new("Quick Single File…")
+        .variant(StudioButtonVariant::Ghost)
+        .compact(true)
         .icon(&icons::SHARE)
         .on_press_tx(|s: &mut AppState, tx| trigger_export_dialog(s, tx))
-        .build(k);
+        .build(theme);
 
     col()
         .key("export-sidebar")
@@ -99,34 +104,30 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
         .px(space::XL)
         .py(space::XL)
         .gap(space::LG)
-        .fill(k.c.bg_deep)
+        .fill(theme.chrome_bg)
         .border_sides(
             [border::NONE, border::REGULAR, border::NONE, border::NONE],
-            k.c.border_base,
+            theme.divider,
         )
         .child(back_btn)
         .child(
             text("PROCESS RECIPES")
                 .font(ty::section_header(k))
-                .color(k.c.text_faint),
+                .color(theme.ink_faint),
         )
         .child(
-            col()
-                .gap(space::SM)
-                .padding(space::LG)
-                .radius(k.radius.md)
-                .fill(k.c.layer_01)
-                .border(border::HAIRLINE, k.c.border_base)
+            theme
+                .apply_card_surface(col().gap(space::SM).padding(space::LG))
                 .child(
                     text(s.image.display_name.as_str())
                         .font(ty::control_label_medium(k))
-                        .color(k.c.text_base)
+                        .color(theme.ink)
                         .truncate_fade(),
                 )
                 .child(
                     text(format!("Source Crop: {out_w}×{out_h} px"))
                         .font(ty::mono_compact(k))
-                        .color(k.c.text_muted),
+                        .color(theme.ink_muted),
                 )
                 .child(
                     text(format!(
@@ -135,17 +136,17 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
                         s.export_color_space.label()
                     ))
                     .font(ty::mono_compact(k))
-                    .color(k.c.text_muted)
+                    .color(theme.ink_muted)
                     .truncate_fade(),
                 )
                 .child(
-                    Badge::new(format!("{enabled_count} Active Recipe(s)"))
-                        .variant(if enabled_count > 0 {
-                            BadgeVariant::Accent
+                    StudioBadge::new(format!("{enabled_count} Active Recipe(s)"))
+                        .tone(if enabled_count > 0 {
+                            StudioBadgeTone::Accent
                         } else {
-                            BadgeVariant::Subtle
+                            StudioBadgeTone::Neutral
                         })
-                        .build(k),
+                        .build(theme),
                 ),
         )
         .child(quick_single)
@@ -156,26 +157,19 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
                 .child(
                     text("Inviolable Originals")
                         .font(ty::mono_micro(k))
-                        .color(k.c.text_faint),
+                        .color(theme.ink_faint),
                 )
                 .child(
                     text("Atomic write + guard_not_source")
                         .font(ty::mono_micro(k))
-                        .color(k.c.text_faint),
+                        .color(theme.ink_faint),
                 ),
         )
 }
 
-fn export_card(k: &Kit) -> El {
-    col()
-        .w_full()
-        .px(space::XXL)
-        .py(space::XL)
-        .gap(space::MD)
-        .radius(k.radius.lg)
-        .continuous_corners()
-        .fill(k.c.bg_base)
-        .border(border::REGULAR, k.c.border_base)
+fn export_card(_k: &Kit) -> El {
+    let theme = tokens::active_theme();
+    theme.apply_card_surface(col().w_full().px(space::XXL).py(space::XL).gap(space::MD))
 }
 
 fn format_summary(fmt: ExportFormat, max_edge: Option<u32>, sharpen: f32) -> String {
@@ -547,20 +541,23 @@ fn watermark_card(s: &AppState, k: &Kit) -> El {
 }
 
 fn color_and_metadata_card(s: &AppState, k: &Kit) -> El {
-    let cs_idx = ExportColorSpace::ALL
-        .iter()
-        .position(|cs| *cs == s.export_color_space)
-        .unwrap_or(0);
-    let cs_seg = SegmentedControl::new(&["sRGB", "Display P3", "Adobe RGB"], Some(cs_idx))
-        .label("Export color space")
-        .fit()
-        .on_pick(|s: &mut AppState, i, _| {
-            s.export_color_space = ExportColorSpace::ALL
-                .get(i)
-                .copied()
-                .unwrap_or(ExportColorSpace::Srgb);
-        })
-        .build(k);
+    let theme = tokens::active_theme();
+    let cs_seg = StudioSegmented::new(
+        "export-color-space-seg",
+        s.export_color_space,
+        vec![
+            StudioSegment::new(ExportColorSpace::Srgb, "sRGB"),
+            StudioSegment::new(ExportColorSpace::DisplayP3, "Display P3"),
+            StudioSegment::new(ExportColorSpace::AdobeRgb, "Adobe RGB"),
+        ],
+    )
+    .compact(true)
+    .equal_width(false)
+    .aria_label("Export color space")
+    .on_select(|s: &mut AppState, cs, _tx| {
+        s.export_color_space = cs;
+    })
+    .build(theme);
 
     export_card(k)
         .child(
@@ -574,17 +571,17 @@ fn color_and_metadata_card(s: &AppState, k: &Kit) -> El {
                         .child(
                             text("Output Color Space")
                                 .font(ty::control_label_medium(k))
-                                .color(k.c.text_base),
+                                .color(theme.ink),
                         )
                         .child(
                             text("Convert to sRGB, Display P3, or Adobe RGB (1998) with an embedded ICC profile")
                                 .font(ty::caption(k))
-                                .color(k.c.text_muted),
+                                .color(theme.ink_muted),
                         ),
                 )
                 .child(cs_seg),
         )
-        .child(Divider::horizontal().build(k))
+        .child(studio_hairline(theme))
         .child(
             row()
                 .w_full()
@@ -596,22 +593,24 @@ fn color_and_metadata_card(s: &AppState, k: &Kit) -> El {
                         .child(
                             text("Strip EXIF & Camera Metadata")
                                 .font(ty::control_label_medium(k))
-                                .color(k.c.text_base),
+                                .color(theme.ink),
                         )
                         .child(
                             text("Remove camera, lens, and GPS metadata from exported deliverables")
                                 .font(ty::caption(k))
-                                .color(k.c.text_muted),
+                                .color(theme.ink_muted),
                         ),
                 )
                 .child(
-                    Switch::new(s.export_strip_metadata)
-                        .label("Strip EXIF metadata")
-                        .hide_label()
-                        .on_toggle(|s: &mut AppState| {
-                            s.export_strip_metadata = !s.export_strip_metadata;
-                        })
-                        .build(k),
+                    StudioSwitch::new(
+                        "export-strip-metadata",
+                        "Strip EXIF metadata",
+                        s.export_strip_metadata,
+                    )
+                    .on_toggle(|s: &mut AppState, _tx| {
+                        s.export_strip_metadata = !s.export_strip_metadata;
+                    })
+                    .build(theme),
                 ),
         )
 }
@@ -629,22 +628,23 @@ fn trigger_multi_recipe_folder_export(tx: &mut Tx) {
 }
 
 fn export_action_bar(s: &AppState, k: &Kit, enabled_count: usize) -> El {
+    let theme = tokens::active_theme();
     let dest_label = s
         .export_output_dir
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "Select output folder on export…".to_owned());
 
-    row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(space::MD)
-        .px(space::XXL)
-        .py(space::LG)
-        .radius(k.radius.lg)
-        .fill(k.c.bg_base)
-        .border(border::REGULAR, k.c.border_base)
+    theme
+        .apply_card_surface(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .px(space::XXL)
+                .py(space::LG),
+        )
         .child(
             row()
                 .items_center()
@@ -653,25 +653,24 @@ fn export_action_bar(s: &AppState, k: &Kit, enabled_count: usize) -> El {
                 .shrink()
                 .child(
                     icon(&icons::FOLDER, size::ICON_MD)
-                        .color(k.c.icon_muted)
+                        .color(theme.ink_muted)
                         .a11y_hidden(),
                 )
                 .child(
                     text(dest_label)
                         .font(ty::mono_compact(k))
-                        .color(k.c.text_muted)
+                        .color(theme.ink_muted)
                         .truncate_fade(),
                 ),
         )
         .child({
             let export_disabled = enabled_count == 0;
-            let btn = Button::new(format!("Export {enabled_count} Recipe(s)…"))
-                .variant(ButtonVariant::Contrast)
-                .control_size(ControlSize::Regular)
+            let btn = StudioButton::new(format!("Export {enabled_count} Recipe(s)…"))
+                .variant(StudioButtonVariant::PrimaryCta)
                 .icon(&icons::SHARE)
                 .disabled(export_disabled)
                 .on_press_tx(|_: &mut AppState, tx| trigger_multi_recipe_folder_export(tx))
-                .build(k);
+                .build(theme);
             if export_disabled {
                 btn.cursor(Cursor::NotAllowed)
             } else {

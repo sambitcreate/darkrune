@@ -7,17 +7,22 @@ use std::path::{Path, PathBuf};
 use rune::file_dialog::FileDialogOptions;
 use rune::{El, Tx};
 use rune_editor_core::shortcut_sheet::{shortcut_rows, write_shortcuts_html};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::Kit;
 
 use crate::state::AppState;
+use crate::tokens;
+use crate::ui::{StudioButton, StudioButtonVariant};
 
-/// Small "Export Shortcuts…" button for the Keyboard Shortcuts header.
-pub fn export_shortcuts_button(k: &Kit) -> El {
-    Button::new("Export Shortcuts…")
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
+/// Small "Export HTML" button for the Keyboard Shortcuts header.
+pub fn export_shortcuts_button(_k: &Kit) -> El {
+    let theme = tokens::active_theme();
+    StudioButton::new("Export HTML")
+        .key("settings-shortcuts-export-html")
+        .variant(StudioButtonVariant::Secondary)
+        .compact(true)
+        .help("Export keyboard shortcuts cheat sheet as an HTML page")
         .on_press_tx(|_s: &mut AppState, tx| trigger_export_shortcuts_dialog(tx))
-        .build(k)
+        .build(theme)
 }
 
 /// Opens the native save panel (which itself confirms replacing an existing file).

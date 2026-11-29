@@ -10,17 +10,18 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, CanvasTool, InfoTip};
-use crate::tokens::{border, color, radius, size, space, ty};
+use crate::tokens::{self, border, color, radius, size, space, ty};
+use crate::ui::{EyeOpacitySlider, HoverActionRow, StudioSlider};
 use crate::widgets::{
-    advanced_disclosure_row, collapsible_section_card, crop_pill_btn, develop_slider_inner,
-    develop_slider_sized, info_badge, mini_reset_btn,
+    active_card_inner_w, advanced_disclosure_row, collapsible_section_card, crop_pill_btn,
+    develop_slider_inner, develop_slider_sized, info_badge, mini_reset_btn,
 };
 
-/// Compact local-state Scrubbable Capsule for transient brush/heal tool parameters
+/// Compact local-state Studio slider for transient brush/heal tool parameters
 /// (`brush_radius`, `heal_radius`, etc.) without pushing recipe undo snapshots.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tool_param_capsule(
-    k: &Kit,
+    _k: &Kit,
     key: &'static str,
     label: &'static str,
     value: f32,
@@ -29,73 +30,12 @@ pub(crate) fn tool_param_capsule(
     reset_val: f32,
     setter: fn(&mut AppState, f32),
 ) -> El {
-    let min = *range.start();
-    let max = *range.end();
-    let span = (max - min).max(1e-6);
-    let norm = ((value - min) / span).clamp(0.0, 1.0);
-    let width = size::CARD_INNER_W;
-    let fill_w = (norm * width).max(0.0);
-    let edge_x = (norm * width - size::CAPSULE_EDGE_W * 0.5)
-        .clamp(0.0, (width - size::CAPSULE_EDGE_W).max(0.0));
-
-    let content_row = row()
-        .w_full()
-        .h_full()
-        .px(space::XL)
-        .items_center()
-        .justify_between()
-        .child(text(label).font(ty::control_label(k)).color(k.c.text_muted))
-        .child(
-            text(&value_fmt)
-                .font(ty::mono_value(k))
-                .color(k.c.text_base),
-        );
-
-    let mut capsule = el()
-        .key(key)
-        .role("slider")
-        .label(label)
-        .range_value(f64::from(value), f64::from(min), f64::from(max))
-        .a11y_value(value_fmt)
-        .focusable(true)
-        .cursor(Cursor::ResizeColumn)
-        .w(width)
-        .h(size::CAPSULE_SLIDER_H)
-        .radius(k.radius.lg)
-        .fill(color::capsule_bg(k))
-        .hover(color::capsule_hover(k))
-        .border(border::HAIRLINE, k.c.border_base)
-        .clip_rounded(k.radius.lg);
-
-    if fill_w >= 0.75 {
-        capsule = capsule
-            .child(
-                el().absolute(0.0, 0.0)
-                    .size(fill_w, size::CAPSULE_SLIDER_H)
-                    .fill(color::capsule_fill(k))
-                    .a11y_hidden(),
-            )
-            .child(
-                el().absolute(edge_x, 0.0)
-                    .size(size::CAPSULE_EDGE_W, size::CAPSULE_SLIDER_H)
-                    .fill(color::capsule_edge(k))
-                    .a11y_hidden(),
-            );
-    }
-
-    capsule
-        .child(content_row)
-        .on_drag(move |s: &mut AppState, d: &mut rune::Drag, _| {
-            if d.clicks >= 2 {
-                if d.phase == rune::Phase::Down {
-                    setter(s, reset_val);
-                }
-                return;
-            }
-            let w = d.w.max(1.0);
-            let next = (min + (d.x / w).clamp(0.0, 1.0) * span).clamp(min, max);
-            setter(s, next);
-        })
+    let theme = tokens::active_theme();
+    StudioSlider::new(key, label, value, range, value_fmt)
+        .reset_val(reset_val)
+        .width(active_card_inner_w())
+        .on_change(move |s, v, _done, _tx| setter(s, v))
+        .build(theme)
 }
 
 /// Complete Capture One Pro 16.9 `Layers` inspector tab:
@@ -523,28 +463,19 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             .child(dup_btn)
             .child(del_btn);
 
+        let leading = row()
+            .grow(1.0)
+            .min_w(0.0)
+            .items_center()
+            .gap(space::SM)
+            .child(vis_btn)
+            .child(name_btn);
+
+        let theme = tokens::active_theme();
         stack_list = stack_list.child(
-            row()
-                .key(format!("layer-row-{idx}"))
-                .w_full()
-                .px(space::SM)
-                .py(space::XS)
-                .items_center()
-                .justify_between()
-                .gap(space::SM)
-                .radius(k.radius.sm)
-                .fill(color::pill_fill(k, selected))
-                .border(
-                    if selected {
-                        border::REGULAR
-                    } else {
-                        border::HAIRLINE
-                    },
-                    color::pill_border(k, selected),
-                )
-                .child(vis_btn)
-                .child(name_btn)
-                .child(actions)
+            HoverActionRow::new(format!("layer-row-{idx}"), leading, actions)
+                .active(selected)
+                .build(theme)
                 .on_secondary_press(move |s: &mut AppState, at, tx| {
                     crate::context_menu::show_layer_row_menu(s, idx, at, tx);
                 }),
@@ -784,26 +715,27 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
 
     body = body.child(stack_list);
 
-    // Active Layer Opacity at Tier 0; Invert/Clear Mask + Mask Display tucked in Tier 1
+    // Active Layer Eye + Opacity row at Tier 0; Invert/Clear Mask + Mask Display tucked in Tier 1
     if let Some(layer_idx) = s.active_layer_index
         && let Some(layer) = s.recipe.layers.get(layer_idx)
     {
-        let opacity_slider = develop_slider_inner(
-            k,
+        let theme = tokens::active_theme();
+        let opacity_slider = EyeOpacitySlider::new(
             format!("sl-layer-opacity-{layer_idx}"),
             "Opacity",
-            None,
+            layer.enabled,
             layer.opacity,
-            0.0..=1.0,
-            format!("{:.0}%", layer.opacity * 100.0),
-            1.0,
-            true,
-            move |rec: &mut DevelopRecipe, v: f32| {
+        )
+        .width(active_card_inner_w())
+        .on_toggle(move |s, tx| s.toggle_layer_enabled_tx(layer_idx, tx))
+        .on_change(move |s, v, done, tx| {
+            s.update_slider_tx(done, tx, |rec: &mut DevelopRecipe| {
                 if let Some(l) = rec.layers.get_mut(layer_idx) {
                     l.opacity = v.clamp(0.0, 1.0);
                 }
-            },
-        );
+            });
+        })
+        .build(theme);
 
         let mask_mod = usize::from(layer.inverted) + usize::from(s.camera.mask_overlay_mode != 0);
         body = body.child(opacity_slider).child(advanced_disclosure_row(

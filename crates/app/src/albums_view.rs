@@ -13,7 +13,7 @@ use rune_editor_decode::facets::photo_facts_with_meta;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::state::AppState;
-use crate::tokens::{border, size, space, ty};
+use crate::tokens::{border, space, ty};
 
 /// GUI Smart Album / facet state.
 pub struct AlbumsState {
@@ -156,23 +156,37 @@ pub fn compute_facets_now(s: &mut AppState) {
 }
 
 fn chip(k: &Kit, key: String, label: String, active: bool) -> El {
+    let theme = crate::tokens::active_theme();
     row()
         .key(key)
         .role("button")
         .label(label.clone())
         .focusable(true)
+        .press_scale(0.97)
         .min_w(0.0)
-        .max_w(size::CARD_INNER_W)
+        .max_w(crate::widgets::active_card_inner_w())
         .px(space::MD)
         .py(space::XXS)
-        .radius(k.radius.sm)
-        .fill(if active { k.c.layer_03 } else { k.c.layer_01 })
-        .hover(k.c.hover)
-        .border(border::HAIRLINE, k.c.border_base)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(if active {
+            theme.accent_soft
+        } else {
+            theme.recessed_bg
+        })
+        .hover(theme.recessed_hover)
+        .border(
+            border::HAIRLINE,
+            if active {
+                theme.accent.alpha(0.45)
+            } else {
+                theme.border
+            },
+        )
         .child(
             text(label)
                 .font(ty::mono_micro(k))
-                .color(k.c.text_base)
+                .color(if active { theme.accent } else { theme.ink })
                 .truncate_fade(),
         )
 }

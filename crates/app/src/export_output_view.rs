@@ -15,12 +15,11 @@ use rune_editor_decode::contact_sheet::{
 };
 use rune_editor_decode::export_output::validate_logo_path;
 use rune_editor_decode::{ExportFormat, ExportOptions};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Divider, Kit, SegmentedControl, Switch, TextInput,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Divider, Kit, Switch, TextInput};
 
 use crate::state::AppState;
-use crate::tokens::{border, color, size, space, ty};
+use crate::tokens::{self, border, color, size, space, ty};
+use crate::ui::{StudioSegment, StudioSegmented};
 
 /// Scaling segments: index `0` keeps each recipe's own size.
 const SCALE_SEGMENTS: [&str; 7] = [
@@ -320,21 +319,40 @@ fn scale_value_placeholder(mode: usize) -> (&'static str, &'static str) {
 
 /// Export view card with scaling, output sharpening, and ICC controls.
 pub fn output_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let ui = &s.export_output;
-    let scale_seg = SegmentedControl::new(&SCALE_SEGMENTS, Some(ui.scale_mode))
-        .label("Output scaling mode")
-        .fit()
-        .on_pick(|s: &mut AppState, i, _| {
-            s.export_output.scale_mode = i.min(SCALE_SEGMENTS.len() - 1);
-        })
-        .build(k);
-    let sharpen_seg = SegmentedControl::new(&SHARPEN_SEGMENTS, Some(ui.sharpen_mode))
-        .label("Output sharpening mode")
-        .fit()
-        .on_pick(|s: &mut AppState, i, _| {
-            s.export_output.sharpen_mode = i.min(SHARPEN_SEGMENTS.len() - 1);
-        })
-        .build(k);
+    let scale_seg = StudioSegmented::new(
+        "export-scale-seg",
+        ui.scale_mode,
+        SCALE_SEGMENTS
+            .iter()
+            .enumerate()
+            .map(|(i, &lbl)| StudioSegment::new(i, lbl))
+            .collect(),
+    )
+    .compact(true)
+    .equal_width(false)
+    .aria_label("Output scaling mode")
+    .on_select(|s: &mut AppState, i, _tx| {
+        s.export_output.scale_mode = i.min(SCALE_SEGMENTS.len() - 1);
+    })
+    .build(theme);
+    let sharpen_seg = StudioSegmented::new(
+        "export-sharpen-seg",
+        ui.sharpen_mode,
+        SHARPEN_SEGMENTS
+            .iter()
+            .enumerate()
+            .map(|(i, &lbl)| StudioSegment::new(i, lbl))
+            .collect(),
+    )
+    .compact(true)
+    .equal_width(false)
+    .aria_label("Output sharpening mode")
+    .on_select(|s: &mut AppState, i, _tx| {
+        s.export_output.sharpen_mode = i.min(SHARPEN_SEGMENTS.len() - 1);
+    })
+    .build(theme);
 
     let summary = match ui.resolve_scale() {
         Ok(scale) => match scale {
@@ -351,16 +369,15 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
         Err(e) => e,
     };
 
-    let mut card = col()
-        .key("export-output-card")
-        .w_full()
-        .px(space::XXL)
-        .py(space::XL)
-        .gap(space::MD)
-        .radius(k.radius.lg)
-        .continuous_corners()
-        .fill(k.c.bg_base)
-        .border(border::REGULAR, k.c.border_base)
+    let mut card = theme
+        .apply_card_surface(
+            col()
+                .key("export-output-card")
+                .w_full()
+                .px(space::XXL)
+                .py(space::XL)
+                .gap(space::MD),
+        )
         .child(
             row()
                 .w_full()
@@ -369,12 +386,12 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
                 .child(
                     text("Output Scaling & Sharpening")
                         .font(ty::dialog_title(k))
-                        .color(k.c.text_base),
+                        .color(theme.ink),
                 )
                 .child(
                     text(summary)
                         .font(ty::mono_compact(k))
-                        .color(k.c.text_accent)
+                        .color(theme.accent)
                         .truncate_fade(),
                 ),
         )
@@ -530,17 +547,17 @@ fn choose_logo(tx: &mut rune::Tx) {
 
 /// Export view "Image Watermark" card (PNG/JPEG/WebP logo).
 pub fn logo_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let ui = &s.export_output;
-    let mut card = col()
-        .key("export-logo-card")
-        .w_full()
-        .px(space::XXL)
-        .py(space::XL)
-        .gap(space::MD)
-        .radius(k.radius.lg)
-        .continuous_corners()
-        .fill(k.c.bg_base)
-        .border(border::REGULAR, k.c.border_base)
+    let mut card = theme
+        .apply_card_surface(
+            col()
+                .key("export-logo-card")
+                .w_full()
+                .px(space::XXL)
+                .py(space::XL)
+                .gap(space::MD),
+        )
         .child(
             row()
                 .w_full()
@@ -826,42 +843,51 @@ fn choose_contact_sheet_dest(tx: &mut rune::Tx) {
 
 /// Export view "Contact Sheet" card.
 pub fn contact_sheet_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let ui = &s.export_output;
     let count = sheet_entries(s).len();
-    let col_idx = SHEET_COLUMNS.iter().position(|c| *c == ui.sheet_columns);
-    let cols_seg = SegmentedControl::new(&["2", "3", "4", "6"], col_idx)
-        .label("Contact sheet columns")
-        .fit()
-        .on_pick(|s: &mut AppState, i, _| {
-            s.export_output.sheet_columns = SHEET_COLUMNS[i.min(SHEET_COLUMNS.len() - 1)];
-        })
-        .build(k);
-    let cap_idx = match ui.sheet_caption {
-        SheetCaption::None => 0,
-        SheetCaption::Filename => 1,
-        SheetCaption::FilenameRating => 2,
-    };
-    let caption_seg = SegmentedControl::new(&["None", "Filename", "+ Rating"], Some(cap_idx))
-        .label("Contact sheet captions")
-        .fit()
-        .on_pick(|s: &mut AppState, i, _| {
-            s.export_output.sheet_caption = match i {
-                0 => SheetCaption::None,
-                1 => SheetCaption::Filename,
-                _ => SheetCaption::FilenameRating,
-            };
-        })
-        .build(k);
-    col()
-        .key("export-contact-sheet-card")
-        .w_full()
-        .px(space::XXL)
-        .py(space::XL)
-        .gap(space::MD)
-        .radius(k.radius.lg)
-        .continuous_corners()
-        .fill(k.c.bg_base)
-        .border(border::REGULAR, k.c.border_base)
+    let cols_seg = StudioSegmented::new(
+        "export-sheet-cols-seg",
+        ui.sheet_columns,
+        vec![
+            StudioSegment::new(SHEET_COLUMNS[0], "2"),
+            StudioSegment::new(SHEET_COLUMNS[1], "3"),
+            StudioSegment::new(SHEET_COLUMNS[2], "4"),
+            StudioSegment::new(SHEET_COLUMNS[3], "6"),
+        ],
+    )
+    .compact(true)
+    .equal_width(false)
+    .aria_label("Contact sheet columns")
+    .on_select(|s: &mut AppState, cols, _tx| {
+        s.export_output.sheet_columns = cols;
+    })
+    .build(theme);
+    let caption_seg = StudioSegmented::new(
+        "export-sheet-cap-seg",
+        ui.sheet_caption,
+        vec![
+            StudioSegment::new(SheetCaption::None, "None"),
+            StudioSegment::new(SheetCaption::Filename, "Filename"),
+            StudioSegment::new(SheetCaption::FilenameRating, "+ Rating"),
+        ],
+    )
+    .compact(true)
+    .equal_width(false)
+    .aria_label("Contact sheet captions")
+    .on_select(|s: &mut AppState, cap, _tx| {
+        s.export_output.sheet_caption = cap;
+    })
+    .build(theme);
+    theme
+        .apply_card_surface(
+            col()
+                .key("export-contact-sheet-card")
+                .w_full()
+                .px(space::XXL)
+                .py(space::XL)
+                .gap(space::MD),
+        )
         .child(
             row()
                 .w_full()

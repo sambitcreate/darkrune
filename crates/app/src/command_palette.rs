@@ -6,12 +6,13 @@
 
 use rune::{Color, Cursor, El, Key, KeyEvent, Transition, Tx, col, icon, row, text, text_input};
 use rune_editor_core::builtin_camera_profiles;
-use rune_kit::{Badge, BadgeVariant, Keybind, KeybindVariant, Kit};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::scroller::darkroom_vscroll;
 use crate::state::{AppState, CanvasTool, InspectorTab, SettingsSection};
 use crate::tokens::{self, DialogSize, border, size, space, ty};
+use crate::ui::{StudioBadge, StudioBadgeTone, StudioKeycap, StudioTheme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandCategory {
@@ -976,6 +977,7 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
             false
         });
 
+    let theme = tokens::active_theme();
     let search_bar = row()
         .key("command-palette-search")
         .w_full()
@@ -985,19 +987,15 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
         .items_center()
         .border_sides(
             [border::NONE, border::NONE, border::REGULAR, border::NONE],
-            k.c.border_base,
+            theme.divider,
         )
         .child(
             icon(&icons::MAGNIFYING_GLASS, size::ICON_LG)
-                .color(k.c.icon_muted)
+                .color(theme.ink_muted)
                 .a11y_hidden(),
         )
         .child(search_input)
-        .child(
-            Keybind::new(&["Esc"])
-                .variant(KeybindVariant::Neutral)
-                .build(k),
-        );
+        .child(StudioKeycap::new("Esc").compact(true).build(theme));
 
     let mut list_col = col()
         .key("command-palette-list")
@@ -1012,7 +1010,7 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
             row().w_full().h(84.0).center().child(
                 text("No matching tools, styles, profiles, or actions")
                     .font(ty::control_label(k))
-                    .color(k.c.text_muted),
+                    .color(theme.ink_muted),
             ),
         );
     } else {
@@ -1033,13 +1031,14 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
                 .gap(space::MD)
                 .items_center()
                 .justify_between()
-                .radius(k.radius.md)
+                .radius(theme.pill_radius)
+                .continuous_corners()
                 .fill(if active {
-                    k.c.layer_03
+                    theme.accent_soft
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(k.c.layer_02)
+                .hover(theme.recessed_hover)
                 .on_hover_change(move |s: &mut AppState, inside, tx| {
                     if inside {
                         if s.command_palette.selected != pos {
@@ -1063,13 +1062,13 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
                         .items_center()
                         .gap(space::MD)
                         .child(
-                            Badge::new(item.category.label())
-                                .variant(if active {
-                                    BadgeVariant::Accent
+                            StudioBadge::new(item.category.label())
+                                .tone(if active {
+                                    StudioBadgeTone::Accent
                                 } else {
-                                    BadgeVariant::Subtle
+                                    StudioBadgeTone::Neutral
                                 })
-                                .build(k),
+                                .build(theme),
                         )
                         .child(
                             text(item.title.clone())
@@ -1078,25 +1077,26 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
                                 } else {
                                     ty::control_label(k)
                                 })
-                                .color(if active {
-                                    k.c.text_base
-                                } else {
-                                    k.c.text_muted
-                                })
+                                .color(if active { theme.ink } else { theme.ink_muted })
                                 .shrink()
                                 .truncate_fade(),
                         )
                         .child(
                             text(item.subtitle.clone())
                                 .font(ty::caption(k))
-                                .color(k.c.text_faint)
+                                .color(theme.ink_faint)
                                 .shrink()
                                 .truncate_fade(),
                         ),
                 );
 
             if let Some(keys) = item.shortcut {
-                row_el = row_el.child(Keybind::new(keys).variant(KeybindVariant::Neutral).build(k));
+                row_el = row_el.child(
+                    StudioKeycap::new(keys.join(""))
+                        .compact(true)
+                        .accent(active)
+                        .build(theme),
+                );
             }
 
             list_col = list_col.child(row_el);
@@ -1112,12 +1112,12 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
         .justify_between()
         .border_sides(
             [border::REGULAR, border::NONE, border::NONE, border::NONE],
-            k.c.border_muted,
+            theme.divider,
         )
         .child(
             text(format!("{} command(s)", matches.len()))
                 .font(ty::mono_micro(k))
-                .color(k.c.text_faint),
+                .color(theme.ink_faint),
         )
         .child(
             row()
@@ -1127,37 +1127,29 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
                     row()
                         .items_center()
                         .gap(space::XS)
-                        .child(
-                            Keybind::new(&["↑", "↓"])
-                                .variant(KeybindVariant::Neutral)
-                                .build(k),
-                        )
-                        .child(text("Navigate").font(ty::caption(k)).color(k.c.text_faint)),
+                        .child(StudioKeycap::new("↑↓").compact(true).build(theme))
+                        .child(text("Navigate").font(ty::caption(k)).color(theme.ink_faint)),
                 )
                 .child(
                     row()
                         .items_center()
                         .gap(space::XS)
-                        .child(
-                            Keybind::new(&["⏎"])
-                                .variant(KeybindVariant::Neutral)
-                                .build(k),
-                        )
-                        .child(text("Run").font(ty::caption(k)).color(k.c.text_faint)),
+                        .child(StudioKeycap::new("⏎").compact(true).build(theme))
+                        .child(text("Run").font(ty::caption(k)).color(theme.ink_faint)),
                 ),
         );
 
-    let card = k.elevate(
+    let card = StudioTheme::apply_shadows(
         col()
             .key("command-palette-dialog")
             .role("dialog")
             .label("Command Palette")
             .w(dialog_w)
             .h(dialog_h)
-            .radius(k.radius.xl)
+            .radius(theme.card_radius)
             .continuous_corners()
-            .fill(k.c.bg_base)
-            .border(border::HAIRLINE, k.c.border_strong)
+            .fill(theme.card_bg)
+            .border(border::HAIRLINE, theme.border_strong)
             .transition(Transition::scale(0.98))
             .motion(tokens::PANEL_SPRING)
             .modal_tx(true, |s: &mut AppState, tx| {
@@ -1168,7 +1160,7 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
             .child(search_bar)
             .child(darkroom_vscroll("command-palette-scroll", k, list_col))
             .child(footer),
-        &k.elevation.overlay,
+        &theme.card_shadows,
     );
 
     Some(

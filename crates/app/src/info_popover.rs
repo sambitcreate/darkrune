@@ -1,4 +1,4 @@
-//! Tier 2 `ⓘ` hover info badges and anchored frosted darkroom info popover.
+//! Tier 2 `ⓘ` hover info badges and anchored frosted dual-theme studio info popover.
 //!
 //! Hovering an `info_badge` begins a 180ms hover-intent delay (`HOVER_INTENT_DELAY_MS`)
 //! on transient `AppState.hovered_info` without dirtying the recipe or undo history.
@@ -11,7 +11,8 @@ use rune::{Align, Cursor, Curve, Easing, El, Side, Transition, col, el, row, tex
 use rune_kit::Kit;
 
 use crate::state::{AppState, HOVER_INTENT_DELAY_MS, InfoTip};
-use crate::tokens::{self, border, color, radius, size, space, ty};
+use crate::tokens::{self, border, radius, size, space, ty};
+use crate::ui::{StudioBadge, StudioBadgeTone, StudioKeycap, StudioTheme};
 
 /// Deterministic anchor key for a Tier 2 `ⓘ` hover info badge.
 pub(crate) fn info_badge_anchor_key(title: &str) -> String {
@@ -22,6 +23,7 @@ pub(crate) fn info_badge_anchor_key(title: &str) -> String {
 /// Hovering begins a 180ms hover-intent delay on transient `AppState.hovered_info`
 /// (never dirties recipe or undo history).
 pub(crate) fn info_badge(k: &Kit, tip: InfoTip, hovered: bool) -> El {
+    let theme = tokens::active_theme();
     let sz = size::INFO_BADGE_SIZE;
     row()
         .key(info_badge_anchor_key(tip.title))
@@ -33,23 +35,23 @@ pub(crate) fn info_badge(k: &Kit, tip: InfoTip, hovered: bool) -> El {
         .center()
         .radius(radius::circle(sz))
         .fill(if hovered {
-            k.c.text_accent.alpha(0.18)
+            theme.accent_soft
         } else {
-            color::info_badge_bg()
+            theme.info_badge_bg
         })
-        .hover(k.c.text_accent.alpha(0.18))
+        .hover(theme.accent_soft)
         .border(
             border::REGULAR,
             if hovered {
-                k.c.text_accent
+                theme.accent
             } else {
-                color::info_badge_border()
+                theme.info_badge_border
             },
         )
         .child(text("i").font(ty::mono_probe(k)).color(if hovered {
-            k.c.text_accent
+            theme.accent
         } else {
-            k.c.text_muted
+            theme.ink_muted
         }))
         .on_hover_change(move |s: &mut AppState, inside, tx| {
             if inside {
@@ -70,7 +72,7 @@ pub(crate) fn info_badge(k: &Kit, tip: InfoTip, hovered: bool) -> El {
         })
 }
 
-/// Floating frosted darkroom info card rendered once hover-intent is ready for `state.hovered_info`.
+/// Floating frosted studio info card rendered once hover-intent is ready for `state.hovered_info`.
 /// Anchors directly to the hovered `info-badge-{id}` via `anchored_fit` (auto-flipping inside
 /// viewport bounds with zero hardcoded pixel pin).
 pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
@@ -83,6 +85,8 @@ pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
         return None;
     }
 
+    let theme = tokens::active_theme();
+
     let mut header = row()
         .w_full()
         .items_center()
@@ -91,28 +95,19 @@ pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
         .child(
             text(tip.title)
                 .font(ty::brand_title(k))
-                .color(k.c.text_base)
+                .color(theme.ink)
                 .truncate_fade(),
         );
 
     let mut badges = row().items_center().gap(space::XS);
     if let Some(sc) = tip.shortcut {
-        badges = badges.child(
-            el().px(space::SM)
-                .py(space::MICRO)
-                .radius(k.radius.xs)
-                .fill(k.c.bg_deep)
-                .border(border::HAIRLINE, k.c.border_strong)
-                .child(text(sc).font(ty::mono_probe(k)).color(k.c.text_base)),
-        );
+        badges = badges.child(StudioKeycap::new(sc).compact(true).build(theme));
     }
     badges = badges.child(
-        el().px(space::SM)
-            .py(space::MICRO)
-            .radius(k.radius.xs)
-            .fill(k.c.layer_02)
-            .border(border::HAIRLINE, k.c.border_muted)
-            .child(text(tip.tier).font(ty::mono_probe(k)).color(k.c.text_muted)),
+        StudioBadge::new(tip.tier)
+            .tone(StudioBadgeTone::Neutral)
+            .mono(true)
+            .build(theme),
     );
     header = header.child(badges);
 
@@ -123,29 +118,30 @@ pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
         .w(size::INFO_POPOVER_W)
         .padding(space::CARD_PAD)
         .gap(space::ROW_GAP)
-        .radius(k.radius.lg)
+        .radius(theme.card_radius)
         .continuous_corners()
         .backdrop_blur(size::HUD_BLUR_STRONG)
-        .fill(color::popover_bg())
-        .border(border::HAIRLINE, k.c.border_strong)
+        .fill(theme.popover_bg)
+        .border(border::HAIRLINE, theme.border_strong)
         .child(header)
         .child(
             text(tip.description)
                 .font(ty::caption(k))
-                .color(k.c.text_muted)
+                .color(theme.ink_muted)
                 .wrap(),
         )
         .child(
             el().w_full()
                 .px(space::MD)
                 .py(space::XS)
-                .radius(k.radius.sm)
-                .fill(k.c.bg_deep)
-                .border(border::HAIRLINE, k.c.border_muted)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(theme.code_bg)
+                .border(border::HAIRLINE, theme.divider)
                 .child(
                     text(tip.cli_key)
                         .font(ty::mono_probe(k))
-                        .color(k.c.text_accent)
+                        .color(theme.accent)
                         .wrap(),
                 ),
         );
@@ -166,16 +162,19 @@ pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
             Curve::tween(tokens::POPOVER_OPEN_SECS * 0.75, Easing::EASE_IN),
         );
 
-    Some(k.elevate(anchored, &k.elevation.floating))
+    Some(StudioTheme::apply_shadows(anchored, &theme.card_shadows))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::UiAppearanceConfig;
 
     #[test]
     fn info_popover_hover_intent_gating_and_poll_transition() {
-        let k = tokens::kit();
+        let theme = tokens::studio_theme(UiAppearanceConfig::default(), true);
+        tokens::set_active_theme(theme);
+        let k = &theme.kit;
         let tip = InfoTip {
             title: "Exposure & Tone",
             shortcut: Some("Q / W / A / S"),

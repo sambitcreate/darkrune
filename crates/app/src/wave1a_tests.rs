@@ -300,3 +300,78 @@ fn context_menus_and_modal_dialogs_are_well_formed() {
     let close = find_rect(&rt_close, "close-confirm-card");
     assert!((close[2] - DialogSize::Normal.width(size::WINDOW_MIN.0)).abs() < 1.0);
 }
+
+#[test]
+fn appearance_and_resolved_dark_invalidate_all_five_region_keys() {
+    use crate::ui::{
+        AccentPreset, CanvasMat, CardSurface, CornerRoundness, InspectorNavStyle, SliderStyle,
+        ThemeMode,
+    };
+
+    #[allow(clippy::field_reassign_with_default)]
+    let insets = {
+        let mut i = ChromeInsets::default();
+        i.leading = 78.0;
+        i.height = size::TITLEBAR_H;
+        i
+    };
+
+    let snapshot_keys = |s: &AppState| {
+        [
+            ("toolbar_region_key", s.toolbar_region_key(insets)),
+            ("status_region_key", s.status_region_key()),
+            ("filmstrip_region_key", s.filmstrip_region_key()),
+            (
+                "inspector_controls_region_key",
+                s.inspector_controls_region_key(),
+            ),
+            ("inspector_region_key", s.inspector_region_key()),
+        ]
+    };
+
+    let base = AppState::default();
+    let base_keys = snapshot_keys(&base);
+
+    type AppearanceMutation = (&'static str, fn(&mut AppState));
+    let mutations: [AppearanceMutation; 9] = [
+        ("theme_mode -> Light", |s| {
+            s.appearance.theme_mode = ThemeMode::Light;
+        }),
+        ("accent -> Cobalt", |s| {
+            s.appearance.accent = AccentPreset::Cobalt;
+        }),
+        ("roundness -> Sharp", |s| {
+            s.appearance.roundness = CornerRoundness::Sharp;
+        }),
+        ("card_surface -> Outline", |s| {
+            s.appearance.card_surface = CardSurface::Outline;
+        }),
+        ("slider_style -> Paddle", |s| {
+            s.appearance.slider_style = SliderStyle::Paddle;
+        }),
+        ("canvas_mat -> Neutral18", |s| {
+            s.appearance.canvas_mat = CanvasMat::Neutral18;
+        }),
+        ("inspector_nav -> Tabs", |s| {
+            s.appearance.inspector_nav = InspectorNavStyle::Tabs;
+        }),
+        ("haptics -> false", |s| {
+            s.appearance.haptics = false;
+        }),
+        ("resolved_dark flipped", |s| {
+            s.resolved_dark = !s.resolved_dark;
+        }),
+    ];
+
+    for (label, mutate) in mutations {
+        let mut mutated = AppState::default();
+        mutate(&mut mutated);
+        let next_keys = snapshot_keys(&mutated);
+        for ((name, before), (_, after)) in base_keys.iter().zip(next_keys.iter()) {
+            assert_ne!(
+                before, after,
+                "{name} failed to invalidate on appearance mutation: {label}"
+            );
+        }
+    }
+}
