@@ -1,0 +1,580 @@
+use super::scroll_tests::find_rect;
+use super::*;
+use rune::{ChromeInsets, Env, Runtime, ScrollBars};
+use rune_editor_core::{
+    BuiltInTabId, CustomButtonAction, CustomButtonSpec, CustomPanelItem, InspectorSide, ToolCardId,
+    ToolbarItemId, WorkspaceIconId, WorkspaceLayoutConfig,
+};
+
+use crate::state::PersistedAppSettings;
+use crate::workspace_state::{ActiveInspectorPanel, WorkspaceDragTarget};
+
+fn make_ws_runtime(state: AppState, win: (f32, f32)) -> Runtime<AppState> {
+    let mut rt = Runtime::new(state, view, win, Env::new(true, 1.0));
+    #[allow(clippy::field_reassign_with_default)]
+    let insets = {
+        let mut i = ChromeInsets::default();
+        i.leading = 78.0;
+        i.height = size::TITLEBAR_H;
+        i
+    };
+    rt.set_chrome_insets(insets);
+    rt.set_system_scroll_bars(ScrollBars::Always);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] - 0.5
+        && a[0] + a[2] > b[0] + 0.5
+        && a[1] < b[1] + b[3] - 0.5
+        && a[1] + a[3] > b[1] + 0.5
+}
+
+fn assert_no_traffic_light_overlap(rt: &Runtime<AppState>, label: &str) {
+    let traffic_cluster = [16.0_f32, 17.0, 54.0, 14.0];
+    let left = find_rect(rt, "toolbar-left");
+    assert!(
+        left[0] >= 78.0 && !rects_overlap(left, traffic_cluster),
+        "{label}: toolbar-left ({left:?}) overlaps traffic lights"
+    );
+    let center = find_rect(rt, "toolbar-center");
+    let right = find_rect(rt, "toolbar-right");
+    assert!(
+        !rects_overlap(left, center) && !rects_overlap(center, right),
+        "{label}: toolbar clusters overlap: left={left:?} center={center:?} right={right:?}"
+    );
+}
+
+#[test]
+fn workspace_defaults_left_and_switches_to_right() {
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    assert_eq!(
+        rt.state.workspace.config.inspector_side,
+        InspectorSide::Left
+    );
+    let insp_l = find_rect(&rt, "develop-inspector");
+    let stage_l = find_rect(&rt, "stage-column");
+    assert!(insp_l[0] < 1.0);
+    assert!(stage_l[0] >= insp_l[0] + insp_l[2] - 1.0);
+
+    rt.update(|s, tx| s.set_inspector_side_tx(InspectorSide::Right, tx));
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        rt.state.workspace.config.inspector_side,
+        InspectorSide::Right
+    );
+    let insp_r = find_rect(&rt, "develop-inspector");
+    let stage_r = find_rect(&rt, "stage-column");
+    assert!(
+        insp_r[0] + insp_r[2] >= size::WINDOW_DEFAULT.0 - 1.0,
+        "insp_r={insp_r:?} stage_r={stage_r:?}"
+    );
+    assert!(
+        stage_r[0] < 1.0 && stage_r[0] + stage_r[2] <= insp_r[0] + 1.0,
+        "insp_r={insp_r:?} stage_r={stage_r:?}"
+    );
+}
+
+#[test]
+fn edit_mode_toggle_and_escape_precedence() {
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    let esc = KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    };
+
+    rt.update(|s, tx| {
+        s.camera.crop_mode = true;
+        s.toggle_workspace_edit_mode_tx(tx);
+        assert!(s.workspace.edit_mode);
+        s.workspace.add_toolbar_picker_open = true;
+        s.open_new_panel_editor();
+        s.start_workspace_drag(WorkspaceDragTarget::ToolbarItem {
+            cluster_right: false,
+            index: 0,
+            id: ToolbarItemId::ZoomControl.item_key(),
+        });
+        assert!(s.workspace.drag.is_some());
+
+        // 1. Esc cancels active workspace drag first
+        assert!(handle_key(s, &esc, tx));
+        assert!(s.workspace.drag.is_none());
+        assert!(s.workspace.panel_editor.is_some());
+
+        // 2. Next Esc closes panel editor modal
+        assert!(handle_key(s, &esc, tx));
+        assert!(s.workspace.panel_editor.is_none());
+
+        // 3. Next Esc closes add-toolbar / add-tool pickers
+        s.workspace.add_toolbar_picker_open = true;
+        assert!(handle_key(s, &esc, tx));
+        assert!(!s.workspace.add_toolbar_picker_open);
+        assert!(s.workspace.edit_mode);
+
+        // 4. Next Esc exits Edit Mode BEFORE cancelling crop mode
+        assert!(handle_key(s, &esc, tx));
+        assert!(!s.workspace.edit_mode);
+        assert!(s.camera.crop_mode);
+
+        // 5. Final Esc exits crop mode
+        assert!(handle_key(s, &esc, tx));
+        assert!(!s.camera.crop_mode);
+    });
+}
+
+#[test]
+fn card_reorder_hide_add_and_restore_defaults() {
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    rt.update(|s, tx| {
+        s.set_active_tab(InspectorTab::Light);
+        let initial = s.workspace.config.cards_for_tab(BuiltInTabId::Light);
+        assert!(initial.len() >= 4);
+
+        // Reorder first two cards
+        s.move_active_panel_item_tx(0, 1, tx);
+        let moved = s.workspace.config.cards_for_tab(BuiltInTabId::Light);
+        assert_eq!(moved[0], initial[1]);
+        assert_eq!(moved[1], initial[0]);
+
+        // Hide first card
+        let removed_card = moved[0];
+        s.remove_active_panel_item_tx(0, tx);
+        assert!(
+            !s.workspace
+                .config
+                .cards_for_tab(BuiltInTabId::Light)
+                .contains(&removed_card)
+        );
+
+        // Add card back (and cross-tab card)
+        s.add_tool_to_active_panel_tx(removed_card, tx);
+        s.add_tool_to_active_panel_tx(ToolCardId::ColorBalance, tx);
+        let with_extra = s.workspace.config.cards_for_tab(BuiltInTabId::Light);
+        assert!(with_extra.contains(&removed_card));
+        assert!(with_extra.contains(&ToolCardId::ColorBalance));
+        assert!(s.workspace.config.is_tab_customized(BuiltInTabId::Light));
+
+        // Restore defaults
+        s.restore_active_tab_defaults_tx(tx);
+        assert!(!s.workspace.config.is_tab_customized(BuiltInTabId::Light));
+        assert_eq!(
+            s.workspace.config.cards_for_tab(BuiltInTabId::Light),
+            initial
+        );
+    });
+}
+
+#[test]
+fn custom_panel_crud_and_mixed_items() {
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    rt.update(|s, tx| {
+        // Create custom panel
+        s.open_new_panel_editor();
+        s.workspace.panel_name_edit = rune::TextEdit::new("Portrait Retouch");
+        if let Some(ed) = s.workspace.panel_editor.as_mut() {
+            ed.icon = WorkspaceIconId::Wand;
+        }
+        s.save_panel_editor_tx(tx);
+        assert_eq!(s.workspace.config.custom_panels.len(), 1);
+        let panel_id = s.workspace.config.custom_panels[0].id.clone();
+        assert_eq!(s.workspace.config.custom_panels[0].name, "Portrait Retouch");
+        assert_eq!(
+            s.workspace.active_panel,
+            ActiveInspectorPanel::Custom(panel_id.clone())
+        );
+
+        // Add mixed tools + custom action buttons
+        s.add_tool_to_active_panel_tx(ToolCardId::WhiteBalance, tx);
+        s.add_action_to_active_panel_tx(CustomButtonAction::AutoTone, tx);
+        s.add_tool_to_active_panel_tx(ToolCardId::ExposureTone, tx);
+        assert_eq!(s.workspace.config.custom_panels[0].items.len(), 3);
+        assert!(matches!(
+            s.workspace.config.custom_panels[0].items[1],
+            CustomPanelItem::Action { .. }
+        ));
+
+        // Reorder items inside custom panel
+        s.move_active_panel_item_tx(0, 2, tx);
+        assert!(matches!(
+            s.workspace.config.custom_panels[0].items[2],
+            CustomPanelItem::Tool {
+                card: ToolCardId::WhiteBalance
+            }
+        ));
+
+        // Rename custom panel
+        s.open_edit_panel_editor_tx(&panel_id, tx);
+        s.workspace.panel_name_edit = rune::TextEdit::new("Studio Portrait");
+        if let Some(ed) = s.workspace.panel_editor.as_mut() {
+            ed.icon = WorkspaceIconId::Sparkles;
+        }
+        s.save_panel_editor_tx(tx);
+        assert_eq!(s.workspace.config.custom_panels[0].name, "Studio Portrait");
+        assert_eq!(
+            s.workspace.config.custom_panels[0].icon,
+            WorkspaceIconId::Sparkles
+        );
+
+        // Delete custom panel falls back cleanly to built-in tab
+        s.delete_custom_panel_tx(&panel_id, tx);
+        assert!(s.workspace.config.custom_panels.is_empty());
+        assert!(matches!(
+            s.workspace.active_panel,
+            ActiveInspectorPanel::BuiltIn(_)
+        ));
+    });
+}
+
+#[test]
+fn toolbar_reorder_hide_add_custom_and_reset() {
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    rt.update(|s, tx| {
+        let orig_center = s.workspace.config.toolbar_center.clone();
+        let orig_right = s.workspace.config.toolbar_right.clone();
+
+        // Reorder center
+        s.move_toolbar_item_tx(false, 0, 1, tx);
+        assert_eq!(s.workspace.config.toolbar_center[0], orig_center[1]);
+
+        // Hide Settings from right
+        let settings_idx = s
+            .workspace
+            .config
+            .toolbar_right
+            .iter()
+            .position(|i| matches!(i, ToolbarItemId::Settings))
+            .unwrap();
+        s.remove_toolbar_item_tx(true, settings_idx, tx);
+        assert!(
+            !s.workspace
+                .config
+                .toolbar_right
+                .iter()
+                .any(|i| matches!(i, ToolbarItemId::Settings))
+        );
+
+        // Add custom preset action to toolbar
+        s.add_toolbar_item_tx(
+            true,
+            ToolbarItemId::CustomAction {
+                button: CustomButtonSpec {
+                    id: String::new(),
+                    label: Some("Warm Film".to_owned()),
+                    icon: Some(WorkspaceIconId::Sparkles),
+                    action: CustomButtonAction::ApplyPreset {
+                        preset_id: "warm_film".to_owned(),
+                    },
+                },
+            },
+            tx,
+        );
+        assert!(s.workspace.config.toolbar_right.iter().any(|i| matches!(
+            i,
+            ToolbarItemId::CustomAction { button } if !button.id.is_empty()
+        )));
+
+        // Reset toolbar restores both clusters
+        s.reset_toolbar_tx(tx);
+        assert_eq!(s.workspace.config.toolbar_center, orig_center);
+        assert_eq!(s.workspace.config.toolbar_right, orig_right);
+    });
+}
+
+#[test]
+fn persisted_settings_workspace_json_roundtrip() {
+    let mut s = AppState::default();
+    s.workspace.config.inspector_side = InspectorSide::Right;
+    s.workspace.config.pin_histogram = false;
+    s.workspace.config.custom_panels.push(CustomPanelSpec {
+        id: "p-1".to_owned(),
+        name: "Color Grade".to_owned(),
+        icon: WorkspaceIconId::Palette,
+        items: vec![
+            CustomPanelItem::Tool {
+                card: ToolCardId::ColorBalance,
+            },
+            CustomPanelItem::Action {
+                button: CustomButtonSpec {
+                    id: "btn-1".to_owned(),
+                    label: Some("Auto WB".to_owned()),
+                    icon: Some(WorkspaceIconId::Wand),
+                    action: CustomButtonAction::AutoWb,
+                },
+            },
+        ],
+    });
+    s.workspace
+        .config
+        .toolbar_right
+        .push(ToolbarItemId::CustomAction {
+            button: CustomButtonSpec {
+                id: "tb-1".to_owned(),
+                label: Some("Loupe".to_owned()),
+                icon: Some(WorkspaceIconId::Eye),
+                action: CustomButtonAction::Loupe,
+            },
+        });
+
+    let json = s.persisted_settings().to_json_pretty();
+    let parsed = PersistedAppSettings::from_json_str(&json, s.mcp_settings.clone());
+    assert_eq!(parsed.workspace.inspector_side, InspectorSide::Right);
+    assert!(!parsed.workspace.pin_histogram);
+    assert_eq!(parsed.workspace.custom_panels.len(), 1);
+    assert_eq!(parsed.workspace.custom_panels[0].name, "Color Grade");
+    assert_eq!(parsed.workspace.custom_panels[0].items.len(), 2);
+    assert!(
+        parsed
+            .workspace
+            .toolbar_right
+            .iter()
+            .any(|i| matches!(i, ToolbarItemId::CustomAction { button } if button.id == "tb-1"))
+    );
+}
+
+#[test]
+fn workspace_scenes_render_with_zero_overlapping_chrome() {
+    // 1. Default editorial (Left dock)
+    let mut s_ed = AppState::default();
+    scene_editorial(&mut s_ed);
+    let rt_ed = make_ws_runtime(s_ed, size::WINDOW_DEFAULT);
+    assert_no_traffic_light_overlap(&rt_ed, "editorial");
+
+    // 2. Right dock
+    let mut s_r = AppState::default();
+    scene_inspector_right(&mut s_r);
+    let rt_r = make_ws_runtime(s_r, size::WINDOW_DEFAULT);
+    assert_no_traffic_light_overlap(&rt_r, "inspector-right");
+
+    // 3. Edit mode + custom panel + toolbar add button
+    let mut s_edit = AppState::default();
+    scene_workspace_edit(&mut s_edit);
+    let rt_edit = make_ws_runtime(s_edit, size::WINDOW_DEFAULT);
+    assert_no_traffic_light_overlap(&rt_edit, "workspace-edit");
+    let add_tb = find_rect(&rt_edit, "btn-toolbar-add-item");
+    assert!(add_tb[2] > 20.0 && add_tb[3] > 18.0);
+
+    // 4. Settings Appearance shows Inspector Position & Edit Workspace button
+    let mut s_set = AppState::default();
+    scene_settings_appearance_dark(&mut s_set);
+    let rt_set = make_ws_runtime(s_set, size::WINDOW_DEFAULT);
+    assert_no_traffic_light_overlap(&rt_set, "settings-appearance-dark");
+    let side_seg = find_rect(&rt_set, "settings-seg-inspector-side");
+    let edit_btn = find_rect(&rt_set, "settings-btn-edit-workspace");
+    assert!(side_seg[2] > 80.0 && edit_btn[2] > 60.0);
+
+    // 5. Command Palette workspace entries execute cleanly
+    let mut s_cmd = AppState::default();
+    let cmds = command_palette::all_commands(&s_cmd);
+    assert!(cmds.iter().any(|c| c.id == "ws:edit_mode"));
+    assert!(cmds.iter().any(|c| c.id == "ws:dock_right"));
+    assert_eq!(
+        cmds.iter()
+            .filter(|c| c.title == "Reset Workspace Layout")
+            .count(),
+        1,
+        "Command Palette must not contain duplicate Reset Workspace Layout entries"
+    );
+    assert!(s_cmd.execute_command_palette_item("ws:dock_right", None));
+    assert_eq!(s_cmd.workspace.config.inspector_side, InspectorSide::Right);
+    assert!(s_cmd.execute_command_palette_item("ws:edit_mode", None));
+    assert!(s_cmd.workspace.edit_mode);
+}
+
+#[test]
+fn edit_mode_toolbar_and_hud_fit_at_min_window_without_overlap() {
+    let mut s = AppState::default();
+    scene_workspace_edit(&mut s);
+    let rt = make_ws_runtime(s, size::WINDOW_MIN);
+    assert_no_traffic_light_overlap(&rt, "workspace-edit-min");
+
+    let add_tb = find_rect(&rt, "btn-toolbar-add-item");
+    let right = find_rect(&rt, "toolbar-right");
+    assert!(
+        add_tb[0] + add_tb[2] <= size::WINDOW_MIN.0 + 0.5
+            && right[0] + right[2] <= size::WINDOW_MIN.0 + 0.5,
+        "Edit toolbar overflows WINDOW_MIN: add_tb={add_tb:?} right={right:?}"
+    );
+
+    let hud = find_rect(&rt, "ws-edit-hud");
+    let insp = find_rect(&rt, "develop-inspector");
+    assert!(
+        hud[0] >= insp[0] + insp[2] - 1.0,
+        "Editing HUD ({hud:?}) must center over stage without overlapping Left inspector ({insp:?})"
+    );
+}
+
+#[test]
+fn unequal_size_drag_reorder_is_continuous_and_cancels_cleanly() {
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    rt.update(|s, tx| {
+        s.set_active_tab(InspectorTab::Light);
+        let cards = s.workspace.config.cards_for_tab(BuiltInTabId::Light);
+        let first_key = format!("tool:{}", cards[0].slug());
+        let second_key = format!("tool:{}", cards[1].slug());
+        // Simulate unequal heights: 60pt card above a 240pt card with 12pt gap
+        s.workspace
+            .record_item_rect(&first_key, [0.0, 0.0, 300.0, 60.0]);
+        s.workspace
+            .record_item_rect(&second_key, [0.0, 72.0, 300.0, 240.0]);
+
+        s.start_workspace_drag(WorkspaceDragTarget::InspectorCard {
+            panel: ActiveInspectorPanel::BuiltIn(InspectorTab::Light),
+            index: 0,
+            id: first_key.clone(),
+        });
+        // Within 4pt deadzone: does not activate or swap
+        s.update_workspace_drag_tx(2.0, tx);
+        assert!(!s.workspace.is_dragging_id(&first_key));
+
+        // Drag +170pt past second card's midpoint (192pt): swaps without visual teleport!
+        s.update_workspace_drag_tx(170.0, tx);
+        assert!(s.workspace.is_dragging_id(&first_key));
+        let reordered = s.workspace.config.cards_for_tab(BuiltInTabId::Light);
+        assert_eq!(reordered[0], cards[1]);
+        assert_eq!(reordered[1], cards[0]);
+        // Rendered center = new_mid (282) + visual_delta must equal start_center (30) + 170 = 200
+        let vd = s.workspace.drag_visual_delta(&first_key).unwrap();
+        assert!((282.0 + vd - 200.0).abs() < 0.5, "teleported: vd={vd}");
+
+        // Cancelling rolls back the config completely
+        s.end_workspace_drag_tx(true, tx);
+        assert!(s.workspace.drag.is_none());
+        assert_eq!(s.workspace.config.cards_for_tab(BuiltInTabId::Light), cards);
+    });
+}
+
+#[test]
+fn reload_id_seeding_prevents_custom_button_id_collisions() {
+    let mut cfg = WorkspaceLayoutConfig::default();
+    cfg.custom_panels.push(CustomPanelSpec {
+        id: "panel-1".to_owned(),
+        name: "My Panel".to_owned(),
+        icon: WorkspaceIconId::Sparkles,
+        items: vec![CustomPanelItem::Action {
+            button: CustomButtonSpec {
+                id: "panel-act-1".to_owned(),
+                label: None,
+                icon: None,
+                action: CustomButtonAction::AutoTone,
+            },
+        }],
+    });
+    cfg.toolbar_right.push(ToolbarItemId::CustomAction {
+        button: CustomButtonSpec {
+            id: "tb-act-1".to_owned(),
+            label: None,
+            icon: None,
+            action: CustomButtonAction::Loupe,
+        },
+    });
+
+    let s = AppState {
+        workspace: crate::workspace_state::WorkspaceRuntimeState::with_config(cfg),
+        ..AppState::default()
+    };
+    let mut rt = make_ws_runtime(s, size::WINDOW_DEFAULT);
+    rt.update(|s, tx| {
+        s.select_inspector_panel(ActiveInspectorPanel::Custom("panel-1".to_owned()));
+        s.add_action_to_active_panel_tx(CustomButtonAction::AutoWb, tx);
+        let items = &s.workspace.config.custom_panels[0].items;
+        let ids: std::collections::HashSet<String> = items.iter().map(|i| i.item_key()).collect();
+        assert_eq!(ids.len(), 2, "panel action IDs collided: {items:?}");
+
+        s.add_toolbar_item_tx(
+            true,
+            ToolbarItemId::CustomAction {
+                button: CustomButtonSpec {
+                    id: String::new(),
+                    label: None,
+                    icon: None,
+                    action: CustomButtonAction::AutoTone,
+                },
+            },
+            tx,
+        );
+        let tb_keys: std::collections::HashSet<String> = s
+            .workspace
+            .config
+            .toolbar_right
+            .iter()
+            .map(ToolbarItemId::item_key)
+            .collect();
+        assert_eq!(tb_keys.len(), s.workspace.config.toolbar_right.len());
+    });
+}
+
+#[test]
+fn shortcuts_json_roundtrip_survives_panel_named_shortcuts() {
+    let mut s = AppState::default();
+    let _ = s
+        .shortcuts
+        .set_key(crate::state::ShortcutAction::CompareSplit, "k");
+    s.workspace.config.custom_panels.push(CustomPanelSpec {
+        id: "p-sc".to_owned(),
+        name: "shortcuts".to_owned(),
+        icon: WorkspaceIconId::Tag,
+        items: vec![],
+    });
+    let json = s.persisted_settings().to_json_pretty();
+    let parsed = PersistedAppSettings::from_json_str(&json, s.mcp_settings.clone());
+    assert_eq!(
+        parsed
+            .shortcuts
+            .display_key(crate::state::ShortcutAction::CompareSplit),
+        "K"
+    );
+    assert_eq!(parsed.workspace.custom_panels[0].name, "shortcuts");
+}
+
+#[test]
+fn pinned_histogram_and_histogram_card_never_duplicate_keys() {
+    let mut s = AppState::default();
+    s.workspace.config.pin_histogram = true;
+    s.workspace
+        .config
+        .tab_cards
+        .insert(BuiltInTabId::Light, vec![ToolCardId::Histogram]);
+    let rt = make_ws_runtime(s, size::WINDOW_DEFAULT);
+    // Rendering completes cleanly and only one histogram-card exists in the tree
+    let hist = find_rect(&rt, "histogram-card");
+    assert!(hist[2] > 100.0 && hist[3] > 60.0);
+}
+
+#[test]
+fn edit_mode_gates_darkroom_shortcuts_and_scrolls_many_custom_panels() {
+    let mut s = AppState::default();
+    s.workspace.edit_mode = true;
+    for i in 0..6 {
+        s.workspace.config.custom_panels.push(CustomPanelSpec {
+            id: format!("custom-{i}"),
+            name: format!("Very Long Custom Tool Panel Name Number {i}"),
+            icon: WorkspaceIconId::Sparkles,
+            items: vec![],
+        });
+    }
+    let mut rt = make_ws_runtime(s, size::WINDOW_MIN);
+    // Bottom Edit/Done rail button stays inside window height even with 6 custom panels at 680px
+    let edit_btn = find_rect(&rt, "btn-rail-edit-workspace");
+    assert!(
+        edit_btn[1] + edit_btn[3] <= size::WINDOW_MIN.1,
+        "btn-rail-edit-workspace pushed off-screen: {edit_btn:?}"
+    );
+    // Darkroom single-key shortcuts ('c' crop, 'g' grid, Left arrow) are blocked in Edit Mode
+    rt.update(|s, tx| {
+        for key in [Key::Text("c".into()), Key::Text("g".into()), Key::Left] {
+            let ev = KeyEvent {
+                key,
+                mods: Mods::default(),
+            };
+            assert!(
+                !handle_key(s, &ev, tx),
+                "Shortcut leaked through Edit Mode: {ev:?}"
+            );
+        }
+        assert!(!s.camera.crop_mode && !s.show_grid_browser);
+    });
+}

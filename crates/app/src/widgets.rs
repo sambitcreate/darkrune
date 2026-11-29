@@ -10,13 +10,13 @@ use rune_editor_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, BUILTIN_CAMERA_PROFILES, BlackAndWhiteParams,
     ClarityMethod, ColorEditorSlice, ColorWheel, CompositionGrid, CropAspect,
     DEFAULT_CAMERA_PROFILE, DEFAULT_PROFILE_STRENGTH, DevelopRecipe, FilmCurve, FilmNegativeParams,
-    GrainType, HISTOGRAM_BINS, HSL_BAND_COUNT, HSL_BAND_NAMES, LensParams, LevelsParams,
-    ProcessingMode, ProfileCategory, SkinToneParams, ToneCurves, VignetteMethod, WbPreset,
-    canonical_profile_id, default_curve_points, linear_to_srgb, temperature_to_kelvin,
+    GrainType, HISTOGRAM_BINS, HSL_BAND_COUNT, HSL_BAND_NAMES, InspectorSide, LensParams,
+    LevelsParams, MonotonicSpline, ProcessingMode, ProfileCategory, SkinToneParams, ToneCurves,
+    VignetteMethod, WbPreset, canonical_profile_id, default_curve_points, linear_to_srgb,
+    temperature_to_kelvin,
 };
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Switch,
-    TextInput,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch, TextInput,
 };
 use rune_theme_opencode::icons;
 
@@ -31,10 +31,12 @@ use crate::state::{
 };
 use crate::tokens::{self, border, color, radius, size, space, ty};
 use crate::ui::{
-    ICON_SUN, InspectorNavStyle, RailItem, SpectralSlider, StudioSegment, StudioSegmented,
-    StudioSlider, VERTICAL_RAIL_W, VerticalIconRail, collapsible_studio_card, studio_card,
-    studio_disclosure_row,
+    ICON_EDIT_PENCIL, ICON_PLUS, ICON_SUN, InspectorNavStyle, RailItem, SpectralSlider,
+    StudioSegment, StudioSegmented, StudioSlider, VERTICAL_RAIL_W, VerticalIconRail,
+    collapsible_studio_card, studio_card, studio_disclosure_row,
 };
+use crate::workspace_actions::workspace_icon;
+use crate::workspace_state::ActiveInspectorPanel;
 
 /// Bespoke 16×16 vector icons for the right-edge `VerticalIconRail` inspector tabs.
 static ICON_RAIL_COLOR: Icon = Icon {
@@ -109,57 +111,16 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
     let theme = tokens::active_theme();
     let w = active_card_inner_w();
     let h = size::HISTOGRAM_H;
-    let step = w / (HISTOGRAM_BINS.saturating_sub(1).max(1)) as f32;
-
-    let build_area = |bins: &[f32; HISTOGRAM_BINS]| -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
-        let mut line = Vec::with_capacity(HISTOGRAM_BINS);
-        let mut poly = Vec::with_capacity(HISTOGRAM_BINS + 2);
-        poly.push([0.0, h]);
-        for (i, &val) in bins.iter().enumerate() {
-            let x = i as f32 * step;
-            let y = h - (val.clamp(0.0, 1.0) * (h - space::XS));
-            line.push([x, y]);
-            poly.push([x, y]);
-        }
-        poly.push([w, h]);
-        (poly, line)
-    };
-
-    let (l_poly, l_line) = build_area(&s.histogram.luma);
-    let (r_poly, r_line) = build_area(&s.histogram.r);
-    let (g_poly, g_line) = build_area(&s.histogram.g);
-    let (b_poly, b_line) = build_area(&s.histogram.b);
-
-    let mut shape = Shape::new().view_box(w, h);
-    for q in 1..4 {
-        let gx = w * (q as f32 * 0.25);
-        shape = shape.line(
-            [gx, space::XXS],
-            [gx, h],
-            border::HAIRLINE,
-            LineCap::Butt,
-            theme.divider,
-        );
-    }
-
-    shape = shape
-        .fill(l_poly, theme.hist_luma_fill)
-        .fill(r_poly, color::hist_r_fill())
-        .fill(g_poly, color::hist_g_fill())
-        .fill(b_poly, color::hist_b_fill())
-        .stroke(r_line, border::REGULAR, color::hist_r_stroke())
-        .stroke(g_line, border::REGULAR, color::hist_g_stroke())
-        .stroke(b_line, border::REGULAR, color::hist_b_stroke())
-        .stroke(l_line, border::REGULAR, theme.hist_luma_stroke);
 
     let shadow_clip = s.histogram.shadow_clip_pct;
     let highlight_clip = s.histogram.highlight_clip_pct;
-    let blk_color = if shadow_clip > 0.5 {
+    let clip_warn_on = s.camera.exposure_warning;
+    let blk_color = if shadow_clip > 0.5 || clip_warn_on {
         k.c.info.fg
     } else {
         theme.ink_muted
     };
-    let wht_color = if highlight_clip > 0.5 {
+    let wht_color = if highlight_clip > 0.5 || clip_warn_on {
         theme.danger
     } else {
         theme.ink_muted
@@ -180,9 +141,28 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
     let hist_tip = InfoTip {
         title: "RGB & Luma Histogram",
         shortcut: Some("⌘E"),
-        description: "Live 16-bit linear tonal distribution with shadow (BLK) and highlight (WHT) clipping telemetry plus hover RGB/HSL/Lab probe.",
+        description: "Live 16-bit linear tonal distribution with clickable shadow (BLK) and highlight (WHT) clipping warning toggles plus hover RGB/HSL/Lab probe.",
         cli_key: "rd analyze <photo>  ·  MCP: rune_analyze_photo",
         tier: "Tier 0 · Scope",
+    };
+
+    let clip_pill = |key: &'static str, aria: &'static str, label: String, fg: Color| {
+        el().key(key)
+            .role("button")
+            .label(aria)
+            .focusable(true)
+            .px(space::XS)
+            .py(1.0)
+            .radius(theme.thumb_radius)
+            .fill(if clip_warn_on {
+                fg.alpha(0.14)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(theme.recessed_hover)
+            .help("Toggle Exposure & Shadow Clipping Warning (⌘E)")
+            .child(text(label).font(ty::mono_compact(k)).color(fg))
+            .on_press_tx(|s: &mut AppState, tx| s.toggle_exposure_warning_tx(tx))
     };
 
     let header = row()
@@ -207,29 +187,83 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
         .child(
             row()
                 .items_center()
-                .gap(space::SM)
-                .child(
-                    text(format!("BLK {shadow_clip:.1}%"))
-                        .font(ty::mono_compact(k))
-                        .color(blk_color),
-                )
-                .child(
-                    text(format!("WHT {highlight_clip:.1}%"))
-                        .font(ty::mono_compact(k))
-                        .color(wht_color),
-                )
+                .gap(space::XS)
+                .child(clip_pill(
+                    "btn-hist-clip-blk",
+                    "Toggle shadow clipping warning",
+                    format!("BLK {shadow_clip:.1}%"),
+                    blk_color,
+                ))
+                .child(clip_pill(
+                    "btn-hist-clip-wht",
+                    "Toggle highlight clipping warning",
+                    format!("WHT {highlight_clip:.1}%"),
+                    wht_color,
+                ))
                 .child(pin_btn),
         );
 
-    let plot = el()
-        .key("histogram-canvas")
-        .w_full()
-        .h(h)
-        .radius(theme.pill_radius)
-        .continuous_corners()
-        .fill(theme.recessed_bg)
-        .border(border::HAIRLINE, theme.divider)
-        .shape(shape);
+    let plot = rune::region_with(
+        "histogram-plot",
+        (
+            s.ui_inspector_rev,
+            (w * 10.0) as u32,
+            theme.dark,
+            s.appearance.roundness,
+        ),
+        || {
+            let step = w / (HISTOGRAM_BINS.saturating_sub(1).max(1)) as f32;
+            let build_area = |bins: &[f32; HISTOGRAM_BINS]| -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+                let mut line = Vec::with_capacity(HISTOGRAM_BINS);
+                let mut poly = Vec::with_capacity(HISTOGRAM_BINS + 2);
+                poly.push([0.0, h]);
+                for (i, &val) in bins.iter().enumerate() {
+                    let x = i as f32 * step;
+                    let y = h - (val.clamp(0.0, 1.0) * (h - space::XS));
+                    line.push([x, y]);
+                    poly.push([x, y]);
+                }
+                poly.push([w, h]);
+                (poly, line)
+            };
+
+            let (l_poly, l_line) = build_area(&s.histogram.luma);
+            let (r_poly, r_line) = build_area(&s.histogram.r);
+            let (g_poly, g_line) = build_area(&s.histogram.g);
+            let (b_poly, b_line) = build_area(&s.histogram.b);
+
+            let mut shape = Shape::new().view_box(w, h);
+            for q in 1..4 {
+                let gx = w * (q as f32 * 0.25);
+                shape = shape.line(
+                    [gx, space::XXS],
+                    [gx, h],
+                    border::HAIRLINE,
+                    LineCap::Butt,
+                    theme.divider,
+                );
+            }
+
+            shape = shape
+                .fill(l_poly, theme.hist_luma_fill)
+                .fill(r_poly, color::hist_r_fill())
+                .fill(g_poly, color::hist_g_fill())
+                .fill(b_poly, color::hist_b_fill())
+                .stroke(r_line, border::REGULAR, color::hist_r_stroke())
+                .stroke(g_line, border::REGULAR, color::hist_g_stroke())
+                .stroke(b_line, border::REGULAR, color::hist_b_stroke())
+                .stroke(l_line, border::REGULAR, theme.hist_luma_stroke);
+
+            el().key("histogram-canvas")
+                .w_full()
+                .h(h)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(theme.recessed_bg)
+                .border(border::HAIRLINE, theme.divider)
+                .shape(shape)
+        },
+    );
 
     // Fixed-height 1-line color probe footer so hovering never causes layout jitter.
     let probe_footer = if let Some(c) = s.cursor_readout {
@@ -620,7 +654,7 @@ fn levels_channel_dot(ch: LevelsChannel, k: &Kit) -> Color {
 /// Interactive Capture One-style Levels card with `RGB | R | G | B` channel tabs,
 /// per-channel colored histogram overlay, shadow/midtone/highlight ticks, Auto Levels (`A`),
 /// and Input/Output Scrubbable Capsules.
-fn levels_section(s: &AppState, k: &Kit) -> El {
+pub(crate) fn levels_section(s: &AppState, k: &Kit) -> El {
     let lv_all = s.recipe.levels.sanitized();
     let active_ch = s.levels_channel;
     let ch_lv = active_ch.channel(&lv_all);
@@ -881,81 +915,101 @@ fn levels_section(s: &AppState, k: &Kit) -> El {
 
 /// Interactive Tone Curve Editor with Fritsch-Carlson monotonic cubic spline preview,
 /// Luma / R / G / B channel switcher, background histogram silhouette, and draggable handles.
-fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
+pub(crate) fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let cw = active_card_inner_w();
     let ch = size::CURVE_H;
     let active_ch = s.curve_channel;
     let active_pts = active_ch.points(&s.recipe.curves);
     let active_color = channel_color(active_ch, k);
 
-    let mut shape = Shape::new().view_box(cw, ch);
+    let plot_layer = rune::region_with(
+        "tone-curve-plot",
+        (
+            s.ui_inspector_rev,
+            active_ch as u8,
+            (cw * 10.0) as u32,
+            theme.dark,
+        ),
+        || {
+            let mut shape = Shape::new().view_box(cw, ch);
 
-    let step = cw / (HISTOGRAM_BINS.saturating_sub(1).max(1)) as f32;
-    let mut hist_poly = Vec::with_capacity(HISTOGRAM_BINS + 2);
-    hist_poly.push([0.0, ch]);
-    for (i, &val) in s.histogram.luma.iter().enumerate() {
-        hist_poly.push([i as f32 * step, ch - val.clamp(0.0, 1.0) * (ch * 0.72)]);
-    }
-    hist_poly.push([cw, ch]);
-    shape = shape.fill(hist_poly, color::curve_bg_hist(k));
+            let step = cw / (HISTOGRAM_BINS.saturating_sub(1).max(1)) as f32;
+            let mut hist_poly = Vec::with_capacity(HISTOGRAM_BINS + 2);
+            hist_poly.push([0.0, ch]);
+            for (i, &val) in s.histogram.luma.iter().enumerate() {
+                hist_poly.push([i as f32 * step, ch - val.clamp(0.0, 1.0) * (ch * 0.72)]);
+            }
+            hist_poly.push([cw, ch]);
+            shape = shape.fill(hist_poly, color::curve_bg_hist(k));
 
-    for i in 1..4 {
-        let f = i as f32 * 0.25;
-        shape = shape
-            .line(
-                [cw * f, 0.0],
-                [cw * f, ch],
-                border::HAIRLINE,
+            for i in 1..4 {
+                let f = i as f32 * 0.25;
+                shape = shape
+                    .line(
+                        [cw * f, 0.0],
+                        [cw * f, ch],
+                        border::HAIRLINE,
+                        LineCap::Butt,
+                        k.c.border_muted,
+                    )
+                    .line(
+                        [0.0, ch * f],
+                        [cw, ch * f],
+                        border::HAIRLINE,
+                        LineCap::Butt,
+                        k.c.border_muted,
+                    );
+            }
+
+            shape = shape.line(
+                [0.0, ch],
+                [cw, 0.0],
+                border::THIN,
                 LineCap::Butt,
-                k.c.border_muted,
-            )
-            .line(
-                [0.0, ch * f],
-                [cw, ch * f],
-                border::HAIRLINE,
-                LineCap::Butt,
-                k.c.border_muted,
+                k.c.border_base,
             );
-    }
 
-    shape = shape.line(
-        [0.0, ch],
-        [cw, 0.0],
-        border::THIN,
-        LineCap::Butt,
-        k.c.border_base,
+            for other in CurveChannel::ALL {
+                if other == active_ch {
+                    continue;
+                }
+                let pts = other.points(&s.recipe.curves);
+                if pts.len() == 2 && pts[0] == [0.0, 0.0] && pts[1] == [1.0, 1.0] {
+                    continue;
+                }
+                let spline = MonotonicSpline::from_points(pts);
+                let sampled: Vec<[f32; 2]> = (0..=48)
+                    .map(|i| {
+                        let x = i as f32 / 48.0;
+                        let y = spline.eval(x);
+                        [x * cw, (1.0 - y) * ch]
+                    })
+                    .collect();
+                shape = shape.stroke(
+                    sampled,
+                    border::CURVE_GHOST,
+                    color::curve_ghost(channel_color(other, k)),
+                );
+            }
+
+            let active_spline = MonotonicSpline::from_points(active_pts);
+            let spline_pts: Vec<[f32; 2]> = (0..=64)
+                .map(|i| {
+                    let x = i as f32 / 64.0;
+                    let y = active_spline.eval(x);
+                    [x * cw, (1.0 - y) * ch]
+                })
+                .collect();
+            shape = shape.stroke(spline_pts, border::CURVE_ACTIVE, active_color);
+
+            el().key("tone-curve-shape")
+                .absolute(0.0, 0.0)
+                .size(cw, ch)
+                .shape(shape)
+                .a11y_hidden()
+        },
     );
-
-    for other in CurveChannel::ALL {
-        if other == active_ch {
-            continue;
-        }
-        let pts = other.points(&s.recipe.curves);
-        if pts.len() == 2 && pts[0] == [0.0, 0.0] && pts[1] == [1.0, 1.0] {
-            continue;
-        }
-        let sampled: Vec<[f32; 2]> = (0..=48)
-            .map(|i| {
-                let x = i as f32 / 48.0;
-                let y = ToneCurves::evaluate_channel(pts, x);
-                [x * cw, (1.0 - y) * ch]
-            })
-            .collect();
-        shape = shape.stroke(
-            sampled,
-            border::CURVE_GHOST,
-            color::curve_ghost(channel_color(other, k)),
-        );
-    }
-
-    let spline_pts: Vec<[f32; 2]> = (0..=64)
-        .map(|i| {
-            let x = i as f32 / 64.0;
-            let y = ToneCurves::evaluate_channel(active_pts, x);
-            [x * cw, (1.0 - y) * ch]
-        })
-        .collect();
-    shape = shape.stroke(spline_pts, border::CURVE_ACTIVE, active_color);
 
     // Capture One Pro live orange vertical tonal indicator tracking hovered canvas pixel luminance.
     let probe_overlay = s.cursor_readout.map(|readout| {
@@ -965,15 +1019,6 @@ fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
         let iy = ((1.0 - py_norm) * ch).clamp(1.0, ch - 1.0);
         (ix, iy)
     });
-    if let Some((ix, _)) = probe_overlay {
-        shape = shape.line(
-            [ix, 0.0],
-            [ix, ch],
-            border::ACTIVE,
-            LineCap::Butt,
-            color::curve_tonal_indicator_line(),
-        );
-    }
 
     let mut canvas_box = el()
         .key("tone-curve-canvas")
@@ -985,7 +1030,7 @@ fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
         .fill(k.c.bg_deep)
         .border(border::HAIRLINE, k.c.border_base)
         .cursor(Cursor::Crosshair)
-        .shape(shape)
+        .child(plot_layer)
         .on_drag(move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
             let nx = (d.x / d.w.max(1.0)).clamp(0.0, 1.0);
             let ny = (1.0 - d.y / d.h.max(1.0)).clamp(0.0, 1.0);
@@ -1127,18 +1172,29 @@ fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
 
     if let Some((ix, iy)) = probe_overlay {
         let d_sz = size::CURVE_PROBE_DOT;
-        canvas_box = canvas_box.child(
-            el().key("curve-tonal-probe-dot")
-                .absolute(
-                    (ix - d_sz * 0.5).clamp(space::MICRO, cw - d_sz - space::MICRO),
-                    (iy - d_sz * 0.5).clamp(space::MICRO, ch - d_sz - space::MICRO),
-                )
-                .size(d_sz, d_sz)
-                .radius(radius::circle(d_sz))
-                .fill(color::curve_tonal_indicator())
-                .border(border::REGULAR, k.c.bg_base)
-                .a11y_hidden(),
-        );
+        canvas_box = canvas_box
+            .child(
+                el().key("curve-tonal-probe-line")
+                    .absolute(
+                        (ix - border::ACTIVE * 0.5).clamp(0.0, cw - border::ACTIVE),
+                        0.0,
+                    )
+                    .size(border::ACTIVE, ch)
+                    .fill(color::curve_tonal_indicator_line())
+                    .a11y_hidden(),
+            )
+            .child(
+                el().key("curve-tonal-probe-dot")
+                    .absolute(
+                        (ix - d_sz * 0.5).clamp(space::MICRO, cw - d_sz - space::MICRO),
+                        (iy - d_sz * 0.5).clamp(space::MICRO, ch - d_sz - space::MICRO),
+                    )
+                    .size(d_sz, d_sz)
+                    .radius(radius::circle(d_sz))
+                    .fill(color::curve_tonal_indicator())
+                    .border(border::REGULAR, k.c.bg_base)
+                    .a11y_hidden(),
+            );
     }
 
     let mut ch_row = row()
@@ -1525,7 +1581,7 @@ fn large_color_wheel_view(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
 }
 
 /// Capture One-style Color Balance card with `3-Way | Master | Shadow | Mid | High` sliding switcher.
-fn color_wheels_section(s: &AppState, k: &Kit) -> El {
+pub(crate) fn color_wheels_section(s: &AppState, k: &Kit) -> El {
     let theme = tokens::active_theme();
     let three_way_modified = !s.recipe.shadows_wheel.is_neutral()
         || !s.recipe.midtones_wheel.is_neutral()
@@ -1601,15 +1657,8 @@ fn color_wheels_section(s: &AppState, k: &Kit) -> El {
     )
 }
 
-/// Live HSV swatch dot for B&W Split Tone Shadow/Highlight hue capsules.
-fn split_tone_hue_dot(hue_deg: f32, sat: f32) -> Color {
-    let s = (0.35 + 0.65 * sat.clamp(0.0, 1.0)).clamp(0.35, 1.0);
-    let (r, g, b) = hsv_to_rgb(hue_deg.rem_euclid(360.0) / 360.0, s, 0.92);
-    tokens::srgb(r, g, b)
-}
-
 /// Collapsible 6-Channel Black & White Color Sensitivity Mixer + Capture One Split Tones.
-fn bw_section(s: &AppState, k: &Kit) -> El {
+pub(crate) fn bw_section(s: &AppState, k: &Kit) -> El {
     type BwChannelSpec = (
         &'static str,
         &'static str,
@@ -1688,21 +1737,26 @@ fn bw_section(s: &AppState, k: &Kit) -> El {
             |s| s.bw_split_open = !s.bw_split_open,
         ));
         if s.bw_split_open {
-            let shadow_dot = split_tone_hue_dot(bw.split_shadow_hue, bw.split_shadow_sat);
-            let highlight_dot = split_tone_hue_dot(bw.split_highlight_hue, bw.split_highlight_sat);
+            let theme = tokens::active_theme();
             body = body
-                .child(develop_slider_inner(
-                    k,
-                    "sl-bw-split-sh-hue",
-                    "Shadow Hue",
-                    Some(shadow_dot),
-                    bw.split_shadow_hue,
-                    0.0..=360.0,
-                    format!("{:.0}°", bw.split_shadow_hue),
-                    0.0,
-                    true,
-                    |r, v| r.bw.split_shadow_hue = v.clamp(0.0, 360.0),
-                ))
+                .child(
+                    SpectralSlider::new(
+                        "sl-bw-split-sh-hue",
+                        "Shadow Hue",
+                        bw.split_shadow_hue,
+                        0.0..=360.0,
+                        format!("{:.0}°", bw.split_shadow_hue),
+                        SpectralSlider::hue_stops(),
+                    )
+                    .reset_val(0.0)
+                    .width(active_card_inner_w())
+                    .on_change(|s, v, done, tx| {
+                        s.update_slider_tx(done, tx, |r| {
+                            r.bw.split_shadow_hue = v.clamp(0.0, 360.0);
+                        });
+                    })
+                    .build(theme),
+                )
                 .child(develop_slider_inner(
                     k,
                     "sl-bw-split-sh-sat",
@@ -1715,18 +1769,24 @@ fn bw_section(s: &AppState, k: &Kit) -> El {
                     true,
                     |r, v| r.bw.split_shadow_sat = v.clamp(0.0, 1.0),
                 ))
-                .child(develop_slider_inner(
-                    k,
-                    "sl-bw-split-hi-hue",
-                    "Highlight Hue",
-                    Some(highlight_dot),
-                    bw.split_highlight_hue,
-                    0.0..=360.0,
-                    format!("{:.0}°", bw.split_highlight_hue),
-                    0.0,
-                    true,
-                    |r, v| r.bw.split_highlight_hue = v.clamp(0.0, 360.0),
-                ))
+                .child(
+                    SpectralSlider::new(
+                        "sl-bw-split-hi-hue",
+                        "Highlight Hue",
+                        bw.split_highlight_hue,
+                        0.0..=360.0,
+                        format!("{:.0}°", bw.split_highlight_hue),
+                        SpectralSlider::hue_stops(),
+                    )
+                    .reset_val(0.0)
+                    .width(active_card_inner_w())
+                    .on_change(|s, v, done, tx| {
+                        s.update_slider_tx(done, tx, |r| {
+                            r.bw.split_highlight_hue = v.clamp(0.0, 360.0);
+                        });
+                    })
+                    .build(theme),
+                )
                 .child(develop_slider_inner(
                     k,
                     "sl-bw-split-hi-sat",
@@ -2421,7 +2481,7 @@ fn color_editor_skin_tone_body(s: &AppState, k: &Kit) -> El {
 }
 
 /// Capture One Pro 3-tab Color Editor (`Basic | Advanced | Skin Tone`).
-fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
+pub(crate) fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
     let basic_modified = s.recipe.hsl.iter().any(|b| !b.is_neutral());
     let adv_modified = s.recipe.advanced_color.iter().any(|sl| !sl.is_neutral());
     let skin_modified = !s.recipe.skin_tone.is_neutral();
@@ -2548,7 +2608,7 @@ fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
 /// Capture One-style Base Characteristics card exposing Camera Profile (Calibration,
 /// Film Simulations, and User `.dcp`/`.icc`/`.cube` profiles), Profile Strength, Film Curve,
 /// and Tier 1 `Advanced ▸` (Processing Mode & Profile Strength when neutral).
-fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
+pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
     let active_curve = s.recipe.film_curve;
     let active_mode = s.recipe.processing_mode;
     let active_profile = canonical_profile_id(&s.recipe.camera_profile);
@@ -3169,7 +3229,7 @@ fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
 }
 
 /// Phase 5 Capture One Film Negative Conversion card (revealed when `Film Negative` mode is active).
-fn film_negative_section(s: &AppState, k: &Kit) -> El {
+pub(crate) fn film_negative_section(s: &AppState, k: &Kit) -> El {
     let fn_params = s.recipe.film_negative.sanitized();
     let is_default = fn_params.is_default();
 
@@ -3361,7 +3421,7 @@ fn film_negative_section(s: &AppState, k: &Kit) -> El {
         "sec-film-negative",
         "FILM NEGATIVE",
         s.film_neg_open,
-        !is_default || fn_params != FilmNegativeParams::default(),
+        !is_default,
         |s| s.film_neg_open = !s.film_neg_open,
         s.hovered_info,
         InfoTip {
@@ -3376,7 +3436,7 @@ fn film_negative_section(s: &AppState, k: &Kit) -> El {
     )
 }
 
-fn light_tab_content(s: &AppState, k: &Kit) -> El {
+pub(crate) fn white_balance_card(s: &AppState, k: &Kit) -> El {
     let r = &s.recipe;
 
     let wb_neutral =
@@ -3559,6 +3619,28 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
             },
         ));
 
+    collapsible_section_card(
+        k,
+        "sec-wb",
+        "WHITE BALANCE",
+        s.wb_open,
+        !wb_neutral,
+        |s| s.wb_open = !s.wb_open,
+        s.hovered_info,
+        InfoTip {
+            title: "White Balance",
+            shortcut: Some("T / Y"),
+            description: "Calibrates color temperature (Kelvin) and green/magenta tint in linear scene-referred space. Use the eyedropper on neutral gray or click A for Auto WB.",
+            cli_key: "wb_preset  ·  temperature [-1..1]  ·  tint [-1..1]",
+            tier: "Tier 0 · Light",
+        },
+        Some(wb_actions),
+        wb_controls,
+    )
+}
+
+pub(crate) fn exposure_tone_card(s: &AppState, k: &Kit) -> El {
+    let r = &s.recipe;
     let tone_neutral = r.exposure.abs() < 0.005
         && r.contrast.abs() < 0.005
         && r.brightness.abs() < 0.005
@@ -3687,55 +3769,27 @@ fn light_tab_content(s: &AppState, k: &Kit) -> El {
             },
         ));
 
-    let mut stack = col()
-        .w_full()
-        .gap(space::CARD_GAP)
-        .child(base_characteristics_section(s, k));
-    if s.recipe.processing_mode == ProcessingMode::FilmNegative {
-        stack = stack.child(film_negative_section(s, k));
-    }
-    stack
-        .child(collapsible_section_card(
-            k,
-            "sec-wb",
-            "WHITE BALANCE",
-            s.wb_open,
-            !wb_neutral,
-            |s| s.wb_open = !s.wb_open,
-            s.hovered_info,
-            InfoTip {
-                title: "White Balance",
-                shortcut: Some("T / Y"),
-                description: "Calibrates color temperature (Kelvin) and green/magenta tint in linear scene-referred space. Use the eyedropper on neutral gray or click A for Auto WB.",
-                cli_key: "wb_preset  ·  temperature [-1..1]  ·  tint [-1..1]",
-                tier: "Tier 0 · Light",
-            },
-            Some(wb_actions),
-            wb_controls,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-tone",
-            "EXPOSURE & TONE",
-            s.tone_open,
-            !tone_neutral,
-            |s| s.tone_open = !s.tone_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Exposure & Tone",
-                shortcut: Some("Q / W / A / S"),
-                description: "Scene-referred EV exposure, midtone contrast, and highlight/shadow recovery. Expand Fine Range for Brightness, Whites, and Blacks.",
-                cli_key: "exposure  ·  contrast  ·  highlights  ·  shadows  ·  brightness  ·  whites  ·  blacks",
-                tier: "Tier 0 · Tone",
-            },
-            Some(tone_actions),
-            tone_controls,
-        ))
-        .child(levels_section(s, k))
-        .child(tone_curve_editor(s, k))
+    collapsible_section_card(
+        k,
+        "sec-tone",
+        "EXPOSURE & TONE",
+        s.tone_open,
+        !tone_neutral,
+        |s| s.tone_open = !s.tone_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Exposure & Tone",
+            shortcut: Some("Q / W / A / S"),
+            description: "Scene-referred EV exposure, midtone contrast, and highlight/shadow recovery. Expand Fine Range for Brightness, Whites, and Blacks.",
+            cli_key: "exposure  ·  contrast  ·  highlights  ·  shadows  ·  brightness  ·  whites  ·  blacks",
+            tier: "Tier 0 · Tone",
+        },
+        Some(tone_actions),
+        tone_controls,
+    )
 }
 
-fn color_tab_content(s: &AppState, k: &Kit) -> El {
+pub(crate) fn presence_card(s: &AppState, k: &Kit) -> El {
     let r = &s.recipe;
     let presence_neutral = r.vibrance.abs() < 0.005 && r.saturation.abs() < 0.005;
     let presence_controls = col()
@@ -3771,37 +3825,28 @@ fn color_tab_content(s: &AppState, k: &Kit) -> El {
         },
     );
 
-    col()
-        .w_full()
-        .gap(space::CARD_GAP)
-        .child(color_wheels_section(s, k))
-        .child(crate::normalize_ui::normalize_section(s, k))
-        .child(collapsible_section_card(
-            k,
-            "sec-presence",
-            "PRESENCE",
-            s.presence_open,
-            !presence_neutral,
-            |s| s.presence_open = !s.presence_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Presence (Vibrance & Saturation)",
-                shortcut: Some("R"),
-                description: "Skin-protecting Vibrance boosts muted tones gently, while Saturation scales chroma uniformly across the full gamut.",
-                cli_key: "vibrance [-1..1]  ·  saturation [-1..1]",
-                tier: "Tier 0 · Color",
-            },
-            Some(presence_reset),
-            presence_controls,
-        ))
-        .child(bw_section(s, k))
-        .child(hsl_editor_section(s, k))
+    collapsible_section_card(
+        k,
+        "sec-presence",
+        "PRESENCE",
+        s.presence_open,
+        !presence_neutral,
+        |s| s.presence_open = !s.presence_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Presence (Vibrance & Saturation)",
+            shortcut: Some("R"),
+            description: "Skin-protecting Vibrance boosts muted tones gently, while Saturation scales chroma uniformly across the full gamut.",
+            cli_key: "vibrance [-1..1]  ·  saturation [-1..1]",
+            tier: "Tier 0 · Color",
+        },
+        Some(presence_reset),
+        presence_controls,
+    )
 }
 
-fn detail_tab_content(s: &AppState, k: &Kit) -> El {
+pub(crate) fn clarity_card(s: &AppState, k: &Kit) -> El {
     let r = &s.recipe;
-
-    // 1. CLARITY & DEHAZE (Clarity Method + Clarity / Structure / Dehaze)
     let clarity_neutral = r.clarity_method == ClarityMethod::Natural
         && r.clarity.abs() < 0.005
         && r.structure.abs() < 0.005
@@ -3865,7 +3910,7 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
             "Clarity Method",
             s.clarity_advanced_open,
             clarity_method_mod,
-            4,
+            1,
             |s| s.clarity_advanced_open = !s.clarity_advanced_open,
         ));
     if s.clarity_advanced_open {
@@ -3881,7 +3926,44 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
         });
     });
 
-    // 2. SHARPENING (Amount at Tier 0; Radius, Threshold, Halo Suppression in Tier 1 Precision)
+    collapsible_section_card(
+        k,
+        "sec-clarity",
+        "CLARITY & DEHAZE",
+        s.clarity_open,
+        !clarity_neutral,
+        |s| s.clarity_open = !s.clarity_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Clarity, Structure & Dehaze",
+            shortcut: Some("Z"),
+            description: "Midtone local contrast (Clarity), fine micro-texture (Structure), and atmospheric contrast recovery (Dehaze) across 4 Capture One algorithms.",
+            cli_key: "clarity  ·  structure  ·  dehaze  ·  clarity_method",
+            tier: "Tier 0 · Detail",
+        },
+        Some(
+            row()
+                .items_center()
+                .gap(space::XS)
+                .child(mini_auto_btn(
+                    k,
+                    "btn-auto-dehaze",
+                    "Auto Dehaze (dark-channel haze estimate)",
+                    |s, tx| {
+                        s.run_single_auto_tool_tx(
+                            rune_editor_core::auto_adjust::AutoTool::Dehaze,
+                            tx,
+                        )
+                    },
+                ))
+                .child(clarity_reset),
+        ),
+        clarity_controls,
+    )
+}
+
+pub(crate) fn sharpening_card(s: &AppState, k: &Kit) -> El {
+    let r = &s.recipe;
     let def_radius = scalar_default("sharpen_radius");
     let sharpen_neutral = r.sharpen.abs() < 0.005
         && (r.sharpen_radius - def_radius).abs() < 0.01
@@ -3950,7 +4032,28 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
         });
     });
 
-    // 3. NOISE REDUCTION (Luminance, Color)
+    collapsible_section_card(
+        k,
+        "sec-sharpen",
+        "SHARPENING",
+        s.sharpen_open,
+        !sharpen_neutral,
+        |s| s.sharpen_open = !s.sharpen_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Unsharp Mask & Halo Suppression",
+            shortcut: None,
+            description: "Edge-aware sharpening with configurable radius, flat-surface noise threshold, and bright-edge halo suppression.",
+            cli_key: "sharpen  ·  sharpen_radius  ·  sharpen_threshold  ·  sharpen_halo",
+            tier: "Tier 1 · Detail",
+        },
+        Some(sharpen_reset),
+        sharpen_controls,
+    )
+}
+
+pub(crate) fn noise_reduction_card(s: &AppState, k: &Kit) -> El {
+    let r = &s.recipe;
     let nr_neutral = r.noise_reduction.abs() < 0.005
         && r.nr_color.abs() < 0.005
         && r.nr_details.abs() < 0.005
@@ -4025,7 +4128,28 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
         });
     });
 
-    // 4. FILM GRAIN (Impact at Tier 0; 6 Grain Types + Granularity in Tier 1 Grain Structure)
+    collapsible_section_card(
+        k,
+        "sec-nr",
+        "NOISE REDUCTION",
+        s.nr_open,
+        !nr_neutral,
+        |s| s.nr_open = !s.nr_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Noise Reduction",
+            shortcut: None,
+            description: "Separates edge-preserving luminance grain smoothing from chroma color-blotch denoising.",
+            cli_key: "noise_reduction · nr_color · nr_details · nr_single_pixel · moire_amount · moire_pattern",
+            tier: "Tier 1 · Detail",
+        },
+        Some(nr_reset),
+        nr_controls,
+    )
+}
+
+pub(crate) fn film_grain_card(s: &AppState, k: &Kit) -> El {
+    let r = &s.recipe;
     let def_grain_size = scalar_default("grain_size");
     let grain_neutral = r.grain_type == GrainType::Fine
         && r.grain.abs() < 0.005
@@ -4099,7 +4223,28 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
         });
     });
 
-    // 5. VIGNETTING (Amount at Tier 0; Crop-aware Method in Tier 1)
+    collapsible_section_card(
+        k,
+        "sec-grain",
+        "FILM GRAIN",
+        s.grain_open,
+        !grain_neutral,
+        |s| s.grain_open = !s.grain_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Silver-Halide Film Grain",
+            shortcut: None,
+            description: "Organic luminance-weighted grain across 6 analog emulsion profiles (Fine, Silver Rich, Soft, Cubic, Tabular, Harsh).",
+            cli_key: "grain  ·  grain_size  ·  grain_type",
+            tier: "Tier 1 · Texture",
+        },
+        Some(grain_reset),
+        grain_controls,
+    )
+}
+
+pub(crate) fn vignetting_card(s: &AppState, k: &Kit) -> El {
+    let r = &s.recipe;
     let vignette_neutral =
         r.vignette.abs() < 0.005 && r.vignette_method == VignetteMethod::EllipticOnCrop;
     let vignette_adv_mod = usize::from(r.vignette_method != VignetteMethod::EllipticOnCrop);
@@ -4141,7 +4286,7 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
             "Vignette Method",
             s.vignette_advanced_open,
             vignette_adv_mod,
-            3,
+            1,
             |s| s.vignette_advanced_open = !s.vignette_advanced_open,
         ));
     if s.vignette_advanced_open {
@@ -4154,115 +4299,24 @@ fn detail_tab_content(s: &AppState, k: &Kit) -> El {
         });
     });
 
-    col()
-        .w_full()
-        .gap(space::CARD_GAP)
-        .child(collapsible_section_card(
-            k,
-            "sec-clarity",
-            "CLARITY & DEHAZE",
-            s.clarity_open,
-            !clarity_neutral,
-            |s| s.clarity_open = !s.clarity_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Clarity, Structure & Dehaze",
-                shortcut: Some("Z"),
-                description: "Midtone local contrast (Clarity), fine micro-texture (Structure), and atmospheric contrast recovery (Dehaze) across 4 Capture One algorithms.",
-                cli_key: "clarity  ·  structure  ·  dehaze  ·  clarity_method",
-                tier: "Tier 0 · Detail",
-            },
-            Some(
-                row()
-                    .items_center()
-                    .gap(space::XS)
-                    .child(mini_auto_btn(
-                        k,
-                        "btn-auto-dehaze",
-                        "Auto Dehaze (dark-channel haze estimate)",
-                        |s, tx| {
-                            s.run_single_auto_tool_tx(
-                                rune_editor_core::auto_adjust::AutoTool::Dehaze,
-                                tx,
-                            )
-                        },
-                    ))
-                    .child(clarity_reset),
-            ),
-            clarity_controls,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-sharpen",
-            "SHARPENING",
-            s.sharpen_open,
-            !sharpen_neutral,
-            |s| s.sharpen_open = !s.sharpen_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Unsharp Mask & Halo Suppression",
-                shortcut: None,
-                description: "Edge-aware sharpening with configurable radius, flat-surface noise threshold, and bright-edge halo suppression.",
-                cli_key: "sharpen  ·  sharpen_radius  ·  sharpen_threshold  ·  sharpen_halo",
-                tier: "Tier 1 · Detail",
-            },
-            Some(sharpen_reset),
-            sharpen_controls,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-nr",
-            "NOISE REDUCTION",
-            s.nr_open,
-            !nr_neutral,
-            |s| s.nr_open = !s.nr_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Noise Reduction",
-                shortcut: None,
-                description: "Separates edge-preserving luminance grain smoothing from chroma color-blotch denoising.",
-                cli_key: "noise_reduction · nr_color · nr_details · nr_single_pixel · moire_amount · moire_pattern",
-                tier: "Tier 1 · Detail",
-            },
-            Some(nr_reset),
-            nr_controls,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-grain",
-            "FILM GRAIN",
-            s.grain_open,
-            !grain_neutral,
-            |s| s.grain_open = !s.grain_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Silver-Halide Film Grain",
-                shortcut: None,
-                description: "Organic luminance-weighted grain across 6 analog emulsion profiles (Fine, Silver Rich, Soft, Cubic, Tabular, Harsh).",
-                cli_key: "grain  ·  grain_size  ·  grain_type",
-                tier: "Tier 1 · Texture",
-            },
-            Some(grain_reset),
-            grain_controls,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-vignette",
-            "VIGNETTING",
-            s.vignette_open,
-            !vignette_neutral,
-            |s| s.vignette_open = !s.vignette_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Optical Vignetting",
-                shortcut: None,
-                description: "Subtle natural corner darkening or brightening anchored to the active crop rectangle or full frame.",
-                cli_key: "vignette [-1..1]  ·  vignette_method",
-                tier: "Tier 1 · Optics",
-            },
-            Some(vignette_reset),
-            vignette_controls,
-        ))
+    collapsible_section_card(
+        k,
+        "sec-vignette",
+        "VIGNETTING",
+        s.vignette_open,
+        !vignette_neutral,
+        |s| s.vignette_open = !s.vignette_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Optical Vignetting",
+            shortcut: None,
+            description: "Subtle natural corner darkening or brightening anchored to the active crop rectangle or full frame.",
+            cli_key: "vignette [-1..1]  ·  vignette_method",
+            tier: "Tier 1 · Optics",
+        },
+        Some(vignette_reset),
+        vignette_controls,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4333,7 +4387,7 @@ pub(crate) fn crop_pill_btn(
     pill
 }
 
-fn crop_tab_content(s: &AppState, k: &Kit) -> El {
+pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
     let geo = s.recipe.geometry;
     let [out_w, out_h] = geo.cropped_output_size(s.image.width, s.image.height);
 
@@ -4449,6 +4503,29 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
         }
     }
 
+    let crop_modified = geo.crop != [0.0, 0.0, 1.0, 1.0] || geo.aspect_preset != CropAspect::Free;
+    collapsible_section_card(
+        k,
+        "sec-crop",
+        "CROP & ASPECT",
+        s.crop_open,
+        crop_modified,
+        |s| s.crop_open = !s.crop_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Crop & Aspect Ratio",
+            shortcut: Some("C"),
+            description: "Non-destructive crop frame with aspect presets. Drag corners or edges directly on the photo, then press C to apply.",
+            cli_key: "geometry.{crop,aspect_preset,custom_ratio,switch_orientation}  ·  ⇧X switch",
+            tier: "Tier 0 · Geometry",
+        },
+        Some(crop_reset),
+        crop_body,
+    )
+}
+
+pub(crate) fn rotate_card(s: &AppState, k: &Kit) -> El {
+    let geo = s.recipe.geometry;
     let straighten = develop_slider_inner(
         k,
         "sl-straighten",
@@ -4504,9 +4581,38 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
         .gap(space::ROW_GAP)
         .child(straighten)
         .child(xform_row);
+    let rot_modified = geo.sanitized_straighten_deg().abs() > 0.01
+        || geo.rotate_90 != 0
+        || geo.flip_h
+        || geo.flip_v;
 
-    let grid_seg = crate::composition_ui::composition_grid_body(s, k);
+    collapsible_section_card(
+        k,
+        "sec-rotate",
+        "ROTATE & FLIP",
+        s.rotate_open,
+        rot_modified,
+        |s| s.rotate_open = !s.rotate_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Rotate, Straighten & Flip",
+            shortcut: None,
+            description: "Continuous horizon straighten (-45° to +45°) paired with lossless 90° quarter-turns and horizontal/vertical flips.",
+            cli_key: "geometry.{straighten_deg,rotate_90,flip_h,flip_v}",
+            tier: "Tier 0 · Geometry",
+        },
+        Some(mini_auto_btn(
+            k,
+            "btn-auto-rotate",
+            "Auto Rotate (straighten horizon / verticals)",
+            |s, tx| s.run_single_auto_tool_tx(rune_editor_core::auto_adjust::AutoTool::Rotate, tx),
+        )),
+        rot_body,
+    )
+}
 
+pub(crate) fn keystone_card(s: &AppState, k: &Kit) -> El {
+    let geo = s.recipe.geometry;
     let ks_neutral = geo.is_keystone_identity();
     let ks_adv_mod = usize::from(geo.keystone_aspect.abs() > 0.005)
         + usize::from(
@@ -4597,6 +4703,43 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
         });
     });
 
+    collapsible_section_card(
+        k,
+        "sec-keystone",
+        "KEYSTONE",
+        s.keystone_open,
+        !ks_neutral,
+        |s| s.keystone_open = !s.keystone_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Keystone Perspective Homography",
+            shortcut: None,
+            description: "Corrects converging vertical and horizontal architectural lines with aspect compensation and strength blending.",
+            cli_key: "geometry.keystone_{vertical,horizontal,skew,aspect,amount}",
+            tier: "Tier 1 · Optics",
+        },
+        Some(
+            row()
+                .items_center()
+                .gap(space::XS)
+                .child(mini_auto_btn(
+                    k,
+                    "btn-auto-keystone",
+                    "Auto Keystone (detect converging lines)",
+                    |s, tx| {
+                        s.run_single_auto_tool_tx(
+                            rune_editor_core::auto_adjust::AutoTool::Keystone,
+                            tx,
+                        )
+                    },
+                ))
+                .child(ks_reset),
+        ),
+        ks_body,
+    )
+}
+
+pub(crate) fn lens_correction_card(s: &AppState, k: &Kit) -> El {
     let lens = s.recipe.lens.sanitized();
     let lens_neutral = lens.is_identity();
     let lens_adv_mod = usize::from(lens.purple_fringing.abs() > 0.005)
@@ -4719,152 +4862,67 @@ fn crop_tab_content(s: &AppState, k: &Kit) -> El {
         });
     });
 
-    let crop_modified = geo.crop != [0.0, 0.0, 1.0, 1.0] || geo.aspect_preset != CropAspect::Free;
-    let rot_modified = geo.sanitized_straighten_deg().abs() > 0.01
-        || geo.rotate_90 != 0
-        || geo.flip_h
-        || geo.flip_v;
-
-    col()
-        .w_full()
-        .gap(space::CARD_GAP)
-        .child(collapsible_section_card(
-            k,
-            "sec-crop",
-            "CROP & ASPECT",
-            s.crop_open,
-            crop_modified,
-            |s| s.crop_open = !s.crop_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Crop & Aspect Ratio",
-                shortcut: Some("C"),
-                description: "Non-destructive crop frame with aspect presets. Drag corners or edges directly on the photo, then press C to apply.",
-                cli_key: "geometry.{crop,aspect_preset,custom_ratio,switch_orientation}  ·  ⇧X switch",
-                tier: "Tier 0 · Geometry",
-            },
-            Some(crop_reset),
-            crop_body,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-rotate",
-            "ROTATE & FLIP",
-            s.rotate_open,
-            rot_modified,
-            |s| s.rotate_open = !s.rotate_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Rotate, Straighten & Flip",
-                shortcut: None,
-                description: "Continuous horizon straighten (-45° to +45°) paired with lossless 90° quarter-turns and horizontal/vertical flips.",
-                cli_key: "geometry.{straighten_deg,rotate_90,flip_h,flip_v}",
-                tier: "Tier 0 · Geometry",
-            },
-            Some(mini_auto_btn(
-                k,
-                "btn-auto-rotate",
-                "Auto Rotate (straighten horizon / verticals)",
-                |s, tx| {
-                    s.run_single_auto_tool_tx(rune_editor_core::auto_adjust::AutoTool::Rotate, tx)
-                },
-            )),
-            rot_body,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-keystone",
-            "KEYSTONE",
-            s.keystone_open,
-            !ks_neutral,
-            |s| s.keystone_open = !s.keystone_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Keystone Perspective Homography",
-                shortcut: None,
-                description: "Corrects converging vertical and horizontal architectural lines with aspect compensation and strength blending.",
-                cli_key: "geometry.keystone_{vertical,horizontal,skew,aspect,amount}",
-                tier: "Tier 1 · Optics",
-            },
-            Some(
-                row()
-                    .items_center()
-                    .gap(space::XS)
-                    .child(mini_auto_btn(
-                        k,
-                        "btn-auto-keystone",
-                        "Auto Keystone (detect converging lines)",
-                        |s, tx| {
-                            s.run_single_auto_tool_tx(
-                                rune_editor_core::auto_adjust::AutoTool::Keystone,
-                                tx,
-                            )
-                        },
-                    ))
-                    .child(ks_reset),
-            ),
-            ks_body,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-lens",
-            "LENS CORRECTION",
-            s.lens_open,
-            !lens_neutral,
-            |s| s.lens_open = !s.lens_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Optical Lens Correction",
-                shortcut: None,
-                description: "Brown-Conrady barrel/pincushion distortion, lateral chromatic aberration, purple fringing, and lens light falloff recovery.",
-                cli_key: "lens.{distortion,chromatic_aberration,purple_fringing,light_falloff,sharpness_falloff,diffraction,hide_distorted}",
-                tier: "Tier 1 · Optics",
-            },
-            Some(
-                row()
-                    .items_center()
-                    .gap(space::XS)
-                    .child(mini_auto_btn(
-                        k,
-                        "btn-auto-ca",
-                        "Analyze Chromatic Aberration (align red/blue edges to green)",
-                        |s, tx| {
-                            s.run_single_auto_tool_tx(
-                                rune_editor_core::auto_adjust::AutoTool::Ca,
-                                tx,
-                            )
-                        },
-                    ))
-                    .child(lens_reset),
-            ),
-            lens_body,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-grid",
-            "COMPOSITION GRID",
-            s.grid_open,
-            geo.grid != CompositionGrid::None,
-            |s| s.grid_open = !s.grid_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Composition Grid Overlay",
-                shortcut: None,
-                description: "Displays Rule of Thirds, Golden Ratio, Diagonal, Golden Spiral, or Golden Triangles guides inside the crop frame; spiral / triangles can be flipped and rotated (also cycled in the titlebar Overlays ▾ popover).",
-                cli_key: "geometry.grid",
-                tier: "Tier 1 · Guides",
-            },
-            None,
-            grid_seg,
-        ))
+    collapsible_section_card(
+        k,
+        "sec-lens",
+        "LENS CORRECTION",
+        s.lens_open,
+        !lens_neutral,
+        |s| s.lens_open = !s.lens_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Optical Lens Correction",
+            shortcut: None,
+            description: "Brown-Conrady barrel/pincushion distortion, lateral chromatic aberration, purple fringing, and lens light falloff recovery.",
+            cli_key: "lens.{distortion,chromatic_aberration,purple_fringing,light_falloff,sharpness_falloff,diffraction,hide_distorted}",
+            tier: "Tier 1 · Optics",
+        },
+        Some(
+            row()
+                .items_center()
+                .gap(space::XS)
+                .child(mini_auto_btn(
+                    k,
+                    "btn-auto-ca",
+                    "Analyze Chromatic Aberration (align red/blue edges to green)",
+                    |s, tx| {
+                        s.run_single_auto_tool_tx(rune_editor_core::auto_adjust::AutoTool::Ca, tx)
+                    },
+                ))
+                .child(lens_reset),
+        ),
+        lens_body,
+    )
 }
 
-fn presets_tab_content(s: &AppState, k: &Kit) -> El {
-    // 1. VIRTUAL VARIANTS + COMPARE VARIANT
+pub(crate) fn composition_grid_card(s: &AppState, k: &Kit) -> El {
+    let geo = s.recipe.geometry;
+    let grid_seg = crate::composition_ui::composition_grid_body(s, k);
+    collapsible_section_card(
+        k,
+        "sec-grid",
+        "COMPOSITION GRID",
+        s.grid_open,
+        geo.grid != CompositionGrid::None,
+        |s| s.grid_open = !s.grid_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Composition Grid Overlay",
+            shortcut: None,
+            description: "Displays Rule of Thirds, Golden Ratio, Diagonal, Golden Spiral, or Golden Triangles guides inside the crop frame; spiral / triangles can be flipped and rotated (also cycled in the titlebar Overlays ▾ popover).",
+            cli_key: "geometry.grid",
+            tier: "Tier 1 · Guides",
+        },
+        None,
+        grid_seg,
+    )
+}
+
+pub(crate) fn virtual_variants_card(s: &AppState, k: &Kit) -> El {
     let v_count = s.active_variant_count();
     let v_active = s.active_variant_index();
     let mut variant_pills = row().w_full().gap(space::XS);
-    for idx in 0..v_count.min(4) {
+    for idx in 0..v_count.min(6) {
         let active = idx == v_active;
         variant_pills = variant_pills.child(crop_pill_btn(
             k,
@@ -4875,7 +4933,9 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
                 0 => "V1",
                 1 => "V2",
                 2 => "V3",
-                _ => "V4",
+                3 => "V4",
+                4 => "V5",
+                _ => "V6",
             },
             size::PILL_COMPACT_H,
             active,
@@ -4923,7 +4983,7 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
             k.c.text_base,
             |s, tx| s.toggle_compare_variant_tx(tx),
         ));
-    let variants_card = collapsible_section_card(
+    collapsible_section_card(
         k,
         "sec-variants",
         "VIRTUAL VARIANTS",
@@ -4948,9 +5008,10 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
             .gap(space::ROW_GAP)
             .child(variant_pills)
             .child(variant_actions),
-    );
+    )
+}
 
-    // 2. BUILT-IN STYLES + STACK TOGGLE & STRENGTH CAPSULE
+pub(crate) fn builtin_styles_card(s: &AppState, k: &Kit) -> El {
     let mut grid_rows = col().w_full().gap(space::SM);
     for chunk in s.presets.chunks(2) {
         let mut r = row().w_full().gap(space::SM);
@@ -5013,6 +5074,28 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
         grid_rows = grid_rows.child(r);
     }
 
+    let styles_body = col().w_full().gap(space::SM).child(grid_rows);
+    collapsible_section_card(
+        k,
+        "sec-styles",
+        "STYLES & PRESETS",
+        s.styles_open,
+        s.recipe.preset_name.is_some(),
+        |s| s.styles_open = !s.styles_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Built-In Darkroom Styles",
+            shortcut: None,
+            description: "Non-destructive calibrated film and editorial looks. Enable Stack Styles under User Styles to blend multiple styles additively.",
+            cli_key: "rd edit <photo> --preset <id> --mix 0.8",
+            tier: "Tier 0 · Styles",
+        },
+        None,
+        styles_body,
+    )
+}
+
+pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
     let stack_row = row()
         .w_full()
         .justify_between()
@@ -5051,9 +5134,6 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
     })
     .build(tokens::active_theme());
 
-    let styles_body = col().w_full().gap(space::SM).child(grid_rows);
-
-    // 3. USER STYLES & STACKING
     let save_row = row()
         .w_full()
         .items_center()
@@ -5150,45 +5230,95 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
         user_styles_body = user_styles_body.child(stack_row).child(strength_capsule);
     }
 
-    // 4. SELECTIVE ADJUSTMENTS CLIPBOARD
+    collapsible_section_card(
+        k,
+        "sec-user-styles",
+        "USER STYLES",
+        s.user_styles_open,
+        !s.user_styles.is_empty(),
+        |s| s.user_styles_open = !s.user_styles_open,
+        s.hovered_info,
+        InfoTip {
+            title: "User Styles & Stacking",
+            shortcut: None,
+            description: "Save custom grades as reusable user styles in ~/.config/rune-darkroom/styles and stack them with adjustable blend strength.",
+            cli_key: "MCP: rune_manage_workflow (save/apply/stack user styles)",
+            tier: "Tier 1 · Styles",
+        },
+        Some(
+            text(format!("{}", s.user_styles.len()))
+                .font(ty::mono_compact(k))
+                .color(k.c.text_faint),
+        ),
+        user_styles_body,
+    )
+}
+
+pub(crate) fn adjustments_clipboard_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let mut group_grid = col().w_full().gap(space::XS);
     for chunk in ALL_CLIPBOARD_GROUPS.chunks(2) {
         let mut r = row().w_full().gap(space::XS);
         for &(group_id, group_label) in chunk {
             let checked = s.clipboard_groups.contains(group_id);
+            let mut check_box = row()
+                .size(14.0, 14.0)
+                .center()
+                .radius(theme.thumb_radius)
+                .fill(if checked {
+                    theme.accent
+                } else {
+                    theme.recessed_bg
+                })
+                .border(
+                    border::HAIRLINE,
+                    if checked {
+                        theme.accent
+                    } else {
+                        theme.border_strong
+                    },
+                )
+                .a11y_hidden();
+            if checked {
+                check_box = check_box.child(
+                    icon(&icons::CHECK, 9.0)
+                        .color(theme.accent_fg)
+                        .a11y_hidden(),
+                );
+            }
             let cell = row()
                 .key(format!("clip-grp-{group_id}"))
+                .role("checkbox")
+                .label(group_label)
+                .checked(checked)
+                .focusable(true)
                 .grow(1.0)
                 .min_w(0.0)
                 .items_center()
                 .gap(space::SM)
                 .px(space::SM)
                 .py(space::XS)
-                .radius(k.radius.sm)
-                .fill(if checked { k.c.bg_base } else { k.c.bg_deep })
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if checked {
+                    theme.accent_soft
+                } else {
+                    theme.recessed_bg
+                })
+                .hover(theme.recessed_hover)
                 .border(
                     border::HAIRLINE,
                     if checked {
-                        k.c.border_strong
+                        theme.accent.alpha(0.45)
                     } else {
-                        k.c.border_muted
+                        theme.border
                     },
                 )
-                .child(
-                    Checkbox::new(checked)
-                        .label(group_label)
-                        .hide_label()
-                        .on_toggle(move |s: &mut AppState| s.toggle_clipboard_group(group_id))
-                        .build(k),
-                )
+                .child(check_box)
                 .child(
                     text(group_label)
                         .font(ty::caption(k))
-                        .color(if checked {
-                            k.c.text_base
-                        } else {
-                            k.c.text_muted
-                        })
+                        .color(if checked { theme.ink } else { theme.ink_muted })
                         .truncate_fade(),
                 )
                 .on_press(move |s: &mut AppState| s.toggle_clipboard_group(group_id));
@@ -5251,87 +5381,263 @@ fn presets_tab_content(s: &AppState, k: &Kit) -> El {
             |s| s.clipboard_groups_open = !s.clipboard_groups_open,
         ));
     if s.clipboard_groups_open {
-        clipboard_body = clipboard_body.child(group_grid).child(reset_all_row);
+        clipboard_body = clipboard_body.child(group_grid);
     }
+    clipboard_body = clipboard_body.child(reset_all_row);
 
-    col()
-        .w_full()
-        .gap(space::CARD_GAP)
-        .child(collapsible_section_card(
-            k,
-            "sec-styles",
-            "STYLES & PRESETS",
-            s.styles_open,
-            s.recipe.preset_name.is_some(),
-            |s| s.styles_open = !s.styles_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Built-In Darkroom Styles",
-                shortcut: None,
-                description: "Non-destructive calibrated film and editorial looks. Enable Stack Styles under User Styles to blend multiple styles additively.",
-                cli_key: "rd edit <photo> --preset <id> --mix 0.8",
-                tier: "Tier 0 · Styles",
-            },
-            None,
-            styles_body,
-        ))
-        .child(variants_card)
-        .child(collapsible_section_card(
-            k,
-            "sec-user-styles",
-            "USER STYLES",
-            s.user_styles_open,
-            !s.user_styles.is_empty(),
-            |s| s.user_styles_open = !s.user_styles_open,
-            s.hovered_info,
-            InfoTip {
-                title: "User Styles & Stacking",
-                shortcut: None,
-                description: "Save custom grades as reusable user styles in ~/.config/rune-darkroom/styles and stack them with adjustable blend strength.",
-                cli_key: "MCP: rune_manage_workflow (save/apply/stack user styles)",
-                tier: "Tier 1 · Styles",
-            },
-            Some(
-                text(format!("{}", s.user_styles.len()))
-                    .font(ty::mono_compact(k))
-                    .color(k.c.text_faint),
-            ),
-            user_styles_body,
-        ))
-        .child(collapsible_section_card(
-            k,
-            "sec-clipboard",
-            "ADJUSTMENTS CLIPBOARD",
-            s.clipboard_open,
-            s.catalog.has_clipboard(),
-            |s| s.clipboard_open = !s.clipboard_open,
-            s.hovered_info,
-            InfoTip {
-                title: "Selective Adjustments Clipboard",
-                shortcut: Some("⌘⇧C / ⌘⇧V"),
-                description: "Copy adjustments from the active photo and paste only selected groups (WB, Tone, Color, Detail, Layers, etc.) onto other shots.",
-                cli_key: "MCP: rune_manage_workflow (copy/apply clipboard)",
-                tier: "Tier 1 · Batch",
-            },
-            Some(
-                text(format!(
-                    "{}/{}",
-                    s.clipboard_groups.len(),
-                    ALL_CLIPBOARD_GROUPS.len()
-                ))
-                .font(ty::mono_compact(k))
-                .color(k.c.text_faint),
-            ),
-            clipboard_body,
-        ))
+    collapsible_section_card(
+        k,
+        "sec-clipboard",
+        "ADJUSTMENTS CLIPBOARD",
+        s.clipboard_open,
+        s.catalog.has_clipboard(),
+        |s| s.clipboard_open = !s.clipboard_open,
+        s.hovered_info,
+        InfoTip {
+            title: "Selective Adjustments Clipboard",
+            shortcut: Some("⌘⇧C / ⌘⇧V"),
+            description: "Copy adjustments from the active photo and paste only selected groups (WB, Tone, Color, Detail, Layers, etc.) onto other shots.",
+            cli_key: "MCP: rune_manage_workflow (copy/apply clipboard)",
+            tier: "Tier 1 · Batch",
+        },
+        Some(
+            text(format!(
+                "{}/{}",
+                s.clipboard_groups.len(),
+                ALL_CLIPBOARD_GROUPS.len()
+            ))
+            .font(ty::mono_compact(k))
+            .color(k.c.text_faint),
+        ),
+        clipboard_body,
+    )
 }
 
-/// Complete dual Light/Dark Studio right inspector supporting BOTH right-edge
-/// `InspectorNavStyle::Rail` (`VerticalIconRail` with `matched_in_place` sliding active tile)
-/// and top `InspectorNavStyle::Tabs` (`StudioSegmented`), keeping total `develop-inspector`
-/// width equal to `s.inspector_w` with accurate inner card widths and zero horizontal overflow.
-pub fn right_inspector(s: &AppState, k: &Kit) -> El {
+fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
     let theme = tokens::active_theme();
+    let label_font = rune::TextStyle {
+        size: 11.0,
+        line_height: 15.0,
+        weight: 520.0,
+        ..k.ty.small_medium
+    };
+
+    let mut builtin_row = row()
+        .role("tablist")
+        .label("Inspector tabs")
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(3.0)
+        .gap(2.0)
+        .items_center()
+        .radius(theme.control_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.divider);
+
+    let active_panel = s.resolved_active_panel();
+    let inner_r = (theme.control_radius - 2.0).max(2.0);
+    for (idx, &label) in InspectorTab::LABELS.iter().enumerate() {
+        let tab = InspectorTab::from_index(idx);
+        let panel = ActiveInspectorPanel::BuiltIn(tab);
+        let is_active = active_panel == panel;
+        let mut pill = row()
+            .key(format!("inspector-tabs-seg-{idx}"))
+            .role("tab")
+            .label(label)
+            .checked(is_active)
+            .cursor(Cursor::Default)
+            .focusable(true)
+            .press_scale(0.98)
+            .grow(1.0)
+            .min_w(0.0)
+            .h(24.0)
+            .px(4.0)
+            .center()
+            .radius(inner_r)
+            .continuous_corners()
+            .child(
+                text(label)
+                    .font(label_font)
+                    .color(if is_active {
+                        theme.ink
+                    } else {
+                        theme.ink_muted
+                    })
+                    .truncate_fade(),
+            )
+            .on_press_tx(move |s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(Haptic::Selection);
+                }
+                s.select_inspector_panel(ActiveInspectorPanel::BuiltIn(tab));
+            });
+        if is_active {
+            pill = theme.apply_elevated_pill(pill, inner_r);
+        } else {
+            pill = pill.hover(theme.recessed_hover.alpha(0.65));
+        }
+        builtin_row = builtin_row.child(pill);
+    }
+
+    let edit_active = s.workspace.edit_mode;
+    let edit_btn = row()
+        .key("btn-tabs-edit-workspace")
+        .role("button")
+        .label(if edit_active {
+            "Done Editing Workspace"
+        } else {
+            "Edit Workspace"
+        })
+        .help(if edit_active {
+            "Finish editing workspace (Esc)"
+        } else {
+            "Customize inspector panels, tool order & toolbar"
+        })
+        .cursor(Cursor::Default)
+        .checked(edit_active)
+        .focusable(true)
+        .press_scale(0.95)
+        .size(28.0, 28.0)
+        .center()
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(if edit_active {
+            theme.accent_soft
+        } else {
+            theme.recessed_bg
+        })
+        .hover(if edit_active {
+            theme.accent.alpha(0.24)
+        } else {
+            theme.recessed_hover
+        })
+        .border(
+            border::HAIRLINE,
+            if edit_active {
+                theme.accent.alpha(0.5)
+            } else {
+                theme.border
+            },
+        )
+        .child(
+            icon(&ICON_EDIT_PENCIL, size::ICON_MD)
+                .color(if edit_active {
+                    theme.accent
+                } else {
+                    theme.ink_muted
+                })
+                .a11y_hidden(),
+        )
+        .on_press_tx(|s: &mut AppState, tx| s.toggle_workspace_edit_mode_tx(tx));
+
+    let mut wrap = col().key("inspector-tabs").w_full().gap(space::XS).child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(space::XS)
+            .child(builtin_row)
+            .child(edit_btn),
+    );
+
+    if !s.workspace.config.custom_panels.is_empty() || s.workspace.edit_mode {
+        let mut custom_row = row().w_full().gap(space::XS).flex_wrap();
+        for panel in &s.workspace.config.custom_panels {
+            let pid = panel.id.clone();
+            let is_active = matches!(&active_panel, ActiveInspectorPanel::Custom(id) if id == &pid);
+            let chip = row()
+                .key(format!("inspector-tabs-custom-{pid}"))
+                .role("tab")
+                .label(panel.name.clone())
+                .checked(is_active)
+                .cursor(Cursor::Default)
+                .focusable(true)
+                .press_scale(0.97)
+                .h(24.0)
+                .max_w(140.0)
+                .px(space::SM)
+                .items_center()
+                .gap(space::XS)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if is_active {
+                    theme.accent_soft
+                } else {
+                    theme.recessed_bg
+                })
+                .hover(theme.recessed_hover)
+                .border(
+                    border::HAIRLINE,
+                    if is_active {
+                        theme.accent.alpha(0.45)
+                    } else {
+                        theme.border
+                    },
+                )
+                .child(
+                    icon(workspace_icon(panel.icon), size::ICON_SM)
+                        .color(if is_active {
+                            theme.accent
+                        } else {
+                            theme.ink_muted
+                        })
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(panel.name.clone())
+                        .font(label_font)
+                        .color(if is_active { theme.accent } else { theme.ink })
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate_fade(),
+                )
+                .on_press_tx(move |s: &mut AppState, tx| {
+                    if s.appearance.haptics {
+                        tx.haptic(Haptic::Selection);
+                    }
+                    s.select_inspector_panel(ActiveInspectorPanel::Custom(pid.clone()));
+                });
+            custom_row = custom_row.child(chip);
+        }
+        if s.workspace.edit_mode {
+            custom_row = custom_row.child(
+                row()
+                    .key("btn-tabs-new-panel")
+                    .role("button")
+                    .label("New Custom Panel")
+                    .cursor(Cursor::Default)
+                    .focusable(true)
+                    .press_scale(0.96)
+                    .h(24.0)
+                    .px(space::SM)
+                    .items_center()
+                    .gap(space::XS)
+                    .radius(theme.pill_radius)
+                    .continuous_corners()
+                    .fill(theme.accent_soft)
+                    .hover(theme.accent.alpha(0.24))
+                    .border(border::HAIRLINE, theme.accent.alpha(0.45))
+                    .child(
+                        icon(&ICON_PLUS, size::ICON_SM)
+                            .color(theme.accent)
+                            .a11y_hidden(),
+                    )
+                    .child(text("New Panel").font(label_font).color(theme.accent))
+                    .on_press_tx(|s: &mut AppState, tx| s.open_new_panel_editor_tx(tx)),
+            );
+        }
+        wrap = wrap.child(custom_row);
+    }
+
+    wrap
+}
+
+/// Complete dual Light/Dark Studio inspector supporting Left (default) or Right docking,
+/// BOTH `InspectorNavStyle::Rail` (`VerticalIconRail` on outer edge) and `InspectorNavStyle::Tabs`,
+/// built-in + custom tool panels, optional pinned histogram, and Edit Mode card customization.
+pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El {
+    let theme = tokens::active_theme();
+    let side = s.workspace.config.inspector_side;
     let inspector_w = s
         .inspector_w
         .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W);
@@ -5339,64 +5645,56 @@ pub fn right_inspector(s: &AppState, k: &Kit) -> El {
     let rail_w = if use_rail { VERTICAL_RAIL_W } else { 0.0 };
     let _width_guard = InspectorDeltaGuard::enter(inspector_w, rail_w);
 
-    let mut pinned_header = col()
-        .key("inspector-pinned")
-        .w_full()
-        .gap(space::CARD_HEADER_GAP)
-        .padding(space::CARD_PAD)
-        .border_sides(
-            [border::NONE, border::NONE, border::REGULAR, border::NONE],
-            theme.divider,
+    let pin_histogram = s.workspace.config.pin_histogram
+        && !s.active_panel_contains(rune_editor_core::ToolCardId::Histogram);
+    let has_pinned_header = pin_histogram || !use_rail;
+    let pinned_header = if has_pinned_header {
+        let mut hdr = col()
+            .key("inspector-pinned")
+            .w_full()
+            .gap(space::CARD_HEADER_GAP)
+            .padding(space::CARD_PAD)
+            .border_sides(
+                [border::NONE, border::NONE, border::REGULAR, border::NONE],
+                theme.divider,
+            );
+        if pin_histogram {
+            hdr = hdr.child(histogram_panel(s, k));
+        }
+        if !use_rail {
+            hdr = hdr.child(inspector_tabs_nav(s, k));
+        }
+        Some(hdr)
+    } else {
+        None
+    };
+
+    let active_panel = s.resolved_active_panel();
+    let controls_region = rune::region_with("inspector-controls", controls_key, || {
+        let panel_label = match &active_panel {
+            ActiveInspectorPanel::BuiltIn(tab) => {
+                format!("{} adjustments", InspectorTab::LABELS[tab.index()])
+            }
+            ActiveInspectorPanel::Custom(id) => s
+                .workspace
+                .config
+                .custom_panels
+                .iter()
+                .find(|p| p.id == *id)
+                .map(|p| format!("{} custom panel", p.name))
+                .unwrap_or_else(|| "Custom panel".to_owned()),
+        };
+
+        col().w_full().child(
+            col()
+                .key("inspector-tabpanel")
+                .role("tabpanel")
+                .label(panel_label)
+                .w_full()
+                .padding(space::CARD_PAD)
+                .child(crate::workspace_cards::active_panel_body(s, k)),
         )
-        .child(histogram_panel(s, k));
-
-    if !use_rail {
-        let segments = InspectorTab::LABELS
-            .iter()
-            .enumerate()
-            .map(|(idx, &label)| StudioSegment::new(InspectorTab::from_index(idx), label))
-            .collect();
-        let tabs = StudioSegmented::new("inspector-tabs", s.active_tab, segments)
-            .compact(true)
-            .full_width(true)
-            .equal_width(true)
-            .as_tablist()
-            .aria_label("Inspector tabs")
-            .on_select(|s: &mut AppState, tab, _tx| {
-                s.set_active_tab(tab);
-            })
-            .build(theme);
-        pinned_header = pinned_header.child(tabs);
-    }
-
-    let controls_region = rune::region_with(
-        "inspector-controls",
-        s.inspector_controls_region_key(),
-        || {
-            let tab_body = match s.active_tab {
-                InspectorTab::Light => light_tab_content(s, k),
-                InspectorTab::Color => color_tab_content(s, k),
-                InspectorTab::Detail => detail_tab_content(s, k),
-                InspectorTab::Crop => crop_tab_content(s, k),
-                InspectorTab::Layers => crate::layers_panel::layers_tab_content(s, k),
-                InspectorTab::Presets => presets_tab_content(s, k),
-                InspectorTab::Metadata => crate::metadata_view::metadata_tab_content(s, k),
-            };
-
-            col().w_full().child(
-                col()
-                    .key("inspector-tabpanel")
-                    .role("tabpanel")
-                    .label(format!(
-                        "{} adjustments",
-                        InspectorTab::LABELS[s.active_tab.index()]
-                    ))
-                    .w_full()
-                    .padding(space::CARD_PAD)
-                    .child(tab_body),
-            )
-        },
-    );
+    });
 
     let scroll_viewport = crate::scroller::darkroom_vscroll_fade(
         "inspector-scroll",
@@ -5405,22 +5703,40 @@ pub fn right_inspector(s: &AppState, k: &Kit) -> El {
         controls_region,
     );
 
+    let outer_border = match side {
+        InspectorSide::Left => [border::NONE, border::REGULAR, border::NONE, border::NONE],
+        InspectorSide::Right => [border::NONE, border::NONE, border::NONE, border::REGULAR],
+    };
+
     if use_rail {
-        let content_col = col()
+        let mut content_col = col()
             .key("inspector-content-col")
             .grow(1.0)
             .h_full()
             .min_w(0.0)
-            .min_h(0.0)
-            .child(pinned_header)
-            .child(scroll_viewport);
+            .min_h(0.0);
+        if let Some(hdr) = pinned_header {
+            content_col = content_col.child(hdr);
+        }
+        content_col = content_col.child(scroll_viewport);
+
         let r = &s.recipe;
         let light_mod = r.exposure.abs() > 0.005
             || r.contrast.abs() > 0.005
+            || r.brightness.abs() > 0.005
             || r.temperature.abs() > 0.005
             || r.tint.abs() > 0.005
+            || r.wb_preset != WbPreset::AsShot
             || r.highlights.abs() > 0.005
+            || r.highlight_recovery.abs() > 0.005
             || r.shadows.abs() > 0.005
+            || r.whites.abs() > 0.005
+            || r.blacks.abs() > 0.005
+            || canonical_profile_id(&r.camera_profile) != DEFAULT_CAMERA_PROFILE
+            || (r.profile_strength - DEFAULT_PROFILE_STRENGTH).abs() > 0.005
+            || r.film_curve != FilmCurve::FilmStandard
+            || r.processing_mode != ProcessingMode::Photography
+            || !r.film_negative.is_default()
             || !r.levels.is_identity()
             || !r.curves.is_identity();
         let color_mod = !r.shadows_wheel.is_neutral()
@@ -5429,66 +5745,129 @@ pub fn right_inspector(s: &AppState, k: &Kit) -> El {
             || !r.master_wheel.is_neutral()
             || r.vibrance.abs() > 0.005
             || r.saturation.abs() > 0.005
-            || r.bw.enabled
-            || r.hsl.iter().any(|b| !b.is_neutral());
+            || !r.bw.is_neutral()
+            || r.hsl.iter().any(|b| !b.is_neutral())
+            || r.advanced_color
+                .iter()
+                .any(|sl| sl.enabled && !sl.is_neutral())
+            || (r.skin_tone.enabled && !r.skin_tone.is_neutral());
         let detail_mod = r.clarity.abs() > 0.005
+            || r.clarity_method != ClarityMethod::Natural
             || r.structure.abs() > 0.005
             || r.dehaze.abs() > 0.005
             || r.sharpen > 0.005
             || r.noise_reduction > 0.005
+            || r.nr_color > 0.005
+            || r.nr_details > 0.005
+            || r.nr_single_pixel > 0.005
+            || r.moire_amount > 0.005
             || r.vignette.abs() > 0.005
-            || r.grain > 0.005;
+            || r.vignette_method != VignetteMethod::EllipticOnCrop
+            || r.grain > 0.005
+            || r.grain_type != GrainType::Fine;
         let crop_mod = !r.geometry.is_identity() || !r.lens.is_identity();
         let layers_mod = !r.layers.is_empty() || !r.heal_spots.is_empty();
         let style_mod = r.preset_name.is_some();
-        let meta_mod = !s.meta_editor.keywords.is_empty();
+        let meta_mod = !s.meta_editor.keywords.is_empty()
+            || s.meta_editor
+                .fields
+                .iter()
+                .any(|f| !f.text.trim().is_empty());
 
-        let rail = VerticalIconRail::new(
-            "inspector-icon-rail",
-            s.active_tab,
-            vec![
-                RailItem::new(InspectorTab::Light, "Light", &ICON_SUN).with_dot(light_mod),
-                RailItem::new(InspectorTab::Color, "Color", &ICON_RAIL_COLOR).with_dot(color_mod),
-                RailItem::new(InspectorTab::Detail, "Detail", &ICON_RAIL_DETAIL)
-                    .with_dot(detail_mod),
-                RailItem::new(InspectorTab::Crop, "Crop", &ICON_RAIL_CROP).with_dot(crop_mod),
-                RailItem::new(InspectorTab::Layers, "Layers", &ICON_RAIL_LAYERS)
-                    .with_dot(layers_mod),
-                RailItem::new(InspectorTab::Presets, "Style", &ICON_RAIL_STYLE).with_dot(style_mod),
-                RailItem::new(InspectorTab::Metadata, "Info", &icons::INFO).with_dot(meta_mod),
-            ],
-        )
-        .width(VERTICAL_RAIL_W)
-        .on_select(|s: &mut AppState, tab, _tx| {
-            s.set_active_tab(tab);
-        })
-        .build(theme);
+        let mut rail_items = vec![
+            RailItem::new(
+                ActiveInspectorPanel::BuiltIn(InspectorTab::Light),
+                "light",
+                "Light",
+                &ICON_SUN,
+            )
+            .with_dot(light_mod),
+            RailItem::new(
+                ActiveInspectorPanel::BuiltIn(InspectorTab::Color),
+                "color",
+                "Color",
+                &ICON_RAIL_COLOR,
+            )
+            .with_dot(color_mod),
+            RailItem::new(
+                ActiveInspectorPanel::BuiltIn(InspectorTab::Detail),
+                "detail",
+                "Detail",
+                &ICON_RAIL_DETAIL,
+            )
+            .with_dot(detail_mod),
+            RailItem::new(
+                ActiveInspectorPanel::BuiltIn(InspectorTab::Crop),
+                "crop",
+                "Crop",
+                &ICON_RAIL_CROP,
+            )
+            .with_dot(crop_mod),
+            RailItem::new(
+                ActiveInspectorPanel::BuiltIn(InspectorTab::Layers),
+                "layers",
+                "Layers",
+                &ICON_RAIL_LAYERS,
+            )
+            .with_dot(layers_mod),
+            RailItem::new(
+                ActiveInspectorPanel::BuiltIn(InspectorTab::Presets),
+                "presets",
+                "Style",
+                &ICON_RAIL_STYLE,
+            )
+            .with_dot(style_mod),
+            RailItem::new(
+                ActiveInspectorPanel::BuiltIn(InspectorTab::Metadata),
+                "metadata",
+                "Info",
+                &icons::INFO,
+            )
+            .with_dot(meta_mod),
+        ];
 
-        row()
+        for panel in &s.workspace.config.custom_panels {
+            let val = ActiveInspectorPanel::Custom(panel.id.clone());
+            let slug = val.slug();
+            rail_items.push(
+                RailItem::new(val, slug, panel.name.clone(), workspace_icon(panel.icon))
+                    .with_custom_id(panel.id.clone()),
+            );
+        }
+
+        let rail = VerticalIconRail::new("inspector-icon-rail", active_panel, rail_items)
+            .width(VERTICAL_RAIL_W)
+            .dock_side(side)
+            .edit_mode(s.workspace.edit_mode, s.workspace.jiggle_time)
+            .on_select(|s: &mut AppState, panel, _tx| {
+                s.select_inspector_panel(panel);
+            })
+            .build(theme);
+
+        let inspector = row()
             .key("develop-inspector")
             .w(inspector_w)
             .h_full()
             .min_h(0.0)
             .fill(theme.canvas_bg)
-            .border_sides(
-                [border::NONE, border::NONE, border::NONE, border::REGULAR],
-                theme.divider,
-            )
-            .child(content_col)
-            .child(rail)
+            .border_sides(outer_border, theme.divider);
+
+        match side {
+            InspectorSide::Left => inspector.child(rail).child(content_col),
+            InspectorSide::Right => inspector.child(content_col).child(rail),
+        }
     } else {
-        col()
+        let mut inspector = col()
             .key("develop-inspector")
             .w(inspector_w)
             .h_full()
             .min_h(0.0)
             .fill(theme.canvas_bg)
-            .border_sides(
-                [border::NONE, border::NONE, border::NONE, border::REGULAR],
-                theme.divider,
-            )
-            .child(pinned_header)
-            .child(scroll_viewport)
+            .border_sides(outer_border, theme.divider);
+        if let Some(hdr) = pinned_header {
+            inspector = inspector.child(hdr);
+        }
+        inspector.child(scroll_viewport)
     }
 }
 

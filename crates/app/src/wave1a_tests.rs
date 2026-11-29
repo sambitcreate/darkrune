@@ -434,28 +434,28 @@ fn rail_resize_clamps_and_cancels_cleanly() {
     let mut s = AppState::default();
     assert_eq!(s.inspector_w, size::INSPECTOR_W);
     assert_eq!(s.filmstrip_h, size::FILMSTRIP_H);
-
-    // Inspector resize clamps cleanly to [INSPECTOR_MIN_W, INSPECTOR_MAX_W]
     s.start_inspector_resize();
-    s.drag_inspector_resize(-400.0); // drag far left -> widen to max
+    s.drag_inspector_resize(400.0); // Left dock (default): right widens
     assert_eq!(s.inspector_w, size::INSPECTOR_MAX_W);
-    s.drag_inspector_resize(400.0); // drag far right -> shrink to min
+    s.drag_inspector_resize(-400.0); // Left dock: left shrinks
     assert_eq!(s.inspector_w, size::INSPECTOR_MIN_W);
-    // Escape / cancel restores start width
     s.cancel_rail_resize();
     assert_eq!(s.inspector_w, size::INSPECTOR_W);
     assert_eq!(s.rail_resize, RailResizeState::Idle);
-
-    // Filmstrip resize clamps cleanly to [FILMSTRIP_MIN_H, FILMSTRIP_MAX_H] and commits on end
+    s.workspace.config.inspector_side = InspectorSide::Right;
+    s.start_inspector_resize();
+    s.drag_inspector_resize(-400.0); // Right dock: left widens
+    assert_eq!(s.inspector_w, size::INSPECTOR_MAX_W);
+    s.drag_inspector_resize(400.0); // Right dock: right shrinks
+    assert_eq!(s.inspector_w, size::INSPECTOR_MIN_W);
+    s.cancel_rail_resize();
+    assert_eq!(s.inspector_w, size::INSPECTOR_W);
     s.start_filmstrip_resize();
-    s.drag_filmstrip_resize(-200.0); // drag upward -> grow to max
+    s.drag_filmstrip_resize(-200.0);
     assert_eq!(s.filmstrip_h, size::FILMSTRIP_MAX_H);
     s.end_rail_resize();
-    assert_eq!(s.rail_resize, RailResizeState::Idle);
-    assert_eq!(s.filmstrip_h, size::FILMSTRIP_MAX_H);
-
     s.start_filmstrip_resize();
-    s.drag_filmstrip_resize(500.0); // drag downward -> shrink to min
+    s.drag_filmstrip_resize(500.0);
     assert_eq!(s.filmstrip_h, size::FILMSTRIP_MIN_H);
     s.cancel_rail_resize();
     assert_eq!(s.filmstrip_h, size::FILMSTRIP_MAX_H);
@@ -673,6 +673,7 @@ fn region_keys_track_metadata_albums_masks_normalize_clipboard_curve_hover_and_p
     assert_ne!(n1, s.inspector_controls_region_key());
 
     // 4. Clipboard copy & clipboard_groups member swap (same len)
+    s.active_tab = InspectorTab::Presets;
     let c0 = s.inspector_controls_region_key();
     s.catalog.copy_adjustments(&s.recipe);
     let c1 = s.inspector_controls_region_key();

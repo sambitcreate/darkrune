@@ -9,7 +9,9 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use rune_editor_core::{CompiledRecipe, DevelopRecipe, ViewportCamera, filmic_tonemap};
+use rune_editor_core::{
+    CompiledRecipe, DevelopRecipe, InspectorSide, ViewportCamera, filmic_tonemap,
+};
 use rune_editor_decode::LinearImage;
 use rune_editor_engine::DevelopUniforms;
 use rune_light::Light;
@@ -42,9 +44,13 @@ impl Default for RegionEmitter {
     }
 }
 
-/// Complete 5-region lighting signature extracted from the active graded photograph.
+/// Complete 7-region lighting signature extracted from the active graded photograph.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PhotoLightSignature {
+    /// Left-edge upper half (`u ∈ [0.0, 0.45], v ∈ [0.0, 0.56]`) -> upper left-inspector cards.
+    pub left_upper: RegionEmitter,
+    /// Left-edge lower half (`u ∈ [0.0, 0.45], v ∈ [0.44, 1.0]`) -> lower left-inspector cards.
+    pub left_lower: RegionEmitter,
     /// Right-edge upper half (`u ∈ [0.55, 1.0], v ∈ [0.0, 0.56]`) -> upper right-inspector cards.
     pub right_upper: RegionEmitter,
     /// Right-edge lower half (`u ∈ [0.55, 1.0], v ∈ [0.44, 1.0]`) -> lower right-inspector cards.
@@ -89,22 +95,22 @@ fn sample_source_linear(image: &LinearImage, su: f32, sv: f32) -> [f32; 3] {
     ]
 }
 
-/// Computes a fast deterministic hash covering every color, tone, curve, geometry, layer,
-/// and profile field that affects the photo's emitted light.
+/// Computes a fast deterministic hash covering every color, tone, curve, geometry,
+/// and profile field that affects the photo's emitted light (excluding transient viewer
+/// overlays like mask overlay mode or soft-proof gamut indicators).
 pub fn grade_fingerprint(recipe: &DevelopRecipe, uniforms: &DevelopUniforms) -> u64 {
     let mut h = DefaultHasher::new();
-    // Hash uniforms starting right after `slot_rect`, `dims`, `camera` (3 * 16 = 48 bytes)
-    // and excluding transient viewer overlays (`overlay_flags`, `viewport_extra`, `loupe_params`).
     let bytes = bytemuck::bytes_of(uniforms);
     // tone_a..color_fx + shadows/mid/highlights/hsl/detail/atmosphere/levels/bw/geo_crop/geo_xform
     let start = std::mem::offset_of!(DevelopUniforms, tone_a);
     let overlay_start = std::mem::offset_of!(DevelopUniforms, overlay_flags);
     let master_start = std::mem::offset_of!(DevelopUniforms, master_wheel);
     let vp_extra_start = std::mem::offset_of!(DevelopUniforms, viewport_extra);
-    let mask_start = std::mem::offset_of!(DevelopUniforms, mask_overlay);
+    let film_neg_start = std::mem::offset_of!(DevelopUniforms, film_neg_a);
+    let soft_proof_start = std::mem::offset_of!(DevelopUniforms, soft_proof);
     bytes[start..overlay_start].hash(&mut h);
     bytes[master_start..vp_extra_start].hash(&mut h);
-    bytes[mask_start..].hash(&mut h);
+    bytes[film_neg_start..soft_proof_start].hash(&mut h);
     // Include tone curve control points directly since the curve LUT lives in a texture.
     for pt in recipe
         .curves
@@ -121,23 +127,111 @@ pub fn grade_fingerprint(recipe: &DevelopRecipe, uniforms: &DevelopUniforms) -> 
     h.finish()
 }
 
-/// Evaluates a `24×16` grid of the live graded & geometry-transformed photograph and extracts
-/// 5 spatially accurate directional [`RegionEmitter`]s.
+#[derive(Default)]
+struct RegionAccum {
+    sum_rgb: [f32; 3],
+    sum_w: f32,
+    sum_u: f32,
+    sum_v: f32,
+    sum_luma: f32,
+    max_luma: f32,
+    count: f32,
+}
+
+#[inline]
+fn normalize_emitter_color(mean_rgb: [f32; 3], sat_boost: f32) -> [f32; 3] {
+    let y_rgb = luma709(mean_rgb);
+    let boosted = [
+        (y_rgb + (mean_rgb[0] - y_rgb) * sat_boost).max(0.0),
+        (y_rgb + (mean_rgb[1] - y_rgb) * sat_boost).max(0.0),
+        (y_rgb + (mean_rgb[2] - y_rgb) * sat_boost).max(0.0),
+    ];
+    let peak = boosted[0].max(boosted[1]).max(boosted[2]);
+    if peak > 1e-5 {
+        [boosted[0] / peak, boosted[1] / peak, boosted[2] / peak]
+    } else {
+        [1.0, 1.0, 1.0]
+    }
+}
+
+impl RegionAccum {
+    #[inline]
+    fn push(&mut self, fx: f32, fy: f32, rgb: [f32; 3], y: f32, w: f32) {
+        self.sum_rgb[0] += rgb[0] * w;
+        self.sum_rgb[1] += rgb[1] * w;
+        self.sum_rgb[2] += rgb[2] * w;
+        self.sum_u += fx * w;
+        self.sum_v += fy * w;
+        self.sum_w += w;
+        self.sum_luma += y;
+        self.max_luma = self.max_luma.max(y);
+        self.count += 1.0;
+    }
+
+    fn finish(self, anchor_u: Option<f32>, anchor_v: Option<f32>) -> RegionEmitter {
+        if self.count <= 0.0 || self.sum_w <= 1e-6 {
+            return RegionEmitter::default();
+        }
+        let mean_rgb = [
+            self.sum_rgb[0] / self.sum_w,
+            self.sum_rgb[1] / self.sum_w,
+            self.sum_rgb[2] / self.sum_w,
+        ];
+        let mean_luma = self.sum_luma / self.count;
+        let eff_luma = mean_luma * 0.62 + self.max_luma * 0.38;
+
+        RegionEmitter {
+            uv: [
+                anchor_u.unwrap_or((self.sum_u / self.sum_w).clamp(0.06, 0.94)),
+                anchor_v.unwrap_or((self.sum_v / self.sum_w).clamp(0.06, 0.94)),
+            ],
+            color: normalize_emitter_color(mean_rgb, 1.32),
+            luminance: eff_luma,
+        }
+    }
+}
+
+/// Evaluates a `24×16` grid of the live graded & geometry-transformed photograph in a single
+/// pass and extracts 5 spatially accurate directional [`RegionEmitter`]s.
 pub fn extract_photo_light_signature(
     image: &LinearImage,
     recipe: &DevelopRecipe,
     camera: &ViewportCamera,
 ) -> PhotoLightSignature {
     let compiled = CompiledRecipe::from_recipe(recipe);
+    extract_photo_light_signature_compiled(image, recipe, &compiled, camera)
+}
+
+/// Zero-recompilation variant reusing `AppState.compiled_recipe` during 120 Hz drags.
+pub fn extract_photo_light_signature_compiled(
+    image: &LinearImage,
+    recipe: &DevelopRecipe,
+    compiled: &CompiledRecipe,
+    camera: &ViewportCamera,
+) -> PhotoLightSignature {
     let src_w = image.width.max(1);
     let src_h = image.height.max(1);
     let lens_zoom = recipe.lens.hide_distorted_zoom(src_w, src_h);
 
-    let mut samples = [[0.0_f32; 3]; GRID_COLS * GRID_ROWS];
-    let mut lumas = [0.0_f32; GRID_COLS * GRID_ROWS];
+    let mut left_upper = RegionAccum::default();
+    let mut left_lower = RegionAccum::default();
+    let mut right_upper = RegionAccum::default();
+    let mut right_lower = RegionAccum::default();
+    let mut top_edge = RegionAccum::default();
+    let mut bottom_edge = RegionAccum::default();
+    let mut hot_u = 0.0_f32;
+    let mut hot_v = 0.0_f32;
+    let mut hot_rgb = [0.0_f32; 3];
+    let mut hot_w = 0.0_f32;
+    let mut global_luma_sum = 0.0_f32;
+    let mut global_max = 0.0_f32;
 
     for row in 0..GRID_ROWS {
         let fy = (row as f32 + 0.5) / GRID_ROWS as f32;
+        let in_ru = fy <= 0.56;
+        let in_rl = fy >= 0.44;
+        let in_top = fy <= 0.34;
+        let in_bot = fy >= 0.66;
         for col in 0..GRID_COLS {
             let fx = (col as f32 + 0.5) / GRID_COLS as f32;
             let raw_uv = if camera.crop_mode {
@@ -161,155 +255,70 @@ pub fn extract_photo_light_signature(
             let rgb = if (0.0..=1.0).contains(&sample_uv[0]) && (0.0..=1.0).contains(&sample_uv[1])
             {
                 let src = sample_source_linear(image, sample_uv[0], sample_uv[1]);
-                if is_before {
+                let g = if is_before {
                     filmic_tonemap(src)
                 } else {
                     compiled.evaluate_pixel_linear(src)
-                }
+                };
+                [g[0].max(0.0), g[1].max(0.0), g[2].max(0.0)]
             } else {
                 [0.0; 3]
             };
 
-            let idx = row * GRID_COLS + col;
-            samples[idx] = [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0)];
-            lumas[idx] = luma709(samples[idx]);
-        }
-    }
-
-    let sample_region = |u_lo: f32,
-                         u_hi: f32,
-                         v_lo: f32,
-                         v_hi: f32,
-                         anchor_u: Option<f32>,
-                         anchor_v: Option<f32>|
-     -> RegionEmitter {
-        let mut sum_rgb = [0.0_f32; 3];
-        let mut sum_w = 0.0_f32;
-        let mut sum_u = 0.0_f32;
-        let mut sum_v = 0.0_f32;
-        let mut sum_luma = 0.0_f32;
-        let mut max_luma = 0.0_f32;
-        let mut count = 0.0_f32;
-
-        for row in 0..GRID_ROWS {
-            let fy = (row as f32 + 0.5) / GRID_ROWS as f32;
-            if fy < v_lo || fy > v_hi {
-                continue;
-            }
-            for col in 0..GRID_COLS {
-                let fx = (col as f32 + 0.5) / GRID_COLS as f32;
-                if fx < u_lo || fx > u_hi {
-                    continue;
-                }
-                let idx = row * GRID_COLS + col;
-                let rgb = samples[idx];
-                let y = lumas[idx];
-                let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
-                let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
-                let chroma = (max_c - min_c) / max_c.max(0.04);
-
-                // Bright and vivid regions drive the emitted light color & spatial centroid.
-                let w = (0.04 + y.powf(1.30)) * (1.0 + chroma * 1.45);
-                sum_rgb[0] += rgb[0] * w;
-                sum_rgb[1] += rgb[1] * w;
-                sum_rgb[2] += rgb[2] * w;
-                sum_u += fx * w;
-                sum_v += fy * w;
-                sum_w += w;
-                sum_luma += y;
-                max_luma = max_luma.max(y);
-                count += 1.0;
-            }
-        }
-
-        if count <= 0.0 || sum_w <= 1e-6 {
-            return RegionEmitter::default();
-        }
-
-        let mean_rgb = [sum_rgb[0] / sum_w, sum_rgb[1] / sum_w, sum_rgb[2] / sum_w];
-        let mean_luma = sum_luma / count;
-        // Blend regional average with peak brightness so specular highlights / neon accents read.
-        let eff_luma = mean_luma * 0.62 + max_luma * 0.38;
-
-        // Gentle chromaticity boost around mean luminance (strictly preserves neutral B&W!).
-        let y_rgb = luma709(mean_rgb);
-        let boosted = [
-            (y_rgb + (mean_rgb[0] - y_rgb) * 1.32).max(0.0),
-            (y_rgb + (mean_rgb[1] - y_rgb) * 1.32).max(0.0),
-            (y_rgb + (mean_rgb[2] - y_rgb) * 1.32).max(0.0),
-        ];
-        let peak = boosted[0].max(boosted[1]).max(boosted[2]);
-        let color = if peak > 1e-5 {
-            [boosted[0] / peak, boosted[1] / peak, boosted[2] / peak]
-        } else {
-            [1.0, 1.0, 1.0]
-        };
-
-        let u = anchor_u.unwrap_or((sum_u / sum_w).clamp(0.06, 0.94));
-        let v = anchor_v.unwrap_or((sum_v / sum_w).clamp(0.06, 0.94));
-        RegionEmitter {
-            uv: [u, v],
-            color,
-            luminance: eff_luma,
-        }
-    };
-
-    // Upper-right & lower-right strips face the right inspector cards.
-    let right_upper = sample_region(0.55, 1.0, 0.0, 0.56, Some(0.96), None);
-    let right_lower = sample_region(0.55, 1.0, 0.44, 1.0, Some(0.96), None);
-    // Top & bottom strips face the toolbar and filmstrip.
-    let top_edge = sample_region(0.0, 1.0, 0.0, 0.34, None, Some(0.05));
-    let bottom_edge = sample_region(0.0, 1.0, 0.66, 1.0, None, Some(0.95));
-
-    // Global dominant focal hotspot weighted heavily toward bright luminous/colorful areas.
-    let mut hot_u = 0.0_f32;
-    let mut hot_v = 0.0_f32;
-    let mut hot_rgb = [0.0_f32; 3];
-    let mut hot_w = 0.0_f32;
-    let mut global_luma_sum = 0.0_f32;
-    let mut global_max = 0.0_f32;
-    for row in 0..GRID_ROWS {
-        let fy = (row as f32 + 0.5) / GRID_ROWS as f32;
-        for col in 0..GRID_COLS {
-            let fx = (col as f32 + 0.5) / GRID_COLS as f32;
-            let idx = row * GRID_COLS + col;
-            let rgb = samples[idx];
-            let y = lumas[idx];
-            global_luma_sum += y;
-            global_max = global_max.max(y);
+            let y = luma709(rgb);
             let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
             let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
-            let chroma = (max_c - min_c) / max_c.max(0.05);
-            let w = (y.powf(2.4) + 1e-4) * (1.0 + chroma * 1.2);
-            hot_u += fx * w;
-            hot_v += fy * w;
-            hot_rgb[0] += rgb[0] * w;
-            hot_rgb[1] += rgb[1] * w;
-            hot_rgb[2] += rgb[2] * w;
-            hot_w += w;
+            let dc = max_c - min_c;
+
+            // Regional weight computed once per cell across left, right, top, and bottom strips.
+            let in_left = fx <= 0.45;
+            let in_right = fx >= 0.55;
+            if in_left || in_right || in_top || in_bot {
+                let chroma = dc / max_c.max(0.04);
+                let w = (0.04 + y.powf(1.30)) * (1.0 + chroma * 1.45);
+                if in_left && in_ru {
+                    left_upper.push(fx, fy, rgb, y, w);
+                }
+                if in_left && in_rl {
+                    left_lower.push(fx, fy, rgb, y, w);
+                }
+                if in_right && in_ru {
+                    right_upper.push(fx, fy, rgb, y, w);
+                }
+                if in_right && in_rl {
+                    right_lower.push(fx, fy, rgb, y, w);
+                }
+                if in_top {
+                    top_edge.push(fx, fy, rgb, y, w);
+                }
+                if in_bot {
+                    bottom_edge.push(fx, fy, rgb, y, w);
+                }
+            }
+
+            // Global focal hotspot accumulation in the same single pass.
+            global_luma_sum += y;
+            global_max = global_max.max(y);
+            let hot_chroma = dc / max_c.max(0.05);
+            let hw = (y.powf(2.4) + 1e-4) * (1.0 + hot_chroma * 1.2);
+            hot_u += fx * hw;
+            hot_v += fy * hw;
+            hot_rgb[0] += rgb[0] * hw;
+            hot_rgb[1] += rgb[1] * hw;
+            hot_rgb[2] += rgb[2] * hw;
+            hot_w += hw;
         }
     }
+
     let hotspot = if hot_w > 1e-6 {
         let mean = [hot_rgb[0] / hot_w, hot_rgb[1] / hot_w, hot_rgb[2] / hot_w];
-        let y_rgb = luma709(mean);
-        let boosted = [
-            (y_rgb + (mean[0] - y_rgb) * 1.25).max(0.0),
-            (y_rgb + (mean[1] - y_rgb) * 1.25).max(0.0),
-            (y_rgb + (mean[2] - y_rgb) * 1.25).max(0.0),
-        ];
-        let peak = boosted[0].max(boosted[1]).max(boosted[2]);
-        let color = if peak > 1e-5 {
-            [boosted[0] / peak, boosted[1] / peak, boosted[2] / peak]
-        } else {
-            [1.0, 1.0, 1.0]
-        };
         let global_mean = global_luma_sum / (GRID_COLS * GRID_ROWS) as f32;
         RegionEmitter {
             uv: [
                 (hot_u / hot_w).clamp(0.08, 0.92),
                 (hot_v / hot_w).clamp(0.08, 0.92),
             ],
-            color,
+            color: normalize_emitter_color(mean, 1.25),
             luminance: global_mean * 0.55 + global_max * 0.45,
         }
     } else {
@@ -317,10 +326,12 @@ pub fn extract_photo_light_signature(
     };
 
     PhotoLightSignature {
-        right_upper,
-        right_lower,
-        top_edge,
-        bottom_edge,
+        left_upper: left_upper.finish(Some(0.04), None),
+        left_lower: left_lower.finish(Some(0.04), None),
+        right_upper: right_upper.finish(Some(0.96), None),
+        right_lower: right_lower.finish(Some(0.96), None),
+        top_edge: top_edge.finish(None, Some(0.05)),
+        bottom_edge: bottom_edge.finish(None, Some(0.95)),
         hotspot,
     }
 }
@@ -386,12 +397,14 @@ impl PhotoLightRig {
     }
 
     /// Updates cached signature when image/grade/geometry changes and advances smooth damping.
+    /// When `compiled` is provided, reuses `AppState.compiled_recipe` with zero recompilation.
     #[allow(clippy::too_many_arguments)]
-    pub fn update(
+    pub fn update_compiled(
         &mut self,
         image_generation: u64,
         image: &LinearImage,
         recipe: &DevelopRecipe,
+        compiled: Option<&CompiledRecipe>,
         camera: &ViewportCamera,
         uniforms: &DevelopUniforms,
         dt: f64,
@@ -411,7 +424,10 @@ impl PhotoLightRig {
         };
 
         if self.cache_key != Some(key) {
-            self.target = extract_photo_light_signature(image, recipe, camera);
+            self.target = match compiled {
+                Some(c) => extract_photo_light_signature_compiled(image, recipe, c, camera),
+                None => extract_photo_light_signature(image, recipe, camera),
+            };
             self.cache_key = Some(key);
         }
 
@@ -427,6 +443,8 @@ impl PhotoLightRig {
         let alpha = 1.0 - (-dt_clamped / 0.085).exp();
 
         let mut mv = false;
+        mv |= damp_emitter(&mut self.current.left_upper, &self.target.left_upper, alpha);
+        mv |= damp_emitter(&mut self.current.left_lower, &self.target.left_lower, alpha);
         mv |= damp_emitter(
             &mut self.current.right_upper,
             &self.target.right_upper,
@@ -447,23 +465,50 @@ impl PhotoLightRig {
         self.animating = mv;
     }
 
-    /// Synthesizes device-pixel [`rune_light::Light`] instances anchored to `photo_rect`.
-    pub fn build_lights(
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(
+        &mut self,
+        image_generation: u64,
+        image: &LinearImage,
+        recipe: &DevelopRecipe,
+        camera: &ViewportCamera,
+        uniforms: &DevelopUniforms,
+        dt: f64,
+        snap_instant: bool,
+    ) {
+        self.update_compiled(
+            image_generation,
+            image,
+            recipe,
+            None,
+            camera,
+            uniforms,
+            dt,
+            snap_instant,
+        );
+    }
+
+    /// Synthesizes device-pixel [`rune_light::Light`] instances into a reusable buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_lights_into(
         &self,
+        out: &mut Vec<Light>,
         photo_rect: [f32; 4],
         scale: f32,
         mode: AmbientLightingMode,
         dark: bool,
         filmstrip_visible: bool,
-    ) -> Vec<Light> {
+        inspector_side: InspectorSide,
+    ) {
+        out.clear();
         let gain = mode_light_gain(mode, dark);
         if gain <= 1e-4 {
-            return Vec::new();
+            return;
         }
         let s = scale.max(0.5);
         let [px, py, pw, ph] = photo_rect;
         let sig = &self.current;
-        let mut out = Vec::with_capacity(5);
 
         let push_edge = |out: &mut Vec<Light>,
                          em: RegionEmitter,
@@ -488,12 +533,17 @@ impl PhotoLightRig {
             }
         };
 
-        // 1. Upper-right photo edge -> rakes across Histogram, Base & WB inspector cards.
+        let (upper_em, lower_em, edge_x) = match inspector_side {
+            InspectorSide::Left => (sig.left_upper, sig.left_lower, px + pw * 0.08),
+            InspectorSide::Right => (sig.right_upper, sig.right_lower, px + pw * 0.92),
+        };
+
+        // 1. Inspector-facing upper photo edge -> rakes across upper inspector cards.
         push_edge(
-            &mut out,
-            sig.right_upper,
-            px + pw * 0.92,
-            py + ph * sig.right_upper.uv[1],
+            out,
+            upper_em,
+            edge_x,
+            py + ph * upper_em.uv[1],
             48.0,
             26.0,
             680.0,
@@ -501,12 +551,12 @@ impl PhotoLightRig {
             2.10,
         );
 
-        // 2. Lower-right photo edge -> rakes across Tone, Curves, Color Wheels & lower rail tiles.
+        // 2. Inspector-facing lower photo edge -> rakes across lower inspector cards & rail tiles.
         push_edge(
-            &mut out,
-            sig.right_lower,
-            px + pw * 0.92,
-            py + ph * sig.right_lower.uv[1],
+            out,
+            lower_em,
+            edge_x,
+            py + ph * lower_em.uv[1],
             50.0,
             28.0,
             680.0,
@@ -516,7 +566,7 @@ impl PhotoLightRig {
 
         // 3. Top photo edge -> glints across top toolbar pills (Zoom, Compare, Overlays, Export).
         push_edge(
-            &mut out,
+            out,
             sig.top_edge,
             px + pw * sig.top_edge.uv[0],
             py + ph * 0.10,
@@ -530,7 +580,7 @@ impl PhotoLightRig {
         // 4. Bottom photo edge -> lights filmstrip thumbnail cards & status bar when open.
         if filmstrip_visible {
             push_edge(
-                &mut out,
+                out,
                 sig.bottom_edge,
                 px + pw * sig.bottom_edge.uv[0],
                 py + ph * 0.90,
@@ -565,185 +615,9 @@ impl PhotoLightRig {
         if out.is_empty() {
             out.push(Light::point(px + pw * 0.5, py + ph * 0.5, 120.0 * s).intensity(0.0));
         }
-        out
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use half::f16;
-
-    /// Builds a synthetic 4-quadrant test linear image:
-    /// - Top-left: warm amber-orange
-    /// - Top-right: cool cyan-blue
-    /// - Bottom-left: emerald green
-    /// - Bottom-right: deep magenta-red
-    fn quadrant_image() -> LinearImage {
-        let (w, h) = (32u32, 32u32);
-        let mut rgba16f = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                let rgb = match (x < w / 2, y < h / 2) {
-                    (true, true) => [0.95_f32, 0.42, 0.06], // Top-left: warm orange
-                    (false, true) => [0.06_f32, 0.48, 0.95], // Top-right: cool blue
-                    (true, false) => [0.08_f32, 0.85, 0.25], // Bottom-left: green
-                    (false, false) => [0.90_f32, 0.10, 0.55], // Bottom-right: magenta
-                };
-                rgba16f.push(f16::from_f32(rgb[0]));
-                rgba16f.push(f16::from_f32(rgb[1]));
-                rgba16f.push(f16::from_f32(rgb[2]));
-                rgba16f.push(f16::from_f32(1.0));
-            }
-        }
-        LinearImage {
-            width: w,
-            height: h,
-            rgba16f,
-            histogram_proxy: Vec::new(),
-            display_name: "quadrants.raw".to_owned(),
-            source_path: None,
-            format_label: "TEST".to_owned(),
-            exif: None,
-            camera_calibration: None,
-        }
-    }
-
-    #[test]
-    fn flip_horizontal_and_vertical_swap_emitted_light_colors() {
-        let img = quadrant_image();
-        let cam = ViewportCamera::default();
-
-        let base_sig = extract_photo_light_signature(&img, &DevelopRecipe::default(), &cam);
-        // Unflipped: top-right is cool blue (B > R), bottom-right is magenta (R > G).
-        assert!(
-            base_sig.right_upper.color[2] > base_sig.right_upper.color[0],
-            "unflipped upper-right should be cool blue: {:?}",
-            base_sig.right_upper.color
-        );
-        assert!(
-            base_sig.right_lower.color[0] > base_sig.right_lower.color[1],
-            "unflipped lower-right should be magenta: {:?}",
-            base_sig.right_lower.color
-        );
-
-        // Flip horizontal: top-left warm orange moves to top-right!
-        let mut flipped_h = DevelopRecipe::default();
-        flipped_h.geometry.flip_h = true;
-        let h_sig = extract_photo_light_signature(&img, &flipped_h, &cam);
-        assert!(
-            h_sig.right_upper.color[0] > h_sig.right_upper.color[2],
-            "flip_h upper-right should now be warm orange: {:?}",
-            h_sig.right_upper.color
-        );
-        // Bottom-left emerald green moves to bottom-right!
-        assert!(
-            h_sig.right_lower.color[1] > h_sig.right_lower.color[0],
-            "flip_h lower-right should now be green: {:?}",
-            h_sig.right_lower.color
-        );
-
-        // Flip vertical: bottom-right magenta moves to upper-right, top-right blue moves to lower-right!
-        let mut flipped_v = DevelopRecipe::default();
-        flipped_v.geometry.flip_v = true;
-        let v_sig = extract_photo_light_signature(&img, &flipped_v, &cam);
-        assert!(
-            v_sig.right_upper.color[0] > v_sig.right_upper.color[1],
-            "flip_v upper-right should now be magenta: {:?}",
-            v_sig.right_upper.color
-        );
-        assert!(
-            v_sig.right_lower.color[2] > v_sig.right_lower.color[0],
-            "flip_v lower-right should now be cool blue: {:?}",
-            v_sig.right_lower.color
-        );
-    }
-
-    #[test]
-    fn exposure_and_white_balance_drive_intensity_and_chroma() {
-        let mut img = quadrant_image();
-        // Neutral mid-gray image so WB & exposure shifts are crystal clear.
-        for px in img.rgba16f.as_chunks_mut::<4>().0 {
-            px[0] = f16::from_f32(0.18);
-            px[1] = f16::from_f32(0.18);
-            px[2] = f16::from_f32(0.18);
-            px[3] = f16::from_f32(1.0);
-        }
-        let cam = ViewportCamera::default();
-
-        let dark_r = DevelopRecipe {
-            exposure: -2.0,
-            ..Default::default()
-        };
-        let bright_r = DevelopRecipe {
-            exposure: 1.5,
-            ..Default::default()
-        };
-
-        let dark_sig = extract_photo_light_signature(&img, &dark_r, &cam);
-        let bright_sig = extract_photo_light_signature(&img, &bright_r, &cam);
-        assert!(
-            bright_sig.right_upper.luminance > dark_sig.right_upper.luminance * 2.5,
-            "exposure boost must increase emitted luminance"
-        );
-
-        let warm_r = DevelopRecipe {
-            temperature: 0.85,
-            ..Default::default()
-        };
-        let cool_r = DevelopRecipe {
-            temperature: -0.85,
-            ..Default::default()
-        };
-
-        let warm_sig = extract_photo_light_signature(&img, &warm_r, &cam);
-        let cool_sig = extract_photo_light_signature(&img, &cool_r, &cam);
-        assert!(
-            warm_sig.right_upper.color[0] > warm_sig.right_upper.color[2],
-            "warm WB should emit warm red-biased light: {:?}",
-            warm_sig.right_upper.color
-        );
-        assert!(
-            cool_sig.right_upper.color[2] > cool_sig.right_upper.color[0],
-            "cool WB should emit cool blue-biased light: {:?}",
-            cool_sig.right_upper.color
-        );
-
-        // Black & White mode must emit strictly neutral achromatic light.
-        let mut bw_r = DevelopRecipe::default();
-        bw_r.bw.enabled = true;
-        let bw_sig = extract_photo_light_signature(&img, &bw_r, &cam);
-        assert!((bw_sig.right_upper.color[0] - bw_sig.right_upper.color[1]).abs() < 0.02);
-        assert!((bw_sig.right_upper.color[1] - bw_sig.right_upper.color[2]).abs() < 0.02);
-    }
-
-    #[test]
-    fn smooth_rig_animates_then_settles_and_snaps_when_headless() {
-        let img = quadrant_image();
-        let cam = ViewportCamera::default();
-        let mut r1 = DevelopRecipe::default();
-        let u1 = DevelopUniforms::build([0.0; 4], [1280, 800], [32, 32], &cam, &r1, false);
-        let mut rig = PhotoLightRig::default();
-
-        // First frame snaps immediately and is not animating.
-        rig.update(1, &img, &r1, &cam, &u1, 0.016, false);
-        assert!(!rig.animating());
-
-        // Flip H interactively -> rig animates smoothly and converges to settled.
-        r1.geometry.flip_h = true;
-        let u2 = DevelopUniforms::build([0.0; 4], [1280, 800], [32, 32], &cam, &r1, false);
-        rig.update(1, &img, &r1, &cam, &u2, 0.016, false);
-        assert!(rig.animating(), "flip_h should trigger smooth light sweep");
-
-        for _ in 0..80 {
-            rig.update(1, &img, &r1, &cam, &u2, 0.016, false);
-        }
-        assert!(!rig.animating(), "rig should settle cleanly after ~1.2s");
-
-        // Headless snap settles in 1 frame with zero animation.
-        r1.geometry.flip_h = false;
-        let u3 = DevelopUniforms::build([0.0; 4], [1280, 800], [32, 32], &cam, &r1, false);
-        rig.update(1, &img, &r1, &cam, &u3, 0.016, true);
-        assert!(!rig.animating());
-    }
-}
+#[path = "photo_light_tests.rs"]
+mod tests;

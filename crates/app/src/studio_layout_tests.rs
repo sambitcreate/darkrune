@@ -128,7 +128,6 @@ fn settings_all_sections_layout_scroll_and_clear_traffic_lights_in_light_and_dar
             let mut s = AppState::default();
             setup(&mut s);
             s.appearance.theme_mode = theme_mode;
-            s.resolved_dark = sys_dark;
 
             // Use a compact 520pt window height so even compact sections like Workflow & Capture
             // overflow the viewport and exercise vertical scrolling cleanly.
@@ -219,7 +218,6 @@ fn darkroom_inspector_rail_and_tabs_light_dark_plus_secondary_views() {
             s.curve_open = true;
             s.appearance.theme_mode = theme_mode;
             s.appearance.inspector_nav = nav_style;
-            s.resolved_dark = sys_dark;
 
             let mut rt = make_runtime_themed(s, size::WINDOW_DEFAULT, sys_dark);
             let label = format!("Darkroom/{nav_label} ({mode_label})");
@@ -230,6 +228,10 @@ fn darkroom_inspector_rail_and_tabs_light_dark_plus_secondary_views() {
                 (inspector[2] - size::INSPECTOR_W).abs() < 1.0,
                 "{label}: inspector width must remain {}pt, got {inspector:?}",
                 size::INSPECTOR_W
+            );
+            assert!(
+                inspector[0] < 1.0,
+                "{label}: default Left dock inspector must anchor at x=0, got {inspector:?}"
             );
             let nav_rect = find_rect(&rt, nav_key);
             assert!(
@@ -243,6 +245,12 @@ fn darkroom_inspector_rail_and_tabs_light_dark_plus_secondary_views() {
             );
 
             let vp = find_rect(&rt, "inspector-scroll");
+            if nav_style == InspectorNavStyle::Rail {
+                assert!(
+                    nav_rect[0] < vp[0],
+                    "{label}: Left dock rail ({nav_rect:?}) must sit to the left of content ({vp:?})"
+                );
+            }
             let before = find_rect(&rt, "inspector-tabpanel");
             assert!(
                 before[3] > vp[3] + 20.0,
@@ -275,7 +283,6 @@ fn darkroom_inspector_rail_and_tabs_light_dark_plus_secondary_views() {
             let mut s = AppState::default();
             scene_export_recipes(&mut s);
             s.appearance.theme_mode = theme_mode;
-            s.resolved_dark = sys_dark;
             // Use a compact 520pt window height so even compact sections like Workflow & Capture
             // overflow the viewport and exercise vertical scrolling cleanly.
             let mut rt = make_runtime_themed(s, (size::WINDOW_MIN.0, 520.0), sys_dark);
@@ -302,7 +309,6 @@ fn darkroom_inspector_rail_and_tabs_light_dark_plus_secondary_views() {
             let mut s = AppState::default();
             scene_grid_browser(&mut s);
             s.appearance.theme_mode = theme_mode;
-            s.resolved_dark = sys_dark;
             while s.catalog.entries.len() < 16 {
                 let mut dup = s.catalog.entries[0].clone();
                 let n = s.catalog.entries.len();
@@ -333,7 +339,6 @@ fn darkroom_inspector_rail_and_tabs_light_dark_plus_secondary_views() {
             let mut s = AppState::default();
             scene_filmstrip(&mut s);
             s.appearance.theme_mode = theme_mode;
-            s.resolved_dark = sys_dark;
             while s.catalog.entries.len() < 12 {
                 let mut dup = s.catalog.entries[0].clone();
                 let n = s.catalog.entries.len();
@@ -359,4 +364,152 @@ fn darkroom_inspector_rail_and_tabs_light_dark_plus_secondary_views() {
             );
         }
     }
+}
+
+#[test]
+fn audit_perf_and_dead_ui_regressions() {
+    use crate::state::{CursorColorReadout, InspectorTab, PersistedAppSettings};
+    use crate::ui::AmbientLightingMode;
+    use rune::ChromeInsets;
+    use rune_editor_core::{CompositionGrid, CropAspect};
+
+    // 1. Live slider drag moves isolate inspector rebuilds from toolbar, filmstrip & status bar.
+    let mut s = AppState::default();
+    s.update_slider_inner(false, true, |r| r.exposure = 0.25); // transitions clean -> dirty once
+    let insets = ChromeInsets::default();
+    let tb_before = s.toolbar_region_key(insets);
+    let fs_before = s.filmstrip_region_key();
+    let st_before = s.status_region_key();
+    let insp_rev_before = s.ui_inspector_rev;
+
+    s.update_slider_inner(false, true, |r| r.exposure = 0.55);
+    assert_eq!(
+        s.toolbar_region_key(insets),
+        tb_before,
+        "live slider drag must not invalidate toolbar region"
+    );
+    assert_eq!(
+        s.filmstrip_region_key(),
+        fs_before,
+        "live slider drag must not invalidate filmstrip region"
+    );
+    assert_eq!(
+        s.status_region_key(),
+        st_before,
+        "live slider drag must not invalidate status bar region"
+    );
+    assert!(
+        s.ui_inspector_rev > insp_rev_before,
+        "live slider drag must bump inspector rev"
+    );
+
+    // 2. Cursor hover does not invalidate inspector controls on Color tab or closed Curve,
+    //    but still updates when Light tab + Tone Curve is open for live tonal indicator.
+    s.active_tab = InspectorTab::Light;
+    s.curve_open = false;
+    let key_no_curve = s.inspector_controls_region_key();
+    s.cursor_readout = Some(CursorColorReadout {
+        rgb8: [180, 120, 60],
+        hsl: [30.0, 50.0, 47.0],
+        lab: [55.0, 18.0, 40.0],
+    });
+    assert_eq!(
+        s.inspector_controls_region_key(),
+        key_no_curve,
+        "hovering photo must not invalidate closed-curve Light tab controls"
+    );
+    s.curve_open = true;
+    let key_curve_a = s.inspector_controls_region_key();
+    s.cursor_readout = Some(CursorColorReadout {
+        rgb8: [40, 40, 40],
+        hsl: [0.0, 0.0, 15.0],
+        lab: [16.0, 0.0, 0.0],
+    });
+    assert_ne!(
+        s.inspector_controls_region_key(),
+        key_curve_a,
+        "hovering photo with curve open must update live tonal indicator"
+    );
+
+    // 3. Crop aspect preset changes invalidate inspector controls region key.
+    s.active_tab = InspectorTab::Crop;
+    let crop_k0 = s.inspector_controls_region_key();
+    s.recipe.geometry.aspect_preset = CropAspect::ALL[1];
+    assert_ne!(
+        s.inspector_controls_region_key(),
+        crop_k0,
+        "CropAspect change must invalidate inspector controls key"
+    );
+
+    // 4. Composition Grid is off on clean launch, and counts as active outside Crop mode when enabled.
+    s.camera.crop_mode = false;
+    s.camera.grid_overlay_always = false;
+    s.recipe.geometry.grid = CompositionGrid::RuleOfThirds;
+    let base_ov = s.active_overlay_count();
+    assert_eq!(
+        base_ov, 0,
+        "default launch must stay clean with 0 active overlays"
+    );
+    s.camera.grid_overlay_always = true;
+    assert_eq!(
+        s.active_overlay_count(),
+        1,
+        "Composition Grid must count as active overlay outside Crop mode once enabled"
+    );
+
+    // 5. Persisted settings JSON preview uses canonical PersistedAppSettings serializer.
+    s.appearance.ambient_lighting = AmbientLightingMode::Studio;
+    s.hot_folder_style = Some("classic_chrome".to_owned());
+    let json = s.persisted_settings().to_json_pretty();
+    let parsed = PersistedAppSettings::from_json_str(&json, s.mcp_settings.clone());
+    assert_eq!(
+        parsed.appearance.ambient_lighting,
+        AmbientLightingMode::Studio
+    );
+    assert_eq!(parsed.hot_folder_style.as_deref(), Some("classic_chrome"));
+    assert!(json.contains("\"ambient_lighting\": \"studio\""));
+}
+
+#[test]
+fn inspector_left_default_and_right_dock_layout_bounds() {
+    let win_w = size::WINDOW_DEFAULT.0;
+
+    // 1. Default Left dock: inspector pinned to left edge, icon rail on outer left of content
+    let mut s_left = AppState::default();
+    scene_editorial(&mut s_left);
+    assert_eq!(s_left.workspace.config.inspector_side, InspectorSide::Left);
+    let rt_left = make_runtime_themed(s_left, size::WINDOW_DEFAULT, true);
+    assert_zero_traffic_light_overlap(&rt_left, "InspectorLeft");
+    let insp_l = find_rect(&rt_left, "develop-inspector");
+    let rail_l = find_rect(&rt_left, "inspector-icon-rail");
+    let content_l = find_rect(&rt_left, "inspector-scroll");
+    assert!(
+        insp_l[0] < 1.0,
+        "Left inspector must start at x=0: {insp_l:?}"
+    );
+    assert!(
+        rail_l[0] < content_l[0],
+        "Left dock rail ({rail_l:?}) must sit left of content ({content_l:?})"
+    );
+
+    // 2. Right dock: inspector pinned to right edge, icon rail on outer right of content
+    let mut s_right = AppState::default();
+    scene_inspector_right(&mut s_right);
+    assert_eq!(
+        s_right.workspace.config.inspector_side,
+        InspectorSide::Right
+    );
+    let rt_right = make_runtime_themed(s_right, size::WINDOW_DEFAULT, true);
+    assert_zero_traffic_light_overlap(&rt_right, "InspectorRight");
+    let insp_r = find_rect(&rt_right, "develop-inspector");
+    let rail_r = find_rect(&rt_right, "inspector-icon-rail");
+    let content_r = find_rect(&rt_right, "inspector-scroll");
+    assert!(
+        insp_r[0] + insp_r[2] >= win_w - 1.0,
+        "Right inspector must align to window right edge ({win_w}): {insp_r:?}"
+    );
+    assert!(
+        rail_r[0] > content_r[0],
+        "Right dock rail ({rail_r:?}) must sit right of content ({content_r:?})"
+    );
 }

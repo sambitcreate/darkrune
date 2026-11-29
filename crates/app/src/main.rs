@@ -51,6 +51,11 @@ mod tool_presets_ui;
 mod toolbar;
 mod ui;
 mod widgets;
+mod workspace_actions;
+mod workspace_cards;
+mod workspace_edit_ui;
+mod workspace_state;
+mod workspace_toolbar_ui;
 
 use rune::{
     Anim, App, AppSpec, CloseResponse, Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap,
@@ -60,12 +65,13 @@ use rune::{
 };
 use rune_editor_core::{
     AdjustmentLayer, ClarityMethod, ColorTag, ColorWheel, CompositionGrid, CropAspect, CullFlag,
-    FilmCurve, FilmNegativeParams, GrainType, HealMode, HealSpot, HslBand, LayerMaskItem,
+    CustomButtonAction, CustomButtonSpec, CustomPanelItem, CustomPanelSpec, FilmCurve,
+    FilmNegativeParams, GrainType, HealMode, HealSpot, HslBand, InspectorSide, LayerMaskItem,
     LocalAdjustments, MaskCombineOp, MaskShape, ProcessingMode, PromptBox, PromptPoint, ToneCurves,
-    UserStyle, VignetteMethod, WbPreset, auto_levels,
+    ToolCardId, UserStyle, VignetteMethod, WbPreset, WorkspaceIconId, auto_levels,
 };
 use rune_editor_decode::{ExportColorSpace, WatermarkPosition};
-use rune_kit::{Keybind, KeybindVariant, Kit, TooltipAppearance, TooltipStyle};
+use rune_kit::{Kit, TooltipAppearance, TooltipStyle};
 
 use crate::browser::grid_browser_view;
 use crate::compositor::DarkroomCompositor;
@@ -87,7 +93,7 @@ use crate::ui::{
     AmbientLightingMode, SliderStyle, StudioButton, StudioButtonVariant, StudioKeycap, StudioTheme,
     ThemeMode, studio_v_divider,
 };
-use crate::widgets::{floating_info_popover, right_inspector};
+use crate::widgets::{floating_info_popover, right_inspector_with_key};
 
 /// Compact translucent dual-theme pill for active viewer diagnostics (`CLIPPING`, `FOCUS MASK`, `CROP`).
 fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Color) -> El {
@@ -423,7 +429,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .continuous_corners()
                 .backdrop_blur(size::HUD_BLUR)
                 .fill(color::hud_surface(k))
-                .border(border::HAIRLINE, k.c.border_base)
+                .border(border::HAIRLINE, tokens::active_theme().hud_border)
                 .child(
                     text("BEFORE")
                         .font(ty::section_header(k))
@@ -462,7 +468,6 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
         || s.camera.mask_overlay_mode != 0
         || s.active_tool.is_retouch_or_mask()
         || s.recipe.processing_mode == ProcessingMode::FilmNegative
-        || s.proof_margin != ProofMargin::Compact
         || s.compare_reference.is_some()
     {
         let mut diag_row = row()
@@ -493,21 +498,6 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 "hud-film-negative",
                 "FILM NEGATIVE",
                 color::film_negative_accent(),
-            ));
-        }
-        if s.proof_margin == ProofMargin::Studio {
-            diag_row = diag_row.child(diagnostic_hud_pill(
-                k,
-                "hud-proof-margin",
-                "PROOF MARGIN · STUDIO",
-                k.c.text_base,
-            ));
-        } else if s.proof_margin == ProofMargin::Exhibition {
-            diag_row = diag_row.child(diagnostic_hud_pill(
-                k,
-                "hud-proof-margin",
-                "PROOF MARGIN · EXHIBITION",
-                k.c.text_base,
             ));
         }
         if s.camera.mask_overlay_mode == 1 {
@@ -632,9 +622,9 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .fill(color::hud_surface_strong(k))
                 .border(border::HAIRLINE, k.c.border_focus)
                 .child(
-                    Keybind::new(&[param.key_label()])
-                        .variant(KeybindVariant::Neutral)
-                        .build(k),
+                    StudioKeycap::new(param.key_label())
+                        .compact(true)
+                        .build(tokens::active_theme()),
                 )
                 .child(
                     text("SPEED EDIT")
@@ -1177,22 +1167,58 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
     if s.proof_margin != ProofMargin::Compact {
         right = right
             .child(
-                text(format!("Proof: {}", s.proof_margin.label()))
-                    .font(mono)
-                    .color(theme.ink),
+                row()
+                    .key("status-proof-margin")
+                    .role("button")
+                    .label(format!(
+                        "Proof margin: {} (click to cycle)",
+                        s.proof_margin.label()
+                    ))
+                    .help("Click to cycle Proof Margin (⌘⇧M)")
+                    .px(space::SM)
+                    .h(18.0)
+                    .items_center()
+                    .radius(theme.thumb_radius)
+                    .hover(theme.recessed_hover)
+                    .child(
+                        text(format!("Proof: {}", s.proof_margin.label()))
+                            .font(mono)
+                            .color(theme.ink),
+                    )
+                    .on_press_tx(|s: &mut AppState, tx| s.cycle_proof_margin_tx(tx)),
             )
             .child(status_divider(theme));
     }
+    let crop_key = s.shortcuts.display_key(ShortcutAction::Crop);
+    let compare_key = s.shortcuts.display_key(ShortcutAction::CompareSplit);
     let right = right
         .child(
-            text(format!("{zoom_label}{rot_str}"))
-                .font(mono)
-                .color(theme.ink_muted),
+            row()
+                .key("status-zoom-reset")
+                .role("button")
+                .label(format!("{zoom_label}{rot_str} — click to fit"))
+                .help("Click to reset zoom & view rotation (⌘0)")
+                .px(space::SM)
+                .h(18.0)
+                .items_center()
+                .radius(theme.thumb_radius)
+                .hover(theme.recessed_hover)
+                .child(
+                    text(format!("{zoom_label}{rot_str}"))
+                        .font(mono)
+                        .color(theme.ink_muted),
+                )
+                .on_press_tx(|s: &mut AppState, tx| {
+                    s.camera.reset();
+                    s.bump_chrome_rev();
+                    s.bump_status_rev();
+                    s.sync_window_state(tx);
+                }),
         )
         .child(status_divider(theme))
         .child(status_key_hint(theme, &["Q"], "Speed Edit"))
-        .child(status_key_hint(theme, &["C"], "Crop"))
-        .child(status_key_hint(theme, &["\\"], "Compare"))
+        .child(status_key_hint(theme, &[crop_key.as_str()], "Crop"))
+        .child(status_key_hint(theme, &[compare_key.as_str()], "Compare"))
         .child(status_key_hint(theme, &["⌘", "Z"], "Undo"));
 
     row()
@@ -1408,6 +1434,10 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.cancel_rail_resize();
                 return true;
             }
+            if s.workspace.drag.is_some() {
+                s.end_workspace_drag_tx(true, tx);
+                return true;
+            }
             if s.overlays_popover_open {
                 s.overlays_popover_open = false;
                 return true;
@@ -1420,12 +1450,31 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.confirm_close = false;
                 return true;
             }
+            if s.workspace.panel_editor.is_some() {
+                s.close_panel_editor();
+                if s.workspace.edit_mode && !rune::tooling::is_headless() {
+                    tx.wake_after(std::time::Duration::from_millis(8));
+                }
+                return true;
+            }
+            if s.workspace.add_tool_picker_open || s.workspace.add_toolbar_picker_open {
+                s.set_add_tool_picker_open(false);
+                s.set_add_toolbar_picker_open(false);
+                if s.workspace.edit_mode && !rune::tooling::is_headless() {
+                    tx.wake_after(std::time::Duration::from_millis(8));
+                }
+                return true;
+            }
             if s.show_settings {
                 s.set_show_settings_tx(false, tx);
                 return true;
             }
             if s.show_export {
                 s.set_show_export_tx(false, tx);
+                return true;
+            }
+            if s.workspace.edit_mode {
+                s.set_workspace_edit_mode_tx(false, tx);
                 return true;
             }
             if s.speed_edit.is_some() {
@@ -1499,6 +1548,8 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             || s.confirm_close
             || s.show_settings
             || s.show_export
+            || s.workspace.edit_mode
+            || s.workspace.any_modal_or_picker_open()
             || s.any_text_input_focused() =>
         {
             false
@@ -1941,14 +1992,14 @@ fn filmstrip_resize_handle(k: &Kit) -> El {
         .a11y_hidden()
 }
 
-fn inspector_resize_handle(k: &Kit) -> El {
+fn inspector_resize_handle(k: &Kit, side: InspectorSide) -> El {
+    let half = -size::RESIZE_HANDLE_HIT * 0.5;
+    let (pin_l, pin_r) = match side {
+        InspectorSide::Left => (None, Some(half)),
+        InspectorSide::Right => (Some(half), None),
+    };
     el().key("inspector-resize-handle")
-        .pin(
-            Some(-size::RESIZE_HANDLE_HIT * 0.5),
-            Some(0.0),
-            None,
-            Some(0.0),
-        )
+        .pin(pin_l, Some(0.0), pin_r, Some(0.0))
         .w(size::RESIZE_HANDLE_HIT)
         .hit()
         .cursor(Cursor::ResizeColumn)
@@ -1983,7 +2034,12 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     cx.focus_ring(border::FOCUS_RING, border::FOCUS_OFFSET, k.c.border_focus);
     cx.web_focus();
     let tip = TooltipStyle::from_kit(k, TooltipAppearance::Compact);
-    cx.help_look(tip.help_look());
+    let mut help_look = tip.help_look().on_focus(false);
+    if info_popover::is_info_popover_visible(s) {
+        // Never allow a built-in `.help(...)` tooltip to appear alongside the custom info popover.
+        help_look = help_look.delay(3600.0).skip_delay(0.0);
+    }
+    cx.help_look(help_look);
 
     if s.slideshow.active {
         let stage = col()
@@ -2053,33 +2109,51 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             }
         }
 
-        let mut workspace = row()
-            .key("workspace-body")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(stage_col);
-
-        if s.show_inspector {
+        let inspector_rail = s.show_inspector.then(|| {
             let inspector_motion = if matches!(s.rail_resize, RailResizeState::Inspector { .. }) {
                 Spring::NONE
             } else {
                 tokens::PANEL_SPRING
             };
-            let inspector_el =
-                rune::region_with("develop-inspector", s.inspector_region_key(), || {
-                    right_inspector(s, k)
-                });
-            let inspector_rail = row()
-                .key("inspector-rail")
+            let controls_key = s.inspector_controls_region_key();
+            let inspector_el = rune::region_with(
+                "develop-inspector",
+                s.inspector_region_key_with(controls_key),
+                || right_inspector_with_key(s, k, controls_key),
+            );
+            let rail_key = match s.workspace.config.inspector_side {
+                InspectorSide::Left => "inspector-rail-left",
+                InspectorSide::Right => "inspector-rail-right",
+            };
+            row()
+                .key(rail_key)
                 .w(s.inspector_w
                     .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W))
                 .h_full()
                 .min_h(0.0)
                 .motion(inspector_motion)
                 .child(inspector_el)
-                .child(inspector_resize_handle(k));
-            workspace = workspace.child(inspector_rail);
+                .child(inspector_resize_handle(
+                    k,
+                    s.workspace.config.inspector_side,
+                ))
+        });
+
+        let mut workspace = row().key("workspace-body").w_full().grow(1.0).min_h(0.0);
+
+        match s.workspace.config.inspector_side {
+            InspectorSide::Left => {
+                if let Some(rail) = inspector_rail {
+                    workspace = workspace.child(rail);
+                }
+                workspace = workspace.child(stage_col);
+            }
+            InspectorSide::Right => {
+                workspace = workspace.child(stage_col);
+                if let Some(rail) = inspector_rail {
+                    workspace = workspace.child(rail);
+                }
+            }
         }
         workspace
     };
@@ -2102,6 +2176,12 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(status_el);
 
     let mut overlays = Vec::new();
+    if let Some(hud) = workspace_edit_ui::edit_mode_hud_overlay(s, k, win_size) {
+        overlays.push(hud);
+    }
+    if s.workspace.add_toolbar_picker_open {
+        overlays.push(workspace_toolbar_ui::add_toolbar_popover_overlay(s, k));
+    }
     if s.overlays_popover_open {
         overlays.push(overlays_popover_overlay(s, k));
     }
@@ -2111,6 +2191,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(toasts) = toast_view::overlay(s, k) {
         overlays.push(toasts);
     }
+    overlays.extend(workspace_edit_ui::edit_mode_modal_overlays(s, k, win_size));
     if let Some(palette) = command_palette::overlay(s, k, win_size) {
         overlays.push(palette);
     }
@@ -2433,7 +2514,6 @@ fn scene_warnings(s: &mut AppState) {
 fn scene_settings(s: &mut AppState) {
     s.show_settings = true;
     s.settings_section = SettingsSection::AgentMcp;
-    s.settings_mcp_snippets_open = true;
     s.settings_mcp_tools_open = false;
     s.mcp_request_count = 14;
     s.mcp_last_activity = Some("rune_edit_photo • ok".to_owned());
@@ -2780,7 +2860,6 @@ fn scene_settings_shortcuts(s: &mut AppState) {
 
 fn scene_settings_appearance_light(s: &mut AppState) {
     s.appearance.theme_mode = ThemeMode::Light;
-    s.resolved_dark = false;
     s.show_settings = true;
     s.settings_section = SettingsSection::Appearance;
     s.status_message = Some("Settings — Appearance & Style Lab (Light)".to_owned());
@@ -2788,7 +2867,6 @@ fn scene_settings_appearance_light(s: &mut AppState) {
 
 fn scene_settings_appearance_dark(s: &mut AppState) {
     s.appearance.theme_mode = ThemeMode::Dark;
-    s.resolved_dark = true;
     s.show_settings = true;
     s.settings_section = SettingsSection::Appearance;
     s.status_message = Some("Settings — Appearance & Style Lab (Dark)".to_owned());
@@ -2796,7 +2874,6 @@ fn scene_settings_appearance_dark(s: &mut AppState) {
 
 fn scene_settings_mcp_light(s: &mut AppState) {
     s.appearance.theme_mode = ThemeMode::Light;
-    s.resolved_dark = false;
     scene_settings(s);
     s.status_message = Some("Settings — Local MCP Server (Light)".to_owned());
 }
@@ -2804,27 +2881,23 @@ fn scene_settings_mcp_light(s: &mut AppState) {
 fn scene_editorial_light(s: &mut AppState) {
     scene_editorial(s);
     s.appearance.theme_mode = ThemeMode::Light;
-    s.resolved_dark = false;
 }
 
 fn scene_color_light(s: &mut AppState) {
     scene_color(s);
     s.appearance.theme_mode = ThemeMode::Light;
-    s.resolved_dark = false;
 }
 
 fn scene_editorial_paddle_light(s: &mut AppState) {
     scene_editorial(s);
     s.appearance.theme_mode = ThemeMode::Light;
     s.appearance.slider_style = SliderStyle::Paddle;
-    s.resolved_dark = false;
 }
 
 fn scene_ambient_studio(s: &mut AppState) {
     scene_editorial(s);
     s.appearance.theme_mode = ThemeMode::Dark;
     s.appearance.ambient_lighting = AmbientLightingMode::Studio;
-    s.resolved_dark = true;
     s.show_filmstrip = true;
     s.recipe.exposure = 0.25;
     s.recipe.vibrance = 0.28;
@@ -2872,7 +2945,6 @@ fn scene_ambient_light_mode(s: &mut AppState) {
     scene_editorial(s);
     s.appearance.theme_mode = ThemeMode::Light;
     s.appearance.ambient_lighting = AmbientLightingMode::Balanced;
-    s.resolved_dark = false;
     s.show_filmstrip = true;
     s.recipe.temperature = 0.28;
     s.recipe.vibrance = 0.25;
@@ -2884,13 +2956,45 @@ fn scene_ambient_off(s: &mut AppState) {
     scene_editorial(s);
     s.appearance.theme_mode = ThemeMode::Dark;
     s.appearance.ambient_lighting = AmbientLightingMode::Off;
-    s.resolved_dark = true;
     s.status_message = Some("Ambient Image Lighting · Off (Zero-Cost Bypass)".to_owned());
 }
 
+fn scene_workspace_edit(s: &mut AppState) {
+    scene_editorial(s);
+    s.workspace.config.custom_panels.push(CustomPanelSpec {
+        id: "portrait-demo".to_owned(),
+        name: "Portrait".to_owned(),
+        icon: WorkspaceIconId::Sparkles,
+        items: vec![
+            CustomPanelItem::Tool {
+                card: ToolCardId::WhiteBalance,
+            },
+            CustomPanelItem::Tool {
+                card: ToolCardId::ExposureTone,
+            },
+            CustomPanelItem::Action {
+                button: CustomButtonSpec {
+                    id: "demo-auto-tone".to_owned(),
+                    label: None,
+                    icon: None,
+                    action: CustomButtonAction::AutoTone,
+                },
+            },
+        ],
+    });
+    s.workspace.edit_mode = true;
+    s.status_message = Some("Workspace Edit Mode • Drag cards, custom panels & toolbar".to_owned());
+}
+
+fn scene_inspector_right(s: &mut AppState) {
+    scene_editorial(s);
+    s.workspace.config.inspector_side = InspectorSide::Right;
+    s.status_message = Some("Inspector Position • Docked Right".to_owned());
+}
+
 /// Frame poll handler: advances 180ms hover-intent popovers without requiring extra mouse
-/// movement and prunes expired floating toasts. Returns `true` only when visible state changed.
-fn poll_app(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
+/// movement, drives Workspace Edit Mode jiggle at 120 Hz, and prunes expired floating toasts.
+fn poll_app(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
     let now = std::time::Instant::now();
     let mut changed = s.poll_hover_intent(now);
     if !changed
@@ -2907,6 +3011,23 @@ fn poll_app(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
     changed |= s.prune_expired_toasts_at(now);
     if let Some(delay) = s.next_toast_expiry_delay(now) {
         tx.wake_after(delay);
+    }
+    if s.workspace.edit_mode
+        && s.window_focused
+        && !s.show_settings
+        && !s.show_export
+        && !s.show_grid_browser
+        && !s.slideshow.active
+        && !s.workspace.any_modal_or_picker_open()
+        && !s.command_palette.open
+        && !s.show_about
+        && !s.confirm_close
+        && !rune::tooling::is_headless()
+    {
+        s.workspace.jiggle_time = t;
+        s.workspace.jiggle_tick = s.workspace.jiggle_tick.wrapping_add(1);
+        tx.wake_after(std::time::Duration::from_millis(8));
+        changed = true;
     }
     changed
 }
@@ -2963,6 +3084,8 @@ fn main() {
             ("ambient-cool", scene_ambient_cool),
             ("ambient-light-mode", scene_ambient_light_mode),
             ("ambient-off", scene_ambient_off),
+            ("workspace-edit", scene_workspace_edit),
+            ("inspector-right", scene_inspector_right),
             ("crop", scene_crop),
             ("crop-spiral", scene_crop_spiral),
             ("lens-keystone", scene_lens_keystone),
@@ -2995,8 +3118,10 @@ fn main() {
     let headless_snap = std::env::args().any(|a| a == "--snap" || a.starts_with("--snap="));
     let has_scene = std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="));
     let mut initial_state = AppState::default();
-    if !headless_snap && !has_scene {
-        initial_state.appearance = crate::ui::UiAppearanceConfig::load();
+    if headless_snap || has_scene {
+        initial_state.appearance = crate::ui::UiAppearanceConfig::default();
+        initial_state.workspace = workspace_state::WorkspaceRuntimeState::default();
+        initial_state.ephemeral_scene = true;
     }
     let initial_scheme = initial_state.appearance.window_color_scheme();
     let initial_menus = build_menu_items(&initial_state);
@@ -3010,14 +3135,19 @@ fn main() {
         .prewarm_effects(PrewarmEffects::BACKDROP_BLUR)
         .compositor(DarkroomCompositor::default())
         .on_rest(|s, _tx| s.on_rest_reclaim())
-        .on_modifiers(|s, mods, _| {
+        .on_modifiers(|s, mods, tx| {
             s.current_mods = mods;
+            tx.live_only();
         })
         .on_focus(|s, focused, tx| {
+            s.window_focused = focused;
             if !focused {
                 s.current_mods = Mods::default();
                 s.cancel_rail_resize();
+                s.end_workspace_drag_tx(true, tx);
                 s.end_speed_edit_tx(tx);
+            } else if s.workspace.edit_mode && !rune::tooling::is_headless() {
+                tx.wake_after(std::time::Duration::from_millis(8));
             }
         })
         .on_close_request(|s, _| {
@@ -3090,3 +3220,5 @@ mod scroll_tests;
 mod studio_layout_tests;
 #[cfg(test)]
 mod wave1a_tests;
+#[cfg(test)]
+mod workspace_tests;

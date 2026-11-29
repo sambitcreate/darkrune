@@ -4,20 +4,48 @@
 
 use rune::file_dialog::FileDialogOptions;
 use rune::{MenuItem, Shortcut, Tx};
-use rune_editor_core::{ALLOWED_PROFILE_EXTENSIONS, ColorTag};
+use rune_editor_core::{ALLOWED_PROFILE_EXTENSIONS, ColorTag, InspectorSide};
 use rune_editor_decode::SUPPORTED_EXTENSIONS;
 
-use crate::state::{AppState, ProofMargin};
+use crate::state::{AppState, ProofMargin, ShortcutAction};
 
 fn sc(s: &str) -> Shortcut {
     s.parse().expect("valid menu shortcut")
+}
+
+/// Resolves a user-customizable single-key `ShortcutAction` (with optional modifier prefix like
+/// `"alt+"`) into a native macOS `MenuItem` key equivalent, falling back to its default key if the
+/// character isn't directly representable as a menu key equivalent.
+fn sc_action(s: &AppState, action: ShortcutAction, prefix: &str) -> Shortcut {
+    let raw = s.shortcuts.key_for(action);
+    let token = match raw {
+        "\\" => "backslash",
+        other => other,
+    };
+    let spec = if prefix.is_empty() {
+        token.to_owned()
+    } else {
+        format!("{prefix}{token}")
+    };
+    spec.parse::<Shortcut>().unwrap_or_else(|_| {
+        let def = match action.default_key() {
+            "\\" => "backslash",
+            other => other,
+        };
+        let fallback = if prefix.is_empty() {
+            def.to_owned()
+        } else {
+            format!("{prefix}{def}")
+        };
+        sc(&fallback)
+    })
 }
 
 /// Bare-key (and `alt+key`) menu equivalents are `keys_first`, so they reach the menu only when
 /// no field took the press; while a text field is focused they must not toggle UI under the
 /// user's typing (same gate as the single-key shortcuts in `on_key`).
 fn typing(s: &AppState) -> bool {
-    s.any_text_input_focused()
+    s.any_text_input_focused() || s.workspace.edit_mode || s.workspace.any_modal_or_picker_open()
 }
 
 pub fn trigger_open_dialog(tx: &mut Tx) {
@@ -136,6 +164,8 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
     let can_del_variant = s.active_variant_count() > 1;
     let show_filmstrip = s.show_filmstrip;
     let show_inspector = s.show_inspector;
+    let inspector_side = s.workspace.config.inspector_side;
+    let edit_workspace = s.workspace.edit_mode;
     let has_disk_photo = !s.demo_mode && s.image.source_path.is_some();
     let active_tag = s
         .catalog
@@ -303,21 +333,6 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         )
         .id("image-variants-submenu")
         .menu("Image"),
-        MenuItem::submenu(
-            "Auto Adjust",
-            [
-                MenuItem::new("Auto White Balance", |s: &mut AppState, tx| {
-                    s.auto_white_balance_tx(tx)
-                })
-                .id("image-auto-wb"),
-                MenuItem::new("Auto Tone", |s: &mut AppState, tx| s.auto_tone_tx(tx))
-                    .id("image-auto-tone"),
-                MenuItem::new("Auto Levels", |s: &mut AppState, tx| s.auto_levels_tx(tx))
-                    .id("image-auto-levels"),
-            ],
-        )
-        .id("image-auto-submenu")
-        .menu("Image"),
         crate::smart_ui::auto_adjust_menu(s),
         crate::smart_ui::smart_adjustments_menu(s),
         MenuItem::submenu("Color Tag", color_tag_items)
@@ -377,7 +392,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
                     }
                 })
                 .id("view-mask-red")
-                .key_equivalent(sc("m"))
+                .key_equivalent(sc_action(s, ShortcutAction::RedMaskOverlay, ""))
                 .keys_first()
                 .checked(mask_red),
                 MenuItem::new("Grayscale Mask Overlay", |s: &mut AppState, tx| {
@@ -386,7 +401,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
                     }
                 })
                 .id("view-mask-gray")
-                .key_equivalent(sc("alt+m"))
+                .key_equivalent(sc_action(s, ShortcutAction::RedMaskOverlay, "alt+"))
                 .keys_first()
                 .checked(mask_gray),
                 MenuItem::separator(),
@@ -396,7 +411,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
                     }
                 })
                 .id("view-loupe")
-                .key_equivalent(sc("o"))
+                .key_equivalent(sc_action(s, ShortcutAction::Loupe, ""))
                 .keys_first()
                 .checked(loupe_on),
                 MenuItem::new("Crop & Geometry Mode", |s: &mut AppState, tx| {
@@ -405,7 +420,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
                     }
                 })
                 .id("view-crop-mode")
-                .key_equivalent(sc("c"))
+                .key_equivalent(sc_action(s, ShortcutAction::Crop, ""))
                 .keys_first()
                 .checked(crop_mode),
             ],
@@ -451,7 +466,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         })
         .id("view-compare")
         .menu("View")
-        .key_equivalent(sc("backslash"))
+        .key_equivalent(sc_action(s, ShortcutAction::CompareSplit, ""))
         .keys_first()
         .checked(is_split),
         MenuItem::new("Grid Browser", |s: &mut AppState, tx| {
@@ -461,7 +476,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         })
         .id("view-grid-browser")
         .menu("View")
-        .key_equivalent(sc("g"))
+        .key_equivalent(sc_action(s, ShortcutAction::GridBrowser, ""))
         .keys_first()
         .checked(grid_on),
         MenuItem::new("Slideshow", |s: &mut AppState, tx| {
@@ -492,7 +507,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         })
         .id("view-filmstrip")
         .menu("View")
-        .key_equivalent(sc("f"))
+        .key_equivalent(sc_action(s, ShortcutAction::Filmstrip, ""))
         .keys_first()
         .checked(show_filmstrip),
         MenuItem::new("Show Inspector", |s: &mut AppState, tx| {
@@ -504,9 +519,32 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         })
         .id("view-inspector")
         .menu("View")
-        .key_equivalent(sc("i"))
+        .key_equivalent(sc_action(s, ShortcutAction::Inspector, ""))
         .keys_first()
         .checked(show_inspector),
+        MenuItem::submenu(
+            "Inspector Position",
+            [
+                MenuItem::new("Dock Left", |s: &mut AppState, tx| {
+                    s.set_inspector_side_tx(InspectorSide::Left, tx)
+                })
+                .id("view-inspector-left")
+                .checked(inspector_side == InspectorSide::Left),
+                MenuItem::new("Dock Right", |s: &mut AppState, tx| {
+                    s.set_inspector_side_tx(InspectorSide::Right, tx)
+                })
+                .id("view-inspector-right")
+                .checked(inspector_side == InspectorSide::Right),
+            ],
+        )
+        .id("view-inspector-position-submenu")
+        .menu("View"),
+        MenuItem::new("Edit Workspace", |s: &mut AppState, tx| {
+            s.toggle_workspace_edit_mode_tx(tx);
+        })
+        .id("view-edit-workspace")
+        .menu("View")
+        .checked(edit_workspace),
         MenuItem::separator().menu("View"),
         MenuItem::new("Command Palette…", |s: &mut AppState, tx| {
             if s.show_about || s.confirm_close || s.recording_shortcut.is_some() {
@@ -522,21 +560,13 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .menu("View")
         .key_equivalent(sc("cmd+k"))
         .keys_first(),
-        // 5. Window menu (augments standard macOS Window menu with layout & Settings access)
+        // 5. Window menu (augments standard macOS Window menu with layout reset)
         MenuItem::separator().menu("Window"),
         MenuItem::new("Reset Workspace Layout", |s: &mut AppState, tx| {
-            s.reset_workspace_layout();
-            s.sync_window_state(tx);
+            s.reset_workspace_layout_tx(tx);
         })
         .id("window-reset-layout")
         .menu("Window"),
-        MenuItem::new("Settings & Local MCP…", |s: &mut AppState, tx| {
-            let next = !s.show_settings;
-            s.set_show_settings_tx(next, tx);
-        })
-        .id("window-settings")
-        .menu("Window")
-        .checked(s.show_settings),
     ]
 }
 

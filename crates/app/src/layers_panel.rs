@@ -38,28 +38,9 @@ pub(crate) fn tool_param_capsule(
         .build(theme)
 }
 
-/// Complete Capture One Pro 16.9 `Layers` inspector tab:
-/// `LAYERS` stack, `COMBINE MASKS`, `LOCAL ADJUSTMENTS`, and `HEAL & CLONE`.
-pub fn layers_tab_content(s: &AppState, k: &Kit) -> El {
-    let mut stack = col()
-        .w_full()
-        .gap(space::CARD_GAP)
-        .child(layers_stack_card(s, k));
-
-    if let Some(layer_idx) = s.active_layer_index
-        && layer_idx < s.recipe.layers.len()
-    {
-        stack = stack
-            .child(combine_masks_card(s, k, layer_idx))
-            .child(local_adjustments_card(s, k, layer_idx));
-    }
-
-    stack.child(heal_clone_card(s, k))
-}
-
 /// LAYERS Stack Card: quick layer creation, stack rows + Background base row,
 /// Opacity, Invert/Clear Mask, and Mask Display (`Off | Red (M) | Gray (⌥M)`).
-fn layers_stack_card(s: &AppState, k: &Kit) -> El {
+pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
     let layer_count = s.recipe.layers.len();
     let at_cap = layer_count >= MAX_ADJUSTMENT_LAYERS;
 
@@ -553,7 +534,7 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                 if s.ai_select_invert {
                     "Inverted ✓"
                 } else {
-                    "Invert Mask"
+                    "Invert Selection"
                 },
                 size::PILL_COMPACT_H,
                 s.ai_select_invert,
@@ -658,28 +639,10 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             .fill(k.c.bg_deep)
             .border(border::HAIRLINE, k.c.border_muted)
             .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
-                    .child(
-                        text(ai_status.compact_badge())
-                            .font(ty::mono_micro(k))
-                            .color(k.c.text_muted)
-                            .truncate_fade(),
-                    )
-                    .child(
-                        row()
-                            .key("ai-status-models-link")
-                            .role("button")
-                            .child(
-                                text("AI Models…")
-                                    .font(ty::mono_micro(k))
-                                    .color(k.c.text_accent),
-                            )
-                            .on_press_tx(|s: &mut AppState, tx| s.open_ai_models_settings_tx(tx)),
-                    ),
+                text(ai_status.compact_badge())
+                    .font(ty::mono_micro(k))
+                    .color(k.c.text_muted)
+                    .truncate_fade(),
             );
         if let Some(note) = ai_status.fallback_note.as_deref() {
             status_col = status_col.child(
@@ -856,7 +819,7 @@ fn layers_stack_card(s: &AppState, k: &Kit) -> El {
 }
 
 /// 2. COMBINE MASKS Card for the active layer (`Add | Sub | Int` ops + shape-specific sliders).
-fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
+pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
     let layer = &s.recipe.layers[layer_idx];
     let can_add = layer.masks.len() < MAX_MASKS_PER_LAYER;
 
@@ -1289,7 +1252,7 @@ fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
 }
 
 /// 3. LOCAL ADJUSTMENTS Card for the active layer (Tier 0 primary 5 + Tier 1 Color & Detail 6).
-fn local_adjustments_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
+pub(crate) fn local_adjustments_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
     let adj = s.recipe.layers[layer_idx].adjustments;
     let neutral = adj.is_neutral();
     let adv_mod = usize::from(adj.brightness.abs() > 0.005)
@@ -1518,7 +1481,7 @@ fn local_adjustments_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
 
 /// HEAL & CLONE Card: mode selector (`Heal (Q)` | `Clone (S)`), Radius/Feather at Tier 0,
 /// Opacity + Clear Spots in Tier 1, and active spot list.
-fn heal_clone_card(s: &AppState, k: &Kit) -> El {
+pub(crate) fn heal_clone_card(s: &AppState, k: &Kit) -> El {
     let spot_count = s.recipe.heal_spots.len();
     let heal_active = s.active_tool == CanvasTool::Heal;
     let clone_active = s.active_tool == CanvasTool::Clone;

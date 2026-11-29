@@ -7,20 +7,19 @@
 //!    Exposure `StudioSlider` + `StudioSwitch` + Secondary/Export buttons)
 //! 4. Workspace & Ergonomics (Photo Canvas Mat, Inspector Navigation, Trackpad Haptics)
 
-use rune::{Color, El, Haptic, col, el, icon, row, text};
+use rune::{Color, El, col, el, icon, row, text};
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip};
 use crate::tokens::{border, space, srgb, ty};
 use crate::ui::{
-    AccentSwatchPicker, AmbientLightingMode, CanvasMat, CardSurface, CornerRoundness,
-    InspectorNavStyle, SliderStyle, StudioBadge, StudioBadgeTone, StudioButton,
-    StudioButtonVariant, StudioSegment, StudioSegmented, StudioSlider, StudioSwitch, StudioTheme,
-    ThemeMode, studio_card, studio_card_padded, studio_hairline,
+    AccentSwatchPicker, CanvasMat, CardSurface, CornerRoundness, SliderStyle, StudioBadge,
+    StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment, StudioSegmented,
+    StudioSlider, StudioSwitch, StudioTheme, ThemeMode, studio_card, studio_card_padded,
 };
 use crate::widgets::info_badge;
 
-use super::section_header;
+use super::{section_header, workspace_ergonomics};
 
 #[inline]
 fn srgb_u8(r: u8, g: u8, b: u8) -> Color {
@@ -218,119 +217,7 @@ pub(super) fn appearance_section(s: &AppState, theme: &StudioTheme) -> El {
     let preview_card = live_control_preview_card(s, theme);
 
     // ── Card 4: Workspace & Tactile Ergonomics ──────────────────────────────
-    let mat_seg = StudioSegmented::new(
-        "settings-seg-canvas-mat",
-        s.appearance.canvas_mat,
-        vec![
-            StudioSegment::new(CanvasMat::Dark, CanvasMat::Dark.short_label()),
-            StudioSegment::new(CanvasMat::Neutral18, CanvasMat::Neutral18.short_label()),
-            StudioSegment::new(CanvasMat::MatchUi, CanvasMat::MatchUi.short_label()),
-        ],
-    )
-    .compact(true)
-    .aria_label("Photo canvas mat")
-    .full_width(true)
-    .on_select(|s, v, tx| s.set_canvas_mat_tx(v, tx))
-    .build(theme);
-
-    let ambient_seg = StudioSegmented::new(
-        "settings-seg-ambient-lighting",
-        s.appearance.ambient_lighting,
-        vec![
-            StudioSegment::new(AmbientLightingMode::Off, AmbientLightingMode::Off.label()),
-            StudioSegment::new(
-                AmbientLightingMode::Subtle,
-                AmbientLightingMode::Subtle.label(),
-            ),
-            StudioSegment::new(
-                AmbientLightingMode::Balanced,
-                AmbientLightingMode::Balanced.label(),
-            ),
-            StudioSegment::new(
-                AmbientLightingMode::Studio,
-                AmbientLightingMode::Studio.label(),
-            ),
-        ],
-    )
-    .compact(true)
-    .aria_label("Ambient image lighting")
-    .full_width(true)
-    .on_select(|s, v, tx| s.set_ambient_lighting_tx(v, tx))
-    .build(theme);
-
-    let nav_seg = StudioSegmented::new(
-        "settings-seg-inspector-nav",
-        s.appearance.inspector_nav,
-        vec![
-            StudioSegment::new(InspectorNavStyle::Rail, InspectorNavStyle::Rail.label()),
-            StudioSegment::new(InspectorNavStyle::Tabs, InspectorNavStyle::Tabs.label()),
-        ],
-    )
-    .compact(true)
-    .aria_label("Inspector navigation style")
-    .full_width(true)
-    .on_select(|s, v, tx| s.set_inspector_nav_tx(v, tx))
-    .build(theme);
-
-    let haptics_sw = StudioSwitch::new(
-        "settings-switch-haptics",
-        "Trackpad haptic detents",
-        s.appearance.haptics,
-    )
-    .help("Subtle Force Touch click when scrubbing past 0 or snapping tabs")
-    .on_toggle(|s, tx| s.toggle_haptics_tx(tx))
-    .build(theme);
-
-    let ergonomics_row = |title: &'static str, subtitle: &'static str, control: El| {
-        row()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(space::CARD_GAP)
-            .child(
-                col()
-                    .gap(space::XXS)
-                    .min_w(0.0)
-                    .shrink()
-                    .child(
-                        text(title)
-                            .font(ty::control_label_medium(k))
-                            .color(theme.ink),
-                    )
-                    .child(
-                        text(subtitle)
-                            .font(ty::caption(k))
-                            .color(theme.ink_muted)
-                            .wrap(),
-                    ),
-            )
-            .child(control)
-    };
-
-    let ergonomics_card = studio_card(theme, "settings-appearance-ergonomics")
-        .child(ergonomics_row(
-            "Photo Canvas Mat",
-            "Keep the photo surround color-neutral even while browsing in Light Mode.",
-            el().w(248.0).child(mat_seg),
-        ))
-        .child(studio_hairline(theme))
-        .child(ergonomics_row(
-            "Ambient Image Lighting",
-            "Let the live graded photo emit real-time 2D GI bounce, bevel rims, and soft shadows onto UI cards as you flip or edit.",
-            el().w(284.0).child(ambient_seg),
-        ))
-        .child(studio_hairline(theme))
-        .child(ergonomics_row(
-            "Inspector Navigation",
-            "Choose between a compact vertical icon rail or top sliding tabs.",
-            el().w(198.0).child(nav_seg),
-        ))
-        .child(studio_hairline(theme))
-        .child(ergonomics_row(
-            "Trackpad Haptic Detents",
-            "Subtle Force Touch click when scrubbing past 0 or snapping tabs.",
-            haptics_sw,
-        ));
+    let ergonomics_card = workspace_ergonomics::ergonomics_card(s, theme);
 
     col()
         .w_full()
@@ -594,17 +481,23 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
     };
 
     let ev_scale = (1.0 + s.preview_exposure * 0.24).clamp(0.45, 1.55);
-    let adj = |r: u8, g: u8, b: u8| {
+    let hl_recovery = if s.preview_recovery { 0.84 } else { 1.0 };
+    let adj = |r: u8, g: u8, b: u8, is_highlight: bool| {
+        let scale = if is_highlight {
+            (ev_scale * hl_recovery).min(1.0 + (ev_scale - 1.0).max(0.0) * 0.45)
+        } else {
+            ev_scale
+        };
         srgb(
-            ((r as f32 / 255.0) * ev_scale).clamp(0.0, 1.0),
-            ((g as f32 / 255.0) * ev_scale).clamp(0.0, 1.0),
-            ((b as f32 / 255.0) * ev_scale).clamp(0.0, 1.0),
+            ((r as f32 / 255.0) * scale).clamp(0.0, 1.0),
+            ((g as f32 / 255.0) * scale).clamp(0.0, 1.0),
+            ((b as f32 / 255.0) * scale).clamp(0.0, 1.0),
         )
     };
-    let top_col = adj(0x35, 0x5C, 0x8C);
-    let mid_col = adj(0x9E, 0xB5, 0xCB);
-    let warm_col = adj(0xE2, 0xB8, 0x92);
-    let dark_col = adj(0x2C, 0x27, 0x29);
+    let top_col = adj(0x35, 0x5C, 0x8C, false);
+    let mid_col = adj(0x9E, 0xB5, 0xCB, true);
+    let warm_col = adj(0xE2, 0xB8, 0x92, true);
+    let dark_col = adj(0x2C, 0x27, 0x29, false);
 
     let mini_photo = el()
         .w_full()
@@ -662,30 +555,28 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
     })
     .build(theme);
 
-    let secondary_btn = StudioButton::new("Secondary")
+    let reset_preview_btn = StudioButton::new("Reset")
         .key("settings-preview-secondary")
         .variant(StudioButtonVariant::Secondary)
         .compact(true)
-        .on_press_tx(|s: &mut AppState, tx| {
+        .help("Reset live preview Exposure and Highlight Recovery")
+        .on_press_tx(|s: &mut AppState, _tx| {
             s.preview_exposure = 0.0;
-            if s.appearance.haptics {
-                tx.haptic(Haptic::Selection);
-            }
+            s.preview_recovery = false;
         })
         .build(theme);
 
-    let export_btn = StudioButton::new("Export")
+    let copy_preset_btn = StudioButton::new("Copy Preset")
         .key("settings-preview-export")
         .variant(StudioButtonVariant::PrimaryCta)
         .compact(true)
+        .help("Copy current Style Lab JSON preset to clipboard")
         .on_press_tx(|s: &mut AppState, tx| {
+            tx.copy(s.appearance.to_json_object());
             s.status_message = Some(format!(
-                "Active Style Lab preset: {}",
+                "Copied Style Lab preset: {}",
                 s.appearance.preset_summary()
             ));
-            if s.appearance.haptics {
-                tx.haptic(Haptic::Selection);
-            }
         })
         .build(theme);
 
@@ -723,8 +614,8 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
                     row()
                         .items_center()
                         .gap(space::SM)
-                        .child(secondary_btn)
-                        .child(export_btn),
+                        .child(reset_preview_btn)
+                        .child(copy_preset_btn),
                 ),
         );
 

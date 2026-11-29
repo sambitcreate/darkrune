@@ -1,7 +1,8 @@
 //! Application state, session catalog orchestration, undo/redo, Speed Edit,
 //! live cursor color readout, interactive crop, and macOS document-state sync.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -131,7 +132,7 @@ pub fn exposure_bounds() -> (f32, f32) {
 }
 
 /// Right inspector tab selection (Capture One / Lightroom darkroom layout).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InspectorTab {
     #[default]
     Light,
@@ -1046,258 +1047,7 @@ impl ShortcutBindings {
     }
 }
 
-/// Unified persisted settings written to `~/.config/rune-darkroom/settings.json`
-/// (100% backward-compatible with `McpSettings` JSON schema).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PersistedAppSettings {
-    pub mcp: McpSettings,
-    pub proof_margin: ProofMargin,
-    pub hot_folder_style: Option<String>,
-    pub shortcuts: ShortcutBindings,
-    /// Configurable Auto Adjust (`⌘L`) checklist (`settings.json → auto_adjust`).
-    pub auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings,
-    /// Studio UI Appearance & Style Lab preferences (`settings.json → appearance`).
-    pub appearance: UiAppearanceConfig,
-}
-
-impl Default for PersistedAppSettings {
-    fn default() -> Self {
-        Self {
-            mcp: McpSettings::default(),
-            proof_margin: ProofMargin::Compact,
-            hot_folder_style: None,
-            shortcuts: ShortcutBindings::default(),
-            auto_adjust: Default::default(),
-            appearance: UiAppearanceConfig::default(),
-        }
-    }
-}
-
-fn escape_json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn unescape_json_str(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            if let Some(esc) = chars.next() {
-                match esc {
-                    '\\' => out.push('\\'),
-                    '"' => out.push('"'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    other => out.push(other),
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let pos = json.find(&needle)?;
-    let rest = &json[pos + needle.len()..];
-    let colon = rest.find(':')?;
-    let val = rest[colon + 1..].trim_start();
-    if !val.starts_with('"') {
-        return None;
-    }
-    let inner = &val[1..];
-    let mut escaped = false;
-    for (i, ch) in inner.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == '"' {
-            return Some(unescape_json_str(&inner[..i]));
-        }
-    }
-    None
-}
-
-fn extract_json_object_strings(json: &str, key: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    let needle = format!("\"{key}\"");
-    let Some(pos) = json.find(&needle) else {
-        return map;
-    };
-    let rest = &json[pos + needle.len()..];
-    let Some(open) = rest.find('{') else {
-        return map;
-    };
-    let body = &rest[open + 1..];
-    let Some(close) = body.find('}') else {
-        return map;
-    };
-    let obj = &body[..close];
-    let mut idx = 0;
-    let bytes = obj.as_bytes();
-    while idx < bytes.len() {
-        let Some(k_start) = obj[idx..].find('"') else {
-            break;
-        };
-        let k_abs = idx + k_start + 1;
-        let Some(k_end) = obj[k_abs..].find('"') else {
-            break;
-        };
-        let k_str = unescape_json_str(&obj[k_abs..k_abs + k_end]);
-        idx = k_abs + k_end + 1;
-        let Some(colon) = obj[idx..].find(':') else {
-            break;
-        };
-        idx += colon + 1;
-        let val_slice = obj[idx..].trim_start();
-        if !val_slice.starts_with('"') {
-            break;
-        }
-        let v_rel_start = obj.len() - val_slice.len() + 1;
-        let v_inner = &obj[v_rel_start..];
-        let mut escaped = false;
-        let mut v_end = None;
-        for (i, ch) in v_inner.char_indices() {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                v_end = Some(i);
-                break;
-            }
-        }
-        let Some(ve) = v_end else {
-            break;
-        };
-        let v_str = unescape_json_str(&v_inner[..ve]);
-        map.insert(k_str, v_str);
-        idx = v_rel_start + ve + 1;
-    }
-    map
-}
-
-impl PersistedAppSettings {
-    pub fn to_json_pretty(&self) -> String {
-        let mut out = String::from("{\n");
-        out.push_str(&format!("  \"enabled\": {},\n", self.mcp.enabled));
-        out.push_str(&format!("  \"port\": {},\n", self.mcp.port));
-        out.push_str(&format!(
-            "  \"allow_live_canvas_edits\": {},\n",
-            self.mcp.allow_live_canvas_edits
-        ));
-        out.push_str(&format!(
-            "  \"proof_margin\": \"{}\",\n",
-            self.proof_margin.slug()
-        ));
-        if let Some(style) = self.hot_folder_style.as_deref() {
-            out.push_str(&format!(
-                "  \"hot_folder_style\": \"{}\",\n",
-                escape_json_str(style)
-            ));
-        } else {
-            out.push_str("  \"hot_folder_style\": null,\n");
-        }
-        out.push_str(&format!(
-            "  \"auto_adjust\": {},\n",
-            self.auto_adjust.to_json_compact()
-        ));
-        out.push_str(&format!(
-            "  \"appearance\": {},\n",
-            self.appearance.to_json_object_indented(2)
-        ));
-        out.push_str("  \"shortcuts\": {");
-        if !self.shortcuts.overrides.is_empty() {
-            out.push('\n');
-            let len = self.shortcuts.overrides.len();
-            for (i, (k, v)) in self.shortcuts.overrides.iter().enumerate() {
-                let comma = if i + 1 < len { "," } else { "" };
-                out.push_str(&format!(
-                    "    \"{}\": \"{}\"{comma}\n",
-                    escape_json_str(k),
-                    escape_json_str(v)
-                ));
-            }
-            out.push_str("  }\n");
-        } else {
-            out.push_str("}\n");
-        }
-        out.push_str("}\n");
-        out
-    }
-
-    pub fn from_json_str(text: &str, mcp: McpSettings) -> Self {
-        let proof_margin = extract_json_string_field(text, "proof_margin")
-            .and_then(|s| ProofMargin::from_slug(&s))
-            .unwrap_or_default();
-        let hot_folder_style = extract_json_string_field(text, "hot_folder_style");
-        let mut shortcuts = ShortcutBindings::default();
-        for (k, v) in extract_json_object_strings(text, "shortcuts") {
-            if let Some(action) = ShortcutAction::from_id(&k) {
-                let _ = shortcuts.set_key(action, &v);
-            }
-        }
-        Self {
-            mcp,
-            proof_margin,
-            hot_folder_style,
-            shortcuts,
-            auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings::from_settings_json(
-                text,
-            ),
-            appearance: UiAppearanceConfig::from_settings_json(text),
-        }
-    }
-
-    pub fn load() -> Self {
-        let mcp = McpSettings::load();
-        let Some(path) = McpSettings::config_path() else {
-            return Self {
-                mcp,
-                ..Self::default()
-            };
-        };
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self {
-                mcp,
-                ..Self::default()
-            };
-        };
-        Self::from_json_str(&text, mcp)
-    }
-
-    pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let json = self.to_json_pretty();
-        rune_editor_core::session::atomic_write_bytes(path, json.as_bytes())
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn save(&self) -> Result<PathBuf, String> {
-        let path = McpSettings::config_path()
-            .ok_or_else(|| "Could not determine HOME directory for settings".to_owned())?;
-        self.save_to_path(&path)?;
-        Ok(path)
-    }
-}
+pub use crate::state_settings::PersistedAppSettings;
 
 /// Selected connection guide tab inside Settings → Agent & Local MCP.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1482,21 +1232,27 @@ pub struct AppState {
     pub active_raw_decode_mode: RawDecodeMode,
 
     // Studio Airy Settings progressive disclosure & transient floating popovers
-    pub settings_mcp_snippets_open: bool,
     pub settings_mcp_tools_open: bool,
-    pub settings_security_invariants_open: bool,
     pub settings_security_json_open: bool,
     pub overlays_popover_open: bool,
     pub hovered_info: Option<InfoTip>,
 
     // Custom Studio UI Appearance & Style Lab preferences + Settings UI interactive state
     pub appearance: UiAppearanceConfig,
-    pub resolved_dark: bool,
+    /// Customizable Left/Right workspace layout, Edit Mode & drag-to-reorder runtime state.
+    pub workspace: crate::workspace_state::WorkspaceRuntimeState,
+    /// Whether the macOS window is currently key/focused (gates 120 Hz Edit Mode jiggle polling).
+    pub window_focused: bool,
+    /// Set for `--scene` / `--snap` launches so interactive scene inspection never clobbers `settings.json`.
+    pub ephemeral_scene: bool,
     pub settings_search: TextEdit,
     pub settings_shortcut_filter: TextEdit,
     pub settings_shortcut_cat: Option<ShortcutCategory>,
     pub preview_exposure: f32,
     pub preview_recovery: bool,
+    /// Cached fingerprint of the last `NSMenu` sent to AppKit so `sync_native_menu` skips
+    /// redundant menu rebuilds on slider releases and non-menu mutations.
+    pub(crate) last_menu_hash: Cell<u64>,
 
     // Interactive Capture One tools & live probe state
     pub active_tool: CanvasTool,
@@ -1544,7 +1300,7 @@ pub struct AppState {
     /// Color tab → Normalize eyedroppers + saved target colour.
     pub normalize: crate::normalize_ui::NormalizeUiState,
     pub pickers: crate::pickers_ui::PickersUiState,
-    pub clipboard_groups: HashSet<String>,
+    pub clipboard_groups: BTreeSet<String>,
     pub clipboard_open: bool,
     pub variants_open: bool,
     pub styles_open: bool,
@@ -1796,19 +1552,28 @@ impl Default for AppState {
             clipboard_groups_open: false,
             user_profiles,
             active_raw_decode_mode: RawDecodeMode::Linear,
-            settings_mcp_snippets_open: false,
             settings_mcp_tools_open: false,
-            settings_security_invariants_open: false,
             settings_security_json_open: false,
             overlays_popover_open: false,
             hovered_info: None,
-            appearance: UiAppearanceConfig::default(),
-            resolved_dark: true,
+            appearance: if cfg!(test) {
+                UiAppearanceConfig::default()
+            } else {
+                persisted.appearance
+            },
+            workspace: if cfg!(test) {
+                crate::workspace_state::WorkspaceRuntimeState::default()
+            } else {
+                crate::workspace_state::WorkspaceRuntimeState::with_config(persisted.workspace)
+            },
+            window_focused: true,
+            ephemeral_scene: false,
             settings_search: TextEdit::new(""),
             settings_shortcut_filter: TextEdit::new(""),
             settings_shortcut_cat: None,
             preview_exposure: 0.35,
             preview_recovery: true,
+            last_menu_hash: Cell::new(0),
             active_tool: CanvasTool::Hand,
             active_layer_index: None,
             current_mods: Mods::default(),
@@ -1954,6 +1719,7 @@ impl AppState {
             || self.tool_presets.curve_name_edit.focused
             || self.settings_search.focused
             || self.settings_shortcut_filter.focused
+            || self.workspace_any_text_focused()
     }
 
     // -------------------------------------------------------------------------
@@ -1995,6 +1761,63 @@ impl AppState {
         self.ui_cursor_rev = self.ui_cursor_rev.wrapping_add(1);
     }
 
+    fn hash_workspace_toolbar_state(&self, h: &mut DefaultHasher) {
+        self.workspace.edit_mode.hash(h);
+        self.workspace.layout_rev.hash(h);
+        self.workspace.add_toolbar_picker_open.hash(h);
+        if let Some(drag) = &self.workspace.drag
+            && drag.target.is_toolbar()
+        {
+            true.hash(h);
+            drag.target.hash(h);
+            drag.current_index.hash(h);
+            drag.active.hash(h);
+            drag.visual_delta.to_bits().hash(h);
+        } else {
+            false.hash(h);
+        }
+        (if self.workspace.edit_mode {
+            self.workspace.jiggle_tick
+        } else {
+            0
+        })
+        .hash(h);
+    }
+
+    fn hash_workspace_inspector_state(&self, h: &mut DefaultHasher) {
+        self.workspace.edit_mode.hash(h);
+        self.workspace.layout_rev.hash(h);
+        self.workspace.config.inspector_side.hash(h);
+        self.workspace.config.pin_histogram.hash(h);
+        self.resolved_active_panel_ref().hash(h);
+        if let Some(ed) = &self.workspace.panel_editor {
+            true.hash(h);
+            ed.editing_id.hash(h);
+            ed.icon.hash(h);
+            hash_text_edit(&self.workspace.panel_name_edit, h);
+        } else {
+            false.hash(h);
+        }
+        self.workspace.add_tool_picker_open.hash(h);
+        if let Some(drag) = &self.workspace.drag
+            && !drag.target.is_toolbar()
+        {
+            true.hash(h);
+            drag.target.hash(h);
+            drag.current_index.hash(h);
+            drag.active.hash(h);
+            drag.visual_delta.to_bits().hash(h);
+        } else {
+            false.hash(h);
+        }
+        (if self.workspace.edit_mode {
+            self.workspace.jiggle_tick
+        } else {
+            0
+        })
+        .hash(h);
+    }
+
     /// Exact hash input for `rune::region_with("top-toolbar", ...)`.
     /// Deliberately excludes `ui_cursor_rev`, `cursor_readout`, and `camera.loupe_uv` so
     /// pointer movement across the photo canvas never rebuilds the titlebar toolbar.
@@ -2002,8 +1825,8 @@ impl AppState {
         let mut h = DefaultHasher::new();
         self.ui_chrome_rev.hash(&mut h);
         self.appearance.hash(&mut h);
-        self.resolved_dark.hash(&mut h);
         crate::tokens::last_resolved_dark().hash(&mut h);
+        self.hash_workspace_toolbar_state(&mut h);
         insets.leading.to_bits().hash(&mut h);
         insets.trailing.to_bits().hash(&mut h);
         insets.height.to_bits().hash(&mut h);
@@ -2012,6 +1835,15 @@ impl AppState {
         self.is_dirty().hash(&mut h);
         self.camera.zoom.to_bits().hash(&mut h);
         self.camera.split_compare.hash(&mut h);
+        self.camera.crop_mode.hash(&mut h);
+        self.camera.loupe_enabled.hash(&mut h);
+        self.camera.exposure_warning.hash(&mut h);
+        self.camera.focus_mask.hash(&mut h);
+        self.camera.soft_proof.is_active().hash(&mut h);
+        self.compare_reference.is_some().hash(&mut h);
+        std::mem::discriminant(&self.active_tool).hash(&mut h);
+        self.show_filmstrip.hash(&mut h);
+        self.recipe.preset_name.hash(&mut h);
         self.active_overlay_count().hash(&mut h);
         self.overlays_popover_open.hash(&mut h);
         self.show_grid_browser.hash(&mut h);
@@ -2027,7 +1859,6 @@ impl AppState {
         let mut h = DefaultHasher::new();
         self.ui_status_rev.hash(&mut h);
         self.appearance.hash(&mut h);
-        self.resolved_dark.hash(&mut h);
         crate::tokens::last_resolved_dark().hash(&mut h);
         self.image_generation.hash(&mut h);
         self.image.width.hash(&mut h);
@@ -2037,6 +1868,7 @@ impl AppState {
         self.camera.rotation_deg.to_bits().hash(&mut h);
         self.status_message.hash(&mut h);
         std::mem::discriminant(&self.proof_margin).hash(&mut h);
+        self.shortcuts.overrides.hash(&mut h);
         h.finish()
     }
 
@@ -2046,7 +1878,6 @@ impl AppState {
         let mut h = DefaultHasher::new();
         self.ui_filmstrip_rev.hash(&mut h);
         self.appearance.hash(&mut h);
-        self.resolved_dark.hash(&mut h);
         crate::tokens::last_resolved_dark().hash(&mut h);
         self.filmstrip_h.to_bits().hash(&mut h);
         self.auto_advance.hash(&mut h);
@@ -2075,9 +1906,7 @@ impl AppState {
         self.similar.enabled.hash(&mut h);
         self.similar.computing.hash(&mut h);
         self.similar.generation.hash(&mut h);
-        let mut expanded: Vec<usize> = self.similar.expanded.iter().copied().collect();
-        expanded.sort_unstable();
-        expanded.hash(&mut h);
+        self.similar.expanded.hash(&mut h);
         self.catalog.entries.len().hash(&mut h);
         for entry in &self.catalog.entries {
             entry.path.hash(&mut h);
@@ -2090,14 +1919,12 @@ impl AppState {
     }
 
     /// Hash input for the scrollable inspector controls (excluding `ui_cursor_rev` / `cursor_readout`).
-    /// Wave 2 `widgets.rs` can memoize the scroll body with this key while keeping `histogram_panel`
-    /// independently reactive to `ui_cursor_rev`.
     pub fn inspector_controls_region_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.ui_inspector_rev.hash(&mut h);
         self.appearance.hash(&mut h);
-        self.resolved_dark.hash(&mut h);
         crate::tokens::last_resolved_dark().hash(&mut h);
+        self.hash_workspace_inspector_state(&mut h);
         self.inspector_w.to_bits().hash(&mut h);
         self.image_generation.hash(&mut h);
         self.active_tab.index().hash(&mut h);
@@ -2187,9 +2014,6 @@ impl AppState {
         self.ai_select_bbox.is_some().hash(&mut h);
         self.ai_segmenting_label.hash(&mut h);
         self.hovered_info.map(|t| t.title).hash(&mut h);
-        if self.active_tab == InspectorTab::Light && self.curve_open {
-            self.cursor_readout.map(|c| c.rgb8).hash(&mut h);
-        }
         self.masks_ui.hash_ui_state(&mut h);
         if let Some(st) = &self.last_ai_mask_status {
             true.hash(&mut h);
@@ -2209,15 +2033,18 @@ impl AppState {
         self.ai_engine_summary.apple_vision_label.hash(&mut h);
         self.ai_engine_summary.installed_models.len().hash(&mut h);
         self.catalog.entries.len().hash(&mut h);
-        self.dust_copy_targets().len().hash(&mut h);
+        if self.active_panel_contains(rune_editor_core::ToolCardId::HealClone) {
+            self.dust_copy_targets_count().hash(&mut h);
+        }
         self.normalize
             .target
             .map(|rgb| rgb.map(f32::to_bits))
             .hash(&mut h);
         self.catalog.has_clipboard().hash(&mut h);
-        let mut clip_groups: Vec<&str> = self.clipboard_groups.iter().map(String::as_str).collect();
-        clip_groups.sort_unstable();
-        clip_groups.hash(&mut h);
+        if self.active_panel_contains(rune_editor_core::ToolCardId::AdjustmentsClipboard) {
+            self.clipboard_groups.hash(&mut h);
+        }
+        self.compare_reference.is_some().hash(&mut h);
         self.user_styles.len().hash(&mut h);
         self.user_profiles.len().hash(&mut h);
         self.active_variant_count().hash(&mut h);
@@ -2259,31 +2086,50 @@ impl AppState {
         for v in self.recipe.geometry.crop {
             v.to_bits().hash(&mut h);
         }
+        std::mem::discriminant(&self.recipe.geometry.aspect_preset).hash(&mut h);
+        self.recipe
+            .geometry
+            .custom_ratio
+            .map(f32::to_bits)
+            .hash(&mut h);
         self.recipe.geometry.rotate_90.hash(&mut h);
         self.recipe.geometry.flip_h.hash(&mut h);
         self.recipe.geometry.flip_v.hash(&mut h);
         std::mem::discriminant(&self.recipe.geometry.grid).hash(&mut h);
         self.recipe.geometry.grid_orientation.hash(&mut h);
+        if self.curve_open && self.active_panel_contains(rune_editor_core::ToolCardId::ToneCurve) {
+            self.cursor_readout
+                .map(|c| (self.curve_channel.probe_tone(&c) * 255.0).round() as u8)
+                .hash(&mut h);
+        }
         h.finish()
     }
 
-    /// Exact hash input for `rune::region_with("right-inspector", ...)` in Wave 1A.
-    /// Includes `ui_cursor_rev` / quantized `cursor_readout` RGB, `hovered_info`, and pinned
-    /// readout coordinates so the pinned histogram color probe & `ⓘ` badge update live.
-    pub fn inspector_region_key(&self) -> u64 {
+    /// Region cache key for `develop-inspector` reusing a precomputed `controls_key`.
+    pub fn inspector_region_key_with(&self, controls_key: u64) -> u64 {
         let mut h = DefaultHasher::new();
-        self.inspector_controls_region_key().hash(&mut h);
+        controls_key.hash(&mut h);
+        self.camera.exposure_warning.hash(&mut h);
         self.hovered_info.map(|t| t.title).hash(&mut h);
         self.ui_cursor_rev.hash(&mut h);
         self.cursor_readout.map(|c| c.rgb8).hash(&mut h);
         self.pinned_readouts.len().hash(&mut h);
         for pin in &self.pinned_readouts {
-            pin.source_uv[0].to_bits().hash(&mut h);
-            pin.source_uv[1].to_bits().hash(&mut h);
-            pin.slot_uv[0].to_bits().hash(&mut h);
-            pin.slot_uv[1].to_bits().hash(&mut h);
+            for v in [
+                pin.source_uv[0],
+                pin.source_uv[1],
+                pin.slot_uv[0],
+                pin.slot_uv[1],
+            ] {
+                v.to_bits().hash(&mut h);
+            }
         }
         h.finish()
+    }
+
+    #[cfg(test)]
+    pub fn inspector_region_key(&self) -> u64 {
+        self.inspector_region_key_with(self.inspector_controls_region_key())
     }
 
     /// Starts resizing the right inspector rail from its left divider handle.
@@ -2293,10 +2139,16 @@ impl AppState {
         };
     }
 
-    /// Updates `inspector_w` from cumulative horizontal drag delta (dragging left widens inspector).
+    /// Updates `inspector_w` from cumulative horizontal drag delta.
+    /// Left-docked inspector widens when dragging right (`+delta_x`);
+    /// Right-docked inspector widens when dragging left (`-delta_x`).
     pub fn drag_inspector_resize(&mut self, delta_x: f32) {
         if let RailResizeState::Inspector { start_w } = self.rail_resize {
-            let next = (start_w - delta_x).clamp(
+            let raw = match self.workspace.config.inspector_side {
+                rune_editor_core::InspectorSide::Left => start_w + delta_x,
+                rune_editor_core::InspectorSide::Right => start_w - delta_x,
+            };
+            let next = raw.clamp(
                 crate::tokens::size::INSPECTOR_MIN_W,
                 crate::tokens::size::INSPECTOR_MAX_W,
             );
@@ -2356,13 +2208,24 @@ impl AppState {
         }
     }
 
-    /// Resets workspace panel dimensions and visibility to Studio Airy defaults.
+    /// Resets workspace panel dimensions, visibility, dock side, cards, custom panels & toolbar
+    /// to Studio Airy defaults.
     pub fn reset_workspace_layout(&mut self) {
         self.inspector_w = crate::tokens::size::INSPECTOR_W;
         self.filmstrip_h = crate::tokens::size::FILMSTRIP_H;
         self.rail_resize = RailResizeState::Idle;
         self.show_inspector = true;
         self.show_filmstrip = false;
+        self.workspace.config = rune_editor_core::WorkspaceLayoutConfig::default();
+        self.workspace.drag = None;
+        self.workspace.add_tool_picker_open = false;
+        self.workspace.add_toolbar_picker_open = false;
+        self.workspace.panel_editor = None;
+        self.workspace.panel_name_edit.focused = false;
+        self.workspace.active_panel =
+            crate::workspace_state::ActiveInspectorPanel::BuiltIn(self.active_tab);
+        self.workspace.item_rects.borrow_mut().clear();
+        self.workspace.layout_rev = self.workspace.layout_rev.wrapping_add(1);
         self.status_message = Some("Reset workspace layout to Studio Airy defaults".to_owned());
         self.bump_all_ui_revs();
     }
@@ -2624,9 +2487,12 @@ impl AppState {
         }
     }
 
-    /// Toggles the right develop inspector panel and dismisses any anchored `ⓘ` popover.
+    /// Toggles the develop inspector panel and dismisses any anchored `ⓘ` popover.
     pub fn toggle_inspector(&mut self) {
         self.show_inspector = !self.show_inspector;
+        if !self.show_inspector {
+            self.exit_workspace_edit_mode_silent();
+        }
         self.dismiss_hovered_info();
         self.bump_chrome_rev();
     }
@@ -2637,6 +2503,7 @@ impl AppState {
         self.dismiss_hovered_info();
         if show {
             self.show_settings = false;
+            self.exit_workspace_edit_mode_silent();
         }
         self.sync_window_state(tx);
     }
@@ -2666,34 +2533,22 @@ impl AppState {
 
     /// Counts currently active diagnostic / guide overlays for the titlebar `Overlays ▾` indicator.
     pub fn active_overlay_count(&self) -> usize {
-        let mut count = 0usize;
-        if self.camera.exposure_warning {
-            count += 1;
-        }
-        if self.camera.focus_mask {
-            count += 1;
-        }
-        if self.camera.mask_overlay_mode != 0 {
-            count += 1;
-        }
-        if self.camera.loupe_enabled {
-            count += 1;
-        }
-        if self.camera.soft_proof.is_active() {
-            count += 1;
-        }
-        if self.camera.crop_mode
-            && self.recipe.geometry.grid != rune_editor_core::CompositionGrid::None
-        {
-            count += 1;
-        }
-        count
+        usize::from(self.camera.exposure_warning)
+            + usize::from(self.camera.focus_mask)
+            + usize::from(self.camera.mask_overlay_mode != 0)
+            + usize::from(self.camera.loupe_enabled)
+            + usize::from(self.camera.soft_proof.is_active())
+            + usize::from(
+                (self.camera.crop_mode || self.camera.grid_overlay_always)
+                    && self.recipe.geometry.grid != rune_editor_core::CompositionGrid::None,
+            )
     }
 
     pub fn toggle_grid_browser_tx(&mut self, tx: &mut Tx) {
         self.show_grid_browser = !self.show_grid_browser;
         self.dismiss_hovered_info();
         if self.show_grid_browser {
+            self.exit_workspace_edit_mode_silent();
             self.camera.crop_mode = false;
             self.camera.loupe_enabled = false;
             self.clear_all_pickers();
@@ -2783,6 +2638,7 @@ impl AppState {
         self.dismiss_hovered_info();
         if show {
             self.show_export = false;
+            self.exit_workspace_edit_mode_silent();
             self.refresh_ai_models();
         } else {
             self.recording_shortcut = None;
@@ -3241,6 +3097,12 @@ impl AppState {
     }
 
     pub fn recompute_histogram(&mut self) {
+        self.recompute_histogram_inner(false);
+    }
+
+    /// Recomputes compiled recipe & histogram; during `is_drag_move == true` (120 Hz drags),
+    /// only invalidates the inspector region and defers MCP snapshot cloning until release.
+    fn recompute_histogram_inner(&mut self, is_drag_move: bool) {
         if self
             .active_layer_index
             .is_some_and(|i| i >= self.recipe.layers.len())
@@ -3257,14 +3119,19 @@ impl AppState {
         self.compiled_recipe = CompiledRecipe::from_recipe(&self.recipe);
         self.histogram =
             compute_histogram_compiled(&self.image.histogram_proxy, &self.compiled_recipe);
-        self.bump_all_ui_revs();
-        self.sync_mcp_canvas_snapshot();
+        if is_drag_move {
+            self.bump_inspector_rev();
+        } else {
+            self.bump_all_ui_revs();
+            self.sync_mcp_canvas_snapshot();
+        }
     }
 
     /// Clears in-flight pointer/keyboard interaction state so menu actions, undo/redo,
     /// or photo switches never leak stale undo snapshots or stuck drags.
     pub fn clear_transient_interactions(&mut self) {
         self.cancel_rail_resize();
+        self.workspace.drag = None;
         self.speed_edit = None;
         self.speed_edit_snapshot = None;
         self.crop_drag = None;
@@ -3286,11 +3153,15 @@ impl AppState {
 
     pub fn sync_native_menu(&self) {
         if let Some(handle) = &self.app_handle {
-            let _ = handle.set_menu(build_menu_items(self));
+            let hash = self.menu_state_hash();
+            if self.last_menu_hash.get() != hash {
+                self.last_menu_hash.set(hash);
+                let _ = handle.set_menu(build_menu_items(self));
+            }
         }
     }
 
-    fn update_slider_inner(
+    pub(crate) fn update_slider_inner(
         &mut self,
         done: bool,
         refresh_histogram: bool,
@@ -3302,10 +3173,9 @@ impl AppState {
         mutate(&mut self.recipe);
         self.recipe.preset_name = None;
         if refresh_histogram {
-            self.recompute_histogram();
+            self.recompute_histogram_inner(!done);
         } else {
             self.bump_inspector_rev();
-            self.bump_chrome_rev();
         }
         if done {
             self.catalog.update_active_recipe(self.recipe.clone());
@@ -3610,8 +3480,15 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
-    pub fn set_active_tab(&mut self, tab: InspectorTab) {
+    fn switch_builtin_tab_preserving_pickers(&mut self, tab: InspectorTab) {
         self.active_tab = tab;
+        self.workspace.active_panel = crate::workspace_state::ActiveInspectorPanel::BuiltIn(tab);
+        self.workspace.drag = None;
+        self.workspace.item_rects.borrow_mut().clear();
+    }
+
+    pub fn set_active_tab(&mut self, tab: InspectorTab) {
+        self.switch_builtin_tab_preserving_pickers(tab);
         self.dismiss_hovered_info();
         if tab == InspectorTab::Metadata {
             crate::metadata_view::on_tab_opened(self);
@@ -3666,7 +3543,7 @@ impl AppState {
         if self.color_slice_picker_active {
             self.camera.crop_mode = false;
             self.crop_drag = None;
-            self.active_tab = InspectorTab::Color;
+            self.switch_builtin_tab_preserving_pickers(InspectorTab::Color);
             self.hsl_open = true;
             self.color_editor_mode = ColorEditorMode::Advanced;
             self.status_message = Some(format!(
@@ -3687,7 +3564,7 @@ impl AppState {
         if self.skin_picker_active {
             self.camera.crop_mode = false;
             self.crop_drag = None;
-            self.active_tab = InspectorTab::Color;
+            self.switch_builtin_tab_preserving_pickers(InspectorTab::Color);
             self.hsl_open = true;
             self.color_editor_mode = ColorEditorMode::SkinTone;
             self.status_message =
@@ -3841,7 +3718,7 @@ impl AppState {
             self.clear_all_pickers();
             self.camera.view_color_range = -1;
             self.camera.split_compare = false;
-            self.active_tab = InspectorTab::Crop;
+            self.switch_builtin_tab_preserving_pickers(InspectorTab::Crop);
             self.crop_open = true;
             self.status_message =
                 Some("Crop mode — drag corners/edges or pick an aspect ratio".to_owned());
@@ -3861,7 +3738,7 @@ impl AppState {
             self.camera.view_color_range = -1;
             self.camera.crop_mode = false;
             self.crop_drag = None;
-            self.active_tab = InspectorTab::Light;
+            self.switch_builtin_tab_preserving_pickers(InspectorTab::Light);
             self.wb_open = true;
             self.status_message =
                 Some("WB Eyedropper — click a neutral gray surface on the photo".to_owned());
@@ -4281,6 +4158,7 @@ impl AppState {
             "Crop aspect: {}",
             rune_editor_core::format_crop_ratio(ratio)
         ));
+        self.bump_inspector_rev();
         self.sync_window_state(tx);
     }
 
@@ -4295,6 +4173,7 @@ impl AppState {
             self.recipe = next;
             self.catalog.update_active_recipe(self.recipe.clone());
             self.status_message = Some("Crop orientation switched (⇧X)".to_owned());
+            self.bump_inspector_rev();
             self.sync_window_state(tx);
         }
     }
@@ -4309,12 +4188,14 @@ impl AppState {
             self.recipe = next;
             self.catalog.update_active_recipe(self.recipe.clone());
             self.status_message = Some(format!("Crop aspect: {}", preset.label()));
+            self.bump_inspector_rev();
             self.sync_window_state(tx);
         }
     }
 
     pub fn apply_preset(&mut self, preset_id: &str) {
         let Some(preset) = self.presets.iter().find(|p| p.id == preset_id).cloned() else {
+            self.status_message = Some(format!("Preset not found: {preset_id}"));
             return;
         };
         let strength = self.style_strength.clamp(0.0, 1.0);
@@ -4531,6 +4412,7 @@ impl AppState {
         } else {
             self.pin_compare_variant();
         }
+        self.bump_inspector_rev();
         self.sync_window_state(tx);
     }
 
@@ -4588,7 +4470,7 @@ impl AppState {
             self.clear_all_pickers();
             self.camera.view_color_range = -1;
             self.show_grid_browser = false;
-            self.active_tab = InspectorTab::Layers;
+            self.switch_builtin_tab_preserving_pickers(InspectorTab::Layers);
             if matches!(tool, CanvasTool::Heal | CanvasTool::Clone) {
                 self.heal_open = true;
             }
@@ -5805,7 +5687,7 @@ impl AppState {
         if self.film_base_picker_active {
             self.active_tool = CanvasTool::Hand;
             self.camera.crop_mode = false;
-            self.active_tab = InspectorTab::Light;
+            self.switch_builtin_tab_preserving_pickers(InspectorTab::Light);
             self.film_neg_open = true;
             self.status_message =
                 Some("Film Base Picker — click unexposed orange film border on photo".to_owned());
@@ -6128,6 +6010,7 @@ impl AppState {
     pub fn clear_compare_variant_tx(&mut self, tx: &mut Tx) {
         if self.compare_reference.take().is_some() {
             self.status_message = Some("Cleared Compare Variant reference".to_owned());
+            self.bump_inspector_rev();
             self.sync_window_state(tx);
         }
     }
@@ -7018,11 +6901,30 @@ impl AppState {
             "psd" => (ExportFormat::Psd16, "16-bit PSD"),
             _ => (ExportFormat::Jpeg { quality: 92 }, "JPEG (92%)"),
         };
-        let options = ExportOptions {
+        let mut options = ExportOptions {
             format: fmt,
             respect_crop: true,
+            strip_metadata: self.export_strip_metadata,
+            color_space: self.export_color_space,
+            watermark: TextWatermark {
+                enabled: self.export_watermark_enabled,
+                text: self.export_watermark_edit.text.clone(),
+                opacity: self.export_watermark_opacity,
+                scale: 1.0,
+                position: self.export_watermark_position,
+            },
             ..ExportOptions::default()
         };
+        match self.export_output.resolve() {
+            Ok(overrides) => overrides.apply(&mut options),
+            Err(err) => {
+                self.status_message = Some(format!("Export output settings: {err}"));
+                self.push_toast("Export settings error", Some(err), ToastTone::Error, None);
+                self.schedule_toast_wakeup(tx);
+                self.bump_status_rev();
+                return;
+            }
+        }
         match export_image_with_options(&self.image, &self.recipe, &dest, &options) {
             Ok(()) => {
                 let name = dest
@@ -8060,15 +7962,12 @@ mod tests {
         assert!(s.tone_advanced_open);
 
         // 3. Settings progressive disclosure defaults collapsed and toggles cleanly
-        assert!(!s.settings_mcp_snippets_open);
         assert!(!s.settings_mcp_tools_open);
-        assert!(!s.settings_security_invariants_open);
-        s.settings_mcp_snippets_open = true;
+        assert!(!s.settings_security_json_open);
         s.settings_mcp_tools_open = true;
-        s.settings_security_invariants_open = true;
-        assert!(s.settings_mcp_snippets_open);
+        s.settings_security_json_open = true;
         assert!(s.settings_mcp_tools_open);
-        assert!(s.settings_security_invariants_open);
+        assert!(s.settings_security_json_open);
 
         // 4. Hover `ⓘ` info tip is purely transient (never dirties recipe or pushes undo)
         let tip_a = InfoTip {

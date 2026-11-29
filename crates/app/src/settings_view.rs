@@ -9,12 +9,12 @@ mod mcp;
 mod models;
 mod shortcuts;
 mod workflow;
+mod workspace_ergonomics;
 
 use rune::{
     Color, El, Haptic, Icon, ScrollSpec, Spring, TextEdit, col, el, icon, row, text, text_input,
 };
 use rune_editor_core::ModelId;
-use rune_editor_mcp::MCP_PROTOCOL_LATEST;
 use rune_kit::{Kit, ScrollBar as _, ScrollBarStyle};
 use rune_theme_opencode::icons;
 
@@ -26,8 +26,6 @@ use crate::ui::{
     studio_card_padded, studio_hairline,
 };
 use crate::widgets::info_badge;
-
-const SIDEBAR_W: f32 = 246.0;
 
 struct SearchEntry {
     title: &'static str,
@@ -48,6 +46,18 @@ const SEARCH_INDEX: &[SearchEntry] = &[
         section_label: "Appearance & UI",
         section: SettingsSection::Appearance,
         keywords: "style lab accent graphite cobalt vermilion sharp slight round shadow outline filled capsule paddle thin ring slider",
+    },
+    SearchEntry {
+        title: "Ambient Image Lighting (Off / Subtle / Balanced / Studio)",
+        section_label: "Appearance & UI",
+        section: SettingsSection::Appearance,
+        keywords: "ambient image lighting gi glow bounce rim shadow light emitting photo",
+    },
+    SearchEntry {
+        title: "Inspector Position (Left / Right) & Editable Workspace",
+        section_label: "Appearance & UI",
+        section: SettingsSection::Appearance,
+        keywords: "inspector position left right dock side pin histogram edit workspace customize panels toolbar reset layout",
     },
     SearchEntry {
         title: "Photo Canvas Mat & Inspector Navigation",
@@ -385,7 +395,7 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
 
     let mut sidebar = col()
         .key("settings-sidebar")
-        .w(SIDEBAR_W)
+        .w(size::SETTINGS_SIDEBAR_W)
         .h_full()
         .px(12.0)
         .py(12.0)
@@ -546,14 +556,18 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                 .px(8.0)
                 .gap(2.0)
                 .child(
-                    text(format!("MCP Spec {MCP_PROTOCOL_LATEST}"))
+                    text("Rune Darkroom")
                         .font(ty::mono_micro(k))
                         .color(theme.ink_muted),
                 )
                 .child(
-                    text("Localhost 127.0.0.1 only")
-                        .font(ty::caption(k))
-                        .color(theme.ink_faint),
+                    text(if running {
+                        format!("MCP 127.0.0.1:{}", s.mcp_settings.port)
+                    } else {
+                        "Local-first · Originals protected".to_owned()
+                    })
+                    .font(ty::caption(k))
+                    .color(theme.ink_faint),
                 ),
         )
 }

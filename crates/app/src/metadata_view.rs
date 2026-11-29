@@ -12,9 +12,7 @@ use rune_editor_core::{
     EditActor, IPTC_FIELDS, IptcMeta, MetaCopyOptions, MetaPatch, MetaWriteOptions, PhotoMeta,
     apply_meta_patch, apply_meta_patch_to_file, copy_patch_from,
 };
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch, TextInput,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 use rune_theme_opencode::icons;
 
 use crate::state::AppState;
@@ -450,11 +448,16 @@ pub fn apply_renames(s: &mut AppState, renamed: &[(PathBuf, PathBuf)]) -> bool {
         }
         // Group Similar stacks and the Smart Adjustments reference key on catalog paths: a
         // renamed stack representative would otherwise hide the rest of its stack.
+        let mut stacks_changed = false;
         for p in s.similar.stacks.iter_mut().flatten() {
             if p == from {
                 *p = to.clone();
                 changed = true;
+                stacks_changed = true;
             }
+        }
+        if stacks_changed {
+            s.similar.rebuild_index();
         }
         if let Some(r) = s.smart.reference.as_mut()
             && r.path.as_deref() == Some(from.as_path())
@@ -553,7 +556,7 @@ pub fn refresh_rename_preview(s: &mut AppState) {
     };
 }
 
-fn rename_card(s: &AppState, k: &Kit) -> El {
+pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
     let count = s.catalog.filtered_indices().len();
     let mut card = col()
         .key("meta-rename")
@@ -587,17 +590,20 @@ fn rename_card(s: &AppState, k: &Kit) -> El {
                 .truncate_fade(),
         );
     }
-    card.child(
+    let rename_disabled = s.demo_mode || count == 0;
+    card.child(crate::tokens::with_disabled_cursor(
         Button::new(format!("Rename {count} photo(s)"))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
+            .disabled(rename_disabled)
             .on_press_tx(batch_rename_filtered_tx)
             .build(k),
-    )
+        rename_disabled,
+    ))
 }
 
-/// Inspector "Meta" tab body.
-pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
+/// IPTC Metadata & Keywords card.
+pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
     let saved = active_iptc(s);
     let dirty = s.meta_editor.is_dirty(&saved);
     let has_photo = s.catalog.active_index.is_some();
@@ -668,13 +674,18 @@ pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
                 .on_press(copy_metadata)
                 .build(k),
         )
-        .child(
-            Button::new(format!("Paste ({filtered})"))
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press_tx(paste_metadata_to_filtered_tx)
-                .build(k),
-        );
+        .child({
+            let paste_disabled = s.meta_editor.clipboard.is_none() || filtered == 0;
+            crate::tokens::with_disabled_cursor(
+                Button::new(format!("Paste ({filtered})"))
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .disabled(paste_disabled)
+                    .on_press_tx(paste_metadata_to_filtered_tx)
+                    .build(k),
+                paste_disabled,
+            )
+        });
 
     let xmp_row = row()
         .w_full()
@@ -686,14 +697,16 @@ pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
                 .color(k.c.text_muted),
         )
         .child(
-            Switch::new(s.meta_editor.write_xmp)
-                .label("Sync .xmp sidecar")
-                .hide_label()
-                .on_toggle(|s: &mut AppState| s.meta_editor.write_xmp = !s.meta_editor.write_xmp)
-                .build(k),
+            crate::ui::StudioSwitch::new(
+                "sw-meta-xmp",
+                "Sync .xmp sidecar",
+                s.meta_editor.write_xmp,
+            )
+            .on_toggle(|s: &mut AppState, _tx| s.meta_editor.write_xmp = !s.meta_editor.write_xmp)
+            .build(crate::tokens::active_theme()),
         );
 
-    let mut body = col().key("meta-tab").w_full().gap(space::MD).child(
+    let mut body = col().key("meta-iptc").w_full().gap(space::MD).child(
         text("IPTC METADATA")
             .font(ty::section_header(k))
             .color(k.c.text_muted),
@@ -715,9 +728,7 @@ pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
         .child(add_row)
         .child(kw_list)
         .child(xmp_row)
-        .child(actions)
-        .child(rename_card(s, k))
-        .child(crate::albums_view::albums_card(s, k));
+        .child(actions);
     if let Some(status) = &s.meta_editor.status {
         body = body.child(
             text(status.as_str())
@@ -725,11 +736,7 @@ pub fn metadata_tab_content(s: &AppState, k: &Kit) -> El {
                 .color(k.c.text_accent),
         );
     }
-    body.child(
-        text("CLI: rd meta  ·  MCP: rune_metadata")
-            .font(ty::mono_micro(k))
-            .color(k.c.text_faint),
-    )
+    body
 }
 
 /// Headless `--scene metadata` snapshot: Meta tab with sample IPTC fields & keywords.

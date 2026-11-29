@@ -401,14 +401,19 @@ pub fn all_commands(s: &AppState) -> Vec<CommandItem> {
             Some(&["⌘", "R"]),
             "neutral clear default",
         ),
-        CommandItem::action(
-            "reset_layout",
-            "Reset Workspace Layout",
-            "Restore inspector width, filmstrip height, and default rail visibility",
-            None,
-            "panels resize width height default",
-        ),
     ]);
+    items.extend(
+        crate::workspace_actions::workspace_palette_entries(s)
+            .into_iter()
+            .map(|(id, title, sub, _)| CommandItem {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                subtitle: sub.to_owned(),
+                category: CommandCategory::Action,
+                shortcut: None,
+                keywords: format!("workspace {title} {sub}"),
+            }),
+    );
 
     // 3. Bundled Style Presets
     for preset in &s.presets {
@@ -557,6 +562,9 @@ fn reveal_tool_tab(s: &mut AppState, tab: InspectorTab) {
 
 /// Executes a command palette entry by its canonical ID. Returns `true` if recognized.
 pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool {
+    if id.starts_with("ws:") {
+        return crate::workspace_actions::execute_workspace_palette_action_opt(s, id, tx);
+    }
     if let Some(tool_id) = id.strip_prefix("tool:") {
         match tool_id {
             "camera_profile" => {

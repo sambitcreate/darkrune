@@ -79,39 +79,23 @@ fn hdr_tex(device: &wgpu::Device, label: &str, size: (u32, u32)) -> HdrTex {
     HdrTex { _tex: tex, view }
 }
 
-struct LightGpuResources {
-    device_key: DeviceKey,
-    size: (u32, u32),
-    format: wgpu::TextureFormat,
-    emit_size: (u32, u32),
-    base_raw: HdrTex,
-    text_raw: HdrTex,
+struct LinearizeResources {
     base_lin: HdrTex,
     text_lin: HdrTex,
-    emission: HdrTex,
-    linearize_pipe: wgpu::RenderPipeline,
-    base_lin_bg: wgpu::BindGroup,
-    text_lin_bg: wgpu::BindGroup,
-    light: LightRenderer,
+    pipe: wgpu::RenderPipeline,
+    base_bg: wgpu::BindGroup,
+    text_bg: wgpu::BindGroup,
 }
 
-impl LightGpuResources {
+impl LinearizeResources {
     fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        device_key: DeviceKey,
         size: (u32, u32),
-        format: wgpu::TextureFormat,
-        ui: &mut rune::render::Renderer,
+        base_raw: &wgpu::TextureView,
+        text_raw: &wgpu::TextureView,
     ) -> Self {
-        ui.add_format(device, HDR);
-        let emit_size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
-        let base_raw = hdr_tex(device, "darkroom light base_raw", size);
-        let text_raw = hdr_tex(device, "darkroom light text_raw", size);
         let base_lin = hdr_tex(device, "darkroom light base_lin", size);
         let text_lin = hdr_tex(device, "darkroom light text_lin", size);
-        let emission = hdr_tex(device, "darkroom photo emission", emit_size);
-
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("darkroom linearize"),
             source: wgpu::ShaderSource::Wgsl(LINEARIZE_WGSL.into()),
@@ -134,7 +118,7 @@ impl LightGpuResources {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
-        let linearize_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("darkroom linearize pipe"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -169,9 +153,48 @@ impl LightGpuResources {
                 }],
             })
         };
-        let base_lin_bg = make_bg("darkroom base_lin bg", &base_raw.view);
-        let text_lin_bg = make_bg("darkroom text_lin bg", &text_raw.view);
+        let base_bg = make_bg("darkroom base_lin bg", base_raw);
+        let text_bg = make_bg("darkroom text_lin bg", text_raw);
+        Self {
+            base_lin,
+            text_lin,
+            pipe,
+            base_bg,
+            text_bg,
+        }
+    }
+}
 
+struct LightGpuResources {
+    device_key: DeviceKey,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+    emit_size: (u32, u32),
+    base_raw: HdrTex,
+    text_raw: HdrTex,
+    /// Lazily allocated only when `srgb_blend == true` (saves ~74 MB VRAM on linear swapchains).
+    linearize: Option<LinearizeResources>,
+    emission: HdrTex,
+    /// Fingerprint of the last rendered half-res Pass C emission texture so UI-only/damping
+    /// frames skip re-running `develop.wgsl`.
+    last_emission_key: Option<u64>,
+    light: LightRenderer,
+}
+
+impl LightGpuResources {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        device_key: DeviceKey,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+        ui: &mut rune::render::Renderer,
+    ) -> Self {
+        ui.add_format(device, HDR);
+        let emit_size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
+        let base_raw = hdr_tex(device, "darkroom light base_raw", size);
+        let text_raw = hdr_tex(device, "darkroom light text_raw", size);
+        let emission = hdr_tex(device, "darkroom photo emission", emit_size);
         let light = LightRenderer::new(device, queue, size.0.max(1), size.1.max(1), format);
 
         Self {
@@ -181,12 +204,9 @@ impl LightGpuResources {
             emit_size,
             base_raw,
             text_raw,
-            base_lin,
-            text_lin,
+            linearize: None,
             emission,
-            linearize_pipe,
-            base_lin_bg,
-            text_lin_bg,
+            last_emission_key: None,
             light,
         }
     }
@@ -242,6 +262,12 @@ pub struct DarkroomCompositor {
     gpu: Option<DevelopGpuResources>,
     light_gpu: Option<LightGpuResources>,
     light_rig: PhotoLightRig,
+    /// Reusable per-frame scratch buffers avoiding 5 Vec allocs + memmove at 120 Hz.
+    base_ui: Vec<Instance>,
+    text_ui: Vec<Instance>,
+    over_ui: Vec<Instance>,
+    prims: Vec<Prim>,
+    lights: Vec<rune_light::Light>,
     drew_own: bool,
     animating: bool,
 }
@@ -319,18 +345,23 @@ impl Compositor<AppState> for DarkroomCompositor {
         let generation = f.rt.state.image_generation;
         gpu.ensure_image_uploaded(f.device, f.queue, generation, &f.rt.state.image);
         gpu.ensure_curve_lut_uploaded(f.queue, &f.rt.state.recipe);
-        gpu.ensure_profile_lut_uploaded(f.queue, &f.rt.state.recipe);
+        let profile_lut_present = gpu.ensure_profile_lut_uploaded_cached(
+            f.queue,
+            &f.rt.state.recipe,
+            f.rt.state.user_profiles.len() as u64,
+        );
         gpu.ensure_layer_masks_uploaded(f.queue, &f.rt.state.recipe);
 
         let image_size = gpu.image_size();
         let srgb_blend = f.srgb_blend();
-        let base_uniforms = DevelopUniforms::build(
+        let base_uniforms = DevelopUniforms::build_with_profile_active(
             [0.0; 4],
             [f.size.0, f.size.1],
             image_size,
             &f.rt.state.camera,
             &f.rt.state.recipe,
             srgb_blend,
+            profile_lut_present,
         );
 
         let lighting_mode = f.rt.state.appearance.ambient_lighting;
@@ -359,10 +390,13 @@ impl Compositor<AppState> for DarkroomCompositor {
             .position(|&m| mark_role(m) == LightRole::Overlay)
             .unwrap_or(inst.len());
 
-        let mut base_ui: Vec<Instance> = Vec::with_capacity(overlay_start);
-        let mut text_ui: Vec<Instance> = Vec::with_capacity(overlay_start / 4);
-        let mut over_ui: Vec<Instance> = Vec::with_capacity(inst.len() - overlay_start + 32);
-        let mut prims: Vec<Prim> = Vec::with_capacity(64);
+        self.base_ui.clear();
+        self.text_ui.clear();
+        self.over_ui.clear();
+        self.prims.clear();
+        // Reserve slot 0 for the photo GI hint so we never call O(N) `prims.insert(0, ...)`.
+        self.prims
+            .push(Prim::from_rune([0.0; 4], [0.0; 4]).gi_hint());
         let mut photo_slot: Option<Instance> = None;
         let mut last_card_rect: Option<[f32; 4]> = None;
 
@@ -383,7 +417,7 @@ impl Compositor<AppState> for DarkroomCompositor {
                 } else if kind == Some(Kind::LayerEnd) {
                     hud_layer_depth = hud_layer_depth.saturating_sub(1);
                 }
-                over_ui.push(*ins);
+                self.over_ui.push(*ins);
                 continue;
             }
 
@@ -401,25 +435,25 @@ impl Compositor<AppState> for DarkroomCompositor {
 
             if kind == Some(Kind::Layer) {
                 chrome_layer_depth += 1;
-                base_ui.push(*ins);
+                self.base_ui.push(*ins);
                 continue;
             }
             if kind == Some(Kind::LayerEnd) {
                 chrome_layer_depth = chrome_layer_depth.saturating_sub(1);
-                base_ui.push(*ins);
+                self.base_ui.push(*ins);
                 continue;
             }
 
             if chrome_layer_depth > 0 {
                 // Keep isolated layer subtrees (e.g., dimmed rejected filmstrip cards) atomic.
-                base_ui.push(*ins);
+                self.base_ui.push(*ins);
                 continue;
             }
 
             if is_glyph(ins) {
-                text_ui.push(*ins);
+                self.text_ui.push(*ins);
             } else {
-                base_ui.push(*ins);
+                self.base_ui.push(*ins);
                 if ins.params[1] == KIND_RECT
                     && let Some(p) = instance_to_prim(
                         ins,
@@ -429,14 +463,14 @@ impl Compositor<AppState> for DarkroomCompositor {
                         &mut last_card_rect,
                     )
                 {
-                    prims.push(p);
+                    self.prims.push(p);
                 }
             }
         }
 
         // Append all top-level overlays verbatim (preserving layers, transitions, and backdrop blurs).
         if overlay_start < inst.len() {
-            over_ui.extend_from_slice(&inst[overlay_start..]);
+            self.over_ui.extend_from_slice(&inst[overlay_start..]);
         }
 
         let Some(slot_inst) = photo_slot else {
@@ -456,28 +490,30 @@ impl Compositor<AppState> for DarkroomCompositor {
             &f.rt.state.camera,
         );
 
-        // Insert a GI hint covering the glowing photo frame so Radiance Cascades rays slow down
-        // and sample the live graded photo emission texture without stepping over it.
-        prims.insert(0, Prim::from_rune(photo_rect, [0.0; 4]).gi_hint());
+        // Overwrite reserved slot 0 with the photo GI hint (zero O(N) shift).
+        self.prims[0] = Prim::from_rune(photo_rect, [0.0; 4]).gi_hint();
 
-        // Update cached + smoothly damped directional photo lights.
+        // Update cached + smoothly damped directional photo lights reusing `compiled_recipe`.
         let dark = f.rt.state.appearance.resolve_dark(f.rt.env.system_dark);
         let snap_instant = rune::tooling::is_headless();
-        self.light_rig.update(
+        self.light_rig.update_compiled(
             generation,
             &f.rt.state.image,
             &f.rt.state.recipe,
+            Some(&f.rt.state.compiled_recipe),
             &f.rt.state.camera,
             &base_uniforms,
             f.dt,
             snap_instant,
         );
-        let lights = self.light_rig.build_lights(
+        self.light_rig.build_lights_into(
+            &mut self.lights,
             photo_rect,
             scale,
             lighting_mode,
             dark,
             f.rt.state.show_filmstrip,
+            f.rt.state.workspace.config.inspector_side,
         );
         let mut settings = lighting_settings(lighting_mode, dark, photo_rect);
         settings.time = if snap_instant { 0.0 } else { f.rt.t as f32 };
@@ -503,7 +539,7 @@ impl Compositor<AppState> for DarkroomCompositor {
             f.device,
             f.queue,
             &mut f.rt.text.atlas,
-            &[&base_ui, &text_ui, &over_ui],
+            &[&self.base_ui, &self.text_ui, &self.over_ui],
             f.size,
         );
         f.ui.encode_layers(f.encoder);
@@ -538,35 +574,39 @@ impl Compositor<AppState> for DarkroomCompositor {
         // 3. Pass B: when Rune blends in sRGB-encoded space, decode premultiplied sRGB -> linear
         //    so rune-light's physical shading, GGX bevels, and GI operate in true linear light.
         let (base_view, text_view) = if srgb_blend {
+            let lin = light_gpu.linearize.get_or_insert_with(|| {
+                LinearizeResources::new(
+                    f.device,
+                    light_gpu.size,
+                    &light_gpu.base_raw.view,
+                    &light_gpu.text_raw.view,
+                )
+            });
             {
-                let mut pass = begin_pass(
-                    f.encoder,
-                    "light linearize base",
-                    &light_gpu.base_lin.view,
-                    None,
-                );
-                pass.set_pipeline(&light_gpu.linearize_pipe);
-                pass.set_bind_group(0, &light_gpu.base_lin_bg, &[]);
+                let mut pass =
+                    begin_pass(f.encoder, "light linearize base", &lin.base_lin.view, None);
+                pass.set_pipeline(&lin.pipe);
+                pass.set_bind_group(0, &lin.base_bg, &[]);
                 pass.draw(0..3, 0..1);
             }
-            {
-                let mut pass = begin_pass(
-                    f.encoder,
-                    "light linearize text",
-                    &light_gpu.text_lin.view,
-                    None,
-                );
-                pass.set_pipeline(&light_gpu.linearize_pipe);
-                pass.set_bind_group(0, &light_gpu.text_lin_bg, &[]);
+            let text_out = if self.text_ui.is_empty() {
+                &light_gpu.text_raw.view
+            } else {
+                let mut pass =
+                    begin_pass(f.encoder, "light linearize text", &lin.text_lin.view, None);
+                pass.set_pipeline(&lin.pipe);
+                pass.set_bind_group(0, &lin.text_bg, &[]);
                 pass.draw(0..3, 0..1);
-            }
-            (&light_gpu.base_lin.view, &light_gpu.text_lin.view)
+                &lin.text_lin.view
+            };
+            (&lin.base_lin.view, text_out)
         } else {
             (&light_gpu.base_raw.view, &light_gpu.text_raw.view)
         };
 
         // 4. Pass C: render the live GPU-graded photograph in pure linear light into half-res `emission`
-        //    (pure black outside the actual photograph frame so only image light enters Radiance Cascades).
+        //    ONLY when image/grade/camera/scissor actually changed (skips Pass C on UI hover/scroll
+        //    and ~35 light-rig damping frames).
         let (ew, eh) = light_gpu.emit_size;
         let sx = ew as f32 / f.size.0.max(1) as f32;
         let sy = eh as f32 / f.size.1.max(1) as f32;
@@ -582,28 +622,56 @@ impl Compositor<AppState> for DarkroomCompositor {
         emit_uniforms.flags[3] = 0.0; // Pure linear radiance!
         emit_uniforms.overlay_flags = [0.0; 4]; // Exclude diagnostic grids/warnings from ambient light
         emit_uniforms.viewport_extra[1] = 0.0; // Exclude loupe chrome from ambient light
-        f.write_buffer(gpu.uniform_buffer(), 0, bytemuck::bytes_of(&emit_uniforms));
-        {
+        let emit_scissor_rect = if f.rt.state.camera.rotation_deg.abs() <= 0.01 {
+            [
+                photo_rect[0] * sx,
+                photo_rect[1] * sy,
+                photo_rect[2] * sx,
+                photo_rect[3] * sy,
+            ]
+        } else {
+            emit_uniforms.slot_rect
+        };
+        let emit_scissor = clamp_scissor(emit_scissor_rect, ew, eh);
+        let emit_key = {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            generation.hash(&mut h);
+            ew.hash(&mut h);
+            eh.hash(&mut h);
+            emit_scissor.hash(&mut h);
+            bytemuck::bytes_of(&emit_uniforms).hash(&mut h);
+            let c = &f.rt.state.recipe.curves;
+            for pts in [&c.rgb, &c.luma, &c.red, &c.green, &c.blue] {
+                pts.len().hash(&mut h);
+                for &[x, y] in pts {
+                    x.to_bits().hash(&mut h);
+                    y.to_bits().hash(&mut h);
+                }
+            }
+            f.rt.state.recipe.layers.len().hash(&mut h);
+            for layer in &f.rt.state.recipe.layers {
+                layer.enabled.hash(&mut h);
+                layer.opacity.to_bits().hash(&mut h);
+                layer.inverted.hash(&mut h);
+                layer.masks.len().hash(&mut h);
+            }
+            h.finish()
+        };
+        if light_gpu.last_emission_key != Some(emit_key) {
+            f.write_buffer(gpu.uniform_buffer(), 0, bytemuck::bytes_of(&emit_uniforms));
             let mut pass = begin_pass(
                 f.encoder,
                 "photo emission",
                 &light_gpu.emission.view,
                 Some([0.0; 4]),
             );
-            let emit_scissor_rect = if f.rt.state.camera.rotation_deg.abs() <= 0.01 {
-                [
-                    photo_rect[0] * sx,
-                    photo_rect[1] * sy,
-                    photo_rect[2] * sx,
-                    photo_rect[3] * sy,
-                ]
-            } else {
-                emit_uniforms.slot_rect
-            };
-            if let Some((x, y, w, h)) = clamp_scissor(emit_scissor_rect, ew, eh) {
+            if let Some((x, y, w, h)) = emit_scissor {
                 pass.set_scissor_rect(x, y, w, h);
                 gpu.draw(f.device, HDR, &mut pass);
             }
+            light_gpu.last_emission_key = Some(emit_key);
         }
 
         // 5. Pass D: run rune-light (surface bevel g-buffer, analytic SDF, half-res contact-hardening
@@ -613,8 +681,8 @@ impl Compositor<AppState> for DarkroomCompositor {
             f.queue,
             f.encoder,
             &LightScene {
-                prims: &prims,
-                lights: &lights,
+                prims: &self.prims,
+                lights: &self.lights,
                 settings,
                 emission: Some(&light_gpu.emission.view),
             },
@@ -642,12 +710,13 @@ impl Compositor<AppState> for DarkroomCompositor {
                 && !f.rt.state.camera.crop_mode
                 && !f.rt.state.camera.loupe_enabled;
             let draw_rect = if use_tight_scissor {
-                [
-                    (photo_rect[0] - 1.5).max(slot_inst.rect[0]),
-                    (photo_rect[1] - 1.5).max(slot_inst.rect[1]),
-                    (photo_rect[2] + 3.0).min(slot_inst.rect[2]),
-                    (photo_rect[3] + 3.0).min(slot_inst.rect[3]),
-                ]
+                let x0 = (photo_rect[0] - 1.5).max(slot_inst.rect[0]);
+                let y0 = (photo_rect[1] - 1.5).max(slot_inst.rect[1]);
+                let x1 = (photo_rect[0] + photo_rect[2] + 1.5)
+                    .min(slot_inst.rect[0] + slot_inst.rect[2]);
+                let y1 = (photo_rect[1] + photo_rect[3] + 1.5)
+                    .min(slot_inst.rect[1] + slot_inst.rect[3]);
+                [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
             } else {
                 slot_inst.rect
             };
