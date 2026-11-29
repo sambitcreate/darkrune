@@ -5,7 +5,7 @@
 //! (`16 MiB`) and dimension caps, checked integer arithmetic, finite-float validation,
 //! symlink/traversal guards, and atomic persistence (`temp dotfile -> sync_all -> rename`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -63,8 +63,8 @@ pub const USER_PROFILE_PREFIX: &str = "user:";
 /// Strictly allowlisted file extensions for imported camera profiles (lowercase).
 pub const ALLOWED_PROFILE_EXTENSIONS: &[&str] = &["dcp", "cube", "icc", "icm"];
 
-/// Maximum cached user profile 3D LUTs kept in memory.
-const MAX_CACHED_USER_LUTS: usize = 64;
+/// Maximum cached user profile 3D LUTs kept in memory (LRU-evicted).
+const MAX_CACHED_USER_LUTS: usize = 32;
 
 // Exact IEC 61966-2-1 Linear sRGB (D65) -> ProPhoto / ROMM RGB (D50, Bradford-adapted).
 // Row sums equal 1.000000 for exact neutral gray preservation.
@@ -2320,9 +2320,64 @@ struct CachedUserLut {
     lut: Option<Arc<ProfileLut3D>>,
 }
 
-fn user_lut_cache() -> &'static Mutex<HashMap<PathBuf, CachedUserLut>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedUserLut>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+struct UserLutCache {
+    entries: HashMap<PathBuf, CachedUserLut>,
+    order: VecDeque<PathBuf>,
+}
+
+impl UserLutCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get_if_fresh(
+        &mut self,
+        path: &Path,
+        stamp: &FileStamp,
+    ) -> Option<Option<Arc<ProfileLut3D>>> {
+        let hit = self.entries.get(path)?;
+        if &hit.stamp != stamp {
+            return None;
+        }
+        let lut = hit.lut.as_ref().map(Arc::clone);
+        if let Some(pos) = self.order.iter().position(|p| p == path) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(path.to_path_buf());
+        Some(lut)
+    }
+
+    fn insert(&mut self, path: PathBuf, entry: CachedUserLut) {
+        if let Some(pos) = self.order.iter().position(|p| p == &path) {
+            self.order.remove(pos);
+        } else {
+            while self.entries.len() >= MAX_CACHED_USER_LUTS {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.entries.remove(&oldest);
+                } else {
+                    self.entries.clear();
+                    break;
+                }
+            }
+        }
+        self.order.push_back(path.clone());
+        self.entries.insert(path, entry);
+    }
+
+    fn remove(&mut self, path: &Path) {
+        self.entries.remove(path);
+        if let Some(pos) = self.order.iter().position(|p| p == path) {
+            self.order.remove(pos);
+        }
+    }
+}
+
+fn user_lut_cache() -> &'static Mutex<UserLutCache> {
+    static CACHE: OnceLock<Mutex<UserLutCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(UserLutCache::new()))
 }
 
 fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
@@ -2386,11 +2441,10 @@ pub fn resolve_profile_lut(
     }
     let stamp = file_stamp(&meta);
 
-    if let Ok(guard) = user_lut_cache().lock()
-        && let Some(hit) = guard.get(&path)
-        && hit.stamp == stamp
+    if let Ok(mut guard) = user_lut_cache().lock()
+        && let Some(hit) = guard.get_if_fresh(&path, &stamp)
     {
-        return hit.lut.as_ref().map(Arc::clone);
+        return hit;
     }
 
     let (bytes, _) = read_bounded_profile_file(&path).ok()?;
@@ -2402,9 +2456,6 @@ pub fn resolve_profile_lut(
     };
 
     if let Ok(mut guard) = user_lut_cache().lock() {
-        if guard.len() >= MAX_CACHED_USER_LUTS && !guard.contains_key(&path) {
-            guard.clear();
-        }
         guard.insert(
             path,
             CachedUserLut {
@@ -3272,6 +3323,7 @@ mod tests {
         {
             let guard = user_lut_cache().lock().unwrap();
             let entry = guard
+                .entries
                 .get(&cached_path)
                 .expect("identity user profile must be cached as None");
             assert!(entry.lut.is_none());
@@ -3402,5 +3454,56 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&src_dir);
+    }
+
+    #[test]
+    fn user_lut_cache_enforces_lru_cap() {
+        let mut cache = UserLutCache::new();
+        let stamp = FileStamp {
+            len: 42,
+            mtime: None,
+            inode: Some(1),
+        };
+        for i in 0..(MAX_CACHED_USER_LUTS + 6) {
+            let p = PathBuf::from(format!("/tmp/lut_{i:02}.cube"));
+            cache.insert(
+                p,
+                CachedUserLut {
+                    stamp: stamp.clone(),
+                    lut: None,
+                },
+            );
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHED_USER_LUTS);
+        assert_eq!(cache.order.len(), MAX_CACHED_USER_LUTS);
+        assert!(
+            cache
+                .get_if_fresh(Path::new("/tmp/lut_00.cube"), &stamp)
+                .is_none()
+        );
+        // Touch lut_06 so it stays alive when one more entry is inserted.
+        assert!(
+            cache
+                .get_if_fresh(Path::new("/tmp/lut_06.cube"), &stamp)
+                .is_some()
+        );
+        cache.insert(
+            PathBuf::from("/tmp/lut_extra.cube"),
+            CachedUserLut {
+                stamp: stamp.clone(),
+                lut: None,
+            },
+        );
+        assert_eq!(cache.entries.len(), MAX_CACHED_USER_LUTS);
+        assert!(
+            cache
+                .get_if_fresh(Path::new("/tmp/lut_06.cube"), &stamp)
+                .is_some()
+        );
+        assert!(
+            cache
+                .get_if_fresh(Path::new("/tmp/lut_07.cube"), &stamp)
+                .is_none()
+        );
     }
 }

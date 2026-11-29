@@ -3,6 +3,7 @@
 //! per-photo seed policies, macro controls, remixing, variation, and atomic persistence.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -471,7 +472,7 @@ pub fn is_builtin_look_id(id: &str) -> bool {
         return false;
     }
     let slug = sanitize_look_slug(trimmed).unwrap_or_default();
-    builtin_looks()
+    builtin_looks_ref()
         .iter()
         .any(|l| l.id == slug || l.id.eq_ignore_ascii_case(trimmed))
 }
@@ -637,10 +638,10 @@ pub fn resolve_look(id_or_name: &str, user_dir: Option<&Path>) -> Result<Creativ
     let trimmed = id_or_name.trim();
     let slug = sanitize_look_slug(trimmed).unwrap_or_default();
 
-    if let Some(found) = builtin_looks().into_iter().find(|l| {
+    if let Some(found) = builtin_looks_ref().iter().find(|l| {
         l.id == slug || l.id.eq_ignore_ascii_case(trimmed) || l.name.eq_ignore_ascii_case(trimmed)
     }) {
-        return Ok(found);
+        return Ok(found.clone());
     }
 
     let dir = user_dir
@@ -1979,6 +1980,15 @@ fn base_substrate_layer(
     )
 }
 
+/// Returns a zero-allocation static slice of all 14 curated built-in repeatable Creative Looks.
+///
+/// Backed by a process-wide [`OnceLock`] so repeated UI/CLI/MCP lookups never re-construct
+/// or clone the built-in look catalog.
+pub fn builtin_looks_ref() -> &'static [CreativeLook] {
+    static BUILTIN_LOOKS: OnceLock<Vec<CreativeLook>> = OnceLock::new();
+    BUILTIN_LOOKS.get_or_init(build_builtin_looks).as_slice()
+}
+
 /// Returns all 14 curated built-in repeatable Creative Looks spanning 7 aesthetic families
 /// plus pre-tonemap optical halation/bloom/dispersion and physical print/border showcases.
 ///
@@ -1986,6 +1996,10 @@ fn base_substrate_layer(
 /// exposure/detail/lens/geometry), characteristic per-look macros, Blend-If shadow/specular
 /// protection on grit/grain/paper layers, varied stage ordering, and distinct LUT profiles.
 pub fn builtin_looks() -> Vec<CreativeLook> {
+    builtin_looks_ref().to_vec()
+}
+
+fn build_builtin_looks() -> Vec<CreativeLook> {
     let s = |v: &str| v.to_owned();
     let sv = |items: &[&str]| items.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>();
 
@@ -3908,5 +3922,16 @@ mod tests {
                 "user:silver_grit".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn builtin_looks_ref_is_cached_and_matches_builtin_looks() {
+        let a = builtin_looks_ref();
+        let b = builtin_looks_ref();
+        assert_eq!(a.len(), 14);
+        assert_eq!(a.as_ptr(), b.as_ptr());
+        assert_eq!(a, builtin_looks().as_slice());
+        assert!(is_builtin_look_id("portra_400_cotton"));
+        assert!(!is_builtin_look_id("nonexistent_custom_look"));
     }
 }

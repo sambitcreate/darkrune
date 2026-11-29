@@ -7,7 +7,7 @@
 //! are merged), a deterministic seamless `512×512` fallback tile matching the same statistical
 //! profile (mean, std, anisotropy) is synthesized in memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -680,9 +680,63 @@ pub fn import_user_texture_in_dir(
     Ok((format!("{USER_TEXTURE_PREFIX}{slug}"), path))
 }
 
+/// Maximum dynamic user-loaded texture tiles retained in [`TextureBank`]'s LRU cache.
+pub const MAX_CACHED_USER_TEXTURES: usize = 32;
+
+struct TextureBankCache {
+    /// Fixed built-in and procedural seamless tiles (max 20 entries).
+    builtins: HashMap<String, Arc<TextureTile>>,
+    /// Bounded LRU cache for user-loaded `user:*` textures.
+    user_entries: HashMap<String, Arc<TextureTile>>,
+    user_order: VecDeque<String>,
+}
+
+impl TextureBankCache {
+    fn new() -> Self {
+        Self {
+            builtins: HashMap::new(),
+            user_entries: HashMap::new(),
+            user_order: VecDeque::new(),
+        }
+    }
+
+    fn get(&mut self, cache_key: &str, is_user: bool) -> Option<Arc<TextureTile>> {
+        if !is_user {
+            return self.builtins.get(cache_key).map(Arc::clone);
+        }
+        let tile = self.user_entries.get(cache_key).map(Arc::clone)?;
+        if let Some(pos) = self.user_order.iter().position(|k| k == cache_key) {
+            self.user_order.remove(pos);
+        }
+        self.user_order.push_back(cache_key.to_owned());
+        Some(tile)
+    }
+
+    fn insert(&mut self, cache_key: String, tile: Arc<TextureTile>, is_user: bool) {
+        if !is_user {
+            self.builtins.insert(cache_key, tile);
+            return;
+        }
+        if let Some(pos) = self.user_order.iter().position(|k| k == &cache_key) {
+            self.user_order.remove(pos);
+        } else {
+            while self.user_entries.len() >= MAX_CACHED_USER_TEXTURES {
+                if let Some(oldest) = self.user_order.pop_front() {
+                    self.user_entries.remove(&oldest);
+                } else {
+                    self.user_entries.clear();
+                    break;
+                }
+            }
+        }
+        self.user_order.push_back(cache_key.clone());
+        self.user_entries.insert(cache_key, tile);
+    }
+}
+
 /// Thread-safe cached bank of decoded `R8Unorm` seamless texture tiles.
 pub struct TextureBank {
-    cache: Mutex<HashMap<String, Arc<TextureTile>>>,
+    cache: Mutex<TextureBankCache>,
 }
 
 impl Default for TextureBank {
@@ -694,7 +748,7 @@ impl Default for TextureBank {
 impl TextureBank {
     pub fn new() -> Self {
         Self {
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(TextureBankCache::new()),
         }
     }
 
@@ -719,25 +773,26 @@ impl TextureBank {
         if key.is_empty() {
             return None;
         }
+        let is_user = key.starts_with(USER_TEXTURE_PREFIX);
         // Only cache non-user or default-dir keys globally to avoid cross-dir test aliasing.
         let cache_key = if let Some(dir) = user_dir
-            && key.starts_with(USER_TEXTURE_PREFIX)
+            && is_user
         {
             format!("{}|{}", dir.display(), key)
         } else {
             key.to_owned()
         };
 
-        if let Ok(guard) = self.cache.lock()
-            && let Some(tile) = guard.get(&cache_key)
+        if let Ok(mut guard) = self.cache.lock()
+            && let Some(tile) = guard.get(&cache_key, is_user)
         {
-            return Some(Arc::clone(tile));
+            return Some(tile);
         }
 
         let loaded = self.load_uncached(key, user_dir)?;
         let arc = Arc::new(loaded);
         if let Ok(mut guard) = self.cache.lock() {
-            guard.insert(cache_key, Arc::clone(&arc));
+            guard.insert(cache_key, Arc::clone(&arc), is_user);
         }
         Some(arc)
     }
@@ -1292,5 +1347,33 @@ mod tests {
         assert_eq!(loaded.width, BUILTIN_TEXTURE_SIZE);
         assert_eq!(loaded.height, BUILTIN_TEXTURE_SIZE);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn user_texture_cache_enforces_lru_cap() {
+        let bank = TextureBank::new();
+        let tile = Arc::new(TextureTile {
+            width: 2,
+            height: 2,
+            data: vec![128; 4],
+        });
+        {
+            let mut guard = bank.cache.lock().unwrap();
+            for i in 0..(MAX_CACHED_USER_TEXTURES + 8) {
+                guard.insert(format!("user:tex_{i:02}"), Arc::clone(&tile), true);
+            }
+            assert_eq!(guard.user_entries.len(), MAX_CACHED_USER_TEXTURES);
+            assert_eq!(guard.user_order.len(), MAX_CACHED_USER_TEXTURES);
+            // Oldest 8 entries should have been evicted.
+            assert!(guard.get("user:tex_00", true).is_none());
+            assert!(guard.get("user:tex_07", true).is_none());
+            // Touch tex_08 so it becomes most recently used, then insert one more.
+            assert!(guard.get("user:tex_08", true).is_some());
+            guard.insert("user:tex_extra".to_owned(), Arc::clone(&tile), true);
+            assert_eq!(guard.user_entries.len(), MAX_CACHED_USER_TEXTURES);
+            // tex_08 survives because it was touched; tex_09 is evicted instead.
+            assert!(guard.get("user:tex_08", true).is_some());
+            assert!(guard.get("user:tex_09", true).is_none());
+        }
     }
 }
