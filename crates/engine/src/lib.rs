@@ -946,6 +946,13 @@ impl DevelopGpuResources {
         self.uploaded_size
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_creative_offscreen_vram(&self) -> bool {
+        self.creative
+            .as_ref()
+            .is_some_and(creative_gpu::CreativeGpuState::has_allocated_offscreen_vram)
+    }
+
     /// Prepares the multi-pass Creative Layer GPU pipeline (Pass 1 cached base HDR develop +
     /// conditional Pass 2 5-level Karis spatial pyramid & linear optics + Pass 3 storage buffer).
     ///
@@ -964,6 +971,9 @@ impl DevelopGpuResources {
     ) {
         if !has_active_creative_layers(recipe) {
             self.creative_active = false;
+            if let Some(creative) = self.creative.as_mut() {
+                creative.release_idle_vram();
+            }
             return;
         }
         let Some(photo_view) = self.photo_view.as_ref() else {
@@ -1266,9 +1276,12 @@ mod tests {
         );
         queue.write_buffer(gpu.uniform_buffer(), 0, bytemuck::bytes_of(&uniforms));
 
+        let unpadded_bpr = target_w * 16;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("parity readback"),
-            size: (target_w * target_h * 16) as u64,
+            size: u64::from(padded_bpr) * u64::from(target_h),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -1313,7 +1326,7 @@ mod tests {
                 buffer: &readback,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(target_w * 16),
+                    bytes_per_row: Some(padded_bpr),
                     rows_per_image: Some(target_h),
                 },
             },
@@ -1336,7 +1349,12 @@ mod tests {
         assert!(ready.load(std::sync::atomic::Ordering::Acquire));
 
         let data = slice.get_mapped_range().expect("mapped range");
-        let pixels: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
+        let mut pixels: Vec<[f32; 4]> = Vec::with_capacity((target_w * target_h) as usize);
+        for y in 0..target_h as usize {
+            let row_start = y * padded_bpr as usize;
+            let row_bytes = &data[row_start..row_start + unpadded_bpr as usize];
+            pixels.extend_from_slice(bytemuck::cast_slice(row_bytes));
+        }
         drop(data);
         readback.unmap();
         pixels

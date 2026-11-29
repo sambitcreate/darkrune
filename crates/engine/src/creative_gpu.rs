@@ -10,19 +10,20 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
+use half::f16;
 use rune_editor_core::creative::{
     CreativeLayer, CreativeLayerKind, CreativeStage, MAX_CREATIVE_LAYERS, MAX_GRADIENT_MAP_STOPS,
     MAX_TEXTURE_PASSES, TextureStackMode,
 };
 use rune_editor_core::creative_math::{
     PassUvTransform, derive_pass_uv_transform, derive_seed_u32, resolve_texture_stack_passes,
+    spatial_pyramid_dims,
 };
 use rune_editor_core::{
-    BUILTIN_TEXTURE_SIZE, BUILTIN_TEXTURE_SPECS, DevelopRecipe, LAYER_MASK_ATLAS_HEIGHT,
-    LAYER_MASK_ATLAS_WIDTH, LAYER_MASK_TILE_SIZE, LayerLumaRangeSpec, LayerMaskItem, MaskCombineOp,
-    MaskShape, PROCEDURAL_TEXTURE_SPECS, PROFILE_LUT_SIZE, ProfileLut3D, TextureBank, TextureTile,
-    canonical_profile_id, evaluate_spatial_mask_shape, resolve_profile_lut,
-    sample_tile_repeat_bilinear,
+    BUILTIN_TEXTURE_SIZE, BUILTIN_TEXTURE_SPECS, DevelopRecipe, LAYER_MASK_TILE_SIZE,
+    LayerMaskItem, MAX_MASKS_PER_LAYER, MaskShape, PROCEDURAL_TEXTURE_SPECS, PROFILE_LUT_SIZE,
+    ProfileLut3D, TextureBank, TextureTile, canonical_profile_id, evaluate_spatial_mask_shape,
+    resolve_profile_lut, sample_tile_repeat_bilinear,
 };
 
 use crate::DevelopUniforms;
@@ -125,11 +126,29 @@ fn hash_mask_items<H: Hasher>(masks: &[LayerMaskItem], h: &mut H) {
                 data_b64,
             } => {
                 5u8.hash(h);
-                width.hash(h);
-                height.hash(h);
-                data_b64.hash(h);
+                hash_raster_b64_compact(*width, *height, data_b64, h);
             }
         }
+    }
+}
+
+/// Compact O(1)-bounded content fingerprint for raster masks so 120Hz frame hashing never
+/// scans multi-megabyte `data_b64` strings every frame.
+fn hash_raster_b64_compact<H: Hasher>(width: u32, height: u32, data_b64: &str, h: &mut H) {
+    width.hash(h);
+    height.hash(h);
+    let bytes = data_b64.as_bytes();
+    bytes.len().hash(h);
+    if bytes.len() <= 4096 {
+        bytes.hash(h);
+        return;
+    }
+    const WINDOWS: usize = 64;
+    const WIN_LEN: usize = 64;
+    let max_start = bytes.len() - WIN_LEN;
+    for i in 0..WINDOWS {
+        let start = (i * max_start) / (WINDOWS - 1);
+        bytes[start..start + WIN_LEN].hash(h);
     }
 }
 
@@ -445,12 +464,15 @@ pub fn hash_creative_state<H: Hasher>(recipe: &DevelopRecipe, h: &mut H) {
 pub struct SpatialPassUniform {
     pub header: [u32; 4],
     pub dims: [u32; 4],
+    pub pyr_dims_0: [f32; 4],
     pub pyr_dims_a: [f32; 4],
     pub pyr_dims_b: [f32; 4],
-    pub luma_mask: [f32; 4],
+    pub crop_rect: [f32; 4],
+    pub blend_if: [f32; 4],
+    pub mask_ops: [u32; 4],
+    pub luma_masks: [[f32; 4]; MAX_MASKS_PER_LAYER],
     pub p0: [f32; 4],
     pub p1: [f32; 4],
-    pub _pad: [f32; 4],
 }
 
 #[repr(C)]
@@ -460,7 +482,8 @@ pub struct CreativeLayerGpu {
     pub extra: [u32; 4],
     pub weights: [f32; 4],
     pub blend_if: [f32; 4],
-    pub luma_mask: [f32; 4],
+    pub mask_ops: [u32; 4],
+    pub luma_masks: [[f32; 4]; MAX_MASKS_PER_LAYER],
     pub p0: [f32; 4],
     pub p1: [f32; 4],
     pub p2: [f32; 4],
@@ -485,6 +508,12 @@ pub struct CreativeStackBuffer {
     pub grad_stops: [[f32; 4]; MAX_CREATIVE_LAYERS * MAX_GRADIENT_MAP_STOPS],
 }
 
+const _: () = {
+    assert!(std::mem::size_of::<SpatialPassUniform>() == 224);
+    assert!(std::mem::size_of::<CreativeLayerGpu>() == 208);
+    assert!(std::mem::size_of::<CreativeTexPassGpu>() == 64);
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveHdrSource {
     DevelopedHdr,
@@ -492,13 +521,23 @@ enum ActiveHdrSource {
     OpticsB,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct CreativeMaskMeta {
     has_any_mask: bool,
     has_spatial: bool,
-    luma: LayerLumaRangeSpec,
-    luma_first: bool,
-    combine_op: MaskCombineOp,
+    mask_ops: [u32; MAX_MASKS_PER_LAYER],
+    luma_masks: [[f32; 4]; MAX_MASKS_PER_LAYER],
+}
+
+impl CreativeMaskMeta {
+    fn hash_into<H: Hasher>(&self, h: &mut H) {
+        self.has_any_mask.hash(h);
+        self.has_spatial.hash(h);
+        self.mask_ops.hash(h);
+        for lm in &self.luma_masks {
+            hash_f32_slice(lm, h);
+        }
+    }
 }
 
 struct HdrTarget {
@@ -542,8 +581,7 @@ struct SpatialPyramidGpu {
 
 impl SpatialPyramidGpu {
     fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let w0 = width.max(1);
-        let h0 = height.max(1);
+        let (w0, h0) = spatial_pyramid_dims(width, height);
         let w1 = w0.div_ceil(2).max(1);
         let h1 = h0.div_ceil(2).max(1);
         let w2 = w1.div_ceil(2).max(1);
@@ -561,6 +599,15 @@ impl SpatialPyramidGpu {
                 HdrTarget::new(device, "creative pyr4", w4, h4),
             ],
         }
+    }
+
+    fn dims_0(&self) -> [f32; 4] {
+        [
+            self.levels[0].width as f32,
+            self.levels[0].height as f32,
+            0.0,
+            0.0,
+        ]
     }
 
     fn dims_a(&self) -> [f32; 4] {
@@ -623,9 +670,10 @@ pub(crate) struct CreativeGpuState {
     creative_tex_array_view: wgpu::TextureView,
     user_tex_slots: [Option<String>; USER_TEX_SLOTS],
     user_tex_next_slot: usize,
-    creative_mask_atlas_tex: wgpu::Texture,
-    creative_mask_atlas_view: wgpu::TextureView,
-    uploaded_creative_masks: Option<Vec<Vec<LayerMaskItem>>>,
+    _creative_mask_dummy_tex: wgpu::Texture,
+    creative_mask_dummy_view: wgpu::TextureView,
+    creative_mask_atlas: Option<(wgpu::Texture, wgpu::TextureView)>,
+    uploaded_creative_masks_hash: Option<u64>,
     creative_mask_meta: [CreativeMaskMeta; MAX_CREATIVE_LAYERS],
     creative_lut_tex: wgpu::Texture,
     creative_lut_view: wgpu::TextureView,
@@ -745,6 +793,16 @@ impl CreativeGpuState {
                 tex2d_entry(5, true),
                 tex2d_entry(6, true),
                 tex2d_entry(7, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -846,7 +904,16 @@ impl CreativeGpuState {
                     },
                     count: None,
                 },
-                tex2d_entry(6, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 7,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -929,23 +996,27 @@ impl CreativeGpuState {
             }
         }
 
-        // Creative layer mask atlas (2048x2048 R8Unorm, 4x4 grid of 512x512 tiles)
-        let creative_mask_atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor creative mask atlas 2048x2048 r8unorm"),
+        // 1x1x1 dummy Rgba16Float D2Array used when no creative layer has spatial masks (0 MB idle VRAM).
+        // The real 512x512x12 Rgba16Float array (4 independent mask-item channels per layer) is allocated lazily.
+        let creative_mask_dummy_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rune-editor creative mask dummy 1x1x1 rgba16f"),
             size: wgpu::Extent3d {
-                width: LAYER_MASK_ATLAS_WIDTH,
-                height: LAYER_MASK_ATLAS_HEIGHT,
+                width: 1,
+                height: 1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
+            format: HDR_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let creative_mask_atlas_view =
-            creative_mask_atlas_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let creative_mask_dummy_view =
+            creative_mask_dummy_tex.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
 
         // Stacked 33x33x(33*4) Rgba16Float 3D LUT texture for up to 4 simultaneous FilmLut layers
         let lut_sz = PROFILE_LUT_SIZE as u32;
@@ -1003,14 +1074,57 @@ impl CreativeGpuState {
             creative_tex_array_view,
             user_tex_slots: std::array::from_fn(|_| None),
             user_tex_next_slot: 0,
-            creative_mask_atlas_tex,
-            creative_mask_atlas_view,
-            uploaded_creative_masks: None,
+            _creative_mask_dummy_tex: creative_mask_dummy_tex,
+            creative_mask_dummy_view,
+            creative_mask_atlas: None,
+            uploaded_creative_masks_hash: None,
             creative_mask_meta: [CreativeMaskMeta::default(); MAX_CREATIVE_LAYERS],
             creative_lut_tex,
             creative_lut_view,
             uploaded_lut_slots: std::array::from_fn(|_| None),
         }
+    }
+
+    /// Releases offscreen HDR render targets, the 5-level spatial pyramid, and the creative
+    /// mask atlas when the creative stack is empty/disabled so idle VRAM is returned immediately.
+    pub(crate) fn release_idle_vram(&mut self) {
+        let had_resources = self.developed_hdr.is_some()
+            || self.optics_a.is_some()
+            || self.optics_b.is_some()
+            || self.pyramid.is_some()
+            || self.creative_mask_atlas.is_some();
+        if !had_resources {
+            return;
+        }
+        self.developed_hdr = None;
+        self.optics_a = None;
+        self.optics_b = None;
+        self.pyramid = None;
+        self.creative_mask_atlas = None;
+        self.uploaded_creative_masks_hash = None;
+        self.creative_mask_meta = [CreativeMaskMeta::default(); MAX_CREATIVE_LAYERS];
+        self.hdr_cache_key = None;
+        self.optics_cache_key = None;
+        self.post_cache_key = None;
+        self.compose_bind_group = None;
+        self.compose_bg_key = None;
+        self.active_hdr_source = ActiveHdrSource::DevelopedHdr;
+        self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_allocated_offscreen_vram(&self) -> bool {
+        self.developed_hdr.is_some()
+            || self.optics_a.is_some()
+            || self.optics_b.is_some()
+            || self.pyramid.is_some()
+            || self.creative_mask_atlas.is_some()
+    }
+
+    fn active_mask_atlas_view(&self) -> &wgpu::TextureView {
+        self.creative_mask_atlas
+            .as_ref()
+            .map_or(&self.creative_mask_dummy_view, |(_, v)| v)
     }
 
     fn resolve_tex_slot(&mut self, queue: &wgpu::Queue, id: &str) -> u32 {
@@ -1044,45 +1158,81 @@ impl CreativeGpuState {
 
     fn ensure_creative_masks_uploaded(
         &mut self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         sanitized_layers: &[CreativeLayer],
     ) {
-        let unchanged = self.uploaded_creative_masks.as_ref().is_some_and(|cached| {
-            cached.len() == sanitized_layers.len()
-                && cached
-                    .iter()
-                    .zip(sanitized_layers.iter())
-                    .all(|(c, l)| c.as_slice() == l.masks.as_slice())
-        });
-        if unchanged {
+        let masks_hash = {
+            let mut h = DefaultHasher::new();
+            sanitized_layers.len().hash(&mut h);
+            for l in sanitized_layers {
+                hash_mask_items(&l.masks, &mut h);
+            }
+            h.finish()
+        };
+        if self.uploaded_creative_masks_hash == Some(masks_hash) {
             return;
         }
 
-        let (data, meta) = bake_creative_mask_atlas(sanitized_layers);
+        let (baked_layers, meta) = bake_creative_mask_atlas(sanitized_layers);
         self.creative_mask_meta = meta;
-        if meta.iter().any(|m| m.has_spatial) {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.creative_mask_atlas_tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(LAYER_MASK_ATLAS_WIDTH),
-                    rows_per_image: Some(LAYER_MASK_ATLAS_HEIGHT),
-                },
-                wgpu::Extent3d {
-                    width: LAYER_MASK_ATLAS_WIDTH,
-                    height: LAYER_MASK_ATLAS_HEIGHT,
-                    depth_or_array_layers: 1,
-                },
-            );
+        let any_spatial = meta.iter().any(|m| m.has_spatial);
+        if any_spatial {
+            if self.creative_mask_atlas.is_none() {
+                let tile_sz = LAYER_MASK_TILE_SIZE as u32;
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("rune-editor creative mask array 512x512x12 rgba16f"),
+                    size: wgpu::Extent3d {
+                        width: tile_sz,
+                        height: tile_sz,
+                        depth_or_array_layers: MAX_CREATIVE_LAYERS as u32,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: HDR_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                });
+                self.creative_mask_atlas = Some((tex, view));
+                self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
+            }
+            let (tex, _) = self.creative_mask_atlas.as_ref().unwrap();
+            let tile_sz = LAYER_MASK_TILE_SIZE as u32;
+            for (layer_idx, tile_rgba16f) in baked_layers {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: layer_idx as u32,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&tile_rgba16f),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(tile_sz * 8),
+                        rows_per_image: Some(tile_sz),
+                    },
+                    wgpu::Extent3d {
+                        width: tile_sz,
+                        height: tile_sz,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        } else if self.creative_mask_atlas.is_some() {
+            self.creative_mask_atlas = None;
+            self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
         }
-        self.uploaded_creative_masks =
-            Some(sanitized_layers.iter().map(|l| l.masks.clone()).collect());
+        self.uploaded_creative_masks_hash = Some(masks_hash);
     }
 
     fn ensure_film_lut_slot(
@@ -1146,7 +1296,7 @@ impl CreativeGpuState {
             .collect();
 
         // Ensure creative layer mask atlas is up to date before Pass 2 & Pass 3
-        self.ensure_creative_masks_uploaded(queue, &sanitized);
+        self.ensure_creative_masks_uploaded(device, queue, &sanitized);
 
         // Compute target HDR frame dimensions (1:1 up to 4096px)
         let max_dim = device.limits().max_texture_dimension_2d;
@@ -1261,15 +1411,34 @@ impl CreativeGpuState {
             .collect();
 
         if pre_indices.is_empty() {
+            if self.optics_a.is_some() || self.optics_b.is_some() || self.pyramid.is_some() {
+                self.optics_a = None;
+                self.optics_b = None;
+                self.pyramid = None;
+                self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
+            }
             self.active_hdr_source = ActiveHdrSource::DevelopedHdr;
             self.optics_cache_key = None;
         } else {
+            let crop_rect = if base_uniforms.overlay_flags[2] > 0.5 {
+                let cx = base_uniforms.geo_crop[0].clamp(0.0, 0.99);
+                let cy = base_uniforms.geo_crop[1].clamp(0.0, 0.99);
+                let cw = base_uniforms.geo_crop[2].clamp(0.01, (1.0 - cx).max(0.01));
+                let ch = base_uniforms.geo_crop[3].clamp(0.01, (1.0 - cy).max(0.01));
+                [cx, cy, cw, ch]
+            } else {
+                [0.0, 0.0, 1.0, 1.0]
+            };
+
             let optics_key = {
                 let mut h = DefaultHasher::new();
                 hdr_key.hash(&mut h);
+                hash_f32_slice(&crop_rect, &mut h);
                 pre_indices.len().hash(&mut h);
                 for &idx in &pre_indices {
+                    idx.hash(&mut h);
                     hash_creative_layer(&sanitized[idx], &mut h);
+                    self.creative_mask_meta[idx].hash_into(&mut h);
                 }
                 h.finish()
             };
@@ -1285,12 +1454,28 @@ impl CreativeGpuState {
                 });
                 if self.optics_a.is_none() {
                     self.optics_a = Some(HdrTarget::new(device, "creative optics_a", hdr_w, hdr_h));
+                    self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
                 }
-                if pre_indices.len() > 1 && self.optics_b.is_none() {
-                    self.optics_b = Some(HdrTarget::new(device, "creative optics_b", hdr_w, hdr_h));
+                if pre_indices.len() > 1 {
+                    if self.optics_b.is_none() {
+                        self.optics_b =
+                            Some(HdrTarget::new(device, "creative optics_b", hdr_w, hdr_h));
+                        self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
+                    }
+                } else if self.optics_b.is_some() {
+                    self.optics_b = None;
+                    self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
                 }
-                if need_pyramid && self.pyramid.is_none() {
-                    self.pyramid = Some(SpatialPyramidGpu::new(device, hdr_w, hdr_h));
+                if need_pyramid {
+                    let (want_pw, want_ph) = spatial_pyramid_dims(hdr_w, hdr_h);
+                    let need_pyr_alloc = self.pyramid.as_ref().is_none_or(|p| {
+                        p.levels[0].width != want_pw || p.levels[0].height != want_ph
+                    });
+                    if need_pyr_alloc {
+                        self.pyramid = Some(SpatialPyramidGpu::new(device, hdr_w, hdr_h));
+                    }
+                } else {
+                    self.pyramid = None;
                 }
 
                 // Collect all SpatialPassUniforms into one dynamic-offset upload buffer!
@@ -1298,11 +1483,13 @@ impl CreativeGpuState {
                 let mut encoded_ops: Vec<SpatialOp> = Vec::new();
                 let mut cur_src = ActiveHdrSource::DevelopedHdr;
 
-                let (pyr_dims_a, pyr_dims_b) = self
+                let (pyr_dims_0, pyr_dims_a, pyr_dims_b) = self
                     .pyramid
                     .as_ref()
-                    .map(|p| (p.dims_a(), p.dims_b()))
-                    .unwrap_or(([1.0; 4], [1.0; 4]));
+                    .map(|p| (p.dims_0(), p.dims_a(), p.dims_b()))
+                    .unwrap_or(([1.0, 1.0, 0.0, 0.0], [1.0; 4], [1.0; 4]));
+                let pyr0_w = self.pyramid.as_ref().map_or(1, |p| p.levels[0].width);
+                let pyr0_h = self.pyramid.as_ref().map_or(1, |p| p.levels[0].height);
 
                 for &layer_idx in &pre_indices {
                     let layer = &sanitized[layer_idx];
@@ -1313,14 +1500,13 @@ impl CreativeGpuState {
                         ActiveHdrSource::OpticsA => ActiveHdrSource::OpticsB,
                     };
                     let mask_meta = self.creative_mask_meta[layer_idx];
-                    let base_mask_flags = pack_spatial_mask_flags(layer.mask_inverted, &mask_meta);
-                    let luma_mask_vec = [
-                        mask_meta.luma.low,
-                        mask_meta.luma.high,
-                        mask_meta.luma.low_falloff,
-                        mask_meta.luma.high_falloff,
-                    ];
-                    let luma_op_u32 = mask_meta.combine_op.to_uniform_f32() as u32;
+                    let mut base_mask_flags =
+                        pack_spatial_mask_flags(layer.mask_inverted, &mask_meta);
+                    if layer.blend_if_underlying.is_some() {
+                        base_mask_flags |= 1 << 7;
+                    }
+                    let bif = layer.blend_if_underlying.unwrap_or_default();
+                    let blend_if_vec = [bif.black_lo, bif.black_hi, bif.white_lo, bif.white_hi];
 
                     match &layer.kind {
                         CreativeLayerKind::Halation {
@@ -1331,17 +1517,20 @@ impl CreativeGpuState {
                             red_shift,
                             tint,
                         } => {
-                            // 1. Extract bright -> pyr[0]
+                            // 1. Extract bright + box-downsample -> pyr[0] (reference dims)
                             let step = uniform_steps.len() as u32;
                             uniform_steps.push(SpatialPassUniform {
                                 header: [0, 0, 0, 0],
-                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
+                                pyr_dims_0,
                                 pyr_dims_a,
                                 pyr_dims_b,
-                                luma_mask: [0.0; 4],
+                                crop_rect,
+                                blend_if: [0.0; 4],
+                                mask_ops: [0; 4],
+                                luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
                                 p0: [*threshold, *red_shift, 0.0, 0.0],
                                 p1: [0.0; 4],
-                                _pad: [0.0; 4],
                             });
                             encoded_ops.push(SpatialOp::Extract { src: cur_src, step });
 
@@ -1350,32 +1539,34 @@ impl CreativeGpuState {
                                 let step = uniform_steps.len() as u32;
                                 uniform_steps.push(SpatialPassUniform {
                                     header: [2, if mip == 1 { 1 } else { 0 }, 0, 0],
-                                    dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                    dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
+                                    pyr_dims_0,
                                     pyr_dims_a,
                                     pyr_dims_b,
-                                    luma_mask: [0.0; 4],
+                                    crop_rect,
+                                    blend_if: [0.0; 4],
+                                    mask_ops: [0; 4],
+                                    luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
                                     p0: [0.0; 4],
                                     p1: [0.0; 4],
-                                    _pad: [0.0; 4],
                                 });
-                                encoded_ops.push(SpatialOp::Downsample {
-                                    from_hdr: None,
-                                    dst_mip: mip,
-                                    step,
-                                });
+                                encoded_ops.push(SpatialOp::Downsample { dst_mip: mip, step });
                             }
 
                             // 3. Apply Halation
                             let step = uniform_steps.len() as u32;
                             uniform_steps.push(SpatialPassUniform {
-                                header: [3, base_mask_flags, layer_idx as u32, luma_op_u32],
+                                header: [3, base_mask_flags, layer_idx as u32, 0],
                                 dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_0,
                                 pyr_dims_a,
                                 pyr_dims_b,
-                                luma_mask: luma_mask_vec,
+                                crop_rect,
+                                blend_if: blend_if_vec,
+                                mask_ops: mask_meta.mask_ops,
+                                luma_masks: mask_meta.luma_masks,
                                 p0: [*amount, layer.opacity, *radius, *scatter],
                                 p1: [tint[0], tint[1], tint[2], 0.0],
-                                _pad: [0.0; 4],
                             });
                             encoded_ops.push(SpatialOp::Apply {
                                 src: cur_src,
@@ -1393,13 +1584,16 @@ impl CreativeGpuState {
                             let step = uniform_steps.len() as u32;
                             uniform_steps.push(SpatialPassUniform {
                                 header: [1, 0, 0, 0],
-                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
+                                pyr_dims_0,
                                 pyr_dims_a,
                                 pyr_dims_b,
-                                luma_mask: [0.0; 4],
+                                crop_rect,
+                                blend_if: [0.0; 4],
+                                mask_ops: [0; 4],
+                                luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
                                 p0: [*threshold, 0.0, 0.0, 0.0],
                                 p1: [0.0; 4],
-                                _pad: [0.0; 4],
                             });
                             encoded_ops.push(SpatialOp::Extract { src: cur_src, step });
 
@@ -1407,31 +1601,33 @@ impl CreativeGpuState {
                                 let step = uniform_steps.len() as u32;
                                 uniform_steps.push(SpatialPassUniform {
                                     header: [2, if mip == 1 { 1 } else { 0 }, 0, 0],
-                                    dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                    dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
+                                    pyr_dims_0,
                                     pyr_dims_a,
                                     pyr_dims_b,
-                                    luma_mask: [0.0; 4],
+                                    crop_rect,
+                                    blend_if: [0.0; 4],
+                                    mask_ops: [0; 4],
+                                    luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
                                     p0: [0.0; 4],
                                     p1: [0.0; 4],
-                                    _pad: [0.0; 4],
                                 });
-                                encoded_ops.push(SpatialOp::Downsample {
-                                    from_hdr: None,
-                                    dst_mip: mip,
-                                    step,
-                                });
+                                encoded_ops.push(SpatialOp::Downsample { dst_mip: mip, step });
                             }
 
                             let step = uniform_steps.len() as u32;
                             uniform_steps.push(SpatialPassUniform {
-                                header: [4, base_mask_flags, layer_idx as u32, luma_op_u32],
+                                header: [4, base_mask_flags, layer_idx as u32, 0],
                                 dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_0,
                                 pyr_dims_a,
                                 pyr_dims_b,
-                                luma_mask: luma_mask_vec,
+                                crop_rect,
+                                blend_if: blend_if_vec,
+                                mask_ops: mask_meta.mask_ops,
+                                luma_masks: mask_meta.luma_masks,
                                 p0: [*amount, layer.opacity, *radius, *warmth],
                                 p1: [*contrast_preserve, 0.0, 0.0, 0.0],
-                                _pad: [0.0; 4],
                             });
                             encoded_ops.push(SpatialOp::Apply {
                                 src: cur_src,
@@ -1447,38 +1643,57 @@ impl CreativeGpuState {
                             tilt_deg,
                             linear_band,
                         } => {
-                            // Downsample cur_src directly into pyr[1..=4] (no Karis)
+                            // 1. Copy/area-downsample cur_src into reference pyr[0] (kind == 7)
+                            let step = uniform_steps.len() as u32;
+                            uniform_steps.push(SpatialPassUniform {
+                                header: [7, 0, 0, 0],
+                                dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
+                                pyr_dims_0,
+                                pyr_dims_a,
+                                pyr_dims_b,
+                                crop_rect,
+                                blend_if: [0.0; 4],
+                                mask_ops: [0; 4],
+                                luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
+                                p0: [0.0; 4],
+                                p1: [0.0; 4],
+                            });
+                            encoded_ops.push(SpatialOp::Extract { src: cur_src, step });
+
+                            // 2. Downsample pyr[0] -> pyr[1..=4] (no Karis)
                             for mip in 1..5usize {
                                 let step = uniform_steps.len() as u32;
                                 uniform_steps.push(SpatialPassUniform {
                                     header: [2, 0, 0, 0],
-                                    dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                    dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
+                                    pyr_dims_0,
                                     pyr_dims_a,
                                     pyr_dims_b,
-                                    luma_mask: [0.0; 4],
+                                    crop_rect,
+                                    blend_if: [0.0; 4],
+                                    mask_ops: [0; 4],
+                                    luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
                                     p0: [0.0; 4],
                                     p1: [0.0; 4],
-                                    _pad: [0.0; 4],
                                 });
-                                encoded_ops.push(SpatialOp::Downsample {
-                                    from_hdr: if mip == 1 { Some(cur_src) } else { None },
-                                    dst_mip: mip,
-                                    step,
-                                });
+                                encoded_ops.push(SpatialOp::Downsample { dst_mip: mip, step });
                             }
 
                             let (sa, ca) = tilt_deg.to_radians().sin_cos();
                             let flags = base_mask_flags | u32::from(*linear_band);
                             let step = uniform_steps.len() as u32;
                             uniform_steps.push(SpatialPassUniform {
-                                header: [5, flags, layer_idx as u32, luma_op_u32],
+                                header: [5, flags, layer_idx as u32, 0],
                                 dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_0,
                                 pyr_dims_a,
                                 pyr_dims_b,
-                                luma_mask: luma_mask_vec,
+                                crop_rect,
+                                blend_if: blend_if_vec,
+                                mask_ops: mask_meta.mask_ops,
+                                luma_masks: mask_meta.luma_masks,
                                 p0: [*amount, layer.opacity, focus_center[0], focus_center[1]],
                                 p1: [*focus_radius, *feather, sa, ca],
-                                _pad: [0.0; 4],
                             });
                             encoded_ops.push(SpatialOp::Apply {
                                 src: cur_src,
@@ -1496,14 +1711,17 @@ impl CreativeGpuState {
                             let use_angle = if angle_deg.abs() > 1e-4 { 1.0 } else { 0.0 };
                             let step = uniform_steps.len() as u32;
                             uniform_steps.push(SpatialPassUniform {
-                                header: [6, base_mask_flags, layer_idx as u32, luma_op_u32],
+                                header: [6, base_mask_flags, layer_idx as u32, 0],
                                 dims: [hdr_w, hdr_h, hdr_w, hdr_h],
+                                pyr_dims_0,
                                 pyr_dims_a,
                                 pyr_dims_b,
-                                luma_mask: luma_mask_vec,
+                                crop_rect,
+                                blend_if: blend_if_vec,
+                                mask_ops: mask_meta.mask_ops,
+                                luma_masks: mask_meta.luma_masks,
                                 p0: [*amount, layer.opacity, *radial_falloff, use_angle],
                                 p1: [sa, ca, *cyan_red_balance, 0.0],
-                                _pad: [0.0; 4],
                             });
                             encoded_ops.push(SpatialOp::Apply {
                                 src: cur_src,
@@ -1532,6 +1750,7 @@ impl CreativeGpuState {
                 let dev_view = &self.developed_hdr.as_ref().unwrap().view;
                 let opt_a_view = &self.optics_a.as_ref().unwrap().view;
                 let opt_b_view = self.optics_b.as_ref().map(|t| &t.view);
+                let mask_atlas_view = self.active_mask_atlas_view();
                 let get_hdr_view = |src: ActiveHdrSource| -> &wgpu::TextureView {
                     match src {
                         ActiveHdrSource::DevelopedHdr => dev_view,
@@ -1539,16 +1758,17 @@ impl CreativeGpuState {
                         ActiveHdrSource::OpticsB => opt_b_view.unwrap_or(opt_a_view),
                     }
                 };
-                // Fallback dummy view for pyr1..4 when ChromaticDispersion runs without a pyramid
-                let (p1_v, p2_v, p3_v, p4_v) = if let Some(ref pyr) = self.pyramid {
+                // Fallback dummy view for pyr0..4 when ChromaticDispersion runs without a pyramid
+                let (p0_v, p1_v, p2_v, p3_v, p4_v) = if let Some(ref pyr) = self.pyramid {
                     (
+                        &pyr.levels[0].view,
                         &pyr.levels[1].view,
                         &pyr.levels[2].view,
                         &pyr.levels[3].view,
                         &pyr.levels[4].view,
                     )
                 } else {
-                    (dev_view, dev_view, dev_view, dev_view)
+                    (dev_view, dev_view, dev_view, dev_view, dev_view)
                 };
 
                 let u_size = std::mem::size_of::<SpatialPassUniform>() as u64;
@@ -1587,16 +1807,9 @@ impl CreativeGpuState {
                             pass.set_bind_group(0, &bg, &[step * self.spatial_stride]);
                             pass.draw(0..3, 0..1);
                         }
-                        SpatialOp::Downsample {
-                            from_hdr,
-                            dst_mip,
-                            step,
-                        } => {
+                        SpatialOp::Downsample { dst_mip, step } => {
                             let pyr = self.pyramid.as_ref().unwrap();
-                            let src_view = match from_hdr {
-                                Some(hsrc) => get_hdr_view(hsrc),
-                                None => &pyr.levels[dst_mip - 1].view,
-                            };
+                            let src_view = &pyr.levels[dst_mip - 1].view;
                             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                                 label: Some("creative downsample bg"),
                                 layout: &self.spatial_bgl_a,
@@ -1653,24 +1866,28 @@ impl CreativeGpuState {
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 3,
-                                        resource: wgpu::BindingResource::TextureView(p1_v),
+                                        resource: wgpu::BindingResource::TextureView(p0_v),
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 4,
-                                        resource: wgpu::BindingResource::TextureView(p2_v),
+                                        resource: wgpu::BindingResource::TextureView(p1_v),
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 5,
-                                        resource: wgpu::BindingResource::TextureView(p3_v),
+                                        resource: wgpu::BindingResource::TextureView(p2_v),
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 6,
-                                        resource: wgpu::BindingResource::TextureView(p4_v),
+                                        resource: wgpu::BindingResource::TextureView(p3_v),
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 7,
+                                        resource: wgpu::BindingResource::TextureView(p4_v),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 8,
                                         resource: wgpu::BindingResource::TextureView(
-                                            &self.creative_mask_atlas_view,
+                                            mask_atlas_view,
                                         ),
                                     },
                                 ],
@@ -1699,9 +1916,11 @@ impl CreativeGpuState {
                 dir.hash(&mut h);
             }
             sanitized.len().hash(&mut h);
-            for layer in &sanitized {
+            for (orig_idx, layer) in sanitized.iter().enumerate() {
                 if layer.stage() == CreativeStage::PostTonemapDisplay {
+                    orig_idx.hash(&mut h);
                     hash_creative_layer(layer, &mut h);
+                    self.creative_mask_meta[orig_idx].hash_into(&mut h);
                 }
             }
             h.finish()
@@ -1762,9 +1981,7 @@ impl CreativeGpuState {
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
-                        resource: wgpu::BindingResource::TextureView(
-                            &self.creative_mask_atlas_view,
-                        ),
+                        resource: wgpu::BindingResource::TextureView(self.active_mask_atlas_view()),
                     },
                     wgpu::BindGroupEntry {
                         binding: 7,
@@ -1866,37 +2083,19 @@ impl CreativeGpuState {
             if mask_meta.has_spatial {
                 flags |= 1 << 2;
             }
-            if mask_meta.luma.enabled {
-                flags |= 1 << 3;
-            }
-            if mask_meta.luma.inverted {
-                flags |= 1 << 4;
-            }
             if layer.blend_if_underlying.is_some() {
                 flags |= 1 << 5;
-            }
-            if mask_meta.luma_first {
-                flags |= 1 << 8;
             }
 
             let bif = layer.blend_if_underlying.unwrap_or_default();
             let layer_seed_u32 = derive_seed_u32(look_seed, layer.seed, 0);
             let mut gpu_layer = CreativeLayerGpu {
                 header: [0, layer.blend_mode.to_uniform_u32(), layer_seed_u32, flags],
-                extra: [
-                    orig_idx as u32,
-                    mask_meta.combine_op.to_uniform_f32() as u32,
-                    0,
-                    0,
-                ],
+                extra: [orig_idx as u32, 0, 0, 0],
                 weights: [layer.opacity, layer.fill_opacity, 0.0, 0.0],
                 blend_if: [bif.black_lo, bif.black_hi, bif.white_lo, bif.white_hi],
-                luma_mask: [
-                    mask_meta.luma.low,
-                    mask_meta.luma.high,
-                    mask_meta.luma.low_falloff,
-                    mask_meta.luma.high_falloff,
-                ],
+                mask_ops: mask_meta.mask_ops,
+                luma_masks: mask_meta.luma_masks,
                 p0: [0.0; 4],
                 p1: [0.0; 4],
                 p2: [0.0; 4],
@@ -2222,7 +2421,6 @@ enum SpatialOp {
         step: u32,
     },
     Downsample {
-        from_hdr: Option<ActiveHdrSource>,
         dst_mip: usize,
         step: u32,
     },
@@ -2275,15 +2473,6 @@ fn pack_spatial_mask_flags(mask_inverted: bool, meta: &CreativeMaskMeta) -> u32 
     if meta.has_spatial {
         f |= 1 << 3;
     }
-    if meta.luma.enabled {
-        f |= 1 << 4;
-    }
-    if meta.luma.inverted {
-        f |= 1 << 5;
-    }
-    if meta.luma_first {
-        f |= 1 << 6;
-    }
     f
 }
 
@@ -2329,7 +2518,11 @@ fn compute_hdr_size(image_size: [u32; 2], uniforms: &DevelopUniforms, max_dim: u
         let ch = uniforms.geo_crop[3].clamp(0.01, (1.0 - cy).max(0.01));
         ((ori_w * cw).round().max(1.0), (ori_h * ch).round().max(1.0))
     };
-    let cap = max_dim.clamp(1, 4096) as f32;
+    // Preserve full 1:1 sharpness up to 8192px when zoomed in (>105%) or inspecting via the GPU
+    // loupe, while keeping fit-view HDR targets capped at 4096px for fast Pass 1 & low VRAM.
+    let zoomed_or_loupe = uniforms.camera[0] > 1.05 || uniforms.viewport_extra[1] > 0.5;
+    let max_cap = if zoomed_or_loupe { 8192 } else { 4096 };
+    let cap = max_dim.clamp(1, max_cap) as f32;
     let long_edge = fw.max(fh);
     if long_edge > cap {
         let s = cap / long_edge;
@@ -2521,28 +2714,36 @@ fn write_creative_lut_slot(
     );
 }
 
-/// Bakes creative layer spatial masks into a `2048x2048` `R8Unorm` atlas (matching `LayerMaskAtlas`
-/// tile layout `0..12`) with exact parity to `creative_math::evaluate_creative_layer_mask`.
+type BakedMaskTile = (usize, Vec<[f16; 4]>);
+
+/// Bakes each creative layer's spatial mask items into per-item RGBA16F channels (`0..4`) of its
+/// `512×512` array slice (`0..12`), preserving exact ordered evaluation of mixed `Add`/`Subtract`/
+/// `Intersect` chains with multiple `LumaRange` and spatial items matching
+/// `creative_math::PreparedLayerMasks::evaluate` 1:1 with zero u8 quantization loss.
 fn bake_creative_mask_atlas(
     layers: &[CreativeLayer],
-) -> (Vec<u8>, [CreativeMaskMeta; MAX_CREATIVE_LAYERS]) {
+) -> (Vec<BakedMaskTile>, [CreativeMaskMeta; MAX_CREATIVE_LAYERS]) {
     type DecodedRaster = (u32, u32, Vec<u8>);
     let mut meta = [CreativeMaskMeta::default(); MAX_CREATIVE_LAYERS];
-    let atlas_w = LAYER_MASK_ATLAS_WIDTH as usize;
-    let atlas_h = LAYER_MASK_ATLAS_HEIGHT as usize;
-    let mut data = Vec::new();
+    let mut baked_tiles: Vec<(usize, Vec<[f16; 4]>)> = Vec::new();
+    let tile_sz = LAYER_MASK_TILE_SIZE;
+    let denom = (tile_sz - 1) as f32;
 
     for (layer_idx, layer) in layers.iter().take(MAX_CREATIVE_LAYERS).enumerate() {
-        let mut spatial_items: Vec<(&LayerMaskItem, Option<DecodedRaster>)> = Vec::new();
-        let mut luma = LayerLumaRangeSpec::default();
+        let mut mask_ops = [0u32; MAX_MASKS_PER_LAYER];
+        let mut luma_masks = [[0.0f32; 4]; MAX_MASKS_PER_LAYER];
+        let mut spatial_slots: Vec<(usize, &LayerMaskItem, Option<DecodedRaster>)> = Vec::new();
         let mut has_any_enabled = false;
-        let mut luma_first = false;
-        let mut combine_op = MaskCombineOp::Add;
 
-        for item in &layer.masks {
-            if !item.enabled {
-                continue;
-            }
+        for (slot_idx, item) in layer
+            .masks
+            .iter()
+            .filter(|m| m.enabled)
+            .take(MAX_MASKS_PER_LAYER)
+            .enumerate()
+        {
+            has_any_enabled = true;
+            let op_code = item.op.to_uniform_f32() as u32;
             if let MaskShape::LumaRange {
                 low,
                 high,
@@ -2550,61 +2751,35 @@ fn bake_creative_mask_atlas(
                 high_falloff,
             } = item.shape
             {
-                if !luma.enabled {
-                    luma = LayerLumaRangeSpec {
-                        enabled: true,
-                        low,
-                        high,
-                        low_falloff,
-                        high_falloff,
-                        op: item.op,
-                        inverted: item.inverted,
-                    };
-                    if !has_any_enabled {
-                        luma_first = true;
-                    } else {
-                        combine_op = item.op;
-                    }
-                }
+                mask_ops[slot_idx] = 2u32 | (op_code << 2) | (u32::from(item.inverted) << 4);
+                luma_masks[slot_idx] = [low, high, low_falloff, high_falloff];
             } else {
-                if luma_first && spatial_items.is_empty() {
-                    combine_op = item.op;
-                }
+                mask_ops[slot_idx] = 1u32 | (op_code << 2);
                 let decoded = item.shape.decode_raster_u8();
-                spatial_items.push((item, decoded));
+                spatial_slots.push((slot_idx, item, decoded));
             }
-            has_any_enabled = true;
         }
 
+        let has_spatial = !spatial_slots.is_empty();
         meta[layer_idx] = CreativeMaskMeta {
             has_any_mask: has_any_enabled,
-            has_spatial: !spatial_items.is_empty(),
-            luma,
-            luma_first,
-            combine_op,
+            has_spatial,
+            mask_ops,
+            luma_masks,
         };
 
-        if spatial_items.is_empty() {
+        if !has_spatial {
             continue;
         }
-        if data.is_empty() {
-            data = vec![0u8; atlas_w * atlas_h];
-        }
 
-        let tile_col = layer_idx % 4;
-        let tile_row = layer_idx / 4;
-        let base_x = tile_col * LAYER_MASK_TILE_SIZE;
-        let base_y = tile_row * LAYER_MASK_TILE_SIZE;
-        let denom = (LAYER_MASK_TILE_SIZE - 1) as f32;
-
-        for ly in 0..LAYER_MASK_TILE_SIZE {
+        let mut tile = vec![[f16::ZERO; 4]; tile_sz * tile_sz];
+        for ly in 0..tile_sz {
             let v = ly as f32 / denom;
-            let row_off = (base_y + ly) * atlas_w + base_x;
-            for lx in 0..LAYER_MASK_TILE_SIZE {
+            let row_off = ly * tile_sz;
+            for lx in 0..tile_sz {
                 let u = lx as f32 / denom;
-                let mut acc = 0.0_f32;
-                let mut has_any = false;
-                for (item, raster_opt) in &spatial_items {
+                let mut channels = [f16::ZERO; 4];
+                for &(slot_idx, item, ref raster_opt) in &spatial_slots {
                     let mut val = if let Some((rw, rh, bytes)) = raster_opt {
                         sample_raster_u8_local(bytes, *rw, *rh, u, v)
                     } else if matches!(item.shape, MaskShape::RasterMask { .. }) {
@@ -2615,19 +2790,15 @@ fn bake_creative_mask_atlas(
                     if item.inverted {
                         val = 1.0 - val;
                     }
-                    if !has_any {
-                        acc = val;
-                        has_any = true;
-                    } else {
-                        acc = item.op.combine(acc, val);
-                    }
+                    channels[slot_idx] = f16::from_f32(val.clamp(0.0, 1.0));
                 }
-                data[row_off + lx] = (acc.clamp(0.0, 1.0) * 255.0).round() as u8;
+                tile[row_off + lx] = channels;
             }
         }
+        baked_tiles.push((layer_idx, tile));
     }
 
-    (data, meta)
+    (baked_tiles, meta)
 }
 
 #[inline]

@@ -7,6 +7,40 @@ use crate::tests::{block_on_simple, render_offscreen_rgba32f};
 use crate::*;
 use rune_editor_core::DevelopRecipe;
 
+/// Acquires a headless wgpu device for GPU/CPU parity tests.
+/// Fails loudly if no GPU adapter/device is available unless `RUNE_ALLOW_NO_GPU=1` is explicitly set.
+fn require_gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let allow_no_gpu = std::env::var("RUNE_ALLOW_NO_GPU")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let instance = wgpu::Instance::default();
+    let adapter = match block_on_simple(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    })) {
+        Ok(a) => a,
+        Err(err) if allow_no_gpu => {
+            eprintln!("RUNE_ALLOW_NO_GPU=1: skipping GPU parity test ({err})");
+            return None;
+        }
+        Err(err) => panic!(
+            "GPU adapter unavailable for parity test ({err}); set RUNE_ALLOW_NO_GPU=1 to skip explicitly"
+        ),
+    };
+    match block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor::default())) {
+        Ok(dq) => Some(dq),
+        Err(err) if allow_no_gpu => {
+            eprintln!("RUNE_ALLOW_NO_GPU=1: skipping GPU parity test ({err})");
+            None
+        }
+        Err(err) => panic!(
+            "GPU device creation failed for parity test ({err}); set RUNE_ALLOW_NO_GPU=1 to skip explicitly"
+        ),
+    }
+}
+
 /// Renders `recipe` on the GPU (1:1 40x40 interior of a 96x96 target) and on the CPU export path,
 /// returning the max sRGB abs difference over the 36x36 interior.
 fn max_spatial_parity_diff(
@@ -203,18 +237,7 @@ fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
 
 #[test]
 fn gpu_cpu_parity_develop_tools_wave() {
-    let instance = wgpu::Instance::default();
-    let Ok(adapter) = block_on_simple(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    })) else {
-        return;
-    };
-    let Ok((device, queue)) =
-        block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-    else {
+    let Some((device, queue)) = require_gpu_device() else {
         return;
     };
     let mut gpu = DevelopGpuResources::new(&device);
@@ -523,18 +546,7 @@ fn gpu_cpu_parity_creative_all_14_blend_modes_special8_and_blend_if() {
         BlendIfRange, BlendMode, CreativeLayer, CreativeLayerKind, LightLeakStyle,
     };
 
-    let instance = wgpu::Instance::default();
-    let Ok(adapter) = block_on_simple(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    })) else {
-        return;
-    };
-    let Ok((device, queue)) =
-        block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-    else {
+    let Some((device, queue)) = require_gpu_device() else {
         return;
     };
     let mut gpu = DevelopGpuResources::new(&device);
@@ -586,18 +598,7 @@ fn gpu_cpu_parity_creative_all_layer_kinds_masks_and_seeds() {
     };
     use rune_editor_core::{LayerMaskItem, MaskCombineOp, MaskShape};
 
-    let instance = wgpu::Instance::default();
-    let Ok(adapter) = block_on_simple(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    })) else {
-        return;
-    };
-    let Ok((device, queue)) =
-        block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-    else {
+    let Some((device, queue)) = require_gpu_device() else {
         return;
     };
     let mut gpu = DevelopGpuResources::new(&device);
@@ -1290,5 +1291,622 @@ fn gpu_cpu_parity_creative_all_layer_kinds_masks_and_seeds() {
         "creative parity ({} cases): {}",
         report.len(),
         report.join(", ")
+    );
+}
+
+/// Builds a deterministic non-square (`w × h`) HDR test scene with a bright specular sun disc
+/// at normalized `(0.35, 0.45)`, smooth color gradients, and deep shadows so spatial optics
+/// footprints, borders, Blend-If, and masks can be compared across resolutions.
+fn creative_rect_hdr_image(w: u32, h: u32) -> LinearImage {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            let mut r = 0.04 + 0.48 * u * u;
+            let mut g = 0.05 + 0.42 * v;
+            let mut b = 0.07 + 0.35 * (1.0 - u) * (0.4 + 0.6 * v);
+            let dx = (u - 0.35) * (w as f32 / h as f32);
+            let dy = v - 0.45;
+            let d2 = dx * dx + dy * dy;
+            let rad2 = 0.08 * 0.08;
+            if d2 < rad2 {
+                let peak = (1.0 - d2 / rad2).powi(2) * 3.2;
+                r += peak * 1.1;
+                g += peak * 0.92;
+                b += peak * 0.72;
+            }
+            rgba.push(half::f16::from_f32(r));
+            rgba.push(half::f16::from_f32(g));
+            rgba.push(half::f16::from_f32(b));
+            rgba.push(half::f16::ONE);
+        }
+    }
+    LinearImage {
+        width: w,
+        height: h,
+        rgba16f: rgba,
+        histogram_proxy: vec![[0.2, 0.2, 0.2]],
+        display_name: format!("creative_rect_{w}x{h}"),
+        source_path: None,
+        format_label: "TEST".to_owned(),
+        exif: None,
+        camera_calibration: None,
+    }
+}
+
+/// Renders an arbitrary `(w × h)` image 1:1 on GPU (inside `(w + 56) × (h + 56)` with `pad = 28`)
+/// and CPU export, returning `(max_srgb_diff, worst_pixel_report, gpu_srgb_frame)`.
+fn render_rect_creative_parity(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    gpu: &mut DevelopGpuResources,
+    img: &LinearImage,
+    recipe: &DevelopRecipe,
+) -> (f32, String, Vec<[f32; 3]>) {
+    let pad = 28u32;
+    let tw = img.width + pad * 2;
+    let th = img.height + pad * 2;
+    let cam = ViewportCamera::default();
+    let gpu_px = render_offscreen_rgba32f(device, queue, gpu, &cam, recipe, tw, th);
+    let (cw, ch, cpu_srgb) = rune_editor_decode::export::render_developed_srgb_f32(
+        img,
+        recipe,
+        &rune_editor_decode::ExportOptions::default(),
+    )
+    .expect("render cpu rect parity");
+    assert_eq!((cw, ch), (img.width, img.height));
+
+    let mut gpu_srgb = Vec::with_capacity((cw * ch) as usize);
+    let mut max_diff = 0.0_f32;
+    let mut worst = String::new();
+    for y in 0..ch {
+        for x in 0..cw {
+            let gp = gpu_px[((pad + y) * tw + (pad + x)) as usize];
+            let gs = [
+                rune_editor_core::linear_to_srgb(gp[0]),
+                rune_editor_core::linear_to_srgb(gp[1]),
+                rune_editor_core::linear_to_srgb(gp[2]),
+            ];
+            gpu_srgb.push(gs);
+            let cp = cpu_srgb[(y * cw + x) as usize];
+            for c in 0..3 {
+                let d = (gs[c] - cp[c]).abs();
+                if d > max_diff {
+                    max_diff = d;
+                    worst = format!("({x},{y}) ch={c} gpu={:.6} cpu={:.6}", gs[c], cp[c]);
+                }
+            }
+        }
+    }
+    (max_diff, worst, gpu_srgb)
+}
+
+#[test]
+fn gpu_cpu_parity_two_resolution_spatial_optics() {
+    use rune_editor_core::creative::{CreativeLayer, CreativeLayerKind};
+
+    let Some((device, queue)) = require_gpu_device() else {
+        return;
+    };
+    let mut gpu = DevelopGpuResources::new(&device);
+    let small = creative_rect_hdr_image(120, 80);
+    let large = creative_rect_hdr_image(360, 240);
+    let ref_over = creative_rect_hdr_image(1200, 800);
+
+    let optics_cases: [(&str, CreativeLayer); 3] = [
+        (
+            "halation",
+            CreativeLayer::new(
+                "hal_2res",
+                "Halation",
+                CreativeLayerKind::Halation {
+                    amount: 0.9,
+                    threshold: 0.8,
+                    radius: 1.1,
+                    scatter: 0.65,
+                    red_shift: 0.7,
+                    tint: [1.0, 0.28, 0.10],
+                },
+            ),
+        ),
+        (
+            "bloom",
+            CreativeLayer::new(
+                "bloom_2res",
+                "Bloom",
+                CreativeLayerKind::Bloom {
+                    amount: 0.85,
+                    threshold: 0.7,
+                    radius: 1.0,
+                    warmth: 0.3,
+                    contrast_preserve: 0.45,
+                },
+            ),
+        ),
+        (
+            "lens_blur",
+            CreativeLayer::new(
+                "blur_2res",
+                "Lens Blur",
+                CreativeLayerKind::LensBlur {
+                    amount: 0.8,
+                    focus_center: [0.5, 0.5],
+                    focus_radius: 0.18,
+                    feather: 0.3,
+                    tilt_deg: 0.0,
+                    linear_band: false,
+                },
+            ),
+        ),
+    ];
+
+    let mut report = Vec::new();
+    for (label, layer) in optics_cases {
+        let recipe = DevelopRecipe {
+            creative_layers: vec![layer],
+            ..DevelopRecipe::default()
+        };
+
+        gpu.ensure_image_uploaded(&device, &queue, 201, &small);
+        let (diff_s, worst_s, gpu_small) =
+            render_rect_creative_parity(&device, &queue, &mut gpu, &small, &recipe);
+        assert!(
+            diff_s < 2e-3,
+            "120x80 {label} GPU/CPU parity drift: max={diff_s:.6} at {worst_s}"
+        );
+
+        gpu.ensure_image_uploaded(&device, &queue, 202, &large);
+        let (diff_l, worst_l, gpu_large) =
+            render_rect_creative_parity(&device, &queue, &mut gpu, &large, &recipe);
+        assert!(
+            diff_l < 2e-3,
+            "360x240 {label} GPU/CPU parity drift: max={diff_l:.6} at {worst_l}"
+        );
+
+        // Box-downsample 360x240 GPU output 3x3 -> 120x80 and confirm the physical angular glow/blur
+        // footprint matches across a 3x resolution change!
+        let mut sum_abs = 0.0_f64;
+        let mut count = 0usize;
+        for y in 4..76u32 {
+            for x in 4..116u32 {
+                let mut avg = [0.0_f32; 3];
+                for oy in 0..3u32 {
+                    for ox in 0..3u32 {
+                        let p = gpu_large[((y * 3 + oy) * 360 + (x * 3 + ox)) as usize];
+                        avg[0] += p[0];
+                        avg[1] += p[1];
+                        avg[2] += p[2];
+                    }
+                }
+                let s = gpu_small[(y * 120 + x) as usize];
+                for c in 0..3 {
+                    sum_abs += f64::from(((avg[c] / 9.0) - s[c]).abs());
+                    count += 1;
+                }
+            }
+        }
+        let mean_res_diff = (sum_abs / count as f64) as f32;
+        assert!(
+            mean_res_diff < 0.025,
+            "{label} 120x80 vs 360x240 angular footprint diverged: mean_diff={mean_res_diff:.4}"
+        );
+        report.push(format!(
+            "{label}(120:{diff_s:.2e}, 360:{diff_l:.2e}, 2res_mean:{mean_res_diff:.4})"
+        ));
+    }
+
+    // Also exercise the >1024px box-downsample into reference pyr0 (`1200x800 -> 1024x683`) on GPU+CPU!
+    let hal_over = DevelopRecipe {
+        creative_layers: vec![CreativeLayer::new(
+            "hal_over",
+            "Halation >1024",
+            CreativeLayerKind::Halation {
+                amount: 0.85,
+                threshold: 0.8,
+                radius: 0.9,
+                scatter: 0.6,
+                red_shift: 0.65,
+                tint: [1.0, 0.28, 0.10],
+            },
+        )],
+        ..DevelopRecipe::default()
+    };
+    gpu.ensure_image_uploaded(&device, &queue, 203, &ref_over);
+    let (diff_over, worst_over, _) =
+        render_rect_creative_parity(&device, &queue, &mut gpu, &ref_over, &hal_over);
+    assert!(
+        diff_over < 2e-3,
+        "1200x800 (>1024 ref pyr0) Halation GPU/CPU parity drift: max={diff_over:.6} at {worst_over}"
+    );
+    eprintln!(
+        "two-resolution spatial optics parity: {}, >1024_hal:{diff_over:.2e}",
+        report.join(", ")
+    );
+}
+
+#[test]
+fn gpu_cpu_parity_nonsquare_border_special8_and_pre_blend_if() {
+    use rune_editor_core::creative::{
+        BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind, LightLeakStyle,
+    };
+
+    let Some((device, queue)) = require_gpu_device() else {
+        return;
+    };
+    let mut gpu = DevelopGpuResources::new(&device);
+    let img = creative_rect_hdr_image(90, 60); // 3:2 non-square
+    gpu.ensure_image_uploaded(&device, &queue, 210, &img);
+
+    // 1. Aspect-correct 3:2 BorderFrame across all 4 styles
+    for style in BorderStyle::ALL {
+        let recipe = DevelopRecipe {
+            look_seed: 4242,
+            creative_layers: vec![CreativeLayer::new(
+                "brd_3x2",
+                "Border",
+                CreativeLayerKind::BorderFrame {
+                    style,
+                    width: 0.10,
+                    aspect_inner: 0.0,
+                    roughness: 0.35,
+                    corner_radius: if style == BorderStyle::CleanFrame {
+                        0.06
+                    } else {
+                        0.0
+                    },
+                    color: [0.96, 0.94, 0.90],
+                    inner_shadow: 0.4,
+                },
+            )],
+            ..DevelopRecipe::default()
+        };
+        let (diff, worst, gpu_frame) =
+            render_rect_creative_parity(&device, &queue, &mut gpu, &img, &recipe);
+        assert!(
+            diff < 2e-3,
+            "3:2 BorderFrame::{style:?} GPU/CPU parity drift: max={diff:.6} at {worst}"
+        );
+        if style == BorderStyle::CleanFrame {
+            // 10% of short edge (60px) = 6px on ALL 4 sides (not 9px on left/right!)
+            let is_border = |x: u32, y: u32| {
+                let p = gpu_frame[(y * 90 + x) as usize];
+                (p[0] - 0.96).abs() < 0.05 && (p[1] - 0.94).abs() < 0.05
+            };
+            let left_px = (0..30).take_while(|&x| is_border(x, 30)).count();
+            let top_px = (0..30).take_while(|&y| is_border(45, y)).count();
+            assert_eq!(
+                left_px, top_px,
+                "3:2 CleanFrame left ({left_px}px) and top ({top_px}px) border widths must match"
+            );
+            assert!(
+                (5..=7).contains(&left_px),
+                "expected ~6px border on 90x60 frame, got {left_px}px"
+            );
+        }
+    }
+
+    // 2. New Special-8 blend modes (VividLight, LinearLight, HardMix) with distinct fill vs opacity
+    for mode in [
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::HardMix,
+    ] {
+        let mut l_fill = CreativeLayer::new(
+            "sp8",
+            mode.label(),
+            CreativeLayerKind::LightLeak {
+                style: LightLeakStyle::CornerGlow,
+                amount: 0.95,
+                position: [0.4, 0.5],
+                angle_deg: 18.0,
+                spread: 0.8,
+                color_a: [0.94, 0.36, 0.12],
+                color_b: [0.16, 0.58, 0.92],
+            },
+        );
+        l_fill.blend_mode = mode;
+        l_fill.opacity = 1.0;
+        l_fill.fill_opacity = 0.38;
+        let recipe_fill = DevelopRecipe {
+            look_seed: 99,
+            creative_layers: vec![l_fill.clone()],
+            ..DevelopRecipe::default()
+        };
+        let (diff, worst, px_fill) =
+            render_rect_creative_parity(&device, &queue, &mut gpu, &img, &recipe_fill);
+        assert!(
+            diff < 2e-3,
+            "Special-8 {mode:?} GPU/CPU parity drift: max={diff:.6} at {worst}"
+        );
+
+        let mut l_op = l_fill;
+        l_op.opacity = 0.38;
+        l_op.fill_opacity = 1.0;
+        let recipe_op = DevelopRecipe {
+            look_seed: 99,
+            creative_layers: vec![l_op],
+            ..DevelopRecipe::default()
+        };
+        let (_, _, px_op) =
+            render_rect_creative_parity(&device, &queue, &mut gpu, &img, &recipe_op);
+        let sp8_delta = px_fill
+            .iter()
+            .zip(px_op.iter())
+            .map(|(a, b)| {
+                (a[0] - b[0])
+                    .abs()
+                    .max((a[1] - b[1]).abs())
+                    .max((a[2] - b[2]).abs())
+            })
+            .fold(0.0_f32, f32::max);
+        assert!(
+            sp8_delta > 0.02,
+            "Special-8 {mode:?} fill_opacity must differ from linear opacity (delta={sp8_delta:.4})"
+        );
+    }
+
+    // 3. Pre-tonemap Blend-If on all 4 pre-tonemap layer kinds (protect deep shadows where glow/blur lands)
+    let bif = Some(BlendIfRange::new(0.18, 0.32, 0.85, 0.98));
+    let pre_kinds: [(&str, CreativeLayerKind); 4] = [
+        (
+            "halation_bif",
+            CreativeLayerKind::Halation {
+                amount: 0.9,
+                threshold: 0.75,
+                radius: 0.7,
+                scatter: 0.6,
+                red_shift: 0.7,
+                tint: [1.0, 0.25, 0.08],
+            },
+        ),
+        (
+            "bloom_bif",
+            CreativeLayerKind::Bloom {
+                amount: 0.85,
+                threshold: 0.7,
+                radius: 0.65,
+                warmth: 0.25,
+                contrast_preserve: 0.4,
+            },
+        ),
+        (
+            "lens_blur_bif",
+            CreativeLayerKind::LensBlur {
+                amount: 0.8,
+                focus_center: [0.2, 0.2],
+                focus_radius: 0.1,
+                feather: 0.2,
+                tilt_deg: 0.0,
+                linear_band: false,
+            },
+        ),
+        (
+            "dispersion_bif",
+            CreativeLayerKind::ChromaticDispersion {
+                amount: 0.85,
+                radial_falloff: 0.4,
+                angle_deg: 25.0,
+                cyan_red_balance: 0.2,
+            },
+        ),
+    ];
+    for (label, kind) in pre_kinds {
+        let mut with_bif = CreativeLayer::new(label, label, kind.clone());
+        with_bif.blend_if_underlying = bif;
+        let recipe_bif = DevelopRecipe {
+            creative_layers: vec![with_bif],
+            ..DevelopRecipe::default()
+        };
+        let (diff, worst, px_bif) =
+            render_rect_creative_parity(&device, &queue, &mut gpu, &img, &recipe_bif);
+        assert!(
+            diff < 2e-3,
+            "Pre-tonemap Blend-If '{label}' GPU/CPU parity drift: max={diff:.6} at {worst}"
+        );
+
+        let without_bif = DevelopRecipe {
+            creative_layers: vec![CreativeLayer::new("no_bif", "no_bif", kind)],
+            ..DevelopRecipe::default()
+        };
+        let (_, _, px_no_bif) =
+            render_rect_creative_parity(&device, &queue, &mut gpu, &img, &without_bif);
+        let bif_delta = px_bif
+            .iter()
+            .zip(px_no_bif.iter())
+            .map(|(a, b)| {
+                (a[0] - b[0])
+                    .abs()
+                    .max((a[1] - b[1]).abs())
+                    .max((a[2] - b[2]).abs())
+            })
+            .fold(0.0_f32, f32::max);
+        assert!(
+            bif_delta > 0.01,
+            "Pre-tonemap Blend-If '{label}' had no visible effect (delta={bif_delta:.4})"
+        );
+    }
+}
+
+#[test]
+fn gpu_cpu_parity_layer_reorder_mask_cache_3item_masks_and_vram_hygiene() {
+    use rune_editor_core::creative::{CreativeLayer, CreativeLayerKind, GradientStop};
+    use rune_editor_core::{LayerMaskItem, MaskCombineOp, MaskShape};
+
+    let Some((device, queue)) = require_gpu_device() else {
+        return;
+    };
+    let mut gpu = DevelopGpuResources::new(&device);
+    let img = creative_rect_hdr_image(60, 40);
+    gpu.ensure_image_uploaded(&device, &queue, 220, &img);
+
+    // Build a small 16x16 raster mask (left half bright, right half dark)
+    let mut raster_raw = vec![0u8; 16 * 16];
+    for y in 0..16 {
+        for x in 0..16 {
+            raster_raw[y * 16 + x] = if x < 10 { 220 } else { 30 };
+        }
+    }
+    let raster_shape = MaskShape::from_raster_u8(16, 16, &raster_raw);
+
+    // 3-item mixed-op mask: [Radial(Add), LumaRange(Intersect), Linear(Add)] -> (R ∩ L) ∪ Lin
+    // (Old GPU code evaluated (R ∪ Lin) ∩ L and diverged from CPU!)
+    let mixed_3_masks = vec![
+        LayerMaskItem::new(MaskShape::RadialGradient {
+            center: [0.35, 0.45],
+            radius: [0.30, 0.30],
+            angle_deg: 0.0,
+            feather: 0.45,
+        }),
+        LayerMaskItem {
+            enabled: true,
+            op: MaskCombineOp::Intersect,
+            inverted: false,
+            shape: MaskShape::LumaRange {
+                low: 0.30,
+                high: 0.90,
+                low_falloff: 0.15,
+                high_falloff: 0.10,
+            },
+            feather: 0.0,
+            source: None,
+        },
+        LayerMaskItem {
+            enabled: true,
+            op: MaskCombineOp::Add,
+            inverted: false,
+            shape: MaskShape::LinearGradient {
+                start: [0.55, 0.0],
+                end: [0.95, 1.0],
+                feather: 0.5,
+            },
+            feather: 0.0,
+            source: None,
+        },
+    ];
+
+    // 4-item mask with TWO LumaRanges + Subtract spatial + Intersect RasterMask
+    let mixed_4_masks = vec![
+        LayerMaskItem {
+            enabled: true,
+            op: MaskCombineOp::Add,
+            inverted: false,
+            shape: MaskShape::LumaRange {
+                low: 0.05,
+                high: 0.50,
+                low_falloff: 0.05,
+                high_falloff: 0.12,
+            },
+            feather: 0.0,
+            source: None,
+        },
+        LayerMaskItem {
+            enabled: true,
+            op: MaskCombineOp::Subtract,
+            inverted: false,
+            shape: MaskShape::RadialGradient {
+                center: [0.3, 0.5],
+                radius: [0.22, 0.25],
+                angle_deg: 0.0,
+                feather: 0.35,
+            },
+            feather: 0.0,
+            source: None,
+        },
+        LayerMaskItem {
+            enabled: true,
+            op: MaskCombineOp::Add,
+            inverted: false,
+            shape: MaskShape::LumaRange {
+                low: 0.65,
+                high: 1.0,
+                low_falloff: 0.10,
+                high_falloff: 0.0,
+            },
+            feather: 0.0,
+            source: None,
+        },
+        LayerMaskItem {
+            enabled: true,
+            op: MaskCombineOp::Intersect,
+            inverted: false,
+            shape: raster_shape,
+            feather: 0.0,
+            source: None,
+        },
+    ];
+
+    let mut pre_layer = CreativeLayer::new(
+        "pre_hal",
+        "Masked Halation",
+        CreativeLayerKind::Halation {
+            amount: 0.9,
+            threshold: 0.75,
+            radius: 0.65,
+            scatter: 0.55,
+            red_shift: 0.7,
+            tint: [1.0, 0.25, 0.08],
+        },
+    );
+    pre_layer.masks = mixed_3_masks;
+
+    let mut post_layer = CreativeLayer::new(
+        "post_gmap",
+        "Masked Gradient Map",
+        CreativeLayerKind::GradientMap {
+            stops: vec![
+                GradientStop::new(0.0, [0.08, 0.04, 0.22]),
+                GradientStop::new(1.0, [0.98, 0.80, 0.42]),
+            ],
+            preserve_luma: 0.15,
+        },
+    );
+    post_layer.masks = mixed_4_masks;
+
+    // Order A: [Pre (tile 0), Post (tile 1)]
+    let order_a = DevelopRecipe {
+        creative_layers: vec![pre_layer.clone(), post_layer.clone()],
+        ..DevelopRecipe::default()
+    };
+    let (diff_a, worst_a, _) =
+        render_rect_creative_parity(&device, &queue, &mut gpu, &img, &order_a);
+    assert!(
+        diff_a < 2e-3,
+        "Order A (3+4 mixed-op masks) GPU/CPU parity drift: max={diff_a:.6} at {worst_a}"
+    );
+    assert!(
+        gpu.has_creative_offscreen_vram(),
+        "expected creative offscreen VRAM allocated while layers are active"
+    );
+
+    // Order B: [Post (tile 0), Pre (tile 1)] on the SAME DevelopGpuResources (exercises Pass-2 & Pass-3 reorder cache keys!)
+    let order_b = DevelopRecipe {
+        creative_layers: vec![post_layer, pre_layer],
+        ..DevelopRecipe::default()
+    };
+    let (diff_b, worst_b, _) =
+        render_rect_creative_parity(&device, &queue, &mut gpu, &img, &order_b);
+    assert!(
+        diff_b < 2e-3,
+        "Order B (after layer reorder across stages) GPU/CPU parity drift: max={diff_b:.6} at {worst_b}"
+    );
+
+    // Idle VRAM hygiene: disabling/clearing creative layers must free offscreen HDR, pyramid & mask atlas!
+    let empty_recipe = DevelopRecipe::default();
+    let _ = render_offscreen_rgba32f(
+        &device,
+        &queue,
+        &mut gpu,
+        &ViewportCamera::default(),
+        &empty_recipe,
+        img.width + 56,
+        img.height + 56,
+    );
+    assert!(
+        !gpu.has_creative_offscreen_vram(),
+        "expected offscreen creative VRAM to be freed when creative stack is empty"
+    );
+    eprintln!(
+        "reorder + 3/4-item mixed-op masks + VRAM hygiene parity: order_a={diff_a:.2e}, order_b={diff_b:.2e}"
     );
 }

@@ -70,21 +70,20 @@ struct CreativeLayerGpu {
     //   bit 0: mask_inverted
     //   bit 1: has_any_mask
     //   bit 2: has_spatial_mask
-    //   bit 3: luma_mask_enabled
-    //   bit 4: luma_mask_inverted
     //   bit 5: has_blend_if
     //   bit 6: aux_bool (orthogonal_weave)
     //   bit 7: has_lut_3d (FilmLut)
-    //   bit 8: luma_mask_first
     header: vec4<u32>,
-    // [mask_tile_idx, luma_mask_op, aux_u32_a, aux_u32_b]
+    // [mask_tile_idx, _unused, aux_u32_a, aux_u32_b]
     extra: vec4<u32>,
     // [opacity, fill_opacity, 0.0, 0.0]
     weights: vec4<f32>,
     // BlendIfRange: [black_lo, black_hi, white_lo, white_hi]
     blend_if: vec4<f32>,
-    // LumaRange mask: [low, high, low_falloff, high_falloff]
-    luma_mask: vec4<f32>,
+    // Ordered mask chain (up to 4 items): each u32 packs kind (0..2) | (op << 2) | (inverted << 4)
+    mask_ops: vec4<u32>,
+    // Per-item LumaRange parameters: [low, high, low_falloff, high_falloff]
+    luma_masks: array<vec4<f32>, 4>,
     p0: vec4<f32>,
     p1: vec4<f32>,
     p2: vec4<f32>,
@@ -129,7 +128,7 @@ var hdr_tex: texture_2d<f32>;
 var creative_tex_array: texture_2d_array<f32>;
 
 @group(0) @binding(6)
-var creative_mask_atlas: texture_2d<f32>;
+var creative_mask_atlas: texture_2d_array<f32>;
 
 @group(0) @binding(7)
 var creative_lut_3d: texture_3d<f32>;
@@ -338,10 +337,10 @@ fn apply_creative_lut_3d(rgb_lin: vec3<f32>, slot: u32, total_slots: u32) -> vec
     );
 }
 
-// ── Exact 14 Blend Modes + Adobe Special-8 Fill Opacity + Blend-If ──────────
+// ── Exact 17 Blend Modes + All 8 Adobe Special-8 Fill Opacity Modes + Blend-If ─
 
 fn is_special_eight(mode: u32) -> bool {
-    return mode == 6u || mode == 7u || mode == 8u || mode == 9u || mode == 10u;
+    return (mode >= 6u && mode <= 10u) || (mode >= 14u && mode <= 16u);
 }
 
 fn blend_channel_standard(b: f32, s: f32, mode: u32) -> f32 {
@@ -392,6 +391,29 @@ fn blend_channel_special_eight(b: f32, s: f32, mode: u32, fill_opacity: f32) -> 
     } else if mode == 10u {
         // Difference
         return clamp(abs(b - f * s), 0.0, 1.0);
+    } else if mode == 14u {
+        // VividLight
+        if s <= 0.5 {
+            if b >= 1.0 {
+                return 1.0;
+            }
+            let denom = max(1.0 - f * (1.0 - 2.0 * s), 1e-5);
+            return clamp(1.0 - (1.0 - b) / denom, 0.0, 1.0);
+        }
+        if b <= 0.0 {
+            return 0.0;
+        }
+        let denom = max(1.0 - f * (2.0 * s - 1.0), 1e-5);
+        return clamp(b / denom, 0.0, 1.0);
+    } else if mode == 15u {
+        // LinearLight
+        return clamp(b + f * (2.0 * s - 1.0), 0.0, 1.0);
+    } else if mode == 16u {
+        // HardMix
+        if f >= 1.0 - 1e-5 {
+            return select(0.0, 1.0, b + s >= 1.0);
+        }
+        return clamp((b + f * s - f) / max(1.0 - f, 1e-5), 0.0, 1.0);
     }
     return blend_channel_standard(b, s, mode);
 }
@@ -515,6 +537,18 @@ fn sample_mask_tile(atlas: texture_2d<f32>, tile_idx: u32, uv: vec2<f32>) -> f32
     return textureSampleLevel(atlas, linear_sampler, atlas_uv, 0.0).r;
 }
 
+fn sample_creative_mask_tile(tile_idx: u32, uv: vec2<f32>) -> vec4<f32> {
+    let local_u = (0.5 + clamp(uv.x, 0.0, 1.0) * 511.0) / 512.0;
+    let local_v = (0.5 + clamp(uv.y, 0.0, 1.0) * 511.0) / 512.0;
+    return textureSampleLevel(
+        creative_mask_atlas,
+        linear_sampler,
+        vec2<f32>(local_u, local_v),
+        i32(tile_idx),
+        0.0,
+    );
+}
+
 fn eval_creative_layer_mask(layer: CreativeLayerGpu, uv: vec2<f32>, luma_tone: f32) -> f32 {
     let flags = layer.header.w;
     let mask_inv = (flags & 1u) != 0u;
@@ -523,30 +557,44 @@ fn eval_creative_layer_mask(layer: CreativeLayerGpu, uv: vec2<f32>, luma_tone: f
         return select(1.0, 0.0, mask_inv);
     }
     let has_spatial = (flags & 4u) != 0u;
-    let luma_en = (flags & 8u) != 0u;
-    let luma_inv = (flags & 16u) != 0u;
-    let luma_first = (flags & 256u) != 0u;
+    var spatial_vals = vec4<f32>(0.0);
+    if has_spatial {
+        spatial_vals = sample_creative_mask_tile(layer.extra.x, uv);
+    }
 
-    var m = 1.0;
-    if has_spatial && !luma_en {
-        m = sample_mask_tile(creative_mask_atlas, layer.extra.x, uv);
-    } else if !has_spatial && luma_en {
-        let lm = luma_range_mask(luma_tone, layer.luma_mask.x, layer.luma_mask.y, layer.luma_mask.z, layer.luma_mask.w);
-        m = select(lm, 1.0 - lm, luma_inv);
-    } else if has_spatial && luma_en {
-        let sm = sample_mask_tile(creative_mask_atlas, layer.extra.x, uv);
-        let lm_raw = luma_range_mask(luma_tone, layer.luma_mask.x, layer.luma_mask.y, layer.luma_mask.z, layer.luma_mask.w);
-        let lm = select(lm_raw, 1.0 - lm_raw, luma_inv);
-        if luma_first {
-            m = combine_mask_op(lm, sm, layer.extra.y);
+    var m = 0.0;
+    var initialized = false;
+    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+        let item_meta = layer.mask_ops[k];
+        let kind = item_meta & 3u;
+        if kind == 0u {
+            continue;
+        }
+        let op_code = (item_meta >> 2u) & 3u;
+        let item_inv = (item_meta & 16u) != 0u;
+        var val = 0.0;
+        if kind == 1u {
+            val = spatial_vals[k];
         } else {
-            m = combine_mask_op(sm, lm, layer.extra.y);
+            let lm = layer.luma_masks[k];
+            val = luma_range_mask(luma_tone, lm.x, lm.y, lm.z, lm.w);
+            if item_inv {
+                val = 1.0 - val;
+            }
+        }
+        if !initialized {
+            m = val;
+            initialized = true;
+        } else {
+            m = combine_mask_op(m, val, op_code);
         }
     }
+
+    var out_m = select(1.0, m, initialized);
     if mask_inv {
-        m = 1.0 - m;
+        out_m = 1.0 - out_m;
     }
-    return clamp(m, 0.0, 1.0);
+    return clamp(out_m, 0.0, 1.0);
 }
 
 fn eval_adj_layer_mask_raw(layer_idx: u32, img_uv: vec2<f32>, luma_tone: f32) -> f32 {
@@ -896,7 +944,11 @@ fn eval_procedural_border(
     let bw = clamp(border_width, 0.005, 0.25);
     let sw = max(w, 1.0);
     let sh = max(h, 1.0);
-    let aspect = sw / sh;
+    let short_e = min(sw, sh);
+    let span_x = sw / short_e;
+    let span_y = sh / short_e;
+    let px = uv.x * span_x;
+    let py = uv.y * span_y;
 
     var left = bw;
     var right = bw;
@@ -904,7 +956,7 @@ fn eval_procedural_border(
     var bottom = bw;
     if style == 2u {
         // Polaroid
-        bottom = min(bw * 3.1, 0.32);
+        bottom = min(bw * 3.1, span_y * 0.32);
     } else if style == 1u {
         // FilmRebate
         left = bw * 0.85;
@@ -914,13 +966,17 @@ fn eval_procedural_border(
     }
 
     if aspect_inner > 0.1 {
-        let cur_inner_aspect = (aspect * (1.0 - left - right)) / max(1.0 - top - bottom, 0.1);
+        let inner_w = max(span_x - left - right, 0.1);
+        let inner_h = max(span_y - top - bottom, 0.1);
+        let cur_inner_aspect = inner_w / inner_h;
         if cur_inner_aspect > aspect_inner {
-            let extra = (1.0 - (aspect_inner / max(cur_inner_aspect, 1e-5))) * 0.5 * (1.0 - left - right);
+            let target_w = inner_h * aspect_inner;
+            let extra = (inner_w - target_w) * 0.5;
             left += extra;
             right += extra;
         } else {
-            let extra = (1.0 - (cur_inner_aspect / max(aspect_inner, 1e-5))) * 0.5 * (1.0 - top - bottom);
+            let target_h = inner_w / max(aspect_inner, 1e-5);
+            let extra = (inner_h - target_h) * 0.5;
             top += extra;
             bottom += extra;
         }
@@ -935,34 +991,34 @@ fn eval_procedural_border(
 
     var edge_jitter = 0.0;
     if rough_amp > 1e-5 {
-        let p = short_edge_coords(uv, sw, sh);
+        let p = vec2<f32>(px - 0.5 * span_x, py - 0.5 * span_y);
         let n1 = value_noise_2d_u32(p.x * 36.0, p.y * 36.0, seed) - 0.5;
         let n2 = value_noise_2d_u32(p.x * 96.0, p.y * 96.0, seed + 47u) - 0.5;
         edge_jitter = (0.7 * n1 + 0.3 * n2) * rough_amp;
     }
 
-    let cx = 0.5 * (left + (1.0 - right));
-    let cy = 0.5 * (top + (1.0 - bottom));
-    let hx = max(0.5 * (1.0 - left - right), 0.05);
-    let hy = max(0.5 * (1.0 - top - bottom), 0.05);
+    let cx = 0.5 * (left + (span_x - right));
+    let cy = 0.5 * (top + (span_y - bottom));
+    let hx = max(0.5 * (span_x - left - right), 0.05);
+    let hy = max(0.5 * (span_y - top - bottom), 0.05);
     let r = clamp(corner_radius, 0.0, min(hx, hy) * 0.5);
 
-    let qx = abs(uv.x - cx) - (hx - r);
-    let qy = abs(uv.y - cy) - (hy - r);
+    let qx = abs(px - cx) - (hx - r);
+    let qy = abs(py - cy) - (hy - r);
     let ox = max(qx, 0.0);
     let oy = max(qy, 0.0);
     let outside = sqrt(ox * ox + oy * oy);
     let inside = min(max(qx, qy), 0.0);
     let sd = outside + inside - r + edge_jitter;
 
-    let aa = max(1.2 / min(sw, sh), 0.0012);
+    let aa = max(1.2 / short_e, 0.0012);
     var border_cov = clamp((sd + aa * 0.5) / aa, 0.0, 1.0);
 
     if style == 1u && border_cov > 0.5 {
-        let in_top_band = uv.y > top * 0.22 && uv.y < top * 0.78;
-        let in_bot_band = uv.y > 1.0 - bottom * 0.78 && uv.y < 1.0 - bottom * 0.22;
+        let in_top_band = py > top * 0.22 && py < top * 0.78;
+        let in_bot_band = py > span_y - bottom * 0.78 && py < span_y - bottom * 0.22;
         if in_top_band || in_bot_band {
-            let phase = fract(uv.x * 14.0);
+            let phase = fract(px * 10.0);
             if phase > 0.22 && phase < 0.78 {
                 border_cov = 0.82;
             }
@@ -982,18 +1038,22 @@ fn eval_procedural_border(
 
 // ── Ordered Post-Tonemap Creative Stack Evaluation ──────────────────────────
 
-fn evaluate_creative_post_stack(start_srgb: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+fn evaluate_creative_post_stack(
+    start_srgb: vec3<f32>,
+    uv: vec2<f32>,
+    eval_w: f32,
+    eval_h: f32,
+    in_crop: bool,
+) -> vec3<f32> {
     let layer_count = min(creative.header.x, 12u);
     if layer_count == 0u {
         return start_srgb;
     }
-    let hdr_w = max(creative.header.y, 1u);
-    let hdr_h = max(creative.header.z, 1u);
-    let wf = f32(hdr_w);
-    let hf = f32(hdr_h);
+    let wf = max(eval_w, 1.0);
+    let hf = max(eval_h, 1.0);
     let lut_slot_count = max(creative.header.w, 1u);
-    let px_x = u32(clamp(floor(uv.x * wf), 0.0, f32(hdr_w - 1u)));
-    let px_y = u32(clamp(floor(uv.y * hf), 0.0, f32(hdr_h - 1u)));
+    let px_x = u32(clamp(floor(uv.x * wf), 0.0, max(wf - 1.0, 0.0)));
+    let px_y = u32(clamp(floor(uv.y * hf), 0.0, max(hf - 1.0, 0.0)));
 
     var cur = clamp(start_srgb, vec3<f32>(0.0), vec3<f32>(1.0));
 
@@ -1204,28 +1264,30 @@ fn evaluate_creative_post_stack(start_srgb: vec3<f32>, uv: vec2<f32>) -> vec3<f3
             let tinted = mono * (1.0 - cm) + (base * (0.35 + 0.65 * cov)) * cm;
             cur = blend_rgb(base, tinted, blend_mode, layer_op * mask, layer_fill);
         } else if kind == 19u {
-            // BorderFrame
-            let brd = eval_procedural_border(
-                uv,
-                wf,
-                hf,
-                layer.extra.z,
-                layer.p0.x,
-                layer.p0.y,
-                layer.p0.z,
-                layer.p0.w,
-                layer.p1.w,
-                layer_seed,
-            );
-            let cov = brd.x;
-            let shadow_mul = brd.y;
-            if cov > 1e-4 || (1.0 - shadow_mul) > 1e-5 {
-                let shadowed = base * shadow_mul;
-                var framed = shadowed;
-                if cov > 1e-4 {
-                    framed = mix(shadowed, layer.p1.xyz, cov);
+            // BorderFrame (in crop tool mode, keep border strictly inside active crop window)
+            if in_crop {
+                let brd = eval_procedural_border(
+                    uv,
+                    wf,
+                    hf,
+                    layer.extra.z,
+                    layer.p0.x,
+                    layer.p0.y,
+                    layer.p0.z,
+                    layer.p0.w,
+                    layer.p1.w,
+                    layer_seed,
+                );
+                let cov = brd.x;
+                let shadow_mul = brd.y;
+                if cov > 1e-4 || (1.0 - shadow_mul) > 1e-5 {
+                    let shadowed = base * shadow_mul;
+                    var framed = shadowed;
+                    if cov > 1e-4 {
+                        framed = mix(shadowed, layer.p1.xyz, cov);
+                    }
+                    cur = blend_rgb(base, framed, blend_mode, layer_op * mask, layer_fill);
                 }
-                cur = blend_rgb(base, framed, blend_mode, layer_op * mask, layer_fill);
             }
         }
     }
@@ -1617,18 +1679,36 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let split_pos = u.flags.y;
         let is_before = show_original || (split_enabled && eval_slot_uv.x < split_pos);
 
-        if (is_before && raw_in_source) || (!is_before && in_source) {
-            if is_before {
+        if is_before {
+            if raw_in_source {
                 let src = sample_photo(raw_img_uv);
                 out_linear = filmic_tonemap(src);
-            } else {
-                let hdr_sample = textureSampleLevel(hdr_tex, linear_sampler, frame_uv, 0.0);
-                let curve_mode = u32(round(u.levels_b_out_curve.z));
-                let mapped_lin = filmic_tonemap_curve(max(hdr_sample.rgb, vec3<f32>(0.0)), curve_mode);
-                let srgb_start = linear_to_srgb(mapped_lin);
-                let srgb_out = evaluate_creative_post_stack(srgb_start, frame_uv);
-                out_linear = srgb_to_linear(srgb_out);
+            }
+        } else {
+            let hdr_sample = textureSampleLevel(hdr_tex, linear_sampler, frame_uv, 0.0);
+            let hdr_rgb = select(
+                vec3<f32>(0.0),
+                max(hdr_sample.rgb, vec3<f32>(0.0)),
+                hdr_sample.rgb >= vec3<f32>(0.0),
+            );
+            let curve_mode = u32(round(u.levels_b_out_curve.z));
+            let mapped_lin = filmic_tonemap_curve(hdr_rgb, curve_mode);
+            let srgb_start = linear_to_srgb(mapped_lin);
+            let crop_uv = select(
+                frame_uv,
+                (ori_uv - crop.xy) / max(crop.zw, vec2<f32>(1e-5)),
+                crop_mode,
+            );
+            let in_crop = !crop_mode
+                || (crop_uv.x >= 0.0 && crop_uv.x <= 1.0 && crop_uv.y >= 0.0 && crop_uv.y <= 1.0);
+            let hdr_w_f = f32(max(creative.header.y, 1u));
+            let hdr_h_f = f32(max(creative.header.z, 1u));
+            let eval_w = select(hdr_w_f, max(hdr_w_f * crop.z, 1.0), crop_mode);
+            let eval_h = select(hdr_h_f, max(hdr_h_f * crop.w, 1.0), crop_mode);
+            let srgb_out = evaluate_creative_post_stack(srgb_start, crop_uv, eval_w, eval_h, in_crop);
+            out_linear = srgb_to_linear(srgb_out);
 
+            if in_source {
                 // Adjustment Layer Mask Overlay Display (1 = Red Rubylith, 2 = Grayscale mask)
                 let overlay_mode = i32(round(u.mask_overlay.x));
                 let active_li = i32(round(u.mask_overlay.y));
@@ -1644,12 +1724,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                     }
                 }
             }
+        }
 
+        if (is_before && raw_in_source) || !is_before {
             // Soft proof (viewer-only)
             out_linear = apply_soft_proof(out_linear);
 
             // Exposure & Shadow Clipping Warning overlay
-            if u.overlay_flags.x > 0.5 {
+            if u.overlay_flags.x > 0.5 && in_source {
                 let s = linear_to_srgb(out_linear);
                 if max(s.r, max(s.g, s.b)) >= 0.992 {
                     out_linear = mix(out_linear, vec3<f32>(0.88, 0.025, 0.025), 0.78);
@@ -1659,7 +1741,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
 
             // Focus Mask overlay
-            if u.overlay_flags.y > 0.5 {
+            if u.overlay_flags.y > 0.5 && in_source {
                 let texel = vec2<f32>(1.0 / img_w, 1.0 / img_h);
                 let l_c = sqrt(max(luma709(sample_photo(img_uv)), 0.0));
                 let l_l = sqrt(max(luma709(sample_photo(img_uv - vec2<f32>(texel.x, 0.0))), 0.0));

@@ -1799,7 +1799,12 @@ fn fs_develop_hdr(in: VsOut) -> @location(0) vec4<f32> {
         vec2<f32>(ori_w, ori_h),
         vec2<f32>(max(ori_w * crop.z, 1.0), max(ori_h * crop.w, 1.0)),
     );
-    return vec4<f32>(hdr, 1.0);
+    let hdr_clean = select(
+        vec3<f32>(0.0),
+        min(hdr, vec3<f32>(65504.0)),
+        hdr >= vec3<f32>(0.0),
+    );
+    return vec4<f32>(hdr_clean, 1.0);
 }
 
 // Approximate pixel distance from `q` (pixel offset from the circle centre) to an ellipse with
