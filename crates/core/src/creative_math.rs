@@ -3,6 +3,7 @@
 //! complete CPU creative stack evaluation matching future WGSL shaders 1:1.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::creative::{
     BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind, CreativeStage,
@@ -11,7 +12,8 @@ use crate::creative::{
 };
 use crate::layers::{LayerMaskItem, MaskShape, evaluate_spatial_mask_shape, luma_range_mask};
 use crate::profile_io::resolve_profile_lut;
-use crate::textures::{TextureBank, sample_tile_repeat_bilinear};
+use crate::profiles::ProfileLut3D;
+use crate::textures::{TextureBank, TextureTile, sample_tile_repeat_bilinear};
 use crate::{linear_to_srgb, srgb_to_linear};
 
 // ── Bit-Exact Integer PRNG (Zero float sin/fract hashes) ────────────────────
@@ -67,6 +69,17 @@ pub fn luma709_display(rgb: [f32; 3]) -> f32 {
     (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]).clamp(0.0, 1.0)
 }
 
+/// Display-equivalent luminance in `[0.0, 1.0]` for evaluating `blend_if_underlying` on
+/// scene-referred HDR linear pixels (`PreTonemapLinear` layers), using Reinhard compression
+/// `y / (1.0 + y)` on clamped non-negative Rec.709 linear luminance.
+///
+/// Mirrors WGSL `pre_tonemap_blend_if_luma` 1:1 (`y = max(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0); clamp(y / (1.0 + y), 0.0, 1.0)`).
+#[inline]
+pub fn pre_tonemap_blend_if_luma(linear_rgb: [f32; 3]) -> f32 {
+    let y = (0.2126 * linear_rgb[0] + 0.7152 * linear_rgb[1] + 0.0722 * linear_rgb[2]).max(0.0);
+    (y / (1.0 + y)).clamp(0.0, 1.0)
+}
+
 /// Evaluates an optional [`BlendIfRange`] against underlying display luminance.
 #[inline]
 pub fn eval_blend_if(range: Option<BlendIfRange>, underlying_luma: f32) -> f32 {
@@ -76,7 +89,7 @@ pub fn eval_blend_if(range: Option<BlendIfRange>, underlying_luma: f32) -> f32 {
     }
 }
 
-// ── Exact 14 Blend Modes + Adobe Special-8 Fill Opacity ─────────────────────
+// ── Exact 17 Blend Modes + All 8 Adobe Special-8 Fill Opacity Modes ─────────
 
 #[inline]
 fn blend_channel_standard(b: f32, s: f32, mode: BlendMode) -> f32 {
@@ -112,11 +125,14 @@ fn blend_channel_standard(b: f32, s: f32, mode: BlendMode) -> f32 {
             }
         }
         BlendMode::Exclusion => b + s - 2.0 * b * s,
-        // Special-8 handled in `blend_channel_special_eight`
+        // All 8 Special-8 modes handled in `blend_channel_special_eight`
         BlendMode::LinearDodge
         | BlendMode::ColorDodge
         | BlendMode::ColorBurn
         | BlendMode::LinearBurn
+        | BlendMode::VividLight
+        | BlendMode::LinearLight
+        | BlendMode::HardMix
         | BlendMode::Difference => blend_channel_special_eight(b, s, mode, 1.0),
         // Non-separable modes handled in `blend_rgb`
         BlendMode::Color | BlendMode::Luminosity => s,
@@ -148,6 +164,29 @@ fn blend_channel_special_eight(b: f32, s: f32, mode: BlendMode, fill_opacity: f3
             }
         }
         BlendMode::LinearBurn => (b + f * (s - 1.0)).clamp(0.0, 1.0),
+        BlendMode::VividLight => {
+            if s <= 0.5 {
+                if b >= 1.0 {
+                    1.0
+                } else {
+                    let denom = (1.0 - f * (1.0 - 2.0 * s)).max(1e-5);
+                    (1.0 - (1.0 - b) / denom).clamp(0.0, 1.0)
+                }
+            } else if b <= 0.0 {
+                0.0
+            } else {
+                let denom = (1.0 - f * (2.0 * s - 1.0)).max(1e-5);
+                (b / denom).clamp(0.0, 1.0)
+            }
+        }
+        BlendMode::LinearLight => (b + f * (2.0 * s - 1.0)).clamp(0.0, 1.0),
+        BlendMode::HardMix => {
+            if f >= 1.0 - 1e-5 {
+                if b + s >= 1.0 { 1.0 } else { 0.0 }
+            } else {
+                ((b + f * s - f) / (1.0 - f)).clamp(0.0, 1.0)
+            }
+        }
         BlendMode::Difference => (b - f * s).abs().clamp(0.0, 1.0),
         _ => blend_channel_standard(b, s, mode),
     }
@@ -804,6 +843,11 @@ pub fn eval_procedural_light_leak(
 
 /// Evaluates a physical border/frame at `uv`, returning `(border_coverage, inner_shadow_mul)`.
 /// `border_coverage == 1.0` inside the paper/rebate border, `0.0` inside the photo window.
+///
+/// Evaluated in **normalized short-edge coordinates** (`span_x = w/short`, `span_y = h/short`,
+/// `px = uv.x * span_x`, `py = uv.y * span_y`) so non-square photos (3:2, 16:9, 2:3) receive
+/// uniform border thickness on all 4 sides, true circular corners, isotropic deckled roughness,
+/// uniform inner shadow width, and constant-pitch 35mm sprocket holes.
 #[allow(clippy::too_many_arguments)]
 pub fn eval_procedural_border(
     uv: [f32; 2],
@@ -820,35 +864,43 @@ pub fn eval_procedural_border(
     let bw = border_width.clamp(0.005, 0.25);
     let w = width.max(1) as f32;
     let h = height.max(1) as f32;
-    let aspect = w / h;
+    let short = w.min(h);
+    let span_x = w / short;
+    let span_y = h / short;
+    let px = uv[0] * span_x;
+    let py = uv[1] * span_y;
 
     let (mut left, mut right, mut top, mut bottom) = match style {
-        BorderStyle::Polaroid => (bw, bw, bw, (bw * 3.1).min(0.32)),
+        BorderStyle::Polaroid => (bw, bw, bw, (bw * 3.1).min(span_y * 0.32)),
         BorderStyle::FilmRebate => (bw * 0.85, bw * 0.85, bw * 1.45, bw * 1.45),
         BorderStyle::CleanFrame | BorderStyle::DeckledPaper => (bw, bw, bw, bw),
     };
 
     if aspect_inner > 0.1 {
-        let cur_inner_aspect = (aspect * (1.0 - left - right)) / (1.0 - top - bottom).max(0.1);
+        let inner_w = (span_x - left - right).max(0.1);
+        let inner_h = (span_y - top - bottom).max(0.1);
+        let cur_inner_aspect = inner_w / inner_h;
         if cur_inner_aspect > aspect_inner {
-            let extra = (1.0 - (aspect_inner / cur_inner_aspect)) * 0.5 * (1.0 - left - right);
+            let target_w = inner_h * aspect_inner;
+            let extra = (inner_w - target_w) * 0.5;
             left += extra;
             right += extra;
         } else {
-            let extra = (1.0 - (cur_inner_aspect / aspect_inner)) * 0.5 * (1.0 - top - bottom);
+            let target_h = inner_w / aspect_inner;
+            let extra = (inner_h - target_h) * 0.5;
             top += extra;
             bottom += extra;
         }
     }
 
-    // Organic edge roughness for DeckledPaper or FilmRebate.
+    // Organic edge roughness for DeckledPaper or FilmRebate in short-edge units.
     let rough_amp = match style {
         BorderStyle::DeckledPaper => roughness * 0.016,
         BorderStyle::FilmRebate => roughness * 0.004,
         _ => roughness * 0.002,
     };
     let edge_jitter = if rough_amp > 1e-5 {
-        let p = short_edge_coords(uv, width, height);
+        let p = [px - 0.5 * span_x, py - 0.5 * span_y];
         let n1 = value_noise_2d_u32(p[0] * 36.0, p[1] * 36.0, seed) - 0.5;
         let n2 = value_noise_2d_u32(p[0] * 96.0, p[1] * 96.0, seed.wrapping_add(47)) - 0.5;
         (0.7 * n1 + 0.3 * n2) * rough_amp
@@ -856,28 +908,29 @@ pub fn eval_procedural_border(
         0.0
     };
 
-    // Signed distance to inner photo rectangle (negative = inside photo, positive = inside border).
-    let cx = 0.5 * (left + (1.0 - right));
-    let cy = 0.5 * (top + (1.0 - bottom));
-    let hx = (0.5 * (1.0 - left - right)).max(0.05);
-    let hy = (0.5 * (1.0 - top - bottom)).max(0.05);
+    // Signed distance to inner photo rectangle in short-edge space
+    // (negative = inside photo, positive = inside border).
+    let cx = 0.5 * (left + (span_x - right));
+    let cy = 0.5 * (top + (span_y - bottom));
+    let hx = (0.5 * (span_x - left - right)).max(0.05);
+    let hy = (0.5 * (span_y - top - bottom)).max(0.05);
     let r = corner_radius.clamp(0.0, hx.min(hy) * 0.5);
 
-    let qx = (uv[0] - cx).abs() - (hx - r);
-    let qy = (uv[1] - cy).abs() - (hy - r);
+    let qx = (px - cx).abs() - (hx - r);
+    let qy = (py - cy).abs() - (hy - r);
     let outside = qx.max(0.0).hypot(qy.max(0.0));
     let inside = qx.max(qy).min(0.0);
     let sd = outside + inside - r + edge_jitter;
 
-    let aa = (1.2 / w.min(h)).max(0.0012);
+    let aa = (1.2 / short).max(0.0012);
     let mut border_cov = ((sd + aa * 0.5) / aa).clamp(0.0, 1.0);
 
-    // Subtle 35mm sprocket cutouts inside FilmRebate top/bottom margins.
+    // Subtle 35mm sprocket cutouts inside FilmRebate top/bottom margins at constant physical pitch.
     if style == BorderStyle::FilmRebate && border_cov > 0.5 {
-        let in_top_band = uv[1] > top * 0.22 && uv[1] < top * 0.78;
-        let in_bot_band = uv[1] > 1.0 - bottom * 0.78 && uv[1] < 1.0 - bottom * 0.22;
+        let in_top_band = py > top * 0.22 && py < top * 0.78;
+        let in_bot_band = py > span_y - bottom * 0.78 && py < span_y - bottom * 0.22;
         if in_top_band || in_bot_band {
-            let phase = (uv[0] * 14.0).fract();
+            let phase = (px * 10.0).fract();
             if phase > 0.22 && phase < 0.78 {
                 // Slightly brighten sprocket hole cutout hint
                 border_cov = 0.82;
@@ -885,7 +938,7 @@ pub fn eval_procedural_border(
         }
     }
 
-    // Soft inner shadow just inside the photo window.
+    // Soft inner shadow just inside the photo window (short-edge units).
     let shadow_mul = if inner_shadow > 1e-4 && sd < 0.0 {
         let dist_in = -sd;
         let band = 0.018;
@@ -900,6 +953,94 @@ pub fn eval_procedural_border(
 
 // ── 5-Level Karis Downsample + 9-Tap Tent Upsample CPU Spatial Pyramid ──────
 
+/// Canonical reference long-edge resolution for the 5-level optical spatial pyramid
+/// (`1024 -> 512 -> 256 -> 128 -> 64`).
+///
+/// Anchoring the spatial pyramid to a fixed reference long edge guarantees identical angular
+/// halation, optical bloom, and lens-blur radii across 40×40 unit tests, 2048px GUI viewports,
+/// and 60MP (`9500×6333`) full-resolution exports. Both CPU (`creative_math.rs`) and GPU
+/// (`creative_gpu.rs` / `creative_spatial.wgsl`) share [`spatial_pyramid_dims`],
+/// [`spatial_pyramid_level_for_radius`], and [`spatial_pyramid_level_weights`] 1:1.
+pub const SPATIAL_PYRAMID_REF_LONG_EDGE: u32 = 1024;
+
+/// Computes the exact level-0 pyramid dimensions `(pyr_w, pyr_h)` for an image of `(width, height)`.
+///
+/// - When `max(width, height) <= SPATIAL_PYRAMID_REF_LONG_EDGE`, returns `(width.max(1), height.max(1))`.
+/// - When `max(width, height) > SPATIAL_PYRAMID_REF_LONG_EDGE`, scales down to fit within
+///   `SPATIAL_PYRAMID_REF_LONG_EDGE` while preserving exact aspect ratio.
+pub fn spatial_pyramid_dims(width: u32, height: u32) -> (u32, u32) {
+    let w = width.max(1);
+    let h = height.max(1);
+    let long = w.max(h);
+    if long <= SPATIAL_PYRAMID_REF_LONG_EDGE {
+        return (w, h);
+    }
+    if w >= h {
+        let ph = ((f64::from(h) * f64::from(SPATIAL_PYRAMID_REF_LONG_EDGE)) / f64::from(w))
+            .round()
+            .max(1.0) as u32;
+        (SPATIAL_PYRAMID_REF_LONG_EDGE, ph)
+    } else {
+        let pw = ((f64::from(w) * f64::from(SPATIAL_PYRAMID_REF_LONG_EDGE)) / f64::from(h))
+            .round()
+            .max(1.0) as u32;
+        (pw, SPATIAL_PYRAMID_REF_LONG_EDGE)
+    }
+}
+
+/// Computes the effective continuous pyramid mip level in `0.0..=4.0` for `radius` (`0.05..=2.0`)
+/// given level-0 pyramid dimensions `(pyr_w, pyr_h)`.
+///
+/// At reference resolution (`max(pyr_w, pyr_h) == 1024`), `shift = 0.0` and `radius` maps across
+/// levels `1.0..=4.0` (`512..=64` px). For smaller inputs (`max(pyr_w, pyr_h) < 1024`),
+/// `shift = log2(1024 / max(pyr_w, pyr_h))` shifts the lookup down toward level `0` so angular
+/// blur radii stay constant as a fraction of the image edge.
+pub fn spatial_pyramid_level_for_radius(radius: f32, pyr_w: u32, pyr_h: u32) -> f32 {
+    let r = radius.clamp(0.05, 2.0);
+    let long = pyr_w.max(pyr_h).max(1) as f32;
+    let shift = (SPATIAL_PYRAMID_REF_LONG_EDGE as f32 / long)
+        .max(1.0)
+        .log2();
+    let ref_level = 1.0 + ((r - 0.05) / 1.95) * 3.0;
+    (ref_level - shift).clamp(0.0, 4.0)
+}
+
+/// Computes the 5-level tent-blur blending weights `[w0, w1, w2, w3, w4]` for levels `0..=4`
+/// of a pyramid whose level 0 has dimensions `(pyr_w, pyr_h)`.
+///
+/// - When `max(pyr_w, pyr_h) == SPATIAL_PYRAMID_REF_LONG_EDGE` (`1024`), `shift == 0.0`,
+///   `w0 == 0.0`, and `w1..=w4` blend the `512 / 256 / 128 / 64` px mip levels.
+/// - When `max(pyr_w, pyr_h) < 1024`, each reference level `k ∈ 1..=4` is shifted by
+///   `-log2(1024 / long)` and linearly distributed across adjacent levels in `0..=4` so the
+///   physical angular blur footprint remains resolution-independent.
+pub fn spatial_pyramid_level_weights(radius: f32, pyr_w: u32, pyr_h: u32) -> [f32; 5] {
+    let r = radius.clamp(0.05, 2.0);
+    let ref_weights = [
+        (1.0 - (r - 0.25).abs() * 0.6).clamp(0.15, 1.0),
+        0.5 + 0.5 * (r * 1.1).min(1.0),
+        (r * 0.85).clamp(0.05, 1.0),
+        ((r - 0.2) * 0.95).clamp(0.0, 1.0),
+    ];
+    let long = pyr_w.max(pyr_h).max(1) as f32;
+    let shift = (SPATIAL_PYRAMID_REF_LONG_EDGE as f32 / long)
+        .max(1.0)
+        .log2();
+
+    let mut out = [0.0_f32; 5];
+    for (i, &w) in ref_weights.iter().enumerate() {
+        if w <= 1e-5 {
+            continue;
+        }
+        let target = ((i + 1) as f32 - shift).clamp(0.0, 4.0);
+        let lo = target.floor() as usize;
+        let hi = (lo + 1).min(4);
+        let frac = target - lo as f32;
+        out[lo] += w * (1.0 - frac);
+        out[hi] += w * frac;
+    }
+    out
+}
+
 /// Single mip level inside [`SpatialPyramidCpu`].
 #[derive(Clone, Debug)]
 pub struct PyramidLevelCpu {
@@ -908,8 +1049,9 @@ pub struct PyramidLevelCpu {
     pub pixels: Vec<[f32; 3]>,
 }
 
-/// 5-level HDR linear spatial pyramid built with Karis luminance-weighted downsampling
-/// (eliminating sub-pixel specular fireflies) matching the future WGSL Pass 2 pyramid.
+/// 5-level HDR linear spatial pyramid anchored to [`SPATIAL_PYRAMID_REF_LONG_EDGE`] (`1024`)
+/// built with Karis luminance-weighted downsampling (eliminating sub-pixel specular fireflies)
+/// matching the WGSL Pass 2 pyramid 1:1.
 #[derive(Clone, Debug)]
 pub struct SpatialPyramidCpu {
     pub levels: Vec<PyramidLevelCpu>,
@@ -951,18 +1093,68 @@ pub fn sample_pyramid_level_bilinear(level: &PyramidLevelCpu, u: f32, v: f32) ->
     out
 }
 
-/// Builds a 5-level (level 0 + 4 downsampled mips) Karis-weighted spatial pyramid from linear RGB.
-pub fn build_spatial_pyramid_cpu(
+/// Builds a 5-level Karis-weighted spatial pyramid directly from a per-source-pixel extractor,
+/// box-averaging into [`spatial_pyramid_dims(width, height)`] so 60MP exports never allocate a
+/// full-resolution intermediate bright buffer and always match the `1024px` reference pyramid.
+fn build_spatial_pyramid_from_fn<F>(
     src: &[[f32; 3]],
     width: u32,
     height: u32,
     use_karis_first_mip: bool,
-) -> SpatialPyramidCpu {
+    mut extract: F,
+) -> SpatialPyramidCpu
+where
+    F: FnMut([f32; 3]) -> [f32; 3],
+{
+    let sw = width.max(1) as usize;
+    let sh = height.max(1) as usize;
+    let (pw, ph) = spatial_pyramid_dims(width, height);
+    let pw_u = pw as usize;
+    let ph_u = ph as usize;
+
+    let base_pixels = if pw_u == sw && ph_u == sh {
+        src.iter().take(sw * sh).map(|&px| extract(px)).collect()
+    } else {
+        // Energy-conserving area/box downsample directly into `(pw, ph)` in O(sw * sh).
+        let mut accum = vec![[0.0_f64; 3]; pw_u * ph_u];
+        let mut counts = vec![0u32; pw_u * ph_u];
+        for sy in 0..sh {
+            let dy = (sy * ph_u) / sh;
+            let src_row = sy * sw;
+            let dst_row = dy * pw_u;
+            for sx in 0..sw {
+                let dx = (sx * pw_u) / sw;
+                let c = extract(src[src_row + sx]);
+                let di = dst_row + dx;
+                accum[di][0] += f64::from(c[0]);
+                accum[di][1] += f64::from(c[1]);
+                accum[di][2] += f64::from(c[2]);
+                counts[di] += 1;
+            }
+        }
+        accum
+            .into_iter()
+            .zip(counts)
+            .map(|(sum, cnt)| {
+                if cnt > 0 {
+                    let inv = 1.0 / f64::from(cnt);
+                    [
+                        (sum[0] * inv) as f32,
+                        (sum[1] * inv) as f32,
+                        (sum[2] * inv) as f32,
+                    ]
+                } else {
+                    [0.0; 3]
+                }
+            })
+            .collect()
+    };
+
     let mut levels = Vec::with_capacity(5);
     levels.push(PyramidLevelCpu {
-        width: width.max(1),
-        height: height.max(1),
-        pixels: src.to_vec(),
+        width: pw,
+        height: ph,
+        pixels: base_pixels,
     });
 
     for mip in 1..5 {
@@ -1014,26 +1206,32 @@ pub fn build_spatial_pyramid_cpu(
     SpatialPyramidCpu { levels }
 }
 
-/// 9-tap tent upsample of a pyramid level onto `(width, height)`, blended across levels 1..=4
-/// according to normalized `radius` in `0.05..=2.0`.
+/// Builds a 5-level (level 0 anchored to [`SPATIAL_PYRAMID_REF_LONG_EDGE`] + 4 downsampled mips)
+/// Karis-weighted spatial pyramid from linear RGB.
+pub fn build_spatial_pyramid_cpu(
+    src: &[[f32; 3]],
+    width: u32,
+    height: u32,
+    use_karis_first_mip: bool,
+) -> SpatialPyramidCpu {
+    build_spatial_pyramid_from_fn(src, width, height, use_karis_first_mip, |px| px)
+}
+
+/// 9-tap tent upsample of a pyramid onto normalized `(u, v)`, blended across levels `0..=4`
+/// using [`spatial_pyramid_level_weights`] for resolution-independent angular radius.
 pub fn sample_pyramid_tent_blur(
     pyramid: &SpatialPyramidCpu,
     u: f32,
     v: f32,
     radius: f32,
 ) -> [f32; 3] {
-    let r = radius.clamp(0.05, 2.0);
-    // Distribute mip weights smoothly across levels 1..=4.
-    let weights = [
-        (1.0 - (r - 0.25).abs() * 0.6).clamp(0.15, 1.0),
-        (0.5 + 0.5 * (r * 1.1).min(1.0)),
-        (r * 0.85).clamp(0.05, 1.0),
-        ((r - 0.2) * 0.95).clamp(0.0, 1.0),
-    ];
+    let Some(lvl0) = pyramid.levels.first() else {
+        return [0.0; 3];
+    };
+    let weights = spatial_pyramid_level_weights(radius, lvl0.width, lvl0.height);
     let mut sum = [0.0_f32; 3];
     let mut w_tot = 0.0_f32;
-    for (idx, &w) in weights.iter().enumerate() {
-        let lvl_idx = idx + 1;
+    for (lvl_idx, &w) in weights.iter().enumerate() {
         if lvl_idx >= pyramid.levels.len() || w <= 1e-4 {
             continue;
         }
@@ -1063,9 +1261,122 @@ pub fn sample_pyramid_tent_blur(
     }
 }
 
-// ── Layer Mask Evaluation Helper ────────────────────────────────────────────
+// ── Pre-Decoded Layer Mask Evaluation Helper ────────────────────────────────
+
+/// Pre-decoded single-channel `R8` raster mask cached once per [`MaskShape::RasterMask`]
+/// item before entering pixel loops (eliminates per-pixel base64 decoding).
+#[derive(Clone, Debug)]
+pub struct DecodedRasterMask {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+impl DecodedRasterMask {
+    /// Bilinearly samples the decoded `R8` raster mask at `(u, v)` in `[0, 1]^2`,
+    /// matching `layers::sample_raster_u8` bit-for-bit.
+    #[inline]
+    pub fn sample_bilinear(&self, u: f32, v: f32) -> f32 {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w == 0 || h == 0 || self.data.len() < w * h {
+            return 0.0;
+        }
+        let fx = u.clamp(0.0, 1.0) * (w.saturating_sub(1)) as f32;
+        let fy = v.clamp(0.0, 1.0) * (h.saturating_sub(1)) as f32;
+        let x0 = fx.floor() as usize;
+        let y0 = fy.floor() as usize;
+        let x1 = (x0 + 1).min(w - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let get = |x: usize, y: usize| self.data[y * w + x] as f32 * (1.0 / 255.0);
+        let a = get(x0, y0) + (get(x1, y0) - get(x0, y0)) * tx;
+        let b = get(x0, y1) + (get(x1, y1) - get(x0, y1)) * tx;
+        (a + (b - a) * ty).clamp(0.0, 1.0)
+    }
+}
+
+/// Owned, `Send + Sync` pre-decoded per-layer mask stack. Decodes every `MaskShape::RasterMask`
+/// exactly ONCE before pixel iteration so 60MP exports evaluate raster masks in `O(1)` per pixel.
+#[derive(Clone, Debug)]
+pub struct PreparedLayerMasks {
+    masks: Vec<LayerMaskItem>,
+    mask_inverted: bool,
+    decoded_rasters: Vec<Option<DecodedRasterMask>>,
+}
+
+impl PreparedLayerMasks {
+    /// Pre-decodes all `MaskShape::RasterMask` entries in `masks` once.
+    pub fn prepare(masks: &[LayerMaskItem], mask_inverted: bool) -> Self {
+        let mut decoded_rasters = Vec::with_capacity(masks.len());
+        for item in masks {
+            if item.enabled && matches!(item.shape, MaskShape::RasterMask { .. }) {
+                decoded_rasters.push(item.shape.decode_raster_u8().map(|(width, height, data)| {
+                    DecodedRasterMask {
+                        width,
+                        height,
+                        data,
+                    }
+                }));
+            } else {
+                decoded_rasters.push(None);
+            }
+        }
+        Self {
+            masks: masks.to_vec(),
+            mask_inverted,
+            decoded_rasters,
+        }
+    }
+
+    /// Evaluates the prepared mask stack at `(u, v, luma_tone)` with zero base64 allocations.
+    #[inline]
+    pub fn evaluate(&self, u: f32, v: f32, luma_tone: f32) -> f32 {
+        if self.masks.is_empty() {
+            return if self.mask_inverted { 0.0 } else { 1.0 };
+        }
+        let mut m = 0.0_f32;
+        let mut has_any = false;
+        for (idx, item) in self.masks.iter().enumerate() {
+            if !item.enabled {
+                continue;
+            }
+            let raw = match &item.shape {
+                MaskShape::LumaRange {
+                    low,
+                    high,
+                    low_falloff,
+                    high_falloff,
+                } => luma_range_mask(luma_tone, *low, *high, *low_falloff, *high_falloff),
+                MaskShape::RasterMask { .. } => self
+                    .decoded_rasters
+                    .get(idx)
+                    .and_then(|o| o.as_ref())
+                    .map_or(0.0, |r| r.sample_bilinear(u, v)),
+                other => evaluate_spatial_mask_shape(other, u, v),
+            };
+            let val = if item.inverted { 1.0 - raw } else { raw };
+            if !has_any {
+                m = val;
+                has_any = true;
+            } else {
+                m = item.op.combine(m, val);
+            }
+        }
+        let out = if has_any { m } else { 1.0 };
+        if self.mask_inverted {
+            (1.0 - out).clamp(0.0, 1.0)
+        } else {
+            out.clamp(0.0, 1.0)
+        }
+    }
+}
 
 /// Evaluates composable [`LayerMaskItem`]s attached to a [`CreativeLayer`] at `(u, v, luma_tone)`.
+///
+/// For hot full-image pixel loops, prefer [`PreparedLayerMasks::prepare`] so raster masks are
+/// base64-decoded once per layer instead of once per pixel.
 pub fn evaluate_creative_layer_mask(
     masks: &[LayerMaskItem],
     mask_inverted: bool,
@@ -1107,7 +1418,402 @@ pub fn evaluate_creative_layer_mask(
     }
 }
 
-// ── Stage 1: Pre-Tonemap Scene-Linear Optical Stack (CPU) ───────────────────
+// ── Stage 1: Pre-Tonemap Scene-Linear Optical Stack (CPU + Row-Parallel API) ─
+
+enum PreparedPreKind {
+    Halation {
+        pyr: SpatialPyramidCpu,
+        radius: f32,
+        gain: f32,
+        tint: [f32; 3],
+    },
+    Bloom {
+        pyr: SpatialPyramidCpu,
+        radius: f32,
+        gain: f32,
+        tint: [f32; 3],
+        contrast_preserve: f32,
+    },
+    LensBlur {
+        pyr: SpatialPyramidCpu,
+        amount: f32,
+        focus_center: [f32; 2],
+        focus_radius: f32,
+        feather: f32,
+        sin_tilt: f32,
+        cos_tilt: f32,
+        linear_band: bool,
+        op: f32,
+    },
+    ChromaticDispersion {
+        snapshot: PyramidLevelCpu,
+        max_shift: f32,
+        radial_falloff: f32,
+        angle_deg: f32,
+        sin_angle: f32,
+        cos_angle: f32,
+        r_scale: f32,
+        b_scale: f32,
+    },
+}
+
+/// Pre-built spatial pyramid/snapshot + pre-decoded masks for a single `PreTonemapLinear` layer.
+///
+/// `Send + Sync` so callers like `crates/decode/src/export.rs` can evaluate horizontal row chunks
+/// in parallel with `rayon` (`par_chunks_mut`) via [`PreparedPreCreativeLayer::apply_rows`] or
+/// [`evaluate_creative_pre_tonemap_rows`].
+pub struct PreparedPreCreativeLayer {
+    masks: PreparedLayerMasks,
+    blend_if: Option<BlendIfRange>,
+    kind: PreparedPreKind,
+}
+
+impl PreparedPreCreativeLayer {
+    /// Prepares a single `PreTonemapLinear` layer from `linear_buf` (`width × height`).
+    /// Returns `None` if the layer is disabled, has zero effective strength, or is not pre-tonemap.
+    pub fn prepare(
+        layer: &CreativeLayer,
+        linear_buf: &[[f32; 3]],
+        width: u32,
+        height: u32,
+    ) -> Option<Self> {
+        let w = width as usize;
+        let h = height as usize;
+        if width == 0
+            || height == 0
+            || linear_buf.len() < w * h
+            || !layer.enabled
+            || layer.opacity <= 1e-5
+            || layer.stage() != CreativeStage::PreTonemapLinear
+        {
+            return None;
+        }
+        let op = layer.opacity.clamp(0.0, 1.0);
+        let masks = PreparedLayerMasks::prepare(&layer.masks, layer.mask_inverted);
+        let blend_if = layer.blend_if_underlying;
+
+        let kind = match &layer.kind {
+            CreativeLayerKind::Halation {
+                amount,
+                threshold,
+                radius,
+                scatter,
+                red_shift,
+                tint,
+            } => {
+                if *amount <= 1e-5 {
+                    return None;
+                }
+                let thresh = threshold.max(0.1);
+                let red_sh = *red_shift;
+                let pyr = build_spatial_pyramid_from_fn(linear_buf, width, height, true, |px| {
+                    let y = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+                    let knee = thresh * 0.25;
+                    let soft = ((y - thresh + knee) / (2.0 * knee).max(1e-4)).clamp(0.0, 1.0);
+                    let excess = (y - thresh).max(0.0) + soft * soft * knee * 0.5;
+                    if excess > 1e-5 {
+                        let scale = excess / y.max(1e-4);
+                        [
+                            px[0] * scale * (1.0 + 0.8 * red_sh),
+                            px[1] * scale * (0.45 + 0.35 * (1.0 - red_sh)),
+                            px[2] * scale * 0.15,
+                        ]
+                    } else {
+                        [0.0; 3]
+                    }
+                });
+                PreparedPreKind::Halation {
+                    pyr,
+                    radius: *radius,
+                    gain: *amount * op * (0.65 + 0.7 * scatter),
+                    tint: *tint,
+                }
+            }
+            CreativeLayerKind::Bloom {
+                amount,
+                threshold,
+                radius,
+                warmth,
+                contrast_preserve,
+            } => {
+                if *amount <= 1e-5 {
+                    return None;
+                }
+                let thresh = threshold.max(0.05);
+                let pyr = build_spatial_pyramid_from_fn(linear_buf, width, height, true, |px| {
+                    let y = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+                    let knee = thresh * 0.35;
+                    let soft = ((y - thresh + knee) / (2.0 * knee).max(1e-4)).clamp(0.0, 1.0);
+                    let excess = (y - thresh).max(0.0) + soft * soft * knee * 0.5;
+                    if excess > 1e-5 {
+                        let scale = excess / y.max(1e-4);
+                        [px[0] * scale, px[1] * scale, px[2] * scale]
+                    } else {
+                        [0.0; 3]
+                    }
+                });
+                let tint = [
+                    1.0 + warmth.max(0.0) * 0.22 - (-warmth).max(0.0) * 0.12,
+                    1.0 + warmth * 0.04,
+                    1.0 - warmth.max(0.0) * 0.16 + (-warmth).max(0.0) * 0.22,
+                ];
+                PreparedPreKind::Bloom {
+                    pyr,
+                    radius: *radius,
+                    gain: *amount * op * 0.6,
+                    tint,
+                    contrast_preserve: *contrast_preserve,
+                }
+            }
+            CreativeLayerKind::LensBlur {
+                amount,
+                focus_center,
+                focus_radius,
+                feather,
+                tilt_deg,
+                linear_band,
+            } => {
+                if *amount <= 1e-5 {
+                    return None;
+                }
+                let pyr = build_spatial_pyramid_cpu(&linear_buf[..w * h], width, height, false);
+                let (sin_tilt, cos_tilt) = tilt_deg.to_radians().sin_cos();
+                PreparedPreKind::LensBlur {
+                    pyr,
+                    amount: *amount,
+                    focus_center: *focus_center,
+                    focus_radius: *focus_radius,
+                    feather: feather.max(0.02),
+                    sin_tilt,
+                    cos_tilt,
+                    linear_band: *linear_band,
+                    op,
+                }
+            }
+            CreativeLayerKind::ChromaticDispersion {
+                amount,
+                radial_falloff,
+                angle_deg,
+                cyan_red_balance,
+            } => {
+                if *amount <= 1e-5 {
+                    return None;
+                }
+                let snapshot = PyramidLevelCpu {
+                    width,
+                    height,
+                    pixels: linear_buf[..w * h].to_vec(),
+                };
+                let (sin_angle, cos_angle) = angle_deg.to_radians().sin_cos();
+                PreparedPreKind::ChromaticDispersion {
+                    snapshot,
+                    max_shift: *amount * 0.012 * op,
+                    radial_falloff: *radial_falloff,
+                    angle_deg: *angle_deg,
+                    sin_angle,
+                    cos_angle,
+                    r_scale: 1.0 + cyan_red_balance * 0.4,
+                    b_scale: 1.0 - cyan_red_balance * 0.4,
+                }
+            }
+            _ => return None,
+        };
+
+        Some(Self {
+            masks,
+            blend_if,
+            kind,
+        })
+    }
+
+    /// Evaluates this prepared pre-tonemap layer on a contiguous strip of rows starting at
+    /// `y_start` of a `width × height` linear RGB frame.
+    pub fn apply_rows(&self, rows: &mut [[f32; 3]], width: u32, height: u32, y_start: u32) {
+        let w = width as usize;
+        let h = height as usize;
+        if w == 0 || h == 0 || rows.is_empty() {
+            return;
+        }
+        let row_count = (rows.len() / w).min(h.saturating_sub(y_start as usize));
+        if row_count == 0 {
+            return;
+        }
+        let inv_w = 1.0 / w as f32;
+        let inv_h = 1.0 / h as f32;
+
+        match &self.kind {
+            PreparedPreKind::Halation {
+                pyr,
+                radius,
+                gain,
+                tint,
+            } => {
+                for local_y in 0..row_count {
+                    let y = y_start as usize + local_y;
+                    let v = (y as f32 + 0.5) * inv_h;
+                    let row = &mut rows[local_y * w..(local_y + 1) * w];
+                    for (x, px_slot) in row.iter_mut().enumerate() {
+                        let u = (x as f32 + 0.5) * inv_w;
+                        let px = *px_slot;
+                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+                        let luma_tone = linear_to_srgb(y_lin.clamp(0.0, 1.0));
+                        let m = self.masks.evaluate(u, v, luma_tone)
+                            * eval_blend_if(self.blend_if, pre_tonemap_blend_if_luma(px));
+                        if m <= 1e-5 {
+                            continue;
+                        }
+                        let glow = sample_pyramid_tent_blur(pyr, u, v, *radius);
+                        let g = *gain * m;
+                        *px_slot = [
+                            (px[0] + glow[0] * tint[0] * g).max(0.0),
+                            (px[1] + glow[1] * tint[1] * g).max(0.0),
+                            (px[2] + glow[2] * tint[2] * g).max(0.0),
+                        ];
+                    }
+                }
+            }
+            PreparedPreKind::Bloom {
+                pyr,
+                radius,
+                gain,
+                tint,
+                contrast_preserve,
+            } => {
+                for local_y in 0..row_count {
+                    let y = y_start as usize + local_y;
+                    let v = (y as f32 + 0.5) * inv_h;
+                    let row = &mut rows[local_y * w..(local_y + 1) * w];
+                    for (x, px_slot) in row.iter_mut().enumerate() {
+                        let u = (x as f32 + 0.5) * inv_w;
+                        let px = *px_slot;
+                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+                        let m = self
+                            .masks
+                            .evaluate(u, v, linear_to_srgb(y_lin.clamp(0.0, 1.0)))
+                            * eval_blend_if(self.blend_if, pre_tonemap_blend_if_luma(px));
+                        if m <= 1e-5 {
+                            continue;
+                        }
+                        let glow = sample_pyramid_tent_blur(pyr, u, v, *radius);
+                        let shadow_guard =
+                            1.0 - *contrast_preserve * (1.0 - (y_lin * 4.0).clamp(0.0, 1.0));
+                        let g = *gain * m * shadow_guard;
+                        *px_slot = [
+                            (px[0] + glow[0] * tint[0] * g).max(0.0),
+                            (px[1] + glow[1] * tint[1] * g).max(0.0),
+                            (px[2] + glow[2] * tint[2] * g).max(0.0),
+                        ];
+                    }
+                }
+            }
+            PreparedPreKind::LensBlur {
+                pyr,
+                amount,
+                focus_center,
+                focus_radius,
+                feather,
+                sin_tilt,
+                cos_tilt,
+                linear_band,
+                op,
+            } => {
+                let aspect = w as f32 / h as f32;
+                for local_y in 0..row_count {
+                    let y = y_start as usize + local_y;
+                    let v = (y as f32 + 0.5) * inv_h;
+                    let dy = v - focus_center[1];
+                    let row = &mut rows[local_y * w..(local_y + 1) * w];
+                    for (x, px_slot) in row.iter_mut().enumerate() {
+                        let u = (x as f32 + 0.5) * inv_w;
+                        let dx = (u - focus_center[0]) * aspect;
+                        let dist = if *linear_band {
+                            (dx * *sin_tilt + dy * *cos_tilt).abs()
+                        } else {
+                            dx.hypot(dy)
+                        };
+                        let coc = ((dist - *focus_radius) / *feather).clamp(0.0, 1.0);
+                        let smooth = coc * coc * (3.0 - 2.0 * coc);
+                        let px = *px_slot;
+                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+                        let m = self
+                            .masks
+                            .evaluate(u, v, linear_to_srgb(y_lin.clamp(0.0, 1.0)))
+                            * eval_blend_if(self.blend_if, pre_tonemap_blend_if_luma(px));
+                        let mix = (smooth * *amount * *op * m).clamp(0.0, 1.0);
+                        if mix <= 1e-4 {
+                            continue;
+                        }
+                        let blurred = sample_pyramid_tent_blur(pyr, u, v, 0.4 + 1.4 * mix);
+                        *px_slot = [
+                            px[0] + (blurred[0] - px[0]) * mix,
+                            px[1] + (blurred[1] - px[1]) * mix,
+                            px[2] + (blurred[2] - px[2]) * mix,
+                        ];
+                    }
+                }
+            }
+            PreparedPreKind::ChromaticDispersion {
+                snapshot,
+                max_shift,
+                radial_falloff,
+                angle_deg,
+                sin_angle,
+                cos_angle,
+                r_scale,
+                b_scale,
+            } => {
+                let use_angle = angle_deg.abs() > 1e-4;
+                for local_y in 0..row_count {
+                    let y = y_start as usize + local_y;
+                    let v = (y as f32 + 0.5) * inv_h;
+                    let dy = v - 0.5;
+                    let row = &mut rows[local_y * w..(local_y + 1) * w];
+                    for (x, px_slot) in row.iter_mut().enumerate() {
+                        let u = (x as f32 + 0.5) * inv_w;
+                        let dx = u - 0.5;
+                        let r = dx.hypot(dy) * std::f32::consts::SQRT_2;
+                        let fall = (1.0 - *radial_falloff) + *radial_falloff * r * r;
+                        let dir_x = if use_angle { *cos_angle * 0.5 } else { dx };
+                        let dir_y = if use_angle { *sin_angle * 0.5 } else { dy };
+                        let px = *px_slot;
+                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+                        let m = self
+                            .masks
+                            .evaluate(u, v, linear_to_srgb(y_lin.clamp(0.0, 1.0)))
+                            * eval_blend_if(self.blend_if, pre_tonemap_blend_if_luma(px));
+                        let shift = *max_shift * fall * m;
+                        if shift <= 1e-6 {
+                            continue;
+                        }
+                        let r_px = sample_pyramid_level_bilinear(
+                            snapshot,
+                            u + dir_x * shift * *r_scale,
+                            v + dir_y * shift * *r_scale,
+                        );
+                        let b_px = sample_pyramid_level_bilinear(
+                            snapshot,
+                            u - dir_x * shift * *b_scale,
+                            v - dir_y * shift * *b_scale,
+                        );
+                        *px_slot = [r_px[0], px[1], b_px[2]];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Evaluates a single [`PreparedPreCreativeLayer`] on a contiguous horizontal strip of rows
+/// starting at `y_start` (designed for `rayon` parallel row-chunk export in `crates/decode`).
+pub fn evaluate_creative_pre_tonemap_rows(
+    prepared: &PreparedPreCreativeLayer,
+    rows: &mut [[f32; 3]],
+    width: u32,
+    height: u32,
+    y_start: u32,
+) {
+    prepared.apply_rows(rows, width, height, y_start);
+}
 
 /// Evaluates all enabled `PreTonemapLinear` creative layers (`Halation`, `Bloom`, `LensBlur`,
 /// `ChromaticDispersion`) in scene-referred linear light.
@@ -1121,247 +1827,10 @@ pub fn evaluate_creative_pre_tonemap_cpu(
     if width == 0 || height == 0 || linear_buf.len() < (width as usize) * (height as usize) {
         return;
     }
-    let w = width as usize;
-    let h = height as usize;
-
     for layer in layers.iter().take(MAX_CREATIVE_LAYERS) {
-        if !layer.enabled
-            || layer.opacity <= 1e-5
-            || layer.stage() != CreativeStage::PreTonemapLinear
+        if let Some(prepared) = PreparedPreCreativeLayer::prepare(layer, linear_buf, width, height)
         {
-            continue;
-        }
-        let op = layer.opacity.clamp(0.0, 1.0);
-
-        match &layer.kind {
-            CreativeLayerKind::Halation {
-                amount,
-                threshold,
-                radius,
-                scatter,
-                red_shift,
-                tint,
-            } => {
-                if *amount <= 1e-5 {
-                    continue;
-                }
-                let thresh = threshold.max(0.1);
-                let mut bright = vec![[0.0_f32; 3]; w * h];
-                for (i, &px) in linear_buf.iter().take(w * h).enumerate() {
-                    let y = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                    let knee = thresh * 0.25;
-                    let soft = ((y - thresh + knee) / (2.0 * knee).max(1e-4)).clamp(0.0, 1.0);
-                    let excess = (y - thresh).max(0.0) + soft * soft * knee * 0.5;
-                    if excess > 1e-5 {
-                        let scale = excess / y.max(1e-4);
-                        // Halation scatters strongly in red/orange backing layer.
-                        bright[i] = [
-                            px[0] * scale * (1.0 + 0.8 * red_shift),
-                            px[1] * scale * (0.45 + 0.35 * (1.0 - red_shift)),
-                            px[2] * scale * 0.15,
-                        ];
-                    }
-                }
-                let pyr = build_spatial_pyramid_cpu(&bright, width, height, true);
-                let gain = *amount * op * (0.65 + 0.7 * scatter);
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let px = linear_buf[idx];
-                        let luma_tone = linear_to_srgb(
-                            (0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]).min(1.0),
-                        );
-                        let m = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma_tone,
-                        );
-                        if m <= 1e-5 {
-                            continue;
-                        }
-                        let glow = sample_pyramid_tent_blur(&pyr, u, v, *radius);
-                        let g = gain * m;
-                        linear_buf[idx] = [
-                            (px[0] + glow[0] * tint[0] * g).max(0.0),
-                            (px[1] + glow[1] * tint[1] * g).max(0.0),
-                            (px[2] + glow[2] * tint[2] * g).max(0.0),
-                        ];
-                    }
-                }
-            }
-            CreativeLayerKind::Bloom {
-                amount,
-                threshold,
-                radius,
-                warmth,
-                contrast_preserve,
-            } => {
-                if *amount <= 1e-5 {
-                    continue;
-                }
-                let thresh = threshold.max(0.05);
-                let mut bright = vec![[0.0_f32; 3]; w * h];
-                for (i, &px) in linear_buf.iter().take(w * h).enumerate() {
-                    let y = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                    let knee = thresh * 0.35;
-                    let soft = ((y - thresh + knee) / (2.0 * knee).max(1e-4)).clamp(0.0, 1.0);
-                    let excess = (y - thresh).max(0.0) + soft * soft * knee * 0.5;
-                    if excess > 1e-5 {
-                        let scale = excess / y.max(1e-4);
-                        bright[i] = [px[0] * scale, px[1] * scale, px[2] * scale];
-                    }
-                }
-                let pyr = build_spatial_pyramid_cpu(&bright, width, height, true);
-                let tint = [
-                    1.0 + warmth.max(0.0) * 0.22 - (-warmth).max(0.0) * 0.12,
-                    1.0 + warmth * 0.04,
-                    1.0 - warmth.max(0.0) * 0.16 + (-warmth).max(0.0) * 0.22,
-                ];
-                let gain = *amount * op * 0.6;
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let px = linear_buf[idx];
-                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                        let m = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            linear_to_srgb(y_lin.min(1.0)),
-                        );
-                        if m <= 1e-5 {
-                            continue;
-                        }
-                        let glow = sample_pyramid_tent_blur(&pyr, u, v, *radius);
-                        // Contrast preservation attenuates glow added into deep shadows.
-                        let shadow_guard =
-                            1.0 - contrast_preserve * (1.0 - (y_lin * 4.0).clamp(0.0, 1.0));
-                        let g = gain * m * shadow_guard;
-                        linear_buf[idx] = [
-                            (px[0] + glow[0] * tint[0] * g).max(0.0),
-                            (px[1] + glow[1] * tint[1] * g).max(0.0),
-                            (px[2] + glow[2] * tint[2] * g).max(0.0),
-                        ];
-                    }
-                }
-            }
-            CreativeLayerKind::LensBlur {
-                amount,
-                focus_center,
-                focus_radius,
-                feather,
-                tilt_deg,
-                linear_band,
-            } => {
-                if *amount <= 1e-5 {
-                    continue;
-                }
-                let pyr = build_spatial_pyramid_cpu(&linear_buf[..w * h], width, height, false);
-                let (sa, ca) = tilt_deg.to_radians().sin_cos();
-                let aspect = w as f32 / h as f32;
-                let feath = feather.max(0.02);
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let dx = (u - focus_center[0]) * aspect;
-                        let dy = v - focus_center[1];
-                        let dist = if *linear_band {
-                            (dx * sa + dy * ca).abs()
-                        } else {
-                            dx.hypot(dy)
-                        };
-                        let coc = ((dist - *focus_radius) / feath).clamp(0.0, 1.0);
-                        let smooth = coc * coc * (3.0 - 2.0 * coc);
-                        let idx = y * w + x;
-                        let px = linear_buf[idx];
-                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                        let m = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            linear_to_srgb(y_lin.min(1.0)),
-                        );
-                        let mix = (smooth * *amount * op * m).clamp(0.0, 1.0);
-                        if mix <= 1e-4 {
-                            continue;
-                        }
-                        let blurred = sample_pyramid_tent_blur(&pyr, u, v, 0.4 + 1.4 * mix);
-                        linear_buf[idx] = [
-                            px[0] + (blurred[0] - px[0]) * mix,
-                            px[1] + (blurred[1] - px[1]) * mix,
-                            px[2] + (blurred[2] - px[2]) * mix,
-                        ];
-                    }
-                }
-            }
-            CreativeLayerKind::ChromaticDispersion {
-                amount,
-                radial_falloff,
-                angle_deg,
-                cyan_red_balance,
-            } => {
-                if *amount <= 1e-5 {
-                    continue;
-                }
-                let snapshot = linear_buf[..w * h].to_vec();
-                let lvl = PyramidLevelCpu {
-                    width,
-                    height,
-                    pixels: snapshot,
-                };
-                let (sa, ca) = angle_deg.to_radians().sin_cos();
-                let max_shift = *amount * 0.012 * op;
-                let r_scale = 1.0 + cyan_red_balance * 0.4;
-                let b_scale = 1.0 - cyan_red_balance * 0.4;
-
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let dx = u - 0.5;
-                        let dy = v - 0.5;
-                        let r = dx.hypot(dy) * std::f32::consts::SQRT_2;
-                        let fall = (1.0 - radial_falloff) + radial_falloff * r * r;
-                        let dir_x = if angle_deg.abs() > 1e-4 { ca * 0.5 } else { dx };
-                        let dir_y = if angle_deg.abs() > 1e-4 { sa * 0.5 } else { dy };
-                        let idx = y * w + x;
-                        let px = linear_buf[idx];
-                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                        let m = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            linear_to_srgb(y_lin.min(1.0)),
-                        );
-                        let shift = max_shift * fall * m;
-                        if shift <= 1e-6 {
-                            continue;
-                        }
-                        let r_px = sample_pyramid_level_bilinear(
-                            &lvl,
-                            u + dir_x * shift * r_scale,
-                            v + dir_y * shift * r_scale,
-                        );
-                        let b_px = sample_pyramid_level_bilinear(
-                            &lvl,
-                            u - dir_x * shift * b_scale,
-                            v - dir_y * shift * b_scale,
-                        );
-                        linear_buf[idx] = [r_px[0], px[1], b_px[2]];
-                    }
-                }
-            }
-            _ => {}
+            prepared.apply_rows(linear_buf, width, height, 0);
         }
     }
 }
@@ -1410,6 +1879,965 @@ fn eval_gradient_stops(stops: &[GradientStop], t: f32) -> [f32; 3] {
     last.color
 }
 
+enum PreparedPostKind {
+    TonalHeadroom {
+        shadow_lift: f32,
+        shadow_range_lo: f32,
+        s_span: f32,
+        highlight_pull: f32,
+        highlight_range_lo: f32,
+        h_span: f32,
+    },
+    BaseSubstrate {
+        g_tile: Option<Arc<TextureTile>>,
+        grain_opacity: f32,
+        g_xf: PassUvTransform,
+        h_tile: Option<Arc<TextureTile>>,
+        halftone_opacity: f32,
+        h_xf: PassUvTransform,
+        p_tile: Option<Arc<TextureTile>>,
+        paper_opacity: f32,
+        p_xf_a: PassUvTransform,
+        p_xf_b: PassUvTransform,
+        p_mean: f32,
+        orthogonal_weave: bool,
+    },
+    TextureStack {
+        passes: Vec<(TexturePassSpec, Arc<TextureTile>, PassUvTransform)>,
+        tint: [f32; 3],
+        tint_strength: f32,
+    },
+    AnalogGrain {
+        amount: f32,
+        size: f32,
+        roughness: f32,
+        color_chroma: f32,
+        shadow_weight: f32,
+        highlight_rolloff: f32,
+    },
+    DustAndScratches {
+        dust_density: f32,
+        hair_density: f32,
+        scratch_density: f32,
+        brightness: f32,
+        size: f32,
+        contrast: f32,
+    },
+    LightLeak {
+        style: LightLeakStyle,
+        amount: f32,
+        position: [f32; 2],
+        angle_deg: f32,
+        spread: f32,
+        color_a: [f32; 3],
+        color_b: [f32; 3],
+    },
+    FilmLut {
+        lut: Option<Arc<ProfileLut3D>>,
+        strength: f32,
+        toe: f32,
+        white_cap: f32,
+        dither_amp: f32,
+    },
+    GradientMap {
+        stops: Vec<GradientStop>,
+        preserve_luma: f32,
+    },
+    Halftone {
+        pattern: HalftonePattern,
+        frequency: f32,
+        angle_deg: f32,
+        contrast: f32,
+        dot_gain: f32,
+        ink_color: [f32; 3],
+        paper_color: [f32; 3],
+        color_mix: f32,
+    },
+    BorderFrame {
+        style: BorderStyle,
+        border_width: f32,
+        aspect_inner: f32,
+        roughness: f32,
+        corner_radius: f32,
+        color: [f32; 3],
+        inner_shadow: f32,
+    },
+}
+
+struct PreparedPostLayer {
+    layer_op: f32,
+    layer_fill: f32,
+    blend_mode: BlendMode,
+    blend_if: Option<BlendIfRange>,
+    layer_seed_u32: u32,
+    masks: PreparedLayerMasks,
+    kind: PreparedPostKind,
+}
+
+/// Pre-resolved, `Send + Sync` post-tonemap creative layer stack holding resolved texture tiles,
+/// 3D Film LUTs, pass UV transforms, and pre-decoded raster masks.
+///
+/// Designed for zero-allocation multi-core `rayon` parallel row-chunk evaluation in
+/// `crates/decode/src/export.rs` via [`PreparedPostCreativeStack::evaluate_rows`].
+pub struct PreparedPostCreativeStack {
+    layers: Vec<PreparedPostLayer>,
+}
+
+impl PreparedPostCreativeStack {
+    /// Pre-resolves all enabled `PostTonemapDisplay` layers once before pixel/row evaluation.
+    pub fn prepare(
+        layers: &[CreativeLayer],
+        look_seed: u64,
+        textures: &TextureBank,
+        profiles_dir: Option<&Path>,
+    ) -> Self {
+        let mut prepared = Vec::new();
+        for layer in layers.iter().take(MAX_CREATIVE_LAYERS) {
+            if !layer.enabled
+                || layer.opacity <= 1e-5
+                || layer.fill_opacity <= 1e-5
+                || layer.stage() != CreativeStage::PostTonemapDisplay
+            {
+                continue;
+            }
+            let layer_op = layer.opacity.clamp(0.0, 1.0);
+            let layer_fill = layer.fill_opacity.clamp(0.0, 1.0);
+            let layer_seed_u32 = derive_seed_u32(look_seed, layer.seed, 0);
+            let masks = PreparedLayerMasks::prepare(&layer.masks, layer.mask_inverted);
+
+            let kind = match &layer.kind {
+                CreativeLayerKind::TonalHeadroom {
+                    shadow_lift,
+                    shadow_range_lo,
+                    shadow_range_hi,
+                    highlight_pull,
+                    highlight_range_lo,
+                    highlight_range_hi,
+                } => PreparedPostKind::TonalHeadroom {
+                    shadow_lift: *shadow_lift,
+                    shadow_range_lo: *shadow_range_lo,
+                    s_span: (*shadow_range_hi - *shadow_range_lo).max(1e-4),
+                    highlight_pull: *highlight_pull,
+                    highlight_range_lo: *highlight_range_lo,
+                    h_span: (*highlight_range_hi - *highlight_range_lo).max(1e-4),
+                },
+                CreativeLayerKind::BaseSubstrate {
+                    grain_texture_id,
+                    grain_opacity,
+                    halftone_texture_id,
+                    halftone_opacity,
+                    paper_texture_id,
+                    paper_opacity,
+                    scale,
+                    orthogonal_weave,
+                } => {
+                    let g_tile = (*grain_opacity > 1e-4)
+                        .then(|| textures.resolve(grain_texture_id))
+                        .flatten();
+                    let h_tile = (*halftone_opacity > 1e-4)
+                        .then(|| textures.resolve(halftone_texture_id))
+                        .flatten();
+                    let p_tile = (*paper_opacity > 1e-4)
+                        .then(|| textures.resolve(paper_texture_id))
+                        .flatten();
+                    let p_mean = p_tile
+                        .as_ref()
+                        .map(|t| t.mean_u8() * (1.0 / 255.0))
+                        .unwrap_or(0.5);
+                    PreparedPostKind::BaseSubstrate {
+                        g_tile,
+                        grain_opacity: *grain_opacity,
+                        g_xf: derive_pass_uv_transform(
+                            look_seed,
+                            layer.seed,
+                            0,
+                            *scale * 1.6,
+                            0.0,
+                            true,
+                            false,
+                        ),
+                        h_tile,
+                        halftone_opacity: *halftone_opacity,
+                        h_xf: derive_pass_uv_transform(
+                            look_seed,
+                            layer.seed,
+                            1,
+                            *scale * 1.25,
+                            0.0,
+                            true,
+                            false,
+                        ),
+                        p_tile,
+                        paper_opacity: *paper_opacity,
+                        p_xf_a: derive_pass_uv_transform(
+                            look_seed,
+                            layer.seed,
+                            2,
+                            *scale,
+                            0.0,
+                            true,
+                            *orthogonal_weave,
+                        ),
+                        p_xf_b: derive_pass_uv_transform(
+                            look_seed,
+                            layer.seed,
+                            3,
+                            *scale * 1.12,
+                            0.0,
+                            true,
+                            *orthogonal_weave,
+                        ),
+                        p_mean,
+                        orthogonal_weave: *orthogonal_weave,
+                    }
+                }
+                CreativeLayerKind::TextureStack {
+                    texture_id,
+                    secondary_texture_id,
+                    mode,
+                    pass_count,
+                    scale,
+                    contrast,
+                    randomize_passes,
+                    tint,
+                    tint_strength,
+                } => {
+                    let passes = resolve_texture_stack_passes(
+                        texture_id,
+                        secondary_texture_id.as_deref(),
+                        mode,
+                        *pass_count,
+                        *scale,
+                        *contrast,
+                        layer_fill,
+                    );
+                    let resolved: Vec<_> = passes
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(i, spec)| {
+                            let tile = textures.resolve(&spec.texture_id)?;
+                            let xf = derive_pass_uv_transform(
+                                look_seed,
+                                layer.seed,
+                                i as u32,
+                                spec.scale,
+                                spec.rotation_deg,
+                                *randomize_passes,
+                                true,
+                            );
+                            Some((spec, tile, xf))
+                        })
+                        .collect();
+                    if resolved.is_empty() {
+                        continue;
+                    }
+                    PreparedPostKind::TextureStack {
+                        passes: resolved,
+                        tint: *tint,
+                        tint_strength: tint_strength.clamp(0.0, 1.0),
+                    }
+                }
+                CreativeLayerKind::AnalogGrain {
+                    amount,
+                    size,
+                    roughness,
+                    color_chroma,
+                    shadow_weight,
+                    highlight_rolloff,
+                } => {
+                    if *amount <= 1e-5 {
+                        continue;
+                    }
+                    PreparedPostKind::AnalogGrain {
+                        amount: *amount,
+                        size: *size,
+                        roughness: *roughness,
+                        color_chroma: *color_chroma,
+                        shadow_weight: *shadow_weight,
+                        highlight_rolloff: *highlight_rolloff,
+                    }
+                }
+                CreativeLayerKind::DustAndScratches {
+                    dust_density,
+                    hair_density,
+                    scratch_density,
+                    brightness,
+                    size,
+                    contrast,
+                } => PreparedPostKind::DustAndScratches {
+                    dust_density: *dust_density,
+                    hair_density: *hair_density,
+                    scratch_density: *scratch_density,
+                    brightness: *brightness,
+                    size: *size,
+                    contrast: *contrast,
+                },
+                CreativeLayerKind::LightLeak {
+                    style,
+                    amount,
+                    position,
+                    angle_deg,
+                    spread,
+                    color_a,
+                    color_b,
+                } => {
+                    if *amount <= 1e-5 {
+                        continue;
+                    }
+                    PreparedPostKind::LightLeak {
+                        style: *style,
+                        amount: *amount,
+                        position: *position,
+                        angle_deg: *angle_deg,
+                        spread: *spread,
+                        color_a: *color_a,
+                        color_b: *color_b,
+                    }
+                }
+                CreativeLayerKind::FilmLut {
+                    profile_id,
+                    strength,
+                    shadow_toe_crush,
+                    matte_white_cap,
+                    dither,
+                } => {
+                    if *strength <= 1e-5 {
+                        continue;
+                    }
+                    PreparedPostKind::FilmLut {
+                        lut: resolve_profile_lut(profile_id, profiles_dir),
+                        strength: *strength,
+                        toe: shadow_toe_crush.clamp(0.0, 0.25),
+                        white_cap: matte_white_cap.clamp(0.75, 1.0),
+                        dither_amp: dither.clamp(0.0, 0.03),
+                    }
+                }
+                CreativeLayerKind::GradientMap {
+                    stops,
+                    preserve_luma,
+                } => PreparedPostKind::GradientMap {
+                    stops: stops.clone(),
+                    preserve_luma: *preserve_luma,
+                },
+                CreativeLayerKind::Halftone {
+                    pattern,
+                    frequency,
+                    angle_deg,
+                    contrast,
+                    dot_gain,
+                    ink_color,
+                    paper_color,
+                    color_mix,
+                } => PreparedPostKind::Halftone {
+                    pattern: *pattern,
+                    frequency: *frequency,
+                    angle_deg: *angle_deg,
+                    contrast: *contrast,
+                    dot_gain: *dot_gain,
+                    ink_color: *ink_color,
+                    paper_color: *paper_color,
+                    color_mix: color_mix.clamp(0.0, 1.0),
+                },
+                CreativeLayerKind::BorderFrame {
+                    style,
+                    width: border_width,
+                    aspect_inner,
+                    roughness,
+                    corner_radius,
+                    color,
+                    inner_shadow,
+                } => PreparedPostKind::BorderFrame {
+                    style: *style,
+                    border_width: *border_width,
+                    aspect_inner: *aspect_inner,
+                    roughness: *roughness,
+                    corner_radius: *corner_radius,
+                    color: *color,
+                    inner_shadow: *inner_shadow,
+                },
+                _ => continue,
+            };
+
+            prepared.push(PreparedPostLayer {
+                layer_op,
+                layer_fill,
+                blend_mode: layer.blend_mode,
+                blend_if: layer.blend_if_underlying,
+                layer_seed_u32,
+                masks,
+                kind,
+            });
+        }
+        Self { layers: prepared }
+    }
+
+    /// Returns `true` when there are no enabled post-tonemap creative layers to evaluate.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
+
+    /// Evaluates all prepared post-tonemap layers in exact stack order on a contiguous strip of
+    /// horizontal rows starting at `y_start` of a `width × height` display sRGB buffer.
+    pub fn evaluate_rows(&self, rows: &mut [[f32; 3]], width: u32, height: u32, y_start: u32) {
+        let w = width as usize;
+        let h = height as usize;
+        if self.layers.is_empty() || w == 0 || h == 0 || rows.is_empty() {
+            return;
+        }
+        let row_count = (rows.len() / w).min(h.saturating_sub(y_start as usize));
+        if row_count == 0 {
+            return;
+        }
+        let inv_w = 1.0 / w as f32;
+        let inv_h = 1.0 / h as f32;
+
+        for layer in &self.layers {
+            let layer_op = layer.layer_op;
+            let layer_fill = layer.layer_fill;
+            let layer_seed_u32 = layer.layer_seed_u32;
+
+            match &layer.kind {
+                PreparedPostKind::TonalHeadroom {
+                    shadow_lift,
+                    shadow_range_lo,
+                    s_span,
+                    highlight_pull,
+                    highlight_range_lo,
+                    h_span,
+                } => {
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let mut cur = base;
+                            if *shadow_lift > 1e-5 {
+                                let sw = (1.0
+                                    - ((luma - *shadow_range_lo) / *s_span).clamp(0.0, 1.0))
+                                    * *shadow_lift
+                                    * layer_op
+                                    * mask;
+                                if sw > 1e-5 {
+                                    cur = blend_rgb(cur, [0.42; 3], BlendMode::Screen, sw, 1.0);
+                                }
+                            }
+                            if *highlight_pull > 1e-5 {
+                                let hw = ((luma - *highlight_range_lo) / *h_span).clamp(0.0, 1.0)
+                                    * *highlight_pull
+                                    * layer_op
+                                    * mask;
+                                if hw > 1e-5 {
+                                    cur = blend_rgb(cur, [0.68; 3], BlendMode::LinearBurn, hw, 1.0);
+                                }
+                            }
+                            *px_slot = cur;
+                        }
+                    }
+                }
+                PreparedPostKind::BaseSubstrate {
+                    g_tile,
+                    grain_opacity,
+                    g_xf,
+                    h_tile,
+                    halftone_opacity,
+                    h_xf,
+                    p_tile,
+                    paper_opacity,
+                    p_xf_a,
+                    p_xf_b,
+                    p_mean,
+                    orthogonal_weave,
+                } => {
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let mut cur = base;
+                            if let Some(tile) = g_tile {
+                                let suv = transform_pass_uv([u, v], width, height, *g_xf);
+                                let g = sample_tile_repeat_bilinear(tile, suv[0], suv[1]);
+                                cur = blend_rgb(
+                                    cur,
+                                    [g, g, g],
+                                    BlendMode::SoftLight,
+                                    *grain_opacity * layer_op * mask,
+                                    layer_fill,
+                                );
+                            }
+                            if let Some(tile) = h_tile {
+                                let suv = transform_pass_uv([u, v], width, height, *h_xf);
+                                let ht = sample_tile_repeat_bilinear(tile, suv[0], suv[1]);
+                                cur = blend_rgb(
+                                    cur,
+                                    [ht, ht, ht],
+                                    BlendMode::SoftLight,
+                                    *halftone_opacity * layer_op * mask,
+                                    layer_fill,
+                                );
+                            }
+                            if let Some(tile) = p_tile {
+                                let suv_a = transform_pass_uv([u, v], width, height, *p_xf_a);
+                                let mut p = sample_tile_repeat_bilinear(tile, suv_a[0], suv_a[1]);
+                                if *orthogonal_weave {
+                                    let suv_b = transform_pass_uv([u, v], width, height, *p_xf_b);
+                                    let pb = sample_tile_repeat_bilinear(tile, suv_b[0], suv_b[1]);
+                                    p = 0.5 * (p + pb);
+                                }
+                                let centered = (0.5 + (p - *p_mean)).clamp(0.0, 1.0);
+                                cur = blend_rgb(
+                                    cur,
+                                    [centered, centered, centered],
+                                    BlendMode::SoftLight,
+                                    *paper_opacity * layer_op * mask,
+                                    layer_fill,
+                                );
+                            }
+                            *px_slot = cur;
+                        }
+                    }
+                }
+                PreparedPostKind::TextureStack {
+                    passes,
+                    tint,
+                    tint_strength,
+                } => {
+                    let ts = *tint_strength;
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let mut cur = base;
+                            for (spec, tile, xf) in passes {
+                                let mut suv = transform_pass_uv([u, v], width, height, *xf);
+                                if spec.flip_x {
+                                    suv[0] = 1.0 - suv[0];
+                                }
+                                if spec.flip_y {
+                                    suv[1] = 1.0 - suv[1];
+                                }
+                                let raw = sample_tile_repeat_bilinear(tile, suv[0], suv[1]);
+                                let val = adjust_texture_sample(
+                                    raw,
+                                    spec.contrast,
+                                    spec.exposure_bias,
+                                    spec.invert,
+                                );
+                                let tinted = [
+                                    val * (1.0 - ts + ts * tint[0]),
+                                    val * (1.0 - ts + ts * tint[1]),
+                                    val * (1.0 - ts + ts * tint[2]),
+                                ];
+                                cur = blend_rgb(
+                                    cur,
+                                    tinted,
+                                    spec.blend_mode,
+                                    spec.opacity * layer_op * mask,
+                                    spec.fill_opacity,
+                                );
+                            }
+                            *px_slot = cur;
+                        }
+                    }
+                }
+                PreparedPostKind::AnalogGrain {
+                    amount,
+                    size,
+                    roughness,
+                    color_chroma,
+                    shadow_weight,
+                    highlight_rolloff,
+                } => {
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let sh_boost = 1.0 + *shadow_weight * (1.0 - luma).powi(2) * 0.7;
+                            let hi_atten = 1.0 - *highlight_rolloff * (luma * luma) * 0.65;
+                            let env = (sh_boost * hi_atten).clamp(0.1, 1.5);
+                            let g = eval_procedural_grain(
+                                [u, v],
+                                width,
+                                height,
+                                *size,
+                                *roughness,
+                                *color_chroma,
+                                layer_seed_u32,
+                            );
+                            let eff_op = (*amount * env * layer_op * mask).clamp(0.0, 1.0);
+                            *px_slot = blend_rgb(base, g, layer.blend_mode, eff_op, layer_fill);
+                        }
+                    }
+                }
+                PreparedPostKind::DustAndScratches {
+                    dust_density,
+                    hair_density,
+                    scratch_density,
+                    brightness,
+                    size,
+                    contrast,
+                } => {
+                    let gamma = 1.4 - contrast.clamp(0.0, 1.0) * 0.8;
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let raw = eval_procedural_dust_scratches(
+                                [u, v],
+                                width,
+                                height,
+                                *dust_density,
+                                *hair_density,
+                                *scratch_density,
+                                *size,
+                                layer_seed_u32,
+                            );
+                            if raw <= 1e-4 {
+                                continue;
+                            }
+                            let shaped = raw.powf(gamma);
+                            let val = (shaped * *brightness).clamp(0.0, 1.0);
+                            *px_slot = blend_rgb(
+                                base,
+                                [val, val, val],
+                                layer.blend_mode,
+                                layer_op * mask,
+                                layer_fill,
+                            );
+                        }
+                    }
+                }
+                PreparedPostKind::LightLeak {
+                    style,
+                    amount,
+                    position,
+                    angle_deg,
+                    spread,
+                    color_a,
+                    color_b,
+                } => {
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let leak = eval_procedural_light_leak(
+                                [u, v],
+                                *style,
+                                *position,
+                                *angle_deg,
+                                *spread,
+                                *color_a,
+                                *color_b,
+                                layer_seed_u32,
+                            );
+                            let scaled = [
+                                (leak[0] * *amount).clamp(0.0, 1.0),
+                                (leak[1] * *amount).clamp(0.0, 1.0),
+                                (leak[2] * *amount).clamp(0.0, 1.0),
+                            ];
+                            *px_slot = blend_rgb(
+                                base,
+                                scaled,
+                                layer.blend_mode,
+                                layer_op * mask,
+                                layer_fill,
+                            );
+                        }
+                    }
+                }
+                PreparedPostKind::FilmLut {
+                    lut,
+                    strength,
+                    toe,
+                    white_cap,
+                    dither_amp,
+                } => {
+                    let span = (1.0 - *toe).max(0.1);
+                    let matte_floor = *toe * 0.28;
+                    let matte_span = *white_cap - matte_floor;
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let mut graded = if let Some(lut_3d) = lut {
+                                let lin = [
+                                    srgb_to_linear(base[0]),
+                                    srgb_to_linear(base[1]),
+                                    srgb_to_linear(base[2]),
+                                ];
+                                let lut_lin = lut_3d.sample_trilinear(lin);
+                                [
+                                    linear_to_srgb(lut_lin[0]),
+                                    linear_to_srgb(lut_lin[1]),
+                                    linear_to_srgb(lut_lin[2]),
+                                ]
+                            } else {
+                                base
+                            };
+                            for ch in &mut graded {
+                                let crushed = ((*ch - *toe).max(0.0) / span).clamp(0.0, 1.0);
+                                let matte = matte_floor + crushed * matte_span;
+                                *ch = matte.clamp(0.0, 1.0);
+                            }
+                            if *dither_amp > 1e-6 {
+                                let h0 = hash_u32_2d(x as u32, y as u32, layer_seed_u32);
+                                let h1 = pcg_hash_u32(h0 ^ 0x5555_AAAA);
+                                let tri = hash_u32_to_f32(h0) - hash_u32_to_f32(h1);
+                                let d = tri * *dither_amp;
+                                graded[0] = (graded[0] + d).clamp(0.0, 1.0);
+                                graded[1] = (graded[1] + d).clamp(0.0, 1.0);
+                                graded[2] = (graded[2] + d).clamp(0.0, 1.0);
+                            }
+                            *px_slot = blend_rgb(
+                                base,
+                                graded,
+                                layer.blend_mode,
+                                *strength * layer_op * mask,
+                                layer_fill,
+                            );
+                        }
+                    }
+                }
+                PreparedPostKind::GradientMap {
+                    stops,
+                    preserve_luma,
+                } => {
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let mut mapped = eval_gradient_stops(stops, luma);
+                            if *preserve_luma > 1e-4 {
+                                let pl = set_lum_pdf(mapped, luma);
+                                let k = preserve_luma.clamp(0.0, 1.0);
+                                mapped = [
+                                    mapped[0] + (pl[0] - mapped[0]) * k,
+                                    mapped[1] + (pl[1] - mapped[1]) * k,
+                                    mapped[2] + (pl[2] - mapped[2]) * k,
+                                ];
+                            }
+                            *px_slot = blend_rgb(
+                                base,
+                                mapped,
+                                layer.blend_mode,
+                                layer_op * mask,
+                                layer_fill,
+                            );
+                        }
+                    }
+                }
+                PreparedPostKind::Halftone {
+                    pattern,
+                    frequency,
+                    angle_deg,
+                    contrast,
+                    dot_gain,
+                    ink_color,
+                    paper_color,
+                    color_mix,
+                } => {
+                    let cm = *color_mix;
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let cov = eval_procedural_halftone(
+                                [u, v],
+                                width,
+                                height,
+                                *pattern,
+                                *frequency,
+                                *angle_deg,
+                                *contrast,
+                                *dot_gain,
+                                luma,
+                            );
+                            let mono = [
+                                ink_color[0] + (paper_color[0] - ink_color[0]) * cov,
+                                ink_color[1] + (paper_color[1] - ink_color[1]) * cov,
+                                ink_color[2] + (paper_color[2] - ink_color[2]) * cov,
+                            ];
+                            let tinted = [
+                                mono[0] * (1.0 - cm) + (base[0] * (0.35 + 0.65 * cov)) * cm,
+                                mono[1] * (1.0 - cm) + (base[1] * (0.35 + 0.65 * cov)) * cm,
+                                mono[2] * (1.0 - cm) + (base[2] * (0.35 + 0.65 * cov)) * cm,
+                            ];
+                            *px_slot = blend_rgb(
+                                base,
+                                tinted,
+                                layer.blend_mode,
+                                layer_op * mask,
+                                layer_fill,
+                            );
+                        }
+                    }
+                }
+                PreparedPostKind::BorderFrame {
+                    style,
+                    border_width,
+                    aspect_inner,
+                    roughness,
+                    corner_radius,
+                    color,
+                    inner_shadow,
+                } => {
+                    for local_y in 0..row_count {
+                        let y = y_start as usize + local_y;
+                        let v = (y as f32 + 0.5) * inv_h;
+                        let row = &mut rows[local_y * w..(local_y + 1) * w];
+                        for (x, px_slot) in row.iter_mut().enumerate() {
+                            let u = (x as f32 + 0.5) * inv_w;
+                            let base = *px_slot;
+                            let luma = luma709_display(base);
+                            let mask = layer.masks.evaluate(u, v, luma)
+                                * eval_blend_if(layer.blend_if, luma);
+                            if mask <= 1e-5 {
+                                continue;
+                            }
+                            let (cov, shadow_mul) = eval_procedural_border(
+                                [u, v],
+                                width,
+                                height,
+                                *style,
+                                *border_width,
+                                *aspect_inner,
+                                *roughness,
+                                *corner_radius,
+                                *inner_shadow,
+                                layer_seed_u32,
+                            );
+                            if cov <= 1e-4 && (1.0 - shadow_mul) <= 1e-5 {
+                                continue;
+                            }
+                            let shadowed = [
+                                base[0] * shadow_mul,
+                                base[1] * shadow_mul,
+                                base[2] * shadow_mul,
+                            ];
+                            let framed = if cov <= 1e-4 {
+                                shadowed
+                            } else {
+                                [
+                                    shadowed[0] + (color[0] - shadowed[0]) * cov,
+                                    shadowed[1] + (color[1] - shadowed[1]) * cov,
+                                    shadowed[2] + (color[2] - shadowed[2]) * cov,
+                                ]
+                            };
+                            *px_slot = blend_rgb(
+                                base,
+                                framed,
+                                layer.blend_mode,
+                                layer_op * mask,
+                                layer_fill,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Evaluates all enabled `PostTonemapDisplay` creative layers on a contiguous strip of rows
+/// starting at `y_start` of a `width × height` display sRGB buffer.
+///
+/// For multi-threaded `rayon` chunk evaluation across many strips, prefer preparing once via
+/// [`PreparedPostCreativeStack::prepare`] and calling [`PreparedPostCreativeStack::evaluate_rows`].
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_creative_post_tonemap_rows(
+    rows: &mut [[f32; 3]],
+    width: u32,
+    height: u32,
+    y_start: u32,
+    layers: &[CreativeLayer],
+    look_seed: u64,
+    textures: &TextureBank,
+    profiles_dir: Option<&Path>,
+) {
+    let stack = PreparedPostCreativeStack::prepare(layers, look_seed, textures, profiles_dir);
+    stack.evaluate_rows(rows, width, height, y_start);
+}
+
 /// Evaluates all enabled `PostTonemapDisplay` creative layers in exact stack order on
 /// display-referred `[0.0, 1.0]` sRGB pixels.
 pub fn evaluate_creative_post_tonemap_cpu(
@@ -1424,679 +2852,8 @@ pub fn evaluate_creative_post_tonemap_cpu(
     if width == 0 || height == 0 || srgb_buf.len() < (width as usize) * (height as usize) {
         return;
     }
-    let w = width as usize;
-    let h = height as usize;
-
-    for layer in layers.iter().take(MAX_CREATIVE_LAYERS) {
-        if !layer.enabled
-            || layer.opacity <= 1e-5
-            || layer.fill_opacity <= 1e-5
-            || layer.stage() != CreativeStage::PostTonemapDisplay
-        {
-            continue;
-        }
-        let layer_op = layer.opacity.clamp(0.0, 1.0);
-        let layer_fill = layer.fill_opacity.clamp(0.0, 1.0);
-        let layer_seed_u32 = derive_seed_u32(look_seed, layer.seed, 0);
-
-        match &layer.kind {
-            CreativeLayerKind::TonalHeadroom {
-                shadow_lift,
-                shadow_range_lo,
-                shadow_range_hi,
-                highlight_pull,
-                highlight_range_lo,
-                highlight_range_hi,
-            } => {
-                // Underlying-luminance Blend-If headroom guard (PSB Stage 2):
-                // - Shadows (y in [lo..hi], inverted Blend-If): lifts dead blacks via Screen
-                // - Highlights (y in [lo..hi]): pulls blown whites via Linear Burn
-                let s_span = (*shadow_range_hi - *shadow_range_lo).max(1e-4);
-                let h_span = (*highlight_range_hi - *highlight_range_lo).max(1e-4);
-
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-
-                        let mut cur = base;
-                        // Shadow lift via Screen with Blend-If targeting darks (1 at lo -> 0 at hi)
-                        if *shadow_lift > 1e-5 {
-                            let sw = (1.0 - ((luma - *shadow_range_lo) / s_span).clamp(0.0, 1.0))
-                                * *shadow_lift
-                                * layer_op
-                                * mask;
-                            if sw > 1e-5 {
-                                let lift_gray = [0.42, 0.42, 0.42];
-                                cur = blend_rgb(cur, lift_gray, BlendMode::Screen, sw, 1.0);
-                            }
-                        }
-                        // Highlight pull via Linear Burn with Blend-If targeting brights (0 at lo -> 1 at hi)
-                        if *highlight_pull > 1e-5 {
-                            let hw = ((luma - *highlight_range_lo) / h_span).clamp(0.0, 1.0)
-                                * *highlight_pull
-                                * layer_op
-                                * mask;
-                            if hw > 1e-5 {
-                                let pull_gray = [0.68, 0.68, 0.68];
-                                cur = blend_rgb(cur, pull_gray, BlendMode::LinearBurn, hw, 1.0);
-                            }
-                        }
-                        srgb_buf[idx] = cur;
-                    }
-                }
-            }
-            CreativeLayerKind::BaseSubstrate {
-                grain_texture_id,
-                grain_opacity,
-                halftone_texture_id,
-                halftone_opacity,
-                paper_texture_id,
-                paper_opacity,
-                scale,
-                orthogonal_weave,
-            } => {
-                let g_tile = (*grain_opacity > 1e-4)
-                    .then(|| textures.resolve(grain_texture_id))
-                    .flatten();
-                let h_tile = (*halftone_opacity > 1e-4)
-                    .then(|| textures.resolve(halftone_texture_id))
-                    .flatten();
-                let p_tile = (*paper_opacity > 1e-4)
-                    .then(|| textures.resolve(paper_texture_id))
-                    .flatten();
-
-                let g_xf = derive_pass_uv_transform(
-                    look_seed,
-                    layer.seed,
-                    0,
-                    *scale * 1.6,
-                    0.0,
-                    true,
-                    false,
-                );
-                let h_xf = derive_pass_uv_transform(
-                    look_seed,
-                    layer.seed,
-                    1,
-                    *scale * 1.25,
-                    0.0,
-                    true,
-                    false,
-                );
-                let p_xf_a = derive_pass_uv_transform(
-                    look_seed,
-                    layer.seed,
-                    2,
-                    *scale,
-                    0.0,
-                    true,
-                    *orthogonal_weave,
-                );
-                let p_xf_b = derive_pass_uv_transform(
-                    look_seed,
-                    layer.seed,
-                    3,
-                    *scale * 1.12,
-                    0.0,
-                    true,
-                    *orthogonal_weave,
-                );
-                let p_mean = p_tile
-                    .as_ref()
-                    .map(|t| t.mean_u8() * (1.0 / 255.0))
-                    .unwrap_or(0.5);
-
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-
-                        let mut cur = base;
-                        if let Some(ref tile) = g_tile {
-                            let suv = transform_pass_uv([u, v], width, height, g_xf);
-                            let g = sample_tile_repeat_bilinear(tile, suv[0], suv[1]);
-                            cur = blend_rgb(
-                                cur,
-                                [g, g, g],
-                                BlendMode::SoftLight,
-                                *grain_opacity * layer_op * mask,
-                                layer_fill,
-                            );
-                        }
-                        if let Some(ref tile) = h_tile {
-                            let suv = transform_pass_uv([u, v], width, height, h_xf);
-                            let ht = sample_tile_repeat_bilinear(tile, suv[0], suv[1]);
-                            cur = blend_rgb(
-                                cur,
-                                [ht, ht, ht],
-                                BlendMode::SoftLight,
-                                *halftone_opacity * layer_op * mask,
-                                layer_fill,
-                            );
-                        }
-                        if let Some(ref tile) = p_tile {
-                            let suv_a = transform_pass_uv([u, v], width, height, p_xf_a);
-                            let mut p = sample_tile_repeat_bilinear(tile, suv_a[0], suv_a[1]);
-                            if *orthogonal_weave {
-                                let suv_b = transform_pass_uv([u, v], width, height, p_xf_b);
-                                let pb = sample_tile_repeat_bilinear(tile, suv_b[0], suv_b[1]);
-                                p = 0.5 * (p + pb);
-                            }
-                            // Center paper tooth around 0.5 so SoftLight adds tooth without shifting exposure.
-                            let centered = (0.5 + (p - p_mean)).clamp(0.0, 1.0);
-                            cur = blend_rgb(
-                                cur,
-                                [centered, centered, centered],
-                                BlendMode::SoftLight,
-                                *paper_opacity * layer_op * mask,
-                                layer_fill,
-                            );
-                        }
-                        srgb_buf[idx] = cur;
-                    }
-                }
-            }
-            CreativeLayerKind::TextureStack {
-                texture_id,
-                secondary_texture_id,
-                mode,
-                pass_count,
-                scale,
-                contrast,
-                randomize_passes,
-                tint,
-                tint_strength,
-            } => {
-                let passes = resolve_texture_stack_passes(
-                    texture_id,
-                    secondary_texture_id.as_deref(),
-                    mode,
-                    *pass_count,
-                    *scale,
-                    *contrast,
-                    layer_fill,
-                );
-                let resolved_passes: Vec<_> = passes
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(i, spec)| {
-                        let tile = textures.resolve(&spec.texture_id)?;
-                        let xf = derive_pass_uv_transform(
-                            look_seed,
-                            layer.seed,
-                            i as u32,
-                            spec.scale,
-                            spec.rotation_deg,
-                            *randomize_passes,
-                            true,
-                        );
-                        Some((spec, tile, xf))
-                    })
-                    .collect();
-
-                if resolved_passes.is_empty() {
-                    continue;
-                }
-                let ts = tint_strength.clamp(0.0, 1.0);
-
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-
-                        let mut cur = base;
-                        for (spec, tile, xf) in &resolved_passes {
-                            let mut suv = transform_pass_uv([u, v], width, height, *xf);
-                            if spec.flip_x {
-                                suv[0] = 1.0 - suv[0];
-                            }
-                            if spec.flip_y {
-                                suv[1] = 1.0 - suv[1];
-                            }
-                            let raw = sample_tile_repeat_bilinear(tile, suv[0], suv[1]);
-                            let val = adjust_texture_sample(
-                                raw,
-                                spec.contrast,
-                                spec.exposure_bias,
-                                spec.invert,
-                            );
-                            let tinted = [
-                                val * (1.0 - ts + ts * tint[0]),
-                                val * (1.0 - ts + ts * tint[1]),
-                                val * (1.0 - ts + ts * tint[2]),
-                            ];
-                            cur = blend_rgb(
-                                cur,
-                                tinted,
-                                spec.blend_mode,
-                                spec.opacity * layer_op * mask,
-                                spec.fill_opacity,
-                            );
-                        }
-                        srgb_buf[idx] = cur;
-                    }
-                }
-            }
-            CreativeLayerKind::AnalogGrain {
-                amount,
-                size,
-                roughness,
-                color_chroma,
-                shadow_weight,
-                highlight_rolloff,
-            } => {
-                if *amount <= 1e-5 {
-                    continue;
-                }
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-
-                        // Bell-shaped + shadow-weighted photographic grain envelope.
-                        let sh_boost = 1.0 + shadow_weight * (1.0 - luma).powi(2) * 0.7;
-                        let hi_atten = 1.0 - highlight_rolloff * (luma * luma) * 0.65;
-                        let env = (sh_boost * hi_atten).clamp(0.1, 1.5);
-                        let g = eval_procedural_grain(
-                            [u, v],
-                            width,
-                            height,
-                            *size,
-                            *roughness,
-                            *color_chroma,
-                            layer_seed_u32,
-                        );
-                        let eff_op = (*amount * env * layer_op * mask).clamp(0.0, 1.0);
-                        srgb_buf[idx] = blend_rgb(base, g, layer.blend_mode, eff_op, layer_fill);
-                    }
-                }
-            }
-            CreativeLayerKind::DustAndScratches {
-                dust_density,
-                hair_density,
-                scratch_density,
-                brightness,
-                size,
-                contrast,
-            } => {
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-                        let raw = eval_procedural_dust_scratches(
-                            [u, v],
-                            width,
-                            height,
-                            *dust_density,
-                            *hair_density,
-                            *scratch_density,
-                            *size,
-                            layer_seed_u32,
-                        );
-                        if raw <= 1e-4 {
-                            continue;
-                        }
-                        let shaped = raw.powf(1.4 - contrast.clamp(0.0, 1.0) * 0.8);
-                        let val = (shaped * *brightness).clamp(0.0, 1.0);
-                        srgb_buf[idx] = blend_rgb(
-                            base,
-                            [val, val, val],
-                            layer.blend_mode,
-                            layer_op * mask,
-                            layer_fill,
-                        );
-                    }
-                }
-            }
-            CreativeLayerKind::LightLeak {
-                style,
-                amount,
-                position,
-                angle_deg,
-                spread,
-                color_a,
-                color_b,
-            } => {
-                if *amount <= 1e-5 {
-                    continue;
-                }
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-                        let leak = eval_procedural_light_leak(
-                            [u, v],
-                            *style,
-                            *position,
-                            *angle_deg,
-                            *spread,
-                            *color_a,
-                            *color_b,
-                            layer_seed_u32,
-                        );
-                        let scaled = [
-                            (leak[0] * *amount).clamp(0.0, 1.0),
-                            (leak[1] * *amount).clamp(0.0, 1.0),
-                            (leak[2] * *amount).clamp(0.0, 1.0),
-                        ];
-                        srgb_buf[idx] =
-                            blend_rgb(base, scaled, layer.blend_mode, layer_op * mask, layer_fill);
-                    }
-                }
-            }
-            CreativeLayerKind::FilmLut {
-                profile_id,
-                strength,
-                shadow_toe_crush,
-                matte_white_cap,
-                dither,
-            } => {
-                if *strength <= 1e-5 {
-                    continue;
-                }
-                let lut = resolve_profile_lut(profile_id, profiles_dir);
-                let toe = shadow_toe_crush.clamp(0.0, 0.25);
-                let white_cap = matte_white_cap.clamp(0.75, 1.0);
-                let dither_amp = dither.clamp(0.0, 0.03);
-
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-
-                        // 1. Evaluate 3D Film LUT in linear space, then return to display sRGB.
-                        let mut graded = if let Some(ref lut_3d) = lut {
-                            let lin = [
-                                srgb_to_linear(base[0]),
-                                srgb_to_linear(base[1]),
-                                srgb_to_linear(base[2]),
-                            ];
-                            let lut_lin = lut_3d.sample_trilinear(lin);
-                            [
-                                linear_to_srgb(lut_lin[0]),
-                                linear_to_srgb(lut_lin[1]),
-                                linear_to_srgb(lut_lin[2]),
-                            ]
-                        } else {
-                            base
-                        };
-
-                        // 2. Post-texture shadow-toe crush & matte paper white cap
-                        //    (PSB Stage 5: crushes/re-maps lifted shadow texture fog and caps paper white).
-                        let span = (1.0 - toe).max(0.1);
-                        for ch in &mut graded {
-                            let crushed = ((*ch - toe).max(0.0) / span).clamp(0.0, 1.0);
-                            // Gentle film matte lift at the very bottom + matte paper white cap
-                            let matte = toe * 0.28 + crushed * (white_cap - toe * 0.28);
-                            *ch = matte.clamp(0.0, 1.0);
-                        }
-
-                        // 3. Optional subtle triangular dither to eliminate 8-bit banding.
-                        if dither_amp > 1e-6 {
-                            let h0 = hash_u32_2d(x as u32, y as u32, layer_seed_u32);
-                            let h1 = pcg_hash_u32(h0 ^ 0x5555_AAAA);
-                            let tri = hash_u32_to_f32(h0) - hash_u32_to_f32(h1);
-                            let d = tri * dither_amp;
-                            graded[0] = (graded[0] + d).clamp(0.0, 1.0);
-                            graded[1] = (graded[1] + d).clamp(0.0, 1.0);
-                            graded[2] = (graded[2] + d).clamp(0.0, 1.0);
-                        }
-
-                        srgb_buf[idx] = blend_rgb(
-                            base,
-                            graded,
-                            layer.blend_mode,
-                            *strength * layer_op * mask,
-                            layer_fill,
-                        );
-                    }
-                }
-            }
-            CreativeLayerKind::GradientMap {
-                stops,
-                preserve_luma,
-            } => {
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-                        let mut mapped = eval_gradient_stops(stops, luma);
-                        if *preserve_luma > 1e-4 {
-                            let pl = set_lum_pdf(mapped, luma);
-                            let k = preserve_luma.clamp(0.0, 1.0);
-                            mapped = [
-                                mapped[0] + (pl[0] - mapped[0]) * k,
-                                mapped[1] + (pl[1] - mapped[1]) * k,
-                                mapped[2] + (pl[2] - mapped[2]) * k,
-                            ];
-                        }
-                        srgb_buf[idx] =
-                            blend_rgb(base, mapped, layer.blend_mode, layer_op * mask, layer_fill);
-                    }
-                }
-            }
-            CreativeLayerKind::Halftone {
-                pattern,
-                frequency,
-                angle_deg,
-                contrast,
-                dot_gain,
-                ink_color,
-                paper_color,
-                color_mix,
-            } => {
-                let cm = color_mix.clamp(0.0, 1.0);
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-                        let cov = eval_procedural_halftone(
-                            [u, v],
-                            width,
-                            height,
-                            *pattern,
-                            *frequency,
-                            *angle_deg,
-                            *contrast,
-                            *dot_gain,
-                            luma,
-                        );
-                        let mono = [
-                            ink_color[0] + (paper_color[0] - ink_color[0]) * cov,
-                            ink_color[1] + (paper_color[1] - ink_color[1]) * cov,
-                            ink_color[2] + (paper_color[2] - ink_color[2]) * cov,
-                        ];
-                        let tinted = [
-                            mono[0] * (1.0 - cm) + (base[0] * (0.35 + 0.65 * cov)) * cm,
-                            mono[1] * (1.0 - cm) + (base[1] * (0.35 + 0.65 * cov)) * cm,
-                            mono[2] * (1.0 - cm) + (base[2] * (0.35 + 0.65 * cov)) * cm,
-                        ];
-                        srgb_buf[idx] =
-                            blend_rgb(base, tinted, layer.blend_mode, layer_op * mask, layer_fill);
-                    }
-                }
-            }
-            CreativeLayerKind::BorderFrame {
-                style,
-                width: border_width,
-                aspect_inner,
-                roughness,
-                corner_radius,
-                color,
-                inner_shadow,
-            } => {
-                for y in 0..h {
-                    let v = (y as f32 + 0.5) / h as f32;
-                    for x in 0..w {
-                        let u = (x as f32 + 0.5) / w as f32;
-                        let idx = y * w + x;
-                        let base = srgb_buf[idx];
-                        let luma = luma709_display(base);
-                        let mask = evaluate_creative_layer_mask(
-                            &layer.masks,
-                            layer.mask_inverted,
-                            u,
-                            v,
-                            luma,
-                        ) * eval_blend_if(layer.blend_if_underlying, luma);
-                        if mask <= 1e-5 {
-                            continue;
-                        }
-                        let (cov, shadow_mul) = eval_procedural_border(
-                            [u, v],
-                            width,
-                            height,
-                            *style,
-                            *border_width,
-                            *aspect_inner,
-                            *roughness,
-                            *corner_radius,
-                            *inner_shadow,
-                            layer_seed_u32,
-                        );
-                        if cov <= 1e-4 && (1.0 - shadow_mul) <= 1e-5 {
-                            continue;
-                        }
-                        let shadowed = [
-                            base[0] * shadow_mul,
-                            base[1] * shadow_mul,
-                            base[2] * shadow_mul,
-                        ];
-                        let framed = if cov <= 1e-4 {
-                            shadowed
-                        } else {
-                            [
-                                shadowed[0] + (color[0] - shadowed[0]) * cov,
-                                shadowed[1] + (color[1] - shadowed[1]) * cov,
-                                shadowed[2] + (color[2] - shadowed[2]) * cov,
-                            ]
-                        };
-                        srgb_buf[idx] =
-                            blend_rgb(base, framed, layer.blend_mode, layer_op * mask, layer_fill);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+    let stack = PreparedPostCreativeStack::prepare(layers, look_seed, textures, profiles_dir);
+    stack.evaluate_rows(srgb_buf, width, height, 0);
 }
 
 /// Complete end-to-end CPU creative stack evaluator combining pre-tonemap linear optics
@@ -2422,5 +3179,228 @@ mod tests {
             (masked_out[idx][0] - 0.6).abs() < 1e-6,
             "inner_shadow must respect layer mask"
         );
+    }
+
+    #[test]
+    fn special_eight_new_modes_vivid_linear_hardmix_are_distinct_from_opacity() {
+        // HardMix at Fill=0.3 vs Opacity=0.3 on midtone base & bright texture:
+        // Fill=0.3 => (0.5 + 0.3*0.8 - 0.3) / 0.7 = 0.62857
+        // Opacity=0.3 (Fill=1.0) => 0.5 + 0.3 * (1.0 - 0.5) = 0.65
+        let hm_fill = blend_rgb([0.5; 3], [0.8; 3], BlendMode::HardMix, 1.0, 0.3);
+        let hm_op = blend_rgb([0.5; 3], [0.8; 3], BlendMode::HardMix, 0.3, 1.0);
+        assert!((hm_fill[0] - (0.44 / 0.7)).abs() < 1e-5);
+        assert!((hm_fill[0] - hm_op[0]).abs() > 0.01);
+
+        // VividLight at Fill=0.4 vs Opacity=0.4
+        let vl_fill = blend_rgb([0.6; 3], [0.85; 3], BlendMode::VividLight, 1.0, 0.4);
+        let vl_op = blend_rgb([0.6; 3], [0.85; 3], BlendMode::VividLight, 0.4, 1.0);
+        assert!((vl_fill[0] - vl_op[0]).abs() > 0.02);
+
+        // LinearLight at Fill=0.5 vs Opacity=0.5 on bright base
+        let ll_fill = blend_rgb([0.8; 3], [0.9; 3], BlendMode::LinearLight, 1.0, 0.5);
+        let ll_op = blend_rgb([0.8; 3], [0.9; 3], BlendMode::LinearLight, 0.5, 1.0);
+        assert!((ll_fill[0] - 1.0).abs() < 1e-5);
+        assert!((ll_op[0] - 0.9).abs() < 1e-5);
+    }
+
+    #[test]
+    fn spatial_optics_angular_radius_matches_across_resolutions() {
+        // Build identical synthetic HDR scenes with a bright circular disc (radius = 4% of height)
+        // at 512x384 (below 1024), 1024x768 (at 1024), and 2048x1536 (above 1024).
+        let run_scene = |w: u32, h: u32| -> f32 {
+            let mut buf = vec![[0.10_f32, 0.10, 0.10]; (w * h) as usize];
+            for y in 0..h {
+                let v = (y as f32 + 0.5) / h as f32;
+                for x in 0..w {
+                    let u = (x as f32 + 0.5) / w as f32;
+                    let dx = (u - 0.5) * (w as f32 / h as f32);
+                    let dy = v - 0.5;
+                    if dx.hypot(dy) < 0.04 {
+                        buf[(y * w + x) as usize] = [4.0, 3.5, 3.0];
+                    }
+                }
+            }
+            let halation = CreativeLayer::new(
+                "hal",
+                "Halation",
+                CreativeLayerKind::Halation {
+                    amount: 0.9,
+                    threshold: 1.0,
+                    radius: 0.8,
+                    scatter: 0.5,
+                    red_shift: 0.7,
+                    tint: [1.0, 0.28, 0.10],
+                },
+            );
+            evaluate_creative_pre_tonemap_cpu(&mut buf, w, h, &[halation], 1);
+            // Sample halo glow at fixed angular offset (+4.2% of width from center, right outside the 3% disc edge).
+            let sx = ((0.542 * w as f32) as u32).min(w - 1) as usize;
+            let sy = (h / 2) as usize;
+            buf[sy * w as usize + sx][0] - 0.10
+        };
+
+        let g_512 = run_scene(512, 384);
+        let g_1024 = run_scene(1024, 768);
+        let g_2048 = run_scene(2048, 1536);
+
+        assert!(
+            g_1024 > 0.05,
+            "expected visible halation glow, got {g_1024}"
+        );
+        assert!(
+            (g_2048 - g_1024).abs() / g_1024.max(1e-4) < 0.06,
+            "2048px halation ({g_2048:.4}) drifted from 1024px ({g_1024:.4})"
+        );
+        assert!(
+            (g_512 - g_1024).abs() / g_1024.max(1e-4) < 0.15,
+            "512px halation ({g_512:.4}) drifted from 1024px ({g_1024:.4})"
+        );
+    }
+
+    #[test]
+    fn aspect_correct_border_has_equal_pixel_width_on_3_by_2_frame() {
+        let w = 1500u32;
+        let h = 1000u32;
+        let bw = 0.05_f32; // 5% of short edge = 50 pixels on ALL 4 sides!
+
+        // At 45px from left edge (inside border) and 55px from left edge (inside photo):
+        let (left_in, _) = eval_procedural_border(
+            [45.0 / w as f32, 0.5],
+            w,
+            h,
+            BorderStyle::CleanFrame,
+            bw,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1,
+        );
+        let (left_out, _) = eval_procedural_border(
+            [55.0 / w as f32, 0.5],
+            w,
+            h,
+            BorderStyle::CleanFrame,
+            bw,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1,
+        );
+        // At 45px from top edge (inside border) and 55px from top edge (inside photo):
+        let (top_in, _) = eval_procedural_border(
+            [0.5, 45.0 / h as f32],
+            w,
+            h,
+            BorderStyle::CleanFrame,
+            bw,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1,
+        );
+        let (top_out, _) = eval_procedural_border(
+            [0.5, 55.0 / h as f32],
+            w,
+            h,
+            BorderStyle::CleanFrame,
+            bw,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1,
+        );
+        assert!(left_in > 0.99 && left_out < 0.01);
+        assert!(top_in > 0.99 && top_out < 0.01);
+    }
+
+    #[test]
+    fn row_chunk_evaluators_and_pre_tonemap_blend_if_and_raster_mask_match() {
+        let w = 64u32;
+        let h = 48u32;
+        let mut raster_bytes = vec![0u8; 16 * 16];
+        for y in 0..16 {
+            for x in 8..16 {
+                raster_bytes[y * 16 + x] = 255;
+            }
+        }
+        let mask_item = LayerMaskItem {
+            enabled: true,
+            inverted: false,
+            op: crate::MaskCombineOp::Add,
+            shape: MaskShape::from_raster_u8(16, 16, &raster_bytes),
+            feather: 0.0,
+            source: None,
+        };
+
+        // Pre-decoded raster mask matches point evaluator identically.
+        let prepared = PreparedLayerMasks::prepare(std::slice::from_ref(&mask_item), false);
+        for (u, v) in [(0.1, 0.5), (0.5, 0.5), (0.9, 0.5)] {
+            let a = prepared.evaluate(u, v, 0.5);
+            let b =
+                evaluate_creative_layer_mask(std::slice::from_ref(&mask_item), false, u, v, 0.5);
+            assert!((a - b).abs() < 1e-6);
+        }
+
+        // Pre-tonemap Blend-If gates dark pixels when black_lo/black_hi exclude shadows.
+        let mut dark_lin = vec![[0.02_f32, 0.02, 0.02]; (w * h) as usize];
+        dark_lin[(h as usize / 2) * w as usize + (w as usize / 2)] = [5.0, 4.0, 3.0];
+        let mut hal_gated = CreativeLayer::new(
+            "hal",
+            "Halation",
+            CreativeLayerKind::Halation {
+                amount: 1.0,
+                threshold: 1.0,
+                radius: 0.7,
+                scatter: 0.6,
+                red_shift: 0.7,
+                tint: [1.0, 0.3, 0.1],
+            },
+        );
+        hal_gated.blend_if_underlying = Some(BlendIfRange::new(0.25, 0.35, 1.0, 1.0));
+        let mut gated_buf = dark_lin.clone();
+        evaluate_creative_pre_tonemap_cpu(&mut gated_buf, w, h, &[hal_gated], 1);
+        // Nearby dark pixel (luma_reinhard ~= 0.02 < 0.25) must receive ZERO halation glow.
+        let near = (h as usize / 2) * w as usize + (w as usize / 2) + 2;
+        assert!((gated_buf[near][0] - 0.02).abs() < 1e-6);
+
+        // Row-chunked post-tonemap evaluation matches full-frame evaluation bit-for-bit.
+        let mut grain_layer = CreativeLayer::new(
+            "g",
+            "Grain",
+            CreativeLayerKind::AnalogGrain {
+                amount: 0.35,
+                size: 0.4,
+                roughness: 0.5,
+                color_chroma: 0.2,
+                shadow_weight: 0.5,
+                highlight_rolloff: 0.5,
+            },
+        );
+        grain_layer.masks.push(mask_item);
+        let bank = TextureBank::new();
+        let base_srgb = vec![[0.45_f32, 0.42, 0.38]; (w * h) as usize];
+        let mut full = base_srgb.clone();
+        evaluate_creative_post_tonemap_cpu(
+            &mut full,
+            w,
+            h,
+            std::slice::from_ref(&grain_layer),
+            77,
+            &bank,
+            None,
+        );
+
+        let mut chunked = base_srgb;
+        let stack =
+            PreparedPostCreativeStack::prepare(std::slice::from_ref(&grain_layer), 77, &bank, None);
+        let rows_per_chunk = 12usize;
+        for (chunk_idx, chunk) in chunked.chunks_mut(w as usize * rows_per_chunk).enumerate() {
+            stack.evaluate_rows(chunk, w, h, (chunk_idx * rows_per_chunk) as u32);
+        }
+        assert_eq!(full, chunked);
     }
 }

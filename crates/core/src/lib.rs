@@ -71,14 +71,18 @@ pub use crate::creative::{
     TexturePassSpec, TextureStackMode, apply_creative_ops, dedupe_creative_layer_ids,
 };
 pub use crate::creative_math::{
-    PassUvTransform, PyramidLevelCpu, SpatialPyramidCpu, blend_rgb, build_spatial_pyramid_cpu,
-    derive_pass_uv_transform, derive_seed_u32, eval_blend_if, eval_procedural_border,
-    eval_procedural_brushed_fiber, eval_procedural_dust_scratches, eval_procedural_grain,
-    eval_procedural_halftone, eval_procedural_light_leak, evaluate_creative_layer_mask,
-    evaluate_creative_post_tonemap_cpu, evaluate_creative_pre_tonemap_cpu,
-    evaluate_creative_stack_cpu, hash_u32_2d, hash_u32_to_f32, pcg_hash_u32,
-    resolve_texture_stack_passes, sample_pyramid_level_bilinear, sample_pyramid_tent_blur,
-    splitmix64_step, transform_pass_uv,
+    DecodedRasterMask, PassUvTransform, PreparedLayerMasks, PreparedPostCreativeStack,
+    PreparedPreCreativeLayer, PyramidLevelCpu, SPATIAL_PYRAMID_REF_LONG_EDGE, SpatialPyramidCpu,
+    blend_rgb, build_spatial_pyramid_cpu, derive_pass_uv_transform, derive_seed_u32, eval_blend_if,
+    eval_procedural_border, eval_procedural_brushed_fiber, eval_procedural_dust_scratches,
+    eval_procedural_grain, eval_procedural_halftone, eval_procedural_light_leak,
+    evaluate_creative_layer_mask, evaluate_creative_post_tonemap_cpu,
+    evaluate_creative_post_tonemap_rows, evaluate_creative_pre_tonemap_cpu,
+    evaluate_creative_pre_tonemap_rows, evaluate_creative_stack_cpu, hash_u32_2d, hash_u32_to_f32,
+    pcg_hash_u32, pre_tonemap_blend_if_luma, resolve_texture_stack_passes,
+    sample_pyramid_level_bilinear, sample_pyramid_tent_blur, spatial_pyramid_dims,
+    spatial_pyramid_level_for_radius, spatial_pyramid_level_weights, splitmix64_step,
+    transform_pass_uv,
 };
 pub use crate::curves::{
     CURVE_LUT_SIZE, MonotonicSpline, ToneCurves, default_curve_points, sample_curve_lut,
@@ -172,8 +176,9 @@ pub use crate::textures::{
     BUILTIN_TEXTURE_SIZE, BUILTIN_TEXTURE_SPECS, BuiltinTextureSpec, MAX_TEXTURE_DIM,
     MAX_USER_TEXTURE_BYTES, PROCEDURAL_TEXTURE_PREFIX, PROCEDURAL_TEXTURE_SPECS, TextureBank,
     TextureCategory, TextureDescriptor, TextureLuminanceClass, TextureTile, USER_TEXTURE_PREFIX,
-    decode_png_to_r8, default_textures_dir, find_builtin_texture_spec, import_user_texture_in_dir,
-    is_valid_texture_id, list_builtin_textures, list_user_textures_in_dir,
+    decode_png_to_r8, default_textures_dir, encode_r8_png, find_builtin_texture_spec,
+    import_user_texture_in_dir, is_valid_texture_id, list_builtin_textures,
+    list_user_textures_in_dir, load_user_texture_from_dir, resample_tile_bilinear,
     sample_tile_repeat_bilinear, sanitize_texture_slug, synthesize_seamless_tile,
 };
 pub use crate::workspace::{

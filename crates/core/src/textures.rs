@@ -537,7 +537,115 @@ pub fn list_user_textures_in_dir(dir: &Path) -> Result<Vec<TextureDescriptor>, C
     Ok(out)
 }
 
-/// Atomically imports a validated PNG texture into `dir/<slug>.png`, returning `"user:<slug>"`.
+/// Bilinearly resamples `tile` (periodic wrap) to `target_w × target_h` `R8` so CPU and GPU
+/// texture banks sample identical `512×512` dimensions even for arbitrary user imports.
+pub fn resample_tile_bilinear(tile: &TextureTile, target_w: u32, target_h: u32) -> TextureTile {
+    let tw = target_w.max(1);
+    let th = target_h.max(1);
+    if tile.width == tw && tile.height == th && tile.data.len() == (tw as usize) * (th as usize) {
+        return tile.clone();
+    }
+    let mut out = Vec::with_capacity((tw as usize) * (th as usize));
+    for y in 0..th {
+        let v = (y as f32 + 0.5) / th as f32;
+        for x in 0..tw {
+            let u = (x as f32 + 0.5) / tw as f32;
+            let s = sample_tile_repeat_bilinear(tile, u, v);
+            out.push((s * 255.0).round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    TextureTile {
+        width: tw,
+        height: th,
+        data: out,
+    }
+}
+
+/// Encodes an `R8` [`TextureTile`] into a compact standard 8-bit grayscale PNG.
+pub fn encode_r8_png(tile: &TextureTile) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF_u32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+    fn push_chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(payload);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    let w = tile.width.max(1);
+    let h = tile.height.max(1);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    // 8-bit grayscale (color_type = 0), deflate, standard filter, non-interlaced
+    ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
+    push_chunk(&mut png, b"IHDR", &ihdr);
+
+    let row_len = w as usize;
+    let mut raw = Vec::with_capacity((row_len + 1) * (h as usize));
+    for y in 0..h as usize {
+        raw.push(0); // filter type None
+        let start = y * row_len;
+        let end = (start + row_len).min(tile.data.len());
+        if start < end {
+            raw.extend_from_slice(&tile.data[start..end]);
+            if end - start < row_len {
+                raw.resize(raw.len() + (row_len - (end - start)), 128);
+            }
+        } else {
+            raw.resize(raw.len() + row_len, 128);
+        }
+    }
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+    push_chunk(&mut png, b"IDAT", &compressed);
+    push_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// Loads a user texture by ID (`"user:<slug>"` or `"<slug>"`) from `dir`, normalizing any
+/// non-`512×512` PNG bilinearly to `512×512` `R8` so CPU and GPU always sample identical tiles.
+pub fn load_user_texture_from_dir(dir: &Path, id_or_slug: &str) -> Result<TextureTile, CoreError> {
+    let slug = sanitize_texture_slug(id_or_slug)?;
+    let path = dir.join(format!("{slug}.png"));
+    if path.parent() != Some(dir) {
+        return Err(CoreError::Validation(format!(
+            "Refusing texture path outside textures directory: '{id_or_slug}'"
+        )));
+    }
+    if !path.is_file() {
+        return Err(CoreError::UnknownPreset(id_or_slug.to_owned()));
+    }
+    let meta = std::fs::metadata(&path)?;
+    if meta.len() as usize > MAX_USER_TEXTURE_BYTES {
+        return Err(CoreError::Validation(format!(
+            "User texture exceeds maximum size of {} bytes",
+            MAX_USER_TEXTURE_BYTES
+        )));
+    }
+    let bytes = std::fs::read(&path)?;
+    let decoded = decode_png_to_r8(&bytes, MAX_TEXTURE_DIM)?;
+    Ok(resample_tile_bilinear(
+        &decoded,
+        BUILTIN_TEXTURE_SIZE,
+        BUILTIN_TEXTURE_SIZE,
+    ))
+}
+
+/// Atomically imports a validated PNG texture into `dir/<slug>.png`, normalizing non-`512×512`
+/// inputs bilinearly to `512×512` `R8` PNG so CPU and GPU always sample identical dimensions.
+/// Returns `("user:<slug>", saved_path)`.
 pub fn import_user_texture_in_dir(
     dir: &Path,
     name: &str,
@@ -549,8 +657,17 @@ pub fn import_user_texture_in_dir(
             MAX_USER_TEXTURE_BYTES
         )));
     }
-    // Validate PNG decodes cleanly and fits within dimension caps before writing.
-    let _ = decode_png_to_r8(png_bytes, MAX_TEXTURE_DIM)?;
+    // Validate PNG decodes cleanly and fits within dimension caps, then normalize to 512x512 R8.
+    let decoded = decode_png_to_r8(png_bytes, MAX_TEXTURE_DIM)?;
+    let normalized = resample_tile_bilinear(&decoded, BUILTIN_TEXTURE_SIZE, BUILTIN_TEXTURE_SIZE);
+    let out_bytes = if decoded.width == BUILTIN_TEXTURE_SIZE
+        && decoded.height == BUILTIN_TEXTURE_SIZE
+        && png_bytes.len() <= MAX_USER_TEXTURE_BYTES
+    {
+        png_bytes.to_vec()
+    } else {
+        encode_r8_png(&normalized)
+    };
     let slug = sanitize_texture_slug(name)?;
     let path = dir.join(format!("{slug}.png"));
     if path.parent() != Some(dir) {
@@ -559,7 +676,7 @@ pub fn import_user_texture_in_dir(
         )));
     }
     std::fs::create_dir_all(dir)?;
-    atomic_write_bytes(&path, png_bytes)?;
+    atomic_write_bytes(&path, &out_bytes)?;
     Ok((format!("{USER_TEXTURE_PREFIX}{slug}"), path))
 }
 
@@ -628,20 +745,10 @@ impl TextureBank {
     fn load_uncached(&self, key: &str, user_dir: Option<&Path>) -> Option<TextureTile> {
         // 1. User texture under ~/.config/rune-darkroom/textures/<slug>.png
         if let Some(rest) = key.strip_prefix(USER_TEXTURE_PREFIX) {
-            let slug = sanitize_texture_slug(rest).ok()?;
             let dir = user_dir
                 .map(PathBuf::from)
                 .unwrap_or_else(default_textures_dir);
-            let path = dir.join(format!("{slug}.png"));
-            if path.parent() != Some(dir.as_path()) || !path.is_file() {
-                return None;
-            }
-            let meta = std::fs::metadata(&path).ok()?;
-            if meta.len() as usize > MAX_USER_TEXTURE_BYTES {
-                return None;
-            }
-            let bytes = std::fs::read(&path).ok()?;
-            return decode_png_to_r8(&bytes, MAX_TEXTURE_DIM).ok();
+            return load_user_texture_from_dir(&dir, rest).ok();
         }
 
         // 2. Embedded PNG bytes from `assets/textures/<filename>` if present at build time
@@ -1167,5 +1274,23 @@ mod tests {
         assert_eq!(tile.width, 2);
         assert_eq!(tile.height, 2);
         assert_eq!(tile.data, vec![10, 200, 15, 210]);
+
+        // Importing a non-512x512 user PNG normalizes it to 512x512 R8 on disk and on load.
+        let tmp = std::env::temp_dir().join(format!("rune_tex_norm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (id, saved_path) =
+            import_user_texture_in_dir(&tmp, "Tiny Paper", &png).expect("import tiny png");
+        assert_eq!(id, "user:tiny_paper");
+        let saved_bytes = std::fs::read(&saved_path).unwrap();
+        let on_disk = decode_png_to_r8(&saved_bytes, MAX_TEXTURE_DIM).unwrap();
+        assert_eq!(on_disk.width, BUILTIN_TEXTURE_SIZE);
+        assert_eq!(on_disk.height, BUILTIN_TEXTURE_SIZE);
+
+        // Legacy un-normalized PNG dropped directly into dir is also normalized on load.
+        std::fs::write(tmp.join("legacy.png"), &png).unwrap();
+        let loaded = load_user_texture_from_dir(&tmp, "user:legacy").unwrap();
+        assert_eq!(loaded.width, BUILTIN_TEXTURE_SIZE);
+        assert_eq!(loaded.height, BUILTIN_TEXTURE_SIZE);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -89,7 +89,8 @@ fn clamp_rgb(rgb: [f32; 3], def: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// Photoshop / PDF compositing blend modes for creative layers and texture passes.
+/// Photoshop / PDF compositing blend modes for creative layers and texture passes
+/// (17 modes including all 8 Adobe Special-8 fill-opacity modes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendMode {
@@ -108,10 +109,13 @@ pub enum BlendMode {
     Exclusion,
     Color,
     Luminosity,
+    VividLight,
+    LinearLight,
+    HardMix,
 }
 
 impl BlendMode {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::Normal,
         Self::Multiply,
         Self::Screen,
@@ -122,15 +126,20 @@ impl BlendMode {
         Self::ColorDodge,
         Self::ColorBurn,
         Self::LinearBurn,
+        Self::VividLight,
+        Self::LinearLight,
+        Self::HardMix,
         Self::Difference,
         Self::Exclusion,
         Self::Color,
         Self::Luminosity,
     ];
 
-    /// Returns `true` for members of Adobe's "Special 8" blend modes where `fill_opacity`
+    /// Returns `true` for all 8 members of Adobe's "Special 8" blend modes where `fill_opacity`
     /// scales the source operand inside the nonlinear blend formula rather than acting as
-    /// a post-blend linear lerp (distinct from `opacity`).
+    /// a post-blend linear lerp (distinct from `opacity`):
+    /// `ColorBurn`, `LinearBurn`, `ColorDodge`, `LinearDodge`, `VividLight`, `LinearLight`,
+    /// `HardMix`, and `Difference`.
     #[inline]
     pub const fn is_special_eight(self) -> bool {
         matches!(
@@ -139,6 +148,9 @@ impl BlendMode {
                 | Self::LinearBurn
                 | Self::ColorDodge
                 | Self::LinearDodge
+                | Self::VividLight
+                | Self::LinearLight
+                | Self::HardMix
                 | Self::Difference
         )
     }
@@ -159,6 +171,9 @@ impl BlendMode {
             Self::Exclusion => "Exclusion",
             Self::Color => "Color",
             Self::Luminosity => "Luminosity",
+            Self::VividLight => "Vivid Light",
+            Self::LinearLight => "Linear Light",
+            Self::HardMix => "Hard Mix",
         }
     }
 
@@ -178,6 +193,9 @@ impl BlendMode {
             Self::Exclusion => "exclusion",
             Self::Color => "color",
             Self::Luminosity => "luminosity",
+            Self::VividLight => "vivid_light",
+            Self::LinearLight => "linear_light",
+            Self::HardMix => "hard_mix",
         }
     }
 
@@ -197,11 +215,14 @@ impl BlendMode {
             "exclusion" => Some(Self::Exclusion),
             "color" => Some(Self::Color),
             "luminosity" | "luma" => Some(Self::Luminosity),
+            "vivid_light" | "vividlight" => Some(Self::VividLight),
+            "linear_light" | "linearlight" => Some(Self::LinearLight),
+            "hard_mix" | "hardmix" => Some(Self::HardMix),
             _ => None,
         }
     }
 
-    /// Stable integer discriminant matching WGSL `u32` blend constants.
+    /// Stable integer discriminant matching WGSL `u32` blend constants (`0..=16`).
     #[inline]
     pub const fn to_uniform_u32(self) -> u32 {
         match self {
@@ -219,6 +240,9 @@ impl BlendMode {
             Self::Exclusion => 11,
             Self::Color => 12,
             Self::Luminosity => 13,
+            Self::VividLight => 14,
+            Self::LinearLight => 15,
+            Self::HardMix => 16,
         }
     }
 }
@@ -1603,7 +1627,17 @@ mod tests {
         assert!(BlendMode::LinearBurn.is_special_eight());
         assert!(BlendMode::ColorDodge.is_special_eight());
         assert!(BlendMode::LinearDodge.is_special_eight());
+        assert!(BlendMode::VividLight.is_special_eight());
+        assert!(BlendMode::LinearLight.is_special_eight());
+        assert!(BlendMode::HardMix.is_special_eight());
         assert!(BlendMode::Difference.is_special_eight());
+        assert_eq!(
+            BlendMode::ALL
+                .iter()
+                .filter(|m| m.is_special_eight())
+                .count(),
+            8
+        );
         assert!(!BlendMode::Normal.is_special_eight());
         assert!(!BlendMode::Screen.is_special_eight());
         assert!(!BlendMode::SoftLight.is_special_eight());
