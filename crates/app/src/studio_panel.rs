@@ -10,12 +10,14 @@ use std::hash::Hash;
 
 use rune::{Color, Cursor, El, Haptic, Icon, TextEdit, Tx, col, el, icon, row, text};
 use rune_editor_core::{
-    CreativeLayer, CreativeLayerKind, CreativeLayerOp, CreativeLook, DevelopRecipe,
-    LookMacroTarget, LookSuggestion, TextureDescriptor, VariationMode, analyze_linear_proxy,
-    apply_creative_ops, apply_look_to_recipe, builtin_looks, default_textures_dir,
-    extract_look_from_recipe, find_scalar_param, list_user_looks, list_user_textures_in_dir,
-    randomize_look_variation, remix_looks, sanitize_look_slug, save_user_look,
-    suggest_looks_for_analysis, temperature_to_kelvin,
+    ActiveLookMeta, CreativeLayer, CreativeLayerKind, CreativeLayerOp, CreativeLook, DevelopRecipe,
+    LookMacro, LookMacroTarget, LookSuggestion, MAX_CREATIVE_LAYERS, SeedOverride,
+    TextureDescriptor, VariationMode, analyze_linear_proxy, apply_creative_ops, apply_look_macro,
+    apply_look_with_seed, builtin_looks, compute_macro_value_from_layers, default_looks_dir,
+    default_textures_dir, extract_look_from_recipe, find_scalar_param, is_builtin_look_id,
+    list_user_looks, list_user_textures_in_dir, photo_seed_key, randomize_look_variation,
+    remix_looks, reset_creative_look, resolve_look, sanitize_look_slug, save_user_look,
+    suggest_looks_for_analysis, temperature_to_kelvin, unique_user_look_id_in_dir,
 };
 use rune_kit::{Kit, TextInput};
 use rune_theme_opencode::icons;
@@ -129,13 +131,20 @@ pub struct StudioUiState {
     pub user_looks: Vec<CreativeLook>,
     pub user_textures: Vec<TextureDescriptor>,
     pub active_look_def: Option<CreativeLook>,
-    /// Live macro slider values: `[slot0, slot1, slot2, slot3]`.
+    /// Pre-look develop recipe snapshot captured when applying a Look so Look Intensity drags
+    /// never compound frame-to-frame and Studio Reset preserves base develop corrections.
+    pub look_base_recipe: Option<DevelopRecipe>,
+    /// Unscaled parent definitions `(parent_a, parent_b)` for the active remix so repeated
+    /// Remix clicks always blend clean parents without halving opacity or compounding IDs.
+    pub remix_parents: Option<(CreativeLook, CreativeLook)>,
+    /// Live macro slider values: `[intensity, slot1, slot2, slot3]`.
     pub macro_values: [f32; 4],
-    /// Baseline creative layers captured when a Look is applied so macros scale cleanly
+    /// Baseline creative layers at the current Look Intensity so macros scale cleanly
     /// without destructive drift.
     pub macro_base_layers: Vec<CreativeLayer>,
     pub last_remix_index: usize,
     pub reroll_counter: u64,
+    pub(crate) suppress_commit_rehydrate: bool,
 }
 
 impl Default for StudioUiState {
@@ -168,10 +177,13 @@ impl Default for StudioUiState {
             user_looks,
             user_textures,
             active_look_def: None,
-            macro_values: [1.0, 1.0, 0.5, 0.0],
+            look_base_recipe: None,
+            remix_parents: None,
+            macro_values: [1.0, 1.0, 1.0, 1.0],
             macro_base_layers: Vec::new(),
             last_remix_index: 0,
             reroll_counter: 1,
+            suppress_commit_rehydrate: false,
         }
     }
 }
@@ -207,6 +219,11 @@ impl StudioUiState {
         }
         self.user_textures.len().hash(h);
         self.active_look_def.as_ref().map(|l| &l.id).hash(h);
+        self.look_base_recipe.is_some().hash(h);
+        self.remix_parents
+            .as_ref()
+            .map(|(a, b)| (&a.id, &b.id))
+            .hash(h);
         for v in self.macro_values {
             v.to_bits().hash(h);
         }
@@ -244,11 +261,69 @@ struct ResolvedMacroSlot {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum MacroAction {
+pub(crate) enum MacroAction {
     LookIntensity,
     LookTarget(LookMacroTarget),
-    FallbackAtmosphere,
-    FallbackWarmth,
+}
+
+/// Scales a [`CreativeLook`]'s layers by `intensity` identically to [`apply_look_with_seed`]
+/// so macro baselines always align 1:1 with the core look engine.
+pub(crate) fn scaled_look_baseline_layers(
+    look: &CreativeLook,
+    intensity: f32,
+) -> Vec<CreativeLayer> {
+    let s = if intensity.is_finite() {
+        intensity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    look.sanitized()
+        .creative_layers
+        .into_iter()
+        .take(MAX_CREATIVE_LAYERS)
+        .map(|mut scaled| {
+            if !matches!(scaled.kind, CreativeLayerKind::BorderFrame { .. }) {
+                scaled.opacity = (scaled.opacity * s).clamp(0.0, 1.0);
+            } else if s <= 1e-4 {
+                scaled.opacity = 0.0;
+            }
+            scaled
+        })
+        .collect()
+}
+
+/// Derives the displayed value for a Look macro directly from the live creative layers
+/// (`compute_macro_value_from_layers`) with fallback to persisted `ActiveLookMeta::macro_values`
+/// when `intensity <= 1e-3`, so sliders never show stale global defaults.
+fn derive_macro_slot_value(
+    recipe: &DevelopRecipe,
+    baseline: &[CreativeLayer],
+    m: &LookMacro,
+) -> f32 {
+    let clean = m.sanitized();
+    let intensity = recipe
+        .active_look
+        .as_ref()
+        .map_or(1.0, |meta| meta.intensity);
+    let persisted = recipe.active_look.as_ref().and_then(|meta| {
+        meta.macro_values
+            .iter()
+            .find(|(k, _)| k == clean.target.cli_slug() || k == &clean.id)
+            .map(|(_, v)| *v)
+    });
+    if intensity <= 1e-3 {
+        return persisted
+            .unwrap_or(clean.default_value)
+            .clamp(clean.min, clean.max);
+    }
+    if baseline.is_empty() || recipe.creative_layers.is_empty() {
+        return persisted
+            .unwrap_or(clean.default_value)
+            .clamp(clean.min, clean.max);
+    }
+    let from_layers =
+        compute_macro_value_from_layers(&recipe.creative_layers, baseline, clean.target);
+    from_layers.clamp(clean.min, clean.max)
 }
 
 fn resolve_macro_slots(s: &AppState) -> Vec<ResolvedMacroSlot> {
@@ -270,38 +345,51 @@ fn resolve_macro_slots(s: &AppState) -> Vec<ResolvedMacroSlot> {
             value: intensity.clamp(0.0, 1.0),
             action: MacroAction::LookIntensity,
         });
-        for (i, m) in look.macros.iter().take(3).enumerate() {
-            let slot_idx = i + 1;
-            let val = s
-                .studio
-                .macro_values
-                .get(slot_idx)
-                .copied()
-                .unwrap_or(m.default_value)
-                .clamp(m.min, m.max);
+        for m in look.macros.iter().take(3) {
+            let clean = m.sanitized();
+            let val = derive_macro_slot_value(&s.recipe, &s.studio.macro_base_layers, &clean);
             slots.push(ResolvedMacroSlot {
-                id: m.id.clone(),
-                label: m.label.clone(),
-                min: m.min,
-                max: m.max,
-                default_val: m.default_value,
+                id: clean.id,
+                label: clean.label,
+                min: clean.min,
+                max: clean.max,
+                default_val: clean.default_value,
                 value: val,
-                action: MacroAction::LookTarget(m.target),
+                action: MacroAction::LookTarget(clean.target),
             });
         }
         return slots;
     }
 
     // Fallback macros when crafting a custom analog stack or starting from Neutral Raw.
+    // These strictly drive creative stack layers via `crates/core::apply_look_macro` and
+    // NEVER clobber base develop fields (`clarity`, `temperature`, etc.).
     let intensity = s
         .recipe
         .active_look
         .as_ref()
         .map_or(s.studio.macro_values[0], |m| m.intensity);
+    let fallback_val = |target: LookMacroTarget, slot_idx: usize| -> f32 {
+        if !s.recipe.creative_layers.is_empty() && !s.studio.macro_base_layers.is_empty() {
+            compute_macro_value_from_layers(
+                &s.recipe.creative_layers,
+                &s.studio.macro_base_layers,
+                target,
+            )
+            .clamp(0.0, 1.5)
+        } else {
+            s.studio
+                .macro_values
+                .get(slot_idx)
+                .copied()
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.5)
+        }
+    };
     vec![
         ResolvedMacroSlot {
             id: "fallback_intensity".to_owned(),
-            label: "Look Intensity".to_owned(),
+            label: "Stack Intensity".to_owned(),
             min: 0.0,
             max: 1.0,
             default_val: 1.0,
@@ -314,184 +402,206 @@ fn resolve_macro_slots(s: &AppState) -> Vec<ResolvedMacroSlot> {
             min: 0.0,
             max: 1.5,
             default_val: 1.0,
-            value: s.studio.macro_values[1].clamp(0.0, 1.5),
+            value: fallback_val(LookMacroTarget::TextureStrength, 1),
             action: MacroAction::LookTarget(LookMacroTarget::TextureStrength),
         },
         ResolvedMacroSlot {
-            id: "fallback_atmosphere".to_owned(),
-            label: "Atmosphere / Glow".to_owned(),
+            id: "fallback_grain".to_owned(),
+            label: "Analog Grain".to_owned(),
             min: 0.0,
             max: 1.5,
-            default_val: 0.5,
-            value: s.studio.macro_values[2].clamp(0.0, 1.5),
-            action: MacroAction::FallbackAtmosphere,
+            default_val: 1.0,
+            value: fallback_val(LookMacroTarget::GrainAmount, 2),
+            action: MacroAction::LookTarget(LookMacroTarget::GrainAmount),
         },
         ResolvedMacroSlot {
-            id: "fallback_warmth".to_owned(),
-            label: "Film Warmth".to_owned(),
-            min: -0.5,
-            max: 0.5,
-            default_val: 0.0,
-            value: s.recipe.temperature.clamp(-0.5, 0.5),
-            action: MacroAction::FallbackWarmth,
+            id: "fallback_optics".to_owned(),
+            label: "Halation / Glow".to_owned(),
+            min: 0.0,
+            max: 1.5,
+            default_val: 1.0,
+            value: fallback_val(LookMacroTarget::HalationBloom, 3),
+            action: MacroAction::LookTarget(LookMacroTarget::HalationBloom),
         },
     ]
 }
 
 fn format_macro_value(slot: &ResolvedMacroSlot) -> String {
-    match slot.action {
-        MacroAction::FallbackWarmth => {
-            let pct = (slot.value * 100.0).round() as i32;
-            format!("{pct:+}%")
-        }
-        MacroAction::LookIntensity => format!("{:.0}%", slot.value * 100.0),
-        _ => format!("{:.0}%", slot.value * 100.0),
-    }
-}
-
-fn scale_layers_for_target(
-    layers: &mut [CreativeLayer],
-    baseline: &[CreativeLayer],
-    target: LookMacroTarget,
-    scale: f32,
-) {
-    for (idx, layer) in layers.iter_mut().enumerate() {
-        let base_layer = baseline
-            .iter()
-            .find(|b| b.id == layer.id)
-            .or_else(|| baseline.get(idx));
-        match target {
-            LookMacroTarget::TextureStrength => match &mut layer.kind {
-                CreativeLayerKind::TextureStack { .. } => {
-                    let base_op = base_layer.map_or(0.55, |b| b.opacity);
-                    layer.opacity = (base_op * scale).clamp(0.0, 1.0);
-                }
-                CreativeLayerKind::BaseSubstrate {
-                    paper_opacity,
-                    halftone_opacity,
-                    ..
-                } => {
-                    if let Some(CreativeLayerKind::BaseSubstrate {
-                        paper_opacity: bp,
-                        halftone_opacity: bh,
-                        ..
-                    }) = base_layer.map(|b| &b.kind)
-                    {
-                        *paper_opacity = (*bp * scale).clamp(0.0, 1.0);
-                        *halftone_opacity = (*bh * scale).clamp(0.0, 1.0);
-                    } else {
-                        let base_op = base_layer.map_or(0.85, |b| b.opacity);
-                        layer.opacity = (base_op * scale).clamp(0.0, 1.0);
-                    }
-                }
-                _ => {}
-            },
-            LookMacroTarget::GrainAmount => match &mut layer.kind {
-                CreativeLayerKind::AnalogGrain { amount, .. } => {
-                    let base_amt = match base_layer.map(|b| &b.kind) {
-                        Some(CreativeLayerKind::AnalogGrain { amount: ba, .. }) => *ba,
-                        _ => 0.30,
-                    };
-                    *amount = (base_amt * scale).clamp(0.0, 1.0);
-                }
-                CreativeLayerKind::BaseSubstrate { grain_opacity, .. } => {
-                    let base_op = match base_layer.map(|b| &b.kind) {
-                        Some(CreativeLayerKind::BaseSubstrate {
-                            grain_opacity: bg, ..
-                        }) => *bg,
-                        _ => 0.42,
-                    };
-                    *grain_opacity = (base_op * scale).clamp(0.0, 1.0);
-                }
-                _ => {}
-            },
-            LookMacroTarget::HalationBloom => match &mut layer.kind {
-                CreativeLayerKind::Halation { amount, .. } => {
-                    let base_amt = match base_layer.map(|b| &b.kind) {
-                        Some(CreativeLayerKind::Halation { amount: ba, .. }) => *ba,
-                        _ => 0.60,
-                    };
-                    *amount = (base_amt * scale).clamp(0.0, 2.0);
-                }
-                CreativeLayerKind::Bloom { amount, .. } => {
-                    let base_amt = match base_layer.map(|b| &b.kind) {
-                        Some(CreativeLayerKind::Bloom { amount: ba, .. }) => *ba,
-                        _ => 0.45,
-                    };
-                    *amount = (base_amt * scale).clamp(0.0, 2.0);
-                }
-                _ => {}
-            },
-            LookMacroTarget::MatteLift => match &mut layer.kind {
-                CreativeLayerKind::TonalHeadroom { shadow_lift, .. } => {
-                    let base_lift = match base_layer.map(|b| &b.kind) {
-                        Some(CreativeLayerKind::TonalHeadroom {
-                            shadow_lift: bs, ..
-                        }) => *bs,
-                        _ => 0.22,
-                    };
-                    *shadow_lift = (base_lift * scale).clamp(0.0, 1.0);
-                }
-                CreativeLayerKind::FilmLut {
-                    shadow_toe_crush,
-                    matte_white_cap,
-                    ..
-                } => {
-                    let (base_toe, base_cap) = match base_layer.map(|b| &b.kind) {
-                        Some(CreativeLayerKind::FilmLut {
-                            shadow_toe_crush: bt,
-                            matte_white_cap: bc,
-                            ..
-                        }) => (*bt, *bc),
-                        _ => (0.06, 0.95),
-                    };
-                    *shadow_toe_crush = (base_toe * scale).clamp(0.0, 0.25);
-                    let cap_drop = (1.0 - base_cap) * scale;
-                    *matte_white_cap = (1.0 - cap_drop).clamp(0.75, 1.0);
-                }
-                _ => {}
-            },
-            LookMacroTarget::BorderWidth => {
-                if let CreativeLayerKind::BorderFrame { width, .. } = &mut layer.kind {
-                    let base_w = match base_layer.map(|b| &b.kind) {
-                        Some(CreativeLayerKind::BorderFrame { width: bw, .. }) => *bw,
-                        _ => 0.045,
-                    };
-                    *width = (base_w * scale).clamp(0.005, 0.25);
-                }
-            }
-            LookMacroTarget::ColorStrength => {
-                if let CreativeLayerKind::FilmLut { strength, .. } = &mut layer.kind {
-                    let base_s = match base_layer.map(|b| &b.kind) {
-                        Some(CreativeLayerKind::FilmLut { strength: bs, .. }) => *bs,
-                        _ => 0.85,
-                    };
-                    *strength = (base_s * scale).clamp(0.0, 1.0);
-                } else if matches!(layer.kind, CreativeLayerKind::GradientMap { .. }) {
-                    let base_op = base_layer.map_or(0.8, |b| b.opacity);
-                    layer.opacity = (base_op * scale).clamp(0.0, 1.0);
-                }
-            }
-        }
-    }
+    format!("{:.0}%", slot.value * 100.0)
 }
 
 impl AppState {
-    fn studio_photo_key(&self) -> String {
-        self.image
-            .source_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.image.display_name.clone())
+    /// Canonical, path-independent photo seed key shared 1:1 with `rd` CLI & MCP.
+    pub(crate) fn studio_photo_key(&self) -> String {
+        if let Some(ref p) = self.image.source_path {
+            photo_seed_key(p)
+        } else {
+            photo_seed_key(std::path::Path::new(&self.image.display_name))
+        }
     }
 
-    /// Applies a [`CreativeLook`] cleanly to `self.recipe`, updating Studio macro baseline,
-    /// undo history, histogram, and live MCP sync.
-    pub fn apply_creative_look_tx(&mut self, look: &CreativeLook, intensity: f32, tx: &mut Tx) {
-        let photo_key = self.studio_photo_key();
-        let mut next = self.recipe.clone();
-        if let Err(err) = apply_look_to_recipe(&mut next, look, intensity, Some(&photo_key), false)
+    /// Commits a recipe change initiated by Studio itself without clearing freshly captured
+    /// `look_base_recipe` / `remix_parents` via the generic `commit_recipe_change` hook.
+    pub(crate) fn commit_studio_recipe_change(
+        &mut self,
+        next: DevelopRecipe,
+        status: impl Into<String>,
+    ) {
+        self.studio.suppress_commit_rehydrate = true;
+        self.commit_recipe_change(next, status);
+        self.studio.suppress_commit_rehydrate = false;
+    }
+
+    /// Resolves a Look definition from in-memory user looks, built-ins, or the user looks dir.
+    fn resolve_studio_look_def(&self, id_or_name: &str) -> Option<CreativeLook> {
+        let trimmed = id_or_name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let slug = sanitize_look_slug(trimmed).unwrap_or_default();
+        if let Some(found) = self.studio.user_looks.iter().find(|l| {
+            l.id == slug
+                || l.id.eq_ignore_ascii_case(trimmed)
+                || l.name.eq_ignore_ascii_case(trimmed)
+        }) {
+            return Some(found.sanitized());
+        }
+        if let Some(found) = builtin_looks().into_iter().find(|l| {
+            l.id == slug
+                || l.id.eq_ignore_ascii_case(trimmed)
+                || l.name.eq_ignore_ascii_case(trimmed)
+        }) {
+            return Some(found.sanitized());
+        }
+        if !cfg!(test)
+            && let Ok(found) = resolve_look(trimmed, None)
         {
+            return Some(found.sanitized());
+        }
+        None
+    }
+
+    /// Rehydrates all Studio runtime state (`active_look_def`, `macro_base_layers`,
+    /// `macro_values`, `selected_creative_layer_id`) from `self.recipe`.
+    ///
+    /// Called on every photo load/switch, sidecar load, `undo()`/`redo()`, external
+    /// `commit_recipe_change`, and live MCP edit sync so Studio state NEVER leaks across
+    /// photos or drifts from the live recipe.
+    pub fn rehydrate_studio_from_recipe(&mut self) {
+        self.studio.blend_mode_picker_layer_id = None;
+        self.studio.texture_picker_open = false;
+        self.studio.add_layer_picker_open = false;
+
+        if let Some(meta) = self.recipe.active_look.clone() {
+            let already_matches =
+                self.studio.active_look_def.as_ref().is_some_and(|def| {
+                    def.id == meta.id && def.dna.parent_looks == meta.remixed_from
+                });
+            if !already_matches {
+                if let Some(resolved) = self.resolve_studio_look_def(&meta.id) {
+                    self.studio.active_look_def = Some(resolved);
+                    self.studio.remix_parents = None;
+                } else if meta.remixed_from.len() >= 2 {
+                    if let (Some(pa), Some(pb)) = (
+                        self.resolve_studio_look_def(&meta.remixed_from[0]),
+                        self.resolve_studio_look_def(&meta.remixed_from[1]),
+                    ) {
+                        let remixed = remix_looks(&pa, &pb, 0.5, Some(&meta.id), Some(&meta.name));
+                        self.studio.active_look_def = Some(remixed);
+                        self.studio.remix_parents = Some((pa, pb));
+                    } else {
+                        self.studio.active_look_def = None;
+                        self.studio.remix_parents = None;
+                    }
+                } else {
+                    self.studio.active_look_def = None;
+                    self.studio.remix_parents = None;
+                }
+            }
+
+            let intensity = meta.intensity.clamp(0.0, 1.0);
+            self.studio.macro_values = [intensity, 1.0, 1.0, 1.0];
+
+            if let Some(def) = self.studio.active_look_def.clone() {
+                let baseline = scaled_look_baseline_layers(&def, intensity);
+                self.studio.macro_base_layers = baseline;
+                for (i, m) in def.macros.iter().take(3).enumerate() {
+                    let clean = m.sanitized();
+                    self.studio.macro_values[i + 1] = derive_macro_slot_value(
+                        &self.recipe,
+                        &self.studio.macro_base_layers,
+                        &clean,
+                    );
+                }
+            } else {
+                self.studio.macro_base_layers = self.recipe.creative_layers.clone();
+            }
+        } else {
+            self.studio.active_look_def = None;
+            self.studio.look_base_recipe = None;
+            self.studio.remix_parents = None;
+            self.studio.macro_base_layers = self.recipe.creative_layers.clone();
+            self.studio.macro_values = [1.0, 1.0, 1.0, 1.0];
+        }
+
+        if let Some(ref sel) = self.studio.selected_creative_layer_id {
+            if !self.recipe.creative_layers.iter().any(|l| l.id == *sel) {
+                self.studio.selected_creative_layer_id =
+                    self.recipe.creative_layers.first().map(|l| l.id.clone());
+            }
+        } else {
+            self.studio.selected_creative_layer_id =
+                self.recipe.creative_layers.first().map(|l| l.id.clone());
+        }
+    }
+
+    /// Clears photo-scoped Studio snapshots (`look_base_recipe`, `active_look_def`,
+    /// `remix_parents`, `suggestions`) on photo or variant switch, then rehydrates cleanly
+    /// from the newly loaded photo's `self.recipe`.
+    pub fn rehydrate_studio_for_photo_switch(&mut self) {
+        self.studio.look_base_recipe = None;
+        self.studio.active_look_def = None;
+        self.studio.remix_parents = None;
+        self.studio.suggestions.clear();
+        self.studio.save_look_open = false;
+        self.studio.save_look_name_edit = TextEdit::new("");
+        self.studio.selected_creative_layer_id = None;
+        self.rehydrate_studio_from_recipe();
+    }
+
+    /// Applies a [`CreativeLook`] cleanly OVER the photographer's base develop corrections
+    /// (preserving WB by default, plus exposure/detail/lens/geometry/heal/local masks),
+    /// capturing `look_base_recipe` so Look Intensity drags and Reset never compound or wipe edits.
+    pub fn apply_creative_look_tx(&mut self, look: &CreativeLook, intensity: f32, tx: &mut Tx) {
+        self.apply_creative_look_internal_tx(look, intensity, None, tx);
+    }
+
+    fn apply_creative_look_internal_tx(
+        &mut self,
+        look: &CreativeLook,
+        intensity: f32,
+        remix_parents: Option<(CreativeLook, CreativeLook)>,
+        tx: &mut Tx,
+    ) {
+        let photo_key = self.studio_photo_key();
+        // Build the clean pre-look base recipe:
+        // - If a Look was already active with a captured `look_base_recipe`, undo only the
+        //   previous Look's creative grade delta while keeping any post-look exposure/crop/
+        //   detail/heal/local-mask edits made by the photographer.
+        // - If no Look was active yet, capture `self.recipe` directly as `look_base_recipe`.
+        let mut base = self.recipe.clone();
+        if self.studio.look_base_recipe.is_some() || self.recipe.active_look.is_some() {
+            reset_creative_look(&mut base, self.studio.look_base_recipe.as_ref());
+        }
+        let mut next = base.clone();
+        if let Err(err) = apply_look_with_seed(
+            &mut next,
+            look,
+            intensity,
+            Some(&photo_key),
+            true,
+            SeedOverride::UsePolicy,
+        ) {
             self.push_toast(
                 "Look Apply Failed",
                 Some(err.to_string()),
@@ -500,17 +610,22 @@ impl AppState {
             );
             return;
         }
-        self.studio.active_look_def = Some(look.sanitized());
+        let clean_look = look.sanitized();
+        self.studio.look_base_recipe = Some(base);
+        self.studio.active_look_def = Some(clean_look.clone());
+        self.studio.remix_parents = remix_parents;
         self.studio.macro_base_layers = next.creative_layers.clone();
-        self.studio.macro_values[0] = intensity.clamp(0.0, 1.0);
-        for (i, m) in look.macros.iter().take(3).enumerate() {
-            self.studio.macro_values[i + 1] = m.default_value;
+        self.studio.macro_values = [intensity.clamp(0.0, 1.0), 1.0, 1.0, 1.0];
+        for (i, m) in clean_look.macros.iter().take(3).enumerate() {
+            let cm = m.sanitized();
+            self.studio.macro_values[i + 1] =
+                derive_macro_slot_value(&next, &self.studio.macro_base_layers, &cm);
         }
         self.studio.selected_creative_layer_id = next.creative_layers.first().map(|l| l.id.clone());
         self.studio.blend_mode_picker_layer_id = None;
         self.studio.texture_picker_open = false;
         self.studio.add_layer_picker_open = false;
-        self.commit_recipe_change(next, format!("Look: {}", look.name));
+        self.commit_studio_recipe_change(next, format!("Look: {}", clean_look.name));
         self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
@@ -537,52 +652,76 @@ impl AppState {
             rune_editor_core::SeedPolicy::PerPhotoDeterministic { salt } => salt,
         };
         next.creative_layers = varied.creative_layers.clone();
-        self.studio.macro_base_layers = next.creative_layers.clone();
+        // Update layer seeds in `macro_base_layers` & `active_look_def` without overwriting
+        // their unscaled opacity baselines.
+        for (idx, vl) in varied.creative_layers.iter().enumerate() {
+            let base_pos = self
+                .studio
+                .macro_base_layers
+                .iter()
+                .position(|l| l.id == vl.id)
+                .or_else(|| (idx < self.studio.macro_base_layers.len()).then_some(idx));
+            if let Some(pos) = base_pos {
+                self.studio.macro_base_layers[pos].seed = vl.seed;
+            }
+            if let Some(ref mut def) = self.studio.active_look_def
+                && let Some(dl) = def.creative_layers.iter_mut().find(|l| l.id == vl.id)
+            {
+                dl.seed = vl.seed;
+            }
+        }
         if let Some(ref mut def) = self.studio.active_look_def {
             def.seed_policy = varied.seed_policy;
-            def.creative_layers = varied.creative_layers;
         }
         let short_hex = format!("{:04X}", next.look_seed & 0xFFFF);
-        self.commit_recipe_change(next, format!("Rerolled Analog Seed #{short_hex}"));
+        self.commit_studio_recipe_change(next, format!("Rerolled Analog Seed #{short_hex}"));
         self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
 
-    /// 50/50 remixes the current Look / creative stack with `other` using `remix_looks`.
+    /// 50/50 remixes the active Look's clean parent definition with `other` using `remix_looks`,
+    /// never compounding previously scaled remixes or halving opacity on repeated clicks.
     pub fn remix_with_look_tx(&mut self, other: &CreativeLook, tx: &mut Tx) {
-        let current_name = self
-            .recipe
-            .active_look
-            .as_ref()
-            .map(|m| m.name.as_str())
-            .unwrap_or("Custom");
-        let current_id = self
-            .recipe
-            .active_look
-            .as_ref()
-            .map(|m| m.id.as_str())
-            .unwrap_or("custom");
-        let mut current = self.studio.active_look_def.clone().unwrap_or_else(|| {
+        let parent_b = other.sanitized();
+        let parent_a = if let Some((ref orig_a, _)) = self.studio.remix_parents {
+            orig_a.clone()
+        } else if let Some(ref active_def) = self.studio.active_look_def {
+            if let Some(first_parent_id) = active_def.dna.parent_looks.first()
+                && let Some(resolved_a) = self.resolve_studio_look_def(first_parent_id)
+            {
+                resolved_a
+            } else {
+                active_def.sanitized()
+            }
+        } else if self.recipe.creative_layers.is_empty() && self.recipe.active_look.is_none() {
+            let builtins = builtin_looks();
+            builtins
+                .iter()
+                .find(|l| l.id != parent_b.id)
+                .unwrap_or(&builtins[0])
+                .sanitized()
+        } else {
+            let current_name = self
+                .recipe
+                .active_look
+                .as_ref()
+                .map(|m| m.name.as_str())
+                .unwrap_or("Custom");
+            let current_id = self
+                .recipe
+                .active_look
+                .as_ref()
+                .map(|m| m.id.as_str())
+                .unwrap_or("custom");
             extract_look_from_recipe(current_id, current_name, "", &self.recipe)
                 .unwrap_or_else(|_| builtin_looks()[0].clone())
-        });
-        current.creative_layers = self.recipe.creative_layers.clone();
-
-        let remixed = if self.recipe.creative_layers.is_empty() && self.recipe.active_look.is_none()
-        {
-            // Remixing from neutral pairs the chosen Look with Portra 400 Cotton Print.
-            let builtins = builtin_looks();
-            let partner = builtins
-                .iter()
-                .find(|l| l.id != other.id)
-                .unwrap_or(&builtins[0]);
-            remix_looks(partner, other, 0.5, None, None)
-        } else {
-            remix_looks(&current, other, 0.5, None, None)
+                .sanitized()
         };
 
-        self.apply_creative_look_tx(&remixed, 1.0, tx);
-        self.status_message = Some(format!("Remixed 50/50 · {}", remixed.name));
+        let remixed = remix_looks(&parent_a, &parent_b, 0.5, None, None);
+        let remix_label = remixed.name.clone();
+        self.apply_creative_look_internal_tx(&remixed, 1.0, Some((parent_a, parent_b)), tx);
+        self.status_message = Some(format!("Remixed 50/50 · {remix_label}"));
         self.sync_window_state(tx);
     }
 
@@ -592,10 +731,15 @@ impl AppState {
         if builtins.is_empty() {
             return;
         }
-        let active_id = self.recipe.active_look.as_ref().map(|m| m.id.as_str());
+        let anchor_id = self
+            .studio
+            .remix_parents
+            .as_ref()
+            .map(|(a, _)| a.id.as_str())
+            .or_else(|| self.recipe.active_look.as_ref().map(|m| m.id.as_str()));
         for step in 1..=builtins.len() {
             let idx = (self.studio.last_remix_index + step) % builtins.len();
-            if active_id != Some(builtins[idx].id.as_str()) {
+            if anchor_id != Some(builtins[idx].id.as_str()) {
                 self.studio.last_remix_index = idx;
                 let chosen = builtins[idx].clone();
                 self.remix_with_look_tx(&chosen, tx);
@@ -606,7 +750,8 @@ impl AppState {
         self.remix_with_look_tx(&chosen, tx);
     }
 
-    /// Atomically saves the current Studio recipe + creative stack as a repeatable `.rlook.json`.
+    /// Atomically saves the current Studio recipe + creative stack as a repeatable `.rlook.json`
+    /// with collision-safe ID generation (`unique_user_look_id_in_dir`) and full `⌘Z` undo.
     pub fn save_current_look_tx(&mut self, raw_name: Option<&str>, tx: &mut Tx) {
         let typed = raw_name
             .map(str::trim)
@@ -623,11 +768,40 @@ impl AppState {
                 format!("{base} {n:02}")
             });
 
-        let slug = sanitize_look_slug(&typed)
+        let base_slug = sanitize_look_slug(&typed)
             .unwrap_or_else(|_| format!("studio_look_{}", self.studio.user_looks.len() + 1));
 
+        let unique_id = if !cfg!(test) && !self.ephemeral_scene {
+            match unique_user_look_id_in_dir(&default_looks_dir(), &base_slug) {
+                Ok(id) => id,
+                Err(err) => {
+                    self.push_toast(
+                        "Save Look Failed",
+                        Some(err.to_string()),
+                        ToastTone::Error,
+                        None,
+                    );
+                    return;
+                }
+            }
+        } else {
+            let mut candidate = if is_builtin_look_id(&base_slug) {
+                format!("{base_slug}_custom")
+            } else {
+                base_slug.clone()
+            };
+            let mut suffix = 2u32;
+            while is_builtin_look_id(&candidate)
+                || self.studio.user_looks.iter().any(|l| l.id == candidate)
+            {
+                candidate = format!("{base_slug}_{suffix}");
+                suffix += 1;
+            }
+            candidate
+        };
+
         let Ok(mut look) = extract_look_from_recipe(
-            &slug,
+            &unique_id,
             &typed,
             "Saved from Rune Darkroom Studio",
             &self.recipe,
@@ -649,6 +823,7 @@ impl AppState {
                 look.macros = active_def.macros.clone();
             }
         }
+        look = look.sanitized();
 
         if !cfg!(test) && !self.ephemeral_scene {
             match save_user_look(&look) {
@@ -666,20 +841,31 @@ impl AppState {
                 }
             }
         } else {
-            self.studio.user_looks.retain(|l| l.id != look.id);
             self.studio.user_looks.push(look.clone());
         }
 
         self.studio.save_look_open = false;
         self.studio.save_look_name_edit = TextEdit::new("");
         self.studio.active_look_def = Some(look.clone());
-        self.recipe.active_look = Some(rune_editor_core::ActiveLookMeta {
-            id: look.id.clone(),
-            name: look.name.clone(),
-            intensity: 1.0,
-            remixed_from: look.dna.parent_looks.clone(),
-        });
-        self.status_message = Some(format!("Saved Look · {}.rlook.json", look.id));
+        self.studio.remix_parents = None;
+        self.studio.macro_base_layers = self.recipe.creative_layers.clone();
+        self.studio.macro_values = [1.0, 1.0, 1.0, 1.0];
+
+        let mut next = self.recipe.clone();
+        let mut meta = ActiveLookMeta::new(
+            look.id.clone(),
+            look.name.clone(),
+            1.0,
+            look.dna.parent_looks.clone(),
+        );
+        meta.macro_values = look
+            .macros
+            .iter()
+            .map(|m| (m.target.cli_slug().to_owned(), m.default_value))
+            .collect();
+        next.active_look = Some(meta);
+
+        self.commit_studio_recipe_change(next, format!("Saved Look · {}.rlook.json", look.id));
         self.push_toast(
             format!("Saved Look \"{}\"", look.name),
             Some(format!("{}.rlook.json", look.id)),
@@ -690,26 +876,25 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
-    /// Clears the active creative stack & look back to Neutral Raw (preserving crop/geometry).
+    /// Clears ONLY creative state (`creative_layers`, `look_seed`, `active_look`) and reverts
+    /// the Look's creative grade delta against `look_base_recipe` — NEVER wiping base develop
+    /// exposure, crop, detail, heal spots, or local masks.
     pub fn reset_studio_look_tx(&mut self, tx: &mut Tx) {
-        let mut next = DevelopRecipe {
-            geometry: self.recipe.geometry,
-            ..DevelopRecipe::default()
-        };
-        next.creative_layers.clear();
-        next.active_look = None;
-        next.look_seed = 0;
+        let mut next = self.recipe.clone();
+        reset_creative_look(&mut next, self.studio.look_base_recipe.as_ref());
 
         self.studio.active_look_def = None;
+        self.studio.look_base_recipe = None;
+        self.studio.remix_parents = None;
         self.studio.macro_base_layers.clear();
-        self.studio.macro_values = [1.0, 1.0, 0.5, 0.0];
+        self.studio.macro_values = [1.0, 1.0, 1.0, 1.0];
         self.studio.selected_creative_layer_id = None;
         self.studio.blend_mode_picker_layer_id = None;
         self.studio.texture_picker_open = false;
         self.studio.add_layer_picker_open = false;
         self.studio.save_look_open = false;
 
-        self.commit_recipe_change(next, "Studio Reset · Neutral Raw");
+        self.commit_studio_recipe_change(next, "Studio Reset · Cleared Creative Look");
         self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
@@ -731,6 +916,9 @@ impl AppState {
             );
             return;
         }
+        if let Some(ref mut meta) = next.active_look {
+            meta.edited = true;
+        }
         self.studio.macro_base_layers = next.creative_layers.clone();
         if let Some(ref sel) = self.studio.selected_creative_layer_id
             && !next.creative_layers.iter().any(|l| l.id == *sel)
@@ -741,7 +929,33 @@ impl AppState {
             self.studio.selected_creative_layer_id =
                 next.creative_layers.first().map(|l| l.id.clone());
         }
-        self.commit_recipe_change(next, status);
+        self.commit_studio_recipe_change(next, status);
+        self.bump_all_ui_revs();
+        self.sync_window_state(tx);
+    }
+
+    /// Mutates a single creative layer discretely (e.g. texture pick, mode toggle, LUT profile)
+    /// while marking `active_look.edited = true`, updating `macro_base_layers`, and preserving
+    /// `look_base_recipe` + `⌘Z` undo.
+    pub fn mutate_creative_layer_tx(
+        &mut self,
+        layer_id: &str,
+        status: impl Into<String>,
+        tx: &mut Tx,
+        mutate: impl FnOnce(&mut CreativeLayer),
+    ) {
+        let mut next = self.recipe.clone();
+        if let Some(l) = next.creative_layers.iter_mut().find(|l| l.id == layer_id) {
+            mutate(l);
+            *l = l.sanitized();
+        } else {
+            return;
+        }
+        if let Some(ref mut meta) = next.active_look {
+            meta.edited = true;
+        }
+        self.studio.macro_base_layers = next.creative_layers.clone();
+        self.commit_studio_recipe_change(next, status);
         self.bump_all_ui_revs();
         self.sync_window_state(tx);
     }
@@ -759,6 +973,9 @@ impl AppState {
             if let Some(layer) = r.creative_layers.iter_mut().find(|l| l.id == id) {
                 mutate(layer);
                 *layer = layer.sanitized();
+                if let Some(ref mut meta) = r.active_look {
+                    meta.edited = true;
+                }
             }
         });
         if done {
@@ -767,7 +984,13 @@ impl AppState {
     }
 
     /// Updates a Studio Look DNA macro capsule smoothly (with coalesced undo on release).
-    fn update_studio_macro_tx(
+    ///
+    /// - `LookIntensity` ALWAYS recomputes from `look_base_recipe` (never compounding on the
+    ///   live recipe) and re-applies current macro scales so `100% -> 50% -> 100%` round-trips
+    ///   cleanly and never wipes macro tweaks.
+    /// - `LookTarget` routes strictly through `crates/core::apply_look_macro` and marks
+    ///   `active_look.edited = true` once moved away from neutral.
+    pub(crate) fn update_studio_macro_tx(
         &mut self,
         slot_idx: usize,
         action: MacroAction,
@@ -782,11 +1005,70 @@ impl AppState {
             MacroAction::LookIntensity => {
                 if let Some(look) = self.studio.active_look_def.clone() {
                     let photo_key = self.studio_photo_key();
+                    let saved_macros: Vec<(LookMacroTarget, f32)> = look
+                        .macros
+                        .iter()
+                        .take(3)
+                        .enumerate()
+                        .map(|(i, m)| {
+                            let clean = m.sanitized();
+                            let v = self
+                                .recipe
+                                .active_look
+                                .as_ref()
+                                .and_then(|meta| {
+                                    meta.macro_values
+                                        .iter()
+                                        .find(|(k, _)| {
+                                            k == clean.target.cli_slug() || k == &clean.id
+                                        })
+                                        .map(|(_, mv)| *mv)
+                                })
+                                .unwrap_or_else(|| {
+                                    self.studio
+                                        .macro_values
+                                        .get(i + 1)
+                                        .copied()
+                                        .unwrap_or(clean.default_value)
+                                })
+                                .clamp(clean.min, clean.max);
+                            (clean.target, v)
+                        })
+                        .collect();
+                    let was_edited = self.recipe.active_look.as_ref().is_some_and(|m| m.edited);
+                    let preserved_seed = self.recipe.look_seed;
+                    let seed_override = if preserved_seed != 0 {
+                        SeedOverride::Locked(preserved_seed)
+                    } else {
+                        SeedOverride::UsePolicy
+                    };
+                    let base_recipe_opt = self.studio.look_base_recipe.clone();
+                    let mut new_baseline = Vec::new();
                     self.update_slider_tx(done, tx, |r| {
-                        let _ = apply_look_to_recipe(r, &look, val, Some(&photo_key), false);
+                        let mut next = r.clone();
+                        reset_creative_look(&mut next, base_recipe_opt.as_ref());
+                        if apply_look_with_seed(
+                            &mut next,
+                            &look,
+                            val,
+                            Some(&photo_key),
+                            true,
+                            seed_override,
+                        )
+                        .is_ok()
+                        {
+                            new_baseline = next.creative_layers.clone();
+                            for &(target, mval) in &saved_macros {
+                                apply_look_macro(&mut next, &new_baseline, target, mval);
+                            }
+                            if let Some(ref mut meta) = next.active_look {
+                                meta.edited = was_edited;
+                            }
+                            *r = next;
+                        }
                     });
-                    if done {
-                        self.studio.macro_base_layers = self.recipe.creative_layers.clone();
+                    if !new_baseline.is_empty() || val <= 1e-4 {
+                        self.studio.macro_base_layers = new_baseline;
                     }
                 } else {
                     if self.studio.macro_base_layers.is_empty()
@@ -820,34 +1102,12 @@ impl AppState {
                 }
                 let base = self.studio.macro_base_layers.clone();
                 self.update_slider_tx(done, tx, |r| {
-                    scale_layers_for_target(&mut r.creative_layers, &base, target, val);
-                });
-            }
-            MacroAction::FallbackAtmosphere => {
-                let base = self.studio.macro_base_layers.clone();
-                self.update_slider_tx(done, tx, |r| {
-                    let has_optics = r.creative_layers.iter().any(|l| {
-                        matches!(
-                            l.kind,
-                            CreativeLayerKind::Halation { .. } | CreativeLayerKind::Bloom { .. }
-                        )
-                    });
-                    if has_optics {
-                        scale_layers_for_target(
-                            &mut r.creative_layers,
-                            &base,
-                            LookMacroTarget::HalationBloom,
-                            val,
-                        );
-                    } else {
-                        // Gentle clarity/bloom softening when no optical layer is present yet
-                        r.clarity = ((0.5 - val) * 0.4).clamp(-0.6, 0.4);
+                    apply_look_macro(r, &base, target, val);
+                    if let Some(ref mut meta) = r.active_look
+                        && (val - 1.0).abs() > 1e-3
+                    {
+                        meta.edited = true;
                     }
-                });
-            }
-            MacroAction::FallbackWarmth => {
-                self.update_slider_tx(done, tx, |r| {
-                    r.temperature = val.clamp(-1.0, 1.0);
                 });
             }
         }

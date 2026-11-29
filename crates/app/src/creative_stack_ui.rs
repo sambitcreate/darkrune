@@ -926,14 +926,13 @@ fn texture_picker_list(
                         )
                         .on_press_tx(move |s: &mut AppState, tx| {
                             s.studio.texture_picker_open = false;
-                            let mut next = s.recipe.clone();
-                            if let Some(l) = next.creative_layers.iter_mut().find(|l| l.id == lid) {
-                                on_pick(l, tid_c.clone());
-                                *l = l.sanitized();
-                            }
-                            s.commit_recipe_change(next, format!("Texture: {tid_c}"));
-                            s.bump_all_ui_revs();
-                            s.sync_window_state(tx);
+                            let tid_label = tid_c.clone();
+                            s.mutate_creative_layer_tx(
+                                &lid,
+                                format!("Texture: {tid_label}"),
+                                tx,
+                                |l| on_pick(l, tid_c.clone()),
+                            );
                         }),
                 );
             }
@@ -1108,14 +1107,11 @@ fn selected_layer_inspector(
                     2 => TextureStackMode::SoftWeave,
                     _ => TextureStackMode::Single,
                 };
-                let mut next = s.recipe.clone();
-                if let Some(l) = next.creative_layers.iter_mut().find(|l| l.id == lid_mode)
-                    && let CreativeLayerKind::TextureStack { mode, .. } = &mut l.kind
-                {
-                    *mode = next_mode;
-                }
-                s.commit_recipe_change(next, "Updated Texture Stack Mode");
-                s.sync_window_state(tx);
+                s.mutate_creative_layer_tx(&lid_mode, "Updated Texture Stack Mode", tx, |l| {
+                    if let CreativeLayerKind::TextureStack { mode, .. } = &mut l.kind {
+                        *mode = next_mode;
+                    }
+                });
             })
             .build(theme);
 
@@ -1246,21 +1242,24 @@ fn selected_layer_inspector(
                                 .truncate_fade(),
                         )
                         .on_press_tx(move |s: &mut AppState, tx| {
-                            let mut next = s.recipe.clone();
-                            if let Some(l) = next.creative_layers.iter_mut().find(|l| l.id == lid_t)
-                                && let CreativeLayerKind::TextureStack {
-                                    tint,
-                                    tint_strength,
-                                    ..
-                                } = &mut l.kind
-                            {
-                                *tint = rgb;
-                                if *tint_strength < 0.05 && name != "Neutral" {
-                                    *tint_strength = 0.18;
-                                }
-                            }
-                            s.commit_recipe_change(next, format!("Paper Tint: {name}"));
-                            s.sync_window_state(tx);
+                            s.mutate_creative_layer_tx(
+                                &lid_t,
+                                format!("Paper Tint: {name}"),
+                                tx,
+                                |l| {
+                                    if let CreativeLayerKind::TextureStack {
+                                        tint,
+                                        tint_strength,
+                                        ..
+                                    } = &mut l.kind
+                                    {
+                                        *tint = rgb;
+                                        if *tint_strength < 0.05 && name != "Neutral" {
+                                            *tint_strength = 0.18;
+                                        }
+                                    }
+                                },
+                            );
                         }),
                 );
             }
@@ -2135,14 +2134,11 @@ fn selected_layer_inspector(
             .full_width(true)
             .aria_label("Light leak style")
             .on_select(move |s: &mut AppState, st, tx| {
-                let mut next = s.recipe.clone();
-                if let Some(l) = next.creative_layers.iter_mut().find(|l| l.id == lid_st)
-                    && let CreativeLayerKind::LightLeak { style, .. } = &mut l.kind
-                {
-                    *style = st;
-                }
-                s.commit_recipe_change(next, "Updated Light Leak Style");
-                s.sync_window_state(tx);
+                s.mutate_creative_layer_tx(&lid_st, "Updated Light Leak Style", tx, |l| {
+                    if let CreativeLayerKind::LightLeak { style, .. } = &mut l.kind {
+                        *style = st;
+                    }
+                });
             })
             .build(theme);
 
@@ -2240,14 +2236,11 @@ fn selected_layer_inspector(
                     label,
                     is_sel,
                     move |s: &mut AppState, tx| {
-                        let mut next = s.recipe.clone();
-                        if let Some(l) = next.creative_layers.iter_mut().find(|l| l.id == lid_p)
-                            && let CreativeLayerKind::FilmLut { profile_id, .. } = &mut l.kind
-                        {
-                            *profile_id = pid.to_owned();
-                        }
-                        s.commit_recipe_change(next, format!("Film LUT: {label}"));
-                        s.sync_window_state(tx);
+                        s.mutate_creative_layer_tx(&lid_p, format!("Film LUT: {label}"), tx, |l| {
+                            if let CreativeLayerKind::FilmLut { profile_id, .. } = &mut l.kind {
+                                *profile_id = pid.to_owned();
+                            }
+                        });
                     },
                 ));
             }
@@ -2354,18 +2347,20 @@ fn selected_layer_inspector(
                     name,
                     false,
                     move |s: &mut AppState, tx| {
-                        let mut next = s.recipe.clone();
-                        if let Some(l) = next.creative_layers.iter_mut().find(|l| l.id == lid_g)
-                            && let CreativeLayerKind::GradientMap { stops, .. } = &mut l.kind
-                        {
-                            *stops = vec![
-                                GradientStop::new(0.0, cols[0]),
-                                GradientStop::new(0.5, cols[1]),
-                                GradientStop::new(1.0, cols[2]),
-                            ];
-                        }
-                        s.commit_recipe_change(next, format!("Gradient Map: {name}"));
-                        s.sync_window_state(tx);
+                        s.mutate_creative_layer_tx(
+                            &lid_g,
+                            format!("Gradient Map: {name}"),
+                            tx,
+                            |l| {
+                                if let CreativeLayerKind::GradientMap { stops, .. } = &mut l.kind {
+                                    *stops = vec![
+                                        GradientStop::new(0.0, cols[0]),
+                                        GradientStop::new(0.5, cols[1]),
+                                        GradientStop::new(1.0, cols[2]),
+                                    ];
+                                }
+                            },
+                        );
                     },
                 ));
             }
@@ -2415,14 +2410,11 @@ fn selected_layer_inspector(
             .full_width(true)
             .aria_label("Halftone pattern")
             .on_select(move |s: &mut AppState, pat, tx| {
-                let mut next = s.recipe.clone();
-                if let Some(l) = next.creative_layers.iter_mut().find(|l| l.id == lid_p)
-                    && let CreativeLayerKind::Halftone { pattern, .. } = &mut l.kind
-                {
-                    *pattern = pat;
-                }
-                s.commit_recipe_change(next, "Updated Halftone Pattern");
-                s.sync_window_state(tx);
+                s.mutate_creative_layer_tx(&lid_p, "Updated Halftone Pattern", tx, |l| {
+                    if let CreativeLayerKind::Halftone { pattern, .. } = &mut l.kind {
+                        *pattern = pat;
+                    }
+                });
             })
             .build(theme);
 
@@ -2537,14 +2529,11 @@ fn selected_layer_inspector(
             .full_width(true)
             .aria_label("Border frame style")
             .on_select(move |s: &mut AppState, st, tx| {
-                let mut next = s.recipe.clone();
-                if let Some(l) = next.creative_layers.iter_mut().find(|l| l.id == lid_b)
-                    && let CreativeLayerKind::BorderFrame { style, .. } = &mut l.kind
-                {
-                    *style = st;
-                }
-                s.commit_recipe_change(next, "Updated Border Style");
-                s.sync_window_state(tx);
+                s.mutate_creative_layer_tx(&lid_b, "Updated Border Style", tx, |l| {
+                    if let CreativeLayerKind::BorderFrame { style, .. } = &mut l.kind {
+                        *style = st;
+                    }
+                });
             })
             .build(theme);
 

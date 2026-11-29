@@ -688,3 +688,233 @@ fn studio_mode_default_switching_looks_remix_creative_stack_and_layout() {
         assert_no_traffic_light_overlap(&rt_min, name);
     }
 }
+
+#[test]
+fn studio_p0_intensity_roundtrip_preserve_develop_reset_rehydrate_remix_save_and_hash() {
+    use crate::studio_panel::MacroAction;
+    use rune_editor_core::{
+        AdjustmentLayer, CreativeLayerKind, HealMode, HealSpot, LayerMaskItem, LookMacroTarget,
+        MaskShape, WbPreset,
+    };
+
+    let mut base_state = AppState::default();
+    base_state.recipe.exposure = 0.85;
+    base_state.recipe.temperature = 0.22;
+    base_state.recipe.wb_preset = WbPreset::Custom;
+    base_state.recipe.sharpen = 0.45;
+    base_state.recipe.clarity = 0.30;
+    base_state.recipe.geometry.crop = [0.1, 0.1, 0.8, 0.8];
+    base_state.recipe.heal_spots.push(HealSpot {
+        id: "spot-1".to_owned(),
+        target: [0.4, 0.4],
+        source: [0.5, 0.4],
+        radius: 0.03,
+        feather: 0.5,
+        opacity: 1.0,
+        mode: HealMode::Heal,
+    });
+    let mut local = AdjustmentLayer::new("layer-1", "Subject Lift");
+    local.masks.push(LayerMaskItem::new(MaskShape::Filled));
+    base_state.recipe.layers.push(local);
+
+    let mut rt = make_ws_runtime(base_state, size::WINDOW_DEFAULT);
+
+    // 1. P0-1 & P0-2: Look apply preserves base develop + WB; macro tweak + Intensity 100->50->100 round-trips cleanly.
+    rt.update(|s, tx| {
+        let look = rune_editor_core::resolve_look("portra_400_cotton", None).unwrap();
+        s.apply_creative_look_tx(&look, 1.0, tx);
+
+        assert!((s.recipe.exposure - 0.85).abs() < 1e-4);
+        assert!((s.recipe.temperature - 0.22).abs() < 1e-4);
+        assert!((s.recipe.sharpen - 0.45).abs() < 1e-4);
+        assert!((s.recipe.clarity - 0.30).abs() < 1e-4);
+        assert_eq!(s.recipe.geometry.crop, [0.1, 0.1, 0.8, 0.8]);
+        assert_eq!(s.recipe.heal_spots.len(), 1);
+        assert_eq!(s.recipe.layers.len(), 1);
+        assert!(s.studio.look_base_recipe.is_some());
+        assert!(!s.recipe.active_look.as_ref().unwrap().edited);
+
+        // Tweak Grain macro to 130% -> marks edited = true
+        s.update_studio_macro_tx(
+            2,
+            MacroAction::LookTarget(LookMacroTarget::GrainAmount),
+            1.3,
+            true,
+            tx,
+        );
+        assert!(s.recipe.active_look.as_ref().unwrap().edited);
+        let at_100 = s.recipe.clone();
+
+        // Drag Look Intensity 100% -> 50% -> 0% -> 100% (must never compound or wipe macro tweaks!)
+        s.update_studio_macro_tx(0, MacroAction::LookIntensity, 0.5, false, tx);
+        s.update_studio_macro_tx(0, MacroAction::LookIntensity, 0.0, false, tx);
+        assert!(
+            (s.recipe.contrast - 0.0).abs() < 1e-4,
+            "At 0% intensity, look contrast delta must revert to base develop"
+        );
+        s.update_studio_macro_tx(0, MacroAction::LookIntensity, 1.0, true, tx);
+
+        assert!((s.recipe.contrast - at_100.contrast).abs() < 1e-4);
+        assert!((s.recipe.vibrance - at_100.vibrance).abs() < 1e-4);
+        assert_eq!(s.recipe.creative_layers.len(), at_100.creative_layers.len());
+        for (a, b) in s.recipe.creative_layers.iter().zip(&at_100.creative_layers) {
+            assert!(
+                (a.opacity - b.opacity).abs() < 1e-4,
+                "Layer {} opacity failed 100->50->0->100 round-trip: {} vs {}",
+                a.id,
+                a.opacity,
+                b.opacity
+            );
+        }
+        assert!(s.recipe.active_look.as_ref().unwrap().edited);
+
+        // Reset clears ONLY creative state & look grade delta, preserving ALL base develop work!
+        s.reset_studio_look_tx(tx);
+        assert!(s.recipe.creative_layers.is_empty());
+        assert!(s.recipe.active_look.is_none());
+        assert_eq!(s.recipe.look_seed, 0);
+        assert!((s.recipe.exposure - 0.85).abs() < 1e-4);
+        assert!((s.recipe.temperature - 0.22).abs() < 1e-4);
+        assert!((s.recipe.sharpen - 0.45).abs() < 1e-4);
+        assert!((s.recipe.clarity - 0.30).abs() < 1e-4);
+        assert_eq!(s.recipe.geometry.crop, [0.1, 0.1, 0.8, 0.8]);
+        assert_eq!(s.recipe.heal_spots.len(), 1);
+        assert_eq!(s.recipe.layers.len(), 1);
+
+        // Fallback macros on Neutral Raw never clobber clarity or temperature
+        s.update_studio_macro_tx(
+            2,
+            MacroAction::LookTarget(LookMacroTarget::GrainAmount),
+            1.4,
+            true,
+            tx,
+        );
+        assert!((s.recipe.clarity - 0.30).abs() < 1e-4);
+        assert!((s.recipe.temperature - 0.22).abs() < 1e-4);
+    });
+
+    // 2. P0-3: Studio state rehydrates cleanly on photo switch, undo/redo, and MCP live edit sync.
+    rt.update(|s, tx| {
+        // Ensure catalog has >= 2 demo photos
+        assert!(s.catalog.entries.len() >= 2);
+        let look = rune_editor_core::resolve_look("cinestill_800t_halation", None).unwrap();
+        s.apply_creative_look_tx(&look, 1.0, tx);
+        assert_eq!(
+            s.studio.active_look_def.as_ref().map(|l| l.id.as_str()),
+            Some("cinestill_800t_halation")
+        );
+
+        // Switch to Photo B (which has NO active look) -> Photo A's look must NOT leak!
+        s.switch_catalog_index_tx(1, tx);
+        assert!(s.recipe.active_look.is_none());
+        assert!(s.studio.active_look_def.is_none());
+        assert!(s.studio.look_base_recipe.is_none());
+        assert!(s.studio.macro_base_layers.is_empty());
+
+        // Dragging intensity on Photo B must NEVER re-apply Photo A's CineStill look!
+        s.update_studio_macro_tx(0, MacroAction::LookIntensity, 0.5, true, tx);
+        assert!(s.recipe.active_look.is_none());
+        assert!(s.recipe.creative_layers.is_empty());
+
+        // Switch back to Photo A -> rehydrates CineStill cleanly
+        s.switch_catalog_index_tx(0, tx);
+        assert_eq!(
+            s.studio.active_look_def.as_ref().map(|l| l.id.as_str()),
+            Some("cinestill_800t_halation")
+        );
+        assert!(!s.studio.macro_base_layers.is_empty());
+
+        // MCP live edit applying a different look rehydrates active_look_def & UI hash
+        let mut mcp_recipe = s.recipe.clone();
+        let polaroid = rune_editor_core::resolve_look("polaroid_sx70_instant", None).unwrap();
+        rune_editor_core::apply_look_with_seed(
+            &mut mcp_recipe,
+            &polaroid,
+            1.0,
+            Some("demo"),
+            true,
+            rune_editor_core::SeedOverride::UsePolicy,
+        )
+        .unwrap();
+        s.apply_external_mcp_recipe_tx(mcp_recipe, "MCP Apply Polaroid".to_owned(), tx);
+        assert_eq!(
+            s.studio.active_look_def.as_ref().map(|l| l.id.as_str()),
+            Some("polaroid_sx70_instant")
+        );
+
+        // Undo restores CineStill in active_look_def; Redo restores Polaroid
+        s.undo_tx(tx);
+        assert_eq!(
+            s.studio.active_look_def.as_ref().map(|l| l.id.as_str()),
+            Some("cinestill_800t_halation")
+        );
+        s.redo_tx(tx);
+        assert_eq!(
+            s.studio.active_look_def.as_ref().map(|l| l.id.as_str()),
+            Some("polaroid_sx70_instant")
+        );
+
+        // 3. P1-13: Repeated Remix clicks remix from clean parent A without compounding ids/opacities.
+        s.remix_active_look_tx(tx);
+        s.remix_active_look_tx(tx);
+        s.remix_active_look_tx(tx);
+        for cl in &s.recipe.creative_layers {
+            assert!(
+                !cl.id.contains("a_a_") && !cl.id.contains("a_0_a_"),
+                "Remix layer id compounded: {}",
+                cl.id
+            );
+        }
+        let remix_name = &s.recipe.active_look.as_ref().unwrap().name;
+        assert_eq!(
+            remix_name.matches('×').count(),
+            1,
+            "Remix name must stay 2-parent A × B, got: {remix_name}"
+        );
+
+        // 4. P1-17: Save Look rejects built-in collision, auto-suffixes duplicate saves, and pushes undo.
+        s.save_current_look_tx(Some("portra_400_cotton"), tx);
+        let id1 = s.recipe.active_look.as_ref().unwrap().id.clone();
+        assert_ne!(id1, "portra_400_cotton", "must not overwrite built-in id");
+        s.save_current_look_tx(Some("My Studio Look"), tx);
+        let id2 = s.recipe.active_look.as_ref().unwrap().id.clone();
+        s.save_current_look_tx(Some("My Studio Look"), tx);
+        let id3 = s.recipe.active_look.as_ref().unwrap().id.clone();
+        assert_ne!(
+            id2, id3,
+            "duplicate Save Look must auto-suffix instead of overwriting"
+        );
+        assert!(s.history.can_undo());
+
+        // 5. P1-33: UI hash invalidates when layer.kind parameters or masks change via MCP.
+        let key_before = s.inspector_controls_region_key();
+        if let Some(first) = s.recipe.creative_layers.first_mut() {
+            first.kind = CreativeLayerKind::Halation {
+                amount: 1.23,
+                threshold: 0.9,
+                radius: 0.7,
+                scatter: 0.6,
+                red_shift: 0.8,
+                tint: [1.0, 0.25, 0.1],
+            };
+        }
+        let key_after_kind = s.inspector_controls_region_key();
+        assert_ne!(
+            key_before, key_after_kind,
+            "UI hash must invalidate when layer.kind changes"
+        );
+        if let Some(first) = s.recipe.creative_layers.first_mut() {
+            first.masks.push(LayerMaskItem::new(MaskShape::LumaRange {
+                low: 0.2,
+                high: 0.8,
+                low_falloff: 0.1,
+                high_falloff: 0.1,
+            }));
+        }
+        let key_after_mask = s.inspector_controls_region_key();
+        assert_ne!(
+            key_after_kind, key_after_mask,
+            "UI hash must invalidate when layer mask contents change"
+        );
+    });
+}

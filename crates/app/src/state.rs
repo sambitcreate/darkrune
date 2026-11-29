@@ -2114,17 +2114,31 @@ impl AppState {
             meta.name.hash(&mut h);
             meta.intensity.to_bits().hash(&mut h);
             meta.remixed_from.len().hash(&mut h);
+            for p in &meta.remixed_from {
+                p.hash(&mut h);
+            }
+            meta.edited.hash(&mut h);
+            meta.macro_values.len().hash(&mut h);
+            for (k, v) in &meta.macro_values {
+                k.hash(&mut h);
+                v.to_bits().hash(&mut h);
+            }
         } else {
             false.hash(&mut h);
         }
         for cl in &self.recipe.creative_layers {
             cl.id.hash(&mut h);
+            cl.name.hash(&mut h);
             cl.enabled.hash(&mut h);
             cl.opacity.to_bits().hash(&mut h);
             cl.fill_opacity.to_bits().hash(&mut h);
             cl.blend_mode.hash(&mut h);
             cl.seed.hash(&mut h);
+            hash_creative_layer_kind(&cl.kind, &mut h);
             cl.masks.len().hash(&mut h);
+            for mask in &cl.masks {
+                hash_layer_mask_item(mask, &mut h);
+            }
             cl.blend_if_underlying
                 .map(|r| {
                     [
@@ -3131,6 +3145,7 @@ impl AppState {
             self.saved_recipe = self.recipe.clone();
         }
         if changed {
+            self.rehydrate_studio_from_recipe();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
         }
@@ -3278,6 +3293,9 @@ impl AppState {
             self.history.push(self.recipe.clone());
             self.recipe = next;
             self.catalog.update_active_recipe(self.recipe.clone());
+            if !self.studio.suppress_commit_rehydrate {
+                self.rehydrate_studio_from_recipe();
+            }
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some(status.into());
@@ -4325,10 +4343,20 @@ impl AppState {
             );
             blended.geometry = self.recipe.geometry;
             blended.preset_name = None;
+            if preset.recipe.creative_layers.is_empty() && preset.recipe.active_look.is_none() {
+                blended.creative_layers = self.recipe.creative_layers.clone();
+                blended.look_seed = self.recipe.look_seed;
+                blended.active_look = self.recipe.active_look.clone();
+            }
             blended
         } else {
-            let mut replaced = preset.recipe;
+            let mut replaced = preset.recipe.clone();
             replaced.geometry = self.recipe.geometry;
+            if preset.recipe.creative_layers.is_empty() && preset.recipe.active_look.is_none() {
+                replaced.creative_layers = self.recipe.creative_layers.clone();
+                replaced.look_seed = self.recipe.look_seed;
+                replaced.active_look = self.recipe.active_look.clone();
+            }
             replaced
         };
         next.geometry = self.recipe.geometry;
@@ -4375,6 +4403,7 @@ impl AppState {
         };
         self.clear_transient_interactions();
         self.history.clear();
+        self.rehydrate_studio_for_photo_switch();
         self.sync_profile_state_after_recipe_change();
         self.recompute_histogram();
         self.status_message = Some(format!("Created Variant V{} (Neutral)", idx + 1));
@@ -4404,6 +4433,7 @@ impl AppState {
         };
         self.clear_transient_interactions();
         self.history.clear();
+        self.rehydrate_studio_for_photo_switch();
         self.recompute_histogram();
         self.status_message = Some(format!("Cloned Variant V{}", idx + 1));
         idx
@@ -4436,6 +4466,7 @@ impl AppState {
         if switched {
             self.clear_transient_interactions();
             self.history.clear();
+            self.rehydrate_studio_for_photo_switch();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some(format!("Selected Variant V{}", index + 1));
@@ -4479,6 +4510,7 @@ impl AppState {
         if deleted {
             self.clear_transient_interactions();
             self.history.clear();
+            self.rehydrate_studio_for_photo_switch();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some(format!(
@@ -6492,6 +6524,7 @@ impl AppState {
         self.clear_transient_interactions();
         if self.history.undo(&mut self.recipe) {
             self.catalog.update_active_recipe(self.recipe.clone());
+            self.rehydrate_studio_from_recipe();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some("Undid last adjustment".to_owned());
@@ -6507,6 +6540,7 @@ impl AppState {
         self.clear_transient_interactions();
         if self.history.redo(&mut self.recipe) {
             self.catalog.update_active_recipe(self.recipe.clone());
+            self.rehydrate_studio_from_recipe();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some("Redid adjustment".to_owned());
@@ -6632,6 +6666,7 @@ impl AppState {
                 self.active_raw_decode_mode = decode_mode;
                 self.recipe = restored_meta.recipe.clone();
                 self.saved_recipe = restored_meta.recipe;
+                self.rehydrate_studio_for_photo_switch();
                 self.refresh_user_profiles();
                 self.clear_transient_interactions();
                 self.reset_ai_select_for_photo_switch();
@@ -6797,6 +6832,7 @@ impl AppState {
             self.image = Arc::new(img);
             self.recipe = entry.meta.recipe.clone();
             self.saved_recipe = entry.meta.recipe;
+            self.rehydrate_studio_for_photo_switch();
             self.clear_transient_interactions();
             self.reset_ai_select_for_photo_switch();
             crate::metadata_view::on_photo_switch(self);
@@ -6838,6 +6874,7 @@ impl AppState {
                 self.active_raw_decode_mode = decode_mode;
                 self.recipe = entry.meta.recipe.clone();
                 self.saved_recipe = entry.meta.recipe;
+                self.rehydrate_studio_for_photo_switch();
                 self.refresh_user_profiles();
                 self.clear_transient_interactions();
                 self.reset_ai_select_for_photo_switch();
@@ -7143,6 +7180,367 @@ pub(crate) fn hash_text_edit(edit: &TextEdit, h: &mut impl Hasher) {
     edit.focus.hash(h);
     edit.focused.hash(h);
     edit.preedit().hash(h);
+}
+
+/// Hashes every parameter of a [`rune_editor_core::CreativeLayerKind`] without heap
+/// allocation so MCP / CLI `kind` updates immediately invalidate the Selected Layer Inspector.
+pub(crate) fn hash_creative_layer_kind(
+    kind: &rune_editor_core::CreativeLayerKind,
+    h: &mut impl Hasher,
+) {
+    use rune_editor_core::{CreativeLayerKind, TextureStackMode};
+    std::mem::discriminant(kind).hash(h);
+    match kind {
+        CreativeLayerKind::Halation {
+            amount,
+            threshold,
+            radius,
+            scatter,
+            red_shift,
+            tint,
+        } => {
+            for v in [
+                *amount, *threshold, *radius, *scatter, *red_shift, tint[0], tint[1], tint[2],
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::Bloom {
+            amount,
+            threshold,
+            radius,
+            warmth,
+            contrast_preserve,
+        } => {
+            for v in [*amount, *threshold, *radius, *warmth, *contrast_preserve] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::LensBlur {
+            amount,
+            focus_center,
+            focus_radius,
+            feather,
+            tilt_deg,
+            linear_band,
+        } => {
+            for v in [
+                *amount,
+                focus_center[0],
+                focus_center[1],
+                *focus_radius,
+                *feather,
+                *tilt_deg,
+            ] {
+                v.to_bits().hash(h);
+            }
+            linear_band.hash(h);
+        }
+        CreativeLayerKind::ChromaticDispersion {
+            amount,
+            radial_falloff,
+            angle_deg,
+            cyan_red_balance,
+        } => {
+            for v in [*amount, *radial_falloff, *angle_deg, *cyan_red_balance] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::TonalHeadroom {
+            shadow_lift,
+            shadow_range_lo,
+            shadow_range_hi,
+            highlight_pull,
+            highlight_range_lo,
+            highlight_range_hi,
+        } => {
+            for v in [
+                *shadow_lift,
+                *shadow_range_lo,
+                *shadow_range_hi,
+                *highlight_pull,
+                *highlight_range_lo,
+                *highlight_range_hi,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::BaseSubstrate {
+            grain_texture_id,
+            grain_opacity,
+            halftone_texture_id,
+            halftone_opacity,
+            paper_texture_id,
+            paper_opacity,
+            scale,
+            orthogonal_weave,
+        } => {
+            grain_texture_id.hash(h);
+            halftone_texture_id.hash(h);
+            paper_texture_id.hash(h);
+            for v in [*grain_opacity, *halftone_opacity, *paper_opacity, *scale] {
+                v.to_bits().hash(h);
+            }
+            orthogonal_weave.hash(h);
+        }
+        CreativeLayerKind::TextureStack {
+            texture_id,
+            secondary_texture_id,
+            mode,
+            pass_count,
+            scale,
+            contrast,
+            randomize_passes,
+            tint,
+            tint_strength,
+        } => {
+            texture_id.hash(h);
+            secondary_texture_id.hash(h);
+            std::mem::discriminant(mode).hash(h);
+            if let TextureStackMode::Custom { passes } = mode {
+                passes.len().hash(h);
+                for p in passes {
+                    p.texture_id.hash(h);
+                    p.blend_mode.hash(h);
+                    p.opacity.to_bits().hash(h);
+                    p.fill_opacity.to_bits().hash(h);
+                    p.scale.to_bits().hash(h);
+                    p.rotation_deg.to_bits().hash(h);
+                    p.flip_x.hash(h);
+                    p.flip_y.hash(h);
+                    p.invert.hash(h);
+                    p.contrast.to_bits().hash(h);
+                    p.exposure_bias.to_bits().hash(h);
+                }
+            }
+            pass_count.hash(h);
+            randomize_passes.hash(h);
+            for v in [*scale, *contrast, tint[0], tint[1], tint[2], *tint_strength] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::AnalogGrain {
+            amount,
+            size,
+            roughness,
+            color_chroma,
+            shadow_weight,
+            highlight_rolloff,
+        } => {
+            for v in [
+                *amount,
+                *size,
+                *roughness,
+                *color_chroma,
+                *shadow_weight,
+                *highlight_rolloff,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::DustAndScratches {
+            dust_density,
+            hair_density,
+            scratch_density,
+            brightness,
+            size,
+            contrast,
+        } => {
+            for v in [
+                *dust_density,
+                *hair_density,
+                *scratch_density,
+                *brightness,
+                *size,
+                *contrast,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::LightLeak {
+            style,
+            amount,
+            position,
+            angle_deg,
+            spread,
+            color_a,
+            color_b,
+        } => {
+            std::mem::discriminant(style).hash(h);
+            for v in [
+                *amount,
+                position[0],
+                position[1],
+                *angle_deg,
+                *spread,
+                color_a[0],
+                color_a[1],
+                color_a[2],
+                color_b[0],
+                color_b[1],
+                color_b[2],
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::FilmLut {
+            profile_id,
+            strength,
+            shadow_toe_crush,
+            matte_white_cap,
+            dither,
+        } => {
+            profile_id.hash(h);
+            for v in [*strength, *shadow_toe_crush, *matte_white_cap, *dither] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::GradientMap {
+            stops,
+            preserve_luma,
+        } => {
+            stops.len().hash(h);
+            for st in stops {
+                st.pos.to_bits().hash(h);
+                for c in st.color {
+                    c.to_bits().hash(h);
+                }
+            }
+            preserve_luma.to_bits().hash(h);
+        }
+        CreativeLayerKind::Halftone {
+            pattern,
+            frequency,
+            angle_deg,
+            contrast,
+            dot_gain,
+            ink_color,
+            paper_color,
+            color_mix,
+        } => {
+            std::mem::discriminant(pattern).hash(h);
+            for v in [
+                *frequency,
+                *angle_deg,
+                *contrast,
+                *dot_gain,
+                ink_color[0],
+                ink_color[1],
+                ink_color[2],
+                paper_color[0],
+                paper_color[1],
+                paper_color[2],
+                *color_mix,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::BorderFrame {
+            style,
+            width,
+            aspect_inner,
+            roughness,
+            corner_radius,
+            color,
+            inner_shadow,
+        } => {
+            std::mem::discriminant(style).hash(h);
+            for v in [
+                *width,
+                *aspect_inner,
+                *roughness,
+                *corner_radius,
+                color[0],
+                color[1],
+                color[2],
+                *inner_shadow,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+    }
+}
+
+/// Hashes a [`LayerMaskItem`] (metadata + shape parameters + fast bounded raster fingerprint)
+/// so MCP / CLI mask mutations immediately refresh creative stack badges & inspectors.
+pub(crate) fn hash_layer_mask_item(mask: &LayerMaskItem, h: &mut impl Hasher) {
+    mask.enabled.hash(h);
+    std::mem::discriminant(&mask.op).hash(h);
+    mask.inverted.hash(h);
+    mask.feather.to_bits().hash(h);
+    std::mem::discriminant(&mask.shape).hash(h);
+    match &mask.shape {
+        MaskShape::Filled => {}
+        MaskShape::LinearGradient {
+            start,
+            end,
+            feather,
+        } => {
+            for v in [start[0], start[1], end[0], end[1], *feather] {
+                v.to_bits().hash(h);
+            }
+        }
+        MaskShape::RadialGradient {
+            center,
+            radius,
+            angle_deg,
+            feather,
+        } => {
+            for v in [
+                center[0], center[1], radius[0], radius[1], *angle_deg, *feather,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        MaskShape::LumaRange {
+            low,
+            high,
+            low_falloff,
+            high_falloff,
+        } => {
+            for v in [*low, *high, *low_falloff, *high_falloff] {
+                v.to_bits().hash(h);
+            }
+        }
+        MaskShape::BrushStrokes { strokes } => {
+            strokes.len().hash(h);
+            for dab in strokes.iter().take(64) {
+                for v in [dab.x, dab.y, dab.radius, dab.hardness, dab.opacity] {
+                    v.to_bits().hash(h);
+                }
+                dab.erase.hash(h);
+            }
+            if let Some(last) = strokes.last() {
+                for v in [last.x, last.y, last.radius, last.opacity] {
+                    v.to_bits().hash(h);
+                }
+            }
+        }
+        MaskShape::RasterMask {
+            width,
+            height,
+            data_b64,
+        } => {
+            width.hash(h);
+            height.hash(h);
+            let bytes = data_b64.as_bytes();
+            bytes.len().hash(h);
+            if bytes.len() <= 4096 {
+                bytes.hash(h);
+            } else {
+                // Fast O(1) strided fingerprint across large base64 raster payloads
+                bytes[..256].hash(h);
+                bytes[bytes.len() - 256..].hash(h);
+                let stride = (bytes.len() / 64).max(1);
+                let mut pos = 0usize;
+                while pos < bytes.len() {
+                    let end = (pos + 16).min(bytes.len());
+                    bytes[pos..end].hash(h);
+                    pos += stride;
+                }
+            }
+        }
+    }
 }
 
 /// Inserts `img` into `cache`, evicting stale non-neighbor entries so at most
