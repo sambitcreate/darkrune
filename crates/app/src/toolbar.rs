@@ -69,7 +69,7 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         left = left
             .child(studio_v_divider(theme, size::DIVIDER_TOOLBAR_H))
             .child(
-                text(s.image.display_name.as_str())
+                text(s.active_display_name())
                     .font(ty::control_label(k))
                     .color(theme.ink_muted)
                     .min_w(0.0)

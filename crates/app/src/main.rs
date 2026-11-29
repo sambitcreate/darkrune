@@ -1120,18 +1120,16 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
         String::new()
     };
 
+    let [disp_w, disp_h] = s.active_display_dims();
     let mut left = row()
         .items_center()
         .gap(space::MD)
         .min_w(0.0)
         .shrink()
         .child(
-            text(format!(
-                "{}×{}  ·  {}",
-                s.image.width, s.image.height, s.image.format_label
-            ))
-            .font(mono)
-            .color(theme.ink_muted),
+            text(format!("{disp_w}×{disp_h}  ·  {}", s.image.format_label))
+                .font(mono)
+                .color(theme.ink_muted),
         );
 
     if let Some(exif) = s.image.exif.as_ref() {
@@ -3013,7 +3011,7 @@ fn scene_studio(s: &mut AppState) {
         )
         .is_ok()
         {
-            s.studio.look_base_recipe = Some(base);
+            s.studio.look_base_recipe = Some(std::sync::Arc::new(base));
             s.recipe = next;
             s.rehydrate_studio_from_recipe();
             s.status_message = Some(format!("Studio Mode • {} • Analog Stack", look.name));
@@ -3054,7 +3052,7 @@ fn scene_creative_stack(s: &mut AppState) {
             if let Some(ref mut meta) = next.active_look {
                 meta.edited = true;
             }
-            s.studio.look_base_recipe = Some(base);
+            s.studio.look_base_recipe = Some(std::sync::Arc::new(base));
             s.recipe = next;
             s.rehydrate_studio_from_recipe();
             if let Some(tid) = selected_tex_id {
@@ -3093,9 +3091,9 @@ fn scene_look_remix(s: &mut AppState) {
         .is_ok()
         {
             let remix_caption = remixed.name.clone();
-            s.studio.look_base_recipe = Some(base);
+            s.studio.look_base_recipe = Some(std::sync::Arc::new(base));
             s.studio.remix_parents = Some((a, b));
-            s.studio.active_look_def = Some(remixed);
+            s.studio.active_look_def = Some(std::sync::Arc::new(remixed));
             s.recipe = next;
             s.rehydrate_studio_from_recipe();
             s.status_message = Some(format!("Look Remix • {remix_caption} + Creative Knowledge"));
@@ -3121,7 +3119,9 @@ fn scene_inspector_right(s: &mut AppState) {
 /// movement, drives Workspace Edit Mode jiggle at 120 Hz, and prunes expired floating toasts.
 fn poll_app(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
     let now = std::time::Instant::now();
-    let mut changed = s.poll_hover_intent(now);
+    s.maybe_request_fullres_promotion();
+    let mut changed = s.poll_fullres_promotion_tx(tx);
+    changed |= s.poll_hover_intent(now);
     if !changed
         && s.hovered_info.is_some()
         && !s.hover_intent.hover_info_ready

@@ -4528,7 +4528,8 @@ pub(crate) fn crop_pill_btn(
 
 pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
     let geo = s.recipe.geometry;
-    let [out_w, out_h] = geo.cropped_output_size(s.image.width, s.image.height);
+    let [disp_w, disp_h] = s.active_display_dims();
+    let [out_w, out_h] = geo.cropped_output_size(disp_w, disp_h);
 
     let build_aspect_row = |presets: &[CropAspect]| {
         let mut r = row().w_full().gap(space::PILL_GAP);
@@ -5803,9 +5804,18 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
                 theme.divider,
             );
         if pin_look_dna {
-            hdr = hdr
-                .child(studio_mini_histogram(s, k))
-                .child(crate::studio_panel::look_dna_card(s, k));
+            let pinned_studio = rune::region_with(
+                "studio-pinned-header",
+                (controls_key, s.camera.exposure_warning),
+                || {
+                    col()
+                        .w_full()
+                        .gap(space::CARD_HEADER_GAP)
+                        .child(studio_mini_histogram(s, k))
+                        .child(crate::studio_panel::look_dna_card(s, k))
+                },
+            );
+            hdr = hdr.child(pinned_studio);
         }
         if pin_histogram {
             hdr = hdr.child(histogram_panel(s, k));

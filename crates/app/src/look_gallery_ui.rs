@@ -10,9 +10,10 @@
 //!   1-click **`Suggest for Photo`** powered by `suggest_looks_for_analysis`.
 
 use rune::{Cursor, El, Haptic, col, el, icon, row, text};
+use rune_editor_core::looks::builtin_looks_ref;
 use rune_editor_core::{
     CreativeLayer, CreativeLayerKind, CreativeLayerOp, CreativeLook, TextureStackMode,
-    builtin_looks, creative_knowledge_base, resolve_look,
+    creative_knowledge_base, resolve_look,
 };
 use rune_kit::Kit;
 
@@ -119,7 +120,7 @@ fn look_card_tile(
     s: &AppState,
     k: &Kit,
     theme: &StudioTheme,
-    look: CreativeLook,
+    look: &CreativeLook,
     is_saved: bool,
 ) -> El {
     let is_active = s
@@ -127,7 +128,7 @@ fn look_card_tile(
         .active_look
         .as_ref()
         .is_some_and(|m| m.id == look.id);
-    let dots = look_dna_palette(&look);
+    let dots = look_dna_palette(look);
     let mood_tag = if is_saved {
         "Saved".to_owned()
     } else if !look.dna.aesthetic_family.is_empty() {
@@ -139,8 +140,8 @@ fn look_card_tile(
             .unwrap_or_else(|| "Analog".to_owned())
     };
 
-    let look_apply = look.clone();
-    let look_remix = look.clone();
+    let look_id_apply = look.id.clone();
+    let look_id_remix = look.id.clone();
 
     let dots_row = row()
         .items_center()
@@ -176,7 +177,7 @@ fn look_card_tile(
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }
-            s.remix_with_look_tx(&look_remix, tx);
+            s.remix_with_look_id_tx(&look_id_remix, tx);
         });
 
     col()
@@ -246,7 +247,7 @@ fn look_card_tile(
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }
-            s.apply_creative_look_tx(&look_apply, 1.0, tx);
+            s.apply_creative_look_by_id_tx(&look_id_apply, 1.0, tx);
         })
 }
 
@@ -501,7 +502,7 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
 /// Card 3 — `LOOKS & KNOWLEDGE` Gallery.
 pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
     let theme = tokens::active_theme();
-    let builtins = builtin_looks();
+    let builtins = builtin_looks_ref();
     let user_count = s.studio.user_looks.len();
 
     let gallery_tip = InfoTip {
@@ -538,14 +539,14 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
         ));
     }
 
-    let mut filtered: Vec<(CreativeLook, bool)> = Vec::new();
+    let mut filtered: Vec<(&CreativeLook, bool)> = Vec::new();
     for l in &s.studio.user_looks {
         if look_matches_filter(l, true, s.studio.look_filter) {
-            filtered.push((l.clone(), true));
+            filtered.push((l, true));
         }
     }
     for l in builtins {
-        if look_matches_filter(&l, false, s.studio.look_filter) {
+        if look_matches_filter(l, false, s.studio.look_filter) {
             filtered.push((l, false));
         }
     }
@@ -565,8 +566,8 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
     } else {
         for chunk in filtered.chunks(2) {
             let mut r = row().w_full().gap(space::SM);
-            for (look, is_saved) in chunk {
-                r = r.child(look_card_tile(s, k, theme, look.clone(), *is_saved));
+            for &(look, is_saved) in chunk {
+                r = r.child(look_card_tile(s, k, theme, look, is_saved));
             }
             if chunk.len() == 1 {
                 r = r.child(el().grow(1.0).min_w(0.0).a11y_hidden());

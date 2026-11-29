@@ -428,12 +428,8 @@ pub fn apply_renames(s: &mut AppState, renamed: &[(PathBuf, PathBuf)]) -> bool {
             entry.path = to.clone();
             changed = true;
         }
-        if let Some(px) = s.thumbnails.remove(from) {
-            s.thumbnails.insert(to.clone(), px);
-        }
-        if let Ok(mut cache) = s.prefetch_cache.lock() {
-            cache.remove(from);
-        }
+        s.rename_thumbnail_key(from, to);
+        s.evict_prefetch_path(from);
         if s.image.source_path.as_deref() == Some(from.as_path()) {
             let mut img = (*s.image).clone();
             img.source_path = Some(to.clone());

@@ -80,10 +80,11 @@ impl AppState {
             Some(stats) => {
                 self.status_message = Some(format!(
                     "Smart Adjustments reference: {} ({:+.2} EV vs 18% grey)",
-                    self.image.display_name, stats.ev_rel_18pct
+                    self.active_display_name(),
+                    stats.ev_rel_18pct
                 ));
                 self.smart.reference = Some(SmartReferenceState {
-                    name: self.image.display_name.clone(),
+                    name: self.active_display_name().to_owned(),
                     path: self.image.source_path.clone(),
                     stats,
                 });
