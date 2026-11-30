@@ -1271,7 +1271,7 @@ fn merge_tonal_headroom(
             {
                 let mut merged = if t < 0.5 { la.clone() } else { lb.clone() };
                 merged.id = "headroom".to_owned();
-                merged.name = "Tonal Headroom Guard".to_owned();
+                merged.name = "Shadow & Highlight Room".to_owned();
                 merged.opacity = lerp_f32(la.opacity, lb.opacity, t);
                 merged.fill_opacity = lerp_f32(la.fill_opacity, lb.fill_opacity, t);
                 merged.kind = CreativeLayerKind::TonalHeadroom {
@@ -1352,7 +1352,7 @@ fn merge_base_substrate(
             {
                 let mut merged = if t < 0.5 { la.clone() } else { lb.clone() };
                 merged.id = "base_substrate".to_owned();
-                merged.name = "Base Substrate (50% Soft Light)".to_owned();
+                merged.name = "Paper & Grain Base".to_owned();
                 merged.opacity = lerp_f32(la.opacity, lb.opacity, t);
                 merged.fill_opacity = lerp_f32(la.fill_opacity, lb.fill_opacity, t);
                 merged.kind = CreativeLayerKind::BaseSubstrate {
@@ -1946,7 +1946,7 @@ fn default_standard_macros() -> Vec<LookMacro> {
 fn headroom_layer(shadow_lift: f32, highlight_pull: f32) -> CreativeLayer {
     CreativeLayer::new(
         "headroom",
-        "Tonal Headroom Guard",
+        "Shadow & Highlight Room",
         CreativeLayerKind::TonalHeadroom {
             shadow_lift,
             shadow_range_lo: 0.0,
@@ -1966,7 +1966,7 @@ fn base_substrate_layer(
 ) -> CreativeLayer {
     CreativeLayer::new(
         "base_substrate",
-        "Base Substrate (50% Soft Light)",
+        "Paper & Grain Base",
         CreativeLayerKind::BaseSubstrate {
             grain_texture_id: "base_organic_grain".to_owned(),
             grain_opacity: grain_op,
@@ -2047,7 +2047,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 {
                     let mut l = CreativeLayer::new(
                         "cotton_stack",
-                        "Cotton Rag Paper Burn",
+                        "Cotton Rag Paper",
                         CreativeLayerKind::TextureStack {
                             texture_id: s("paper_cotton_rag"),
                             secondary_texture_id: Some(s("grain_fine_35mm")),
@@ -2067,7 +2067,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Post-Texture Portra 400 LUT",
+                    "Portra 400 Color Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("warm_portra"),
                         strength: 0.85,
@@ -2139,7 +2139,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 {
                     let mut l = CreativeLayer::new(
                         "iso800_stack",
-                        "High-ISO Screen+Diff Grain",
+                        "High-ISO Film Grain",
                         CreativeLayerKind::TextureStack {
                             texture_id: s("grain_high_iso"),
                             secondary_texture_id: Some(s("grain_fine_35mm")),
@@ -2159,7 +2159,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Tungsten Cinema LUT",
+                    "Tungsten Cinema Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("tungsten_cine"),
                         strength: 0.88,
@@ -2184,7 +2184,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 ),
                 macro_spec(
                     "color",
-                    "Tungsten LUT",
+                    "Tungsten Color",
                     "Scales post-texture tungsten cinema LUT strength.",
                     LookMacroTarget::ColorStrength,
                 ),
@@ -2226,7 +2226,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 {
                     let mut l = CreativeLayer::new(
                         "baryta_stack",
-                        "Baryta Fiber Paper Burn",
+                        "Baryta Fiber Paper",
                         CreativeLayerKind::TextureStack {
                             texture_id: s("paper_baryta_tooth"),
                             secondary_texture_id: None,
@@ -2246,7 +2246,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Acros Silver-Gelatin LUT",
+                    "Acros Silver-Gelatin Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("acros_mono"),
                         strength: 0.90,
@@ -2318,7 +2318,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 {
                     let mut l = CreativeLayer::new(
                         "xerox_stack",
-                        "Xerox Reticulation Stack",
+                        "Xerox Toner Grit",
                         CreativeLayerKind::TextureStack {
                             texture_id: s("grit_xerox_reticulation"),
                             secondary_texture_id: Some(s("grain_heavy_emulsion")),
@@ -2339,7 +2339,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 {
                     let mut l = CreativeLayer::new(
                         "halftone",
-                        "Hard-Mix Zine Halftone",
+                        "Zine Halftone Dots",
                         CreativeLayerKind::Halftone {
                             pattern: HalftonePattern::Dot,
                             frequency: 135.0,
@@ -2358,7 +2358,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Crushed Zine Toe LUT",
+                    "High-Contrast Zine Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("acros_mono"),
                         strength: 0.92,
@@ -2439,7 +2439,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 {
                     let mut l = CreativeLayer::new(
                         "gold_grain",
-                        "Fine 35mm Emulsion Stack",
+                        "Fine 35mm Film Grain",
                         CreativeLayerKind::TextureStack {
                             texture_id: s("grain_fine_35mm"),
                             secondary_texture_id: None,
@@ -2459,7 +2459,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Golden Print LUT",
+                    "Golden Print Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("portrait_natural"),
                         strength: 0.84,
@@ -2546,7 +2546,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 ),
                 CreativeLayer::new(
                     "film_lut",
-                    "Vivid Velvia Slide LUT",
+                    "Vivid Velvia Color Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("vivid_velvia"),
                         strength: 0.90,
@@ -2696,7 +2696,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Editorial Matte Instant LUT",
+                    "Instant Matte Color Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("editorial_neutral"),
                         strength: 0.78,
@@ -2807,7 +2807,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Classic Chrome Post-LUT",
+                    "Classic Chrome Color Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("classic_chrome"),
                         strength: 0.88,
@@ -2848,7 +2848,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 ),
                 macro_spec(
                     "color",
-                    "Chrome LUT",
+                    "Chrome Color",
                     "Scales Classic Chrome color grading intensity.",
                     LookMacroTarget::ColorStrength,
                 ),
@@ -2918,7 +2918,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 base_substrate_layer("paper_cotton_rag", 0.26, 0.0, 0.22),
                 CreativeLayer::new(
                     "film_lut",
-                    "Soft Astia Pastel LUT",
+                    "Soft Astia Pastel Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("soft_astia"),
                         strength: 0.85,
@@ -3113,7 +3113,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 {
                     let mut l = CreativeLayer::new(
                         "brushed_stack",
-                        "Brushed Fiber + Emulsion Stack",
+                        "Brushed Fiber & Grain",
                         CreativeLayerKind::TextureStack {
                             texture_id: s("fiber_brushed_horizontal"),
                             secondary_texture_id: Some(s("grain_heavy_emulsion")),
@@ -3133,7 +3133,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Bleached Cinema LUT",
+                    "Bleached Cinema Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("landscape_crisp"),
                         strength: 0.82,
@@ -3158,7 +3158,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 ),
                 macro_spec(
                     "matte",
-                    "Silver Toe",
+                    "Silver Matte",
                     "Adjusts bleach-bypass shadow crush and matte white cap.",
                     LookMacroTarget::MatteLift,
                 ),
@@ -3201,7 +3201,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 {
                     let mut l = CreativeLayer::new(
                         "scratched_stack",
-                        "Scratched Print PaperBurn",
+                        "Scratched Print Texture",
                         CreativeLayerKind::TextureStack {
                             texture_id: s("grit_scratched_print"),
                             secondary_texture_id: Some(s("paper_baryta_tooth")),
@@ -3237,7 +3237,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Darkroom Matte LUT",
+                    "Darkroom Matte Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("pro_standard"),
                         strength: 0.85,
@@ -3445,7 +3445,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                 },
                 CreativeLayer::new(
                     "film_lut",
-                    "Fogged Matte Print LUT",
+                    "Fogged Matte Color Grade",
                     CreativeLayerKind::FilmLut {
                         profile_id: s("editorial_neutral"),
                         strength: 0.80,
