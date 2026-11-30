@@ -27,6 +27,16 @@ pub enum RawDecodeMode {
     AppleNativeBoost,
 }
 
+/// Decoded linear image paired with its exact pre-downscale upright native dimensions
+/// and whether `max_edge` downscaling occurred during decode.
+#[derive(Debug, Clone)]
+pub struct DecodedImageInfo {
+    pub image: LinearImage,
+    pub native_width: u32,
+    pub native_height: u32,
+    pub was_downscaled: bool,
+}
+
 /// Camera RAW & high-efficiency container extensions handled by the RAW / native OS decoder tier.
 pub const RAW_EXTENSIONS: &[&str] = &[
     "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw", "heic", "heif",
@@ -156,22 +166,43 @@ pub fn load_file_proxy_with_mode(
     max_edge: Option<u32>,
     mode: RawDecodeMode,
 ) -> Result<LinearImage, DecodeError> {
+    load_file_with_options_info(path, max_edge, mode).map(|info| info.image)
+}
+
+/// Decodes a photo file from disk into scene-referred linear `Rgba16Float` with explicit
+/// `max_edge` and [`RawDecodeMode`] options.
+pub fn load_file_with_options(
+    path: &Path,
+    max_edge: Option<u32>,
+    mode: RawDecodeMode,
+) -> Result<LinearImage, DecodeError> {
+    load_file_with_options_info(path, max_edge, mode).map(|info| info.image)
+}
+
+/// Decodes a photo file from disk into scene-referred linear `Rgba16Float`, returning the
+/// exact pre-downscale upright native dimensions and whether `max_edge` downscaling occurred
+/// across all decode paths (macOS CoreImage RAW/ImageIO, `rawler`, and raster `image`).
+pub fn load_file_with_options_info(
+    path: &Path,
+    max_edge: Option<u32>,
+    mode: RawDecodeMode,
+) -> Result<DecodedImageInfo, DecodeError> {
     let max_edge = max_edge.map(|m| m.max(1));
 
     if is_raw_extension(path) {
-        return decode_raw_or_heif(path, max_edge, mode);
+        return decode_raw_or_heif_info(path, max_edge, mode);
     }
 
-    match decode_raster_image(path, max_edge) {
-        Ok(img) => Ok(img),
+    match decode_raster_image_info(path, max_edge) {
+        Ok(info) => Ok(info),
         Err(raster_err) => {
             // Gracefully handle misnamed HEIC/RAW files on macOS via CoreImage before failing.
             #[cfg(target_os = "macos")]
             {
-                if let Ok(img) =
-                    macos::decode_coreimage_linear_with_mode(path, max_edge, false, mode)
+                if let Ok(info) =
+                    macos::decode_coreimage_linear_with_mode_info(path, max_edge, false, mode)
                 {
-                    return Ok(img);
+                    return Ok(info);
                 }
             }
             Err(raster_err)
@@ -179,24 +210,24 @@ pub fn load_file_proxy_with_mode(
     }
 }
 
-fn decode_raw_or_heif(
+fn decode_raw_or_heif_info(
     path: &Path,
     max_edge: Option<u32>,
     mode: RawDecodeMode,
-) -> Result<LinearImage, DecodeError> {
+) -> Result<DecodedImageInfo, DecodeError> {
     let is_heif = is_heif_extension(path);
 
     // Tier 1: Apple native CoreImage (CIRAWFilter for RAW/ProRAW, CIImage for HEIC/HEIF).
     #[cfg(target_os = "macos")]
     {
-        match macos::decode_coreimage_linear_with_mode(path, max_edge, !is_heif, mode) {
-            Ok(img) => Ok(img),
+        match macos::decode_coreimage_linear_with_mode_info(path, max_edge, !is_heif, mode) {
+            Ok(info) => Ok(info),
             Err(macos_err) => {
                 if is_heif {
                     return Err(macos_err);
                 }
                 // Fall through to Tier 2 pure-Rust rawler decoder for unrecognized cameras.
-                decode_rawler_linear(path, max_edge).map_err(|rawler_err| DecodeError::Raw {
+                decode_rawler_linear_info(path, max_edge).map_err(|rawler_err| DecodeError::Raw {
                     path: path.to_path_buf(),
                     message: format!(
                         "macOS CoreImage failed ({macos_err}); rawler fallback failed ({rawler_err})"
@@ -216,11 +247,14 @@ fn decode_raw_or_heif(
                 message: "HEIC/HEIF decoding requires macOS CoreImage/ImageIO".to_owned(),
             });
         }
-        decode_rawler_linear(path, max_edge)
+        decode_rawler_linear_info(path, max_edge)
     }
 }
 
-fn decode_raster_image(path: &Path, max_edge: Option<u32>) -> Result<LinearImage, DecodeError> {
+fn decode_raster_image_info(
+    path: &Path,
+    max_edge: Option<u32>,
+) -> Result<DecodedImageInfo, DecodeError> {
     use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 
     let reader = ImageReader::open(path)
@@ -258,22 +292,28 @@ fn decode_raster_image(path: &Path, max_edge: Option<u32>) -> Result<LinearImage
     }
 
     let (width, height, rgba16f) = dynamic_image_to_linear_rgba16f(dyn_img)?;
+    let was_downscaled = width < orig_w || height < orig_h;
 
     let histogram_proxy = build_histogram_proxy(&rgba16f, width, height);
     let display_name = file_display_name(path);
     let ext = file_ext_upper(path);
     let exif = crate::exif::extract_exif_from_path(path);
 
-    Ok(LinearImage {
-        width,
-        height,
-        rgba16f,
-        histogram_proxy,
-        display_name,
-        source_path: Some(path.to_path_buf()),
-        format_label: format!("{ext} • 16-bit Linear FP16"),
-        exif,
-        camera_calibration: None,
+    Ok(DecodedImageInfo {
+        image: LinearImage {
+            width,
+            height,
+            rgba16f,
+            histogram_proxy,
+            display_name,
+            source_path: Some(path.to_path_buf()),
+            format_label: format!("{ext} • 16-bit Linear FP16"),
+            exif,
+            camera_calibration: None,
+        },
+        native_width: orig_w,
+        native_height: orig_h,
+        was_downscaled,
     })
 }
 
@@ -646,6 +686,15 @@ pub(crate) fn decode_rawler_linear(
     path: &Path,
     max_edge: Option<u32>,
 ) -> Result<LinearImage, DecodeError> {
+    decode_rawler_linear_info(path, max_edge).map(|info| info.image)
+}
+
+/// Tier 2 cross-platform RAW decoder built on pure-Rust `rawler`, preserving exact
+/// upright pre-downscale native dimensions and downscale status.
+pub(crate) fn decode_rawler_linear_info(
+    path: &Path,
+    max_edge: Option<u32>,
+) -> Result<DecodedImageInfo, DecodeError> {
     use rawler::decoders::RawDecodeParams;
     use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
     use rawler::rawsource::RawSource;
@@ -719,6 +768,8 @@ pub(crate) fn decode_rawler_linear(
     width = ow;
     height = oh;
     linear_rgb = oriented;
+    let native_width = width;
+    let native_height = height;
 
     // Optional proxy downscaling in linear light.
     if let Some(limit) = max_edge
@@ -729,6 +780,7 @@ pub(crate) fn decode_rawler_linear(
         height = dh;
         linear_rgb = scaled;
     }
+    let was_downscaled = width < native_width || height < native_height;
 
     let mut rgba16f = vec![f16::ZERO; (width as usize) * (height as usize) * 4];
     rgba16f
@@ -747,16 +799,21 @@ pub(crate) fn decode_rawler_linear(
     let exif = crate::exif::extract_exif_from_path(path);
     let camera_calibration = extract_camera_calibration_from_rawler(&raw_img);
 
-    Ok(LinearImage {
-        width,
-        height,
-        rgba16f,
-        histogram_proxy,
-        display_name,
-        source_path: Some(path.to_path_buf()),
-        format_label: format!("{ext} • RAW Linear FP16"),
-        exif,
-        camera_calibration,
+    Ok(DecodedImageInfo {
+        image: LinearImage {
+            width,
+            height,
+            rgba16f,
+            histogram_proxy,
+            display_name,
+            source_path: Some(path.to_path_buf()),
+            format_label: format!("{ext} • RAW Linear FP16"),
+            exif,
+            camera_calibration,
+        },
+        native_width,
+        native_height,
+        was_downscaled,
     })
 }
 
@@ -1051,8 +1108,8 @@ pub(crate) mod macos {
     };
 
     use super::{
-        RawDecodeMode, extract_raw_camera_calibration, file_display_name, file_ext_upper,
-        sanitize_linear,
+        DecodedImageInfo, RawDecodeMode, extract_raw_camera_calibration, file_display_name,
+        file_ext_upper, sanitize_linear,
     };
     use crate::{DecodeError, LinearImage, build_histogram_proxy};
 
@@ -1175,17 +1232,24 @@ pub(crate) mod macos {
         max_edge: Option<u32>,
         try_raw_filter: bool,
     ) -> Result<LinearImage, DecodeError> {
-        decode_coreimage_linear_with_mode(path, max_edge, try_raw_filter, RawDecodeMode::Linear)
+        decode_coreimage_linear_with_mode_info(
+            path,
+            max_edge,
+            try_raw_filter,
+            RawDecodeMode::Linear,
+        )
+        .map(|info| info.image)
     }
 
     /// Decodes a RAW, ProRAW, HEIC, or raster file into scene-referred linear `Rgba16Float`
-    /// using Apple's native `CIRAWFilter` / `CoreImage` pipeline with explicit [`RawDecodeMode`].
-    pub(crate) fn decode_coreimage_linear_with_mode(
+    /// using Apple's native `CIRAWFilter` / `CoreImage` pipeline with explicit [`RawDecodeMode`],
+    /// capturing exact upright pre-downscale native dimensions and downscale status.
+    pub(crate) fn decode_coreimage_linear_with_mode_info(
         path: &Path,
         max_edge: Option<u32>,
         try_raw_filter: bool,
         mode: RawDecodeMode,
-    ) -> Result<LinearImage, DecodeError> {
+    ) -> Result<DecodedImageInfo, DecodeError> {
         let abs_path = if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -1203,8 +1267,13 @@ pub(crate) mod macos {
             let ns_path = NSString::from_str(path_str);
             let ns_url = NSURL::fileURLWithPath(&ns_path);
 
-            let (ci_image, used_raw_filter): (Retained<CIImage>, bool) = if try_raw_filter {
+            let (ci_image, used_raw_filter, raw_scaled_native): (
+                Retained<CIImage>,
+                bool,
+                Option<(f64, f64)>,
+            ) = if try_raw_filter {
                 if let Some(raw_filter) = unsafe { CIRAWFilter::filterWithImageURL(&ns_url) } {
+                    let mut scaled_native: Option<(f64, f64)> = None;
                     unsafe {
                         // Preserve highlight headroom and enable Apple highlight recovery when supported
                         // (runtime selector guard required because highlightRecovery APIs are macOS 26+).
@@ -1234,6 +1303,13 @@ pub(crate) mod macos {
                             if longest > limit as f64 && longest.is_finite() {
                                 let factor = (limit as f64 / longest).clamp(0.01, 1.0) as f32;
                                 raw_filter.setScaleFactor(factor);
+                                if native.width >= 1.0
+                                    && native.height >= 1.0
+                                    && native.width.is_finite()
+                                    && native.height.is_finite()
+                                {
+                                    scaled_native = Some((native.width, native.height));
+                                }
                             }
                         }
                     }
@@ -1242,14 +1318,14 @@ pub(crate) mod macos {
                             path: path.to_path_buf(),
                             message: "CIRAWFilter produced no outputImage".to_owned(),
                         })?;
-                    (output, true)
+                    (output, true, scaled_native)
                 } else {
                     let img = load_ciimage_oriented(&ns_url, path)?;
-                    (img, false)
+                    (img, false, None)
                 }
             } else {
                 let img = load_ciimage_oriented(&ns_url, path)?;
-                (img, false)
+                (img, false, None)
             };
 
             let mut extent = unsafe { ci_image.extent() };
@@ -1260,6 +1336,21 @@ pub(crate) mod macos {
             {
                 return Err(DecodeError::EmptyDimensions(0, 0));
             }
+
+            // Capture exact upright pre-downscale native dimensions before any affine scaling.
+            // If `CIRAWFilter::setScaleFactor` already downscaled the RAW output, align
+            // `nativeSize()` orientation with the oriented `outputImage().extent()`.
+            let (native_w_f, native_h_f) = if let Some((nw, nh)) = raw_scaled_native {
+                let raw_is_landscape = nw > nh;
+                let ext_is_landscape = extent.size.width > extent.size.height;
+                if (nw - nh).abs() > 0.5 && raw_is_landscape != ext_is_landscape {
+                    (nh, nw)
+                } else {
+                    (nw, nh)
+                }
+            } else {
+                (extent.size.width, extent.size.height)
+            };
 
             // Apply scale transform when max_edge wasn't already satisfied by CIRAWFilter::scaleFactor.
             let ci_image = if let Some(limit) = max_edge {
@@ -1333,12 +1424,11 @@ pub(crate) mod macos {
                     Some(&color_space),
                 );
             }
-            // Drop the CoreImage graph before clearing caches so any CIRAWFilter-allocated
-            // intermediate IOSurfaces/textures are immediately reclaimed.
+            // Drop the CoreImage graph immediately so per-decode intermediates are released.
+            // Do NOT call `ci_context.clearCaches()` per decode: `kCIContextCacheIntermediates = false`
+            // already prevents intermediate IOSurface hoarding while keeping compiled Metal kernels
+            // warm across concurrent decodes; idle reclaim calls `clear_core_image_caches()`.
             drop(ci_image);
-            unsafe {
-                ci_context.clearCaches();
-            }
 
             // Sanitize any negative/NaN sensor excursions while preserving >1.0 HDR headroom.
             for px in rgba16f.as_chunks_mut::<4>().0 {
@@ -1355,6 +1445,11 @@ pub(crate) mod macos {
 
             let w32 = width as u32;
             let h32 = height as u32;
+            let native_width =
+                ((native_w_f.round() as usize).clamp(1, MAX_RENDER_DIM) as u32).max(w32);
+            let native_height =
+                ((native_h_f.round() as usize).clamp(1, MAX_RENDER_DIM) as u32).max(h32);
+            let was_downscaled = w32 < native_width || h32 < native_height;
             let histogram_proxy = build_histogram_proxy(&rgba16f, w32, h32);
             let display_name = file_display_name(path);
             let ext = file_ext_upper(path);
@@ -1370,16 +1465,21 @@ pub(crate) mod macos {
                 None
             };
 
-            Ok(LinearImage {
-                width: w32,
-                height: h32,
-                rgba16f,
-                histogram_proxy,
-                display_name,
-                source_path: Some(path.to_path_buf()),
-                format_label: format!("{ext} • {tier}"),
-                exif,
-                camera_calibration,
+            Ok(DecodedImageInfo {
+                image: LinearImage {
+                    width: w32,
+                    height: h32,
+                    rgba16f,
+                    histogram_proxy,
+                    display_name,
+                    source_path: Some(path.to_path_buf()),
+                    format_label: format!("{ext} • {tier}"),
+                    exif,
+                    camera_calibration,
+                },
+                native_width,
+                native_height,
+                was_downscaled,
             })
         })
     }

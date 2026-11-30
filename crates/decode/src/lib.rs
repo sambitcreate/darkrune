@@ -54,9 +54,10 @@ pub use model_manager::{
     list_model_statuses, remove_model, setup_model_from_local_dir,
 };
 pub use raw::{
-    RASTER_EXTENSIONS, RAW_EXTENSIONS, RawDecodeMode, SUPPORTED_EXTENSIONS,
-    extract_raw_camera_calibration, is_raw_extension, is_supported_photo, load_file_proxy,
-    load_file_proxy_with_mode, probe_image_dimensions,
+    DecodedImageInfo, RASTER_EXTENSIONS, RAW_EXTENSIONS, RawDecodeMode, SUPPORTED_EXTENSIONS,
+    clear_core_image_caches, extract_raw_camera_calibration, is_raw_extension, is_supported_photo,
+    load_file_proxy, load_file_proxy_with_mode, load_file_with_options,
+    load_file_with_options_info, probe_image_dimensions,
 };
 pub use sam_ort::{SamMaskResult, evict_model_from_cache, evict_session_cache};
 pub use vision::{
@@ -2224,6 +2225,66 @@ mod tests {
         let dev_px = sample_linear_rgb_at_uv(&img, 0.5, 0.5, &neg_recipe);
         assert!((raw_px[0] - 0.90).abs() < 2e-3 && (raw_px[2] - 0.32).abs() < 2e-3);
         assert!(dev_px[0] < 1e-3 && dev_px[1] < 1e-3 && dev_px[2] < 1e-3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_file_with_options_info_reports_exact_native_dims_and_downscale_flag() {
+        let dir = unique_temp_dir("decode_info");
+        let png_path = dir.join("native_160x80.png");
+        write_top_red_bottom_blue_png(&png_path, 160, 80);
+
+        // Full resolution: not downscaled, native dims match image dims.
+        let full = load_file_with_options_info(&png_path, None, RawDecodeMode::Linear)
+            .expect("full decode info");
+        assert_eq!((full.image.width, full.image.height), (160, 80));
+        assert_eq!((full.native_width, full.native_height), (160, 80));
+        assert!(!full.was_downscaled);
+
+        // Limit >= native long edge: not downscaled.
+        let no_scale = load_file_with_options_info(&png_path, Some(200), RawDecodeMode::Linear)
+            .expect("no-op max_edge decode info");
+        assert_eq!((no_scale.image.width, no_scale.image.height), (160, 80));
+        assert_eq!((no_scale.native_width, no_scale.native_height), (160, 80));
+        assert!(!no_scale.was_downscaled);
+
+        // Limit < native long edge: downscaled, native dims still exact 160x80.
+        let proxy = load_file_with_options_info(&png_path, Some(80), RawDecodeMode::Linear)
+            .expect("proxy decode info");
+        assert_eq!((proxy.image.width, proxy.image.height), (80, 40));
+        assert_eq!((proxy.native_width, proxy.native_height), (160, 80));
+        assert!(proxy.was_downscaled);
+
+        // Compatibility delegate returns the exact same dimensions.
+        let compat = load_file_with_options(&png_path, Some(80), RawDecodeMode::Linear)
+            .expect("load_file_with_options");
+        assert_eq!((compat.width, compat.height), (80, 40));
+
+        #[cfg(target_os = "macos")]
+        {
+            let ci_full = raw::macos::decode_coreimage_linear_with_mode_info(
+                &png_path,
+                None,
+                false,
+                RawDecodeMode::Linear,
+            )
+            .expect("CI full info");
+            assert_eq!((ci_full.image.width, ci_full.image.height), (160, 80));
+            assert_eq!((ci_full.native_width, ci_full.native_height), (160, 80));
+            assert!(!ci_full.was_downscaled);
+
+            let ci_proxy = raw::macos::decode_coreimage_linear_with_mode_info(
+                &png_path,
+                Some(80),
+                false,
+                RawDecodeMode::Linear,
+            )
+            .expect("CI proxy info");
+            assert_eq!((ci_proxy.image.width, ci_proxy.image.height), (80, 40));
+            assert_eq!((ci_proxy.native_width, ci_proxy.native_height), (160, 80));
+            assert!(ci_proxy.was_downscaled);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
