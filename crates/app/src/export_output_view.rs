@@ -341,10 +341,8 @@ pub fn output_card(s: &AppState, k: &Kit) -> El {
     let summary = match ui.resolve_scale() {
         Ok(scale) => match scale {
             Some((sc, up)) => {
-                let [w, h] = s
-                    .recipe
-                    .geometry
-                    .cropped_output_size(s.image.width, s.image.height);
+                let [disp_w, disp_h] = s.active_display_dims();
+                let [w, h] = s.recipe.geometry.cropped_output_size(disp_w, disp_h);
                 let (ow, oh) = sc.target_size(w, h, up);
                 format!("{} → {ow}×{oh} px", sc.label())
             }

@@ -90,7 +90,7 @@ struct DevelopUniforms {
     detail_nr: vec4<f32>,
     // Lens optics: [sharpness_falloff (0..1), diffraction (0..1), hide_distorted_zoom (<=1), keystone_skew (-1..1)]
     optics_ext: vec4<f32>,
-    // Reconstruction: [highlight_recovery (0..1), 0.0, 0.0, 0.0]
+    // Reconstruction & proxy-to-native scale: [highlight_recovery (0..1), native_w, native_h, detail_scale (0.05..1.0)]
     recon_ext: vec4<f32>,
     // Viewer soft proof: [profile (0=off,1=sRGB,2=P3,3=AdobeRGB,4=CMYK), gamut_warning (0/1), ink_limit (1.5..4), 0.0]
     soft_proof: vec4<f32>,
@@ -139,6 +139,15 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     var out: VsOut;
     out.pos = vec4<f32>(ndc, 0.0, 1.0);
     out.slot_uv = uv;
+    return out;
+}
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> VsOut {
+    let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+    out.slot_uv = p;
     return out;
 }
 
@@ -734,6 +743,17 @@ fn highlight_reconstruct(center: vec3<f32>, img_uv: vec2<f32>, texel: vec2<f32>,
     return center + max(rec - center, vec3<f32>(0.0)) * (vec3<f32>(1.0) - mc) * amount;
 }
 
+fn proxy_detail_scale() -> f32 {
+    return select(1.0, clamp(u.recon_ext.w, 0.05, 1.0), u.recon_ext.w > 0.001);
+}
+
+fn native_photo_dims() -> vec2<f32> {
+    return vec2<f32>(
+        select(max(u.dims.z, 1.0), u.recon_ext.y, u.recon_ext.y > 0.5),
+        select(max(u.dims.w, 1.0), u.recon_ext.z, u.recon_ext.z > 0.5),
+    );
+}
+
 // Fast single-pass spatial Detail (Noise Reduction, Clarity, Structure, Unsharp Mask Sharpening).
 // Completely bypassed when all controls are inactive (zero texture fetch overhead).
 fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f32>) -> vec3<f32> {
@@ -770,7 +790,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
         return center_rgb;
     }
 
-    let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0));
+    let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0)) * proxy_detail_scale();
     var rgb = max(center_rgb, vec3<f32>(0.0));
 
     // Tight 4-tap cardinal samples (fetched only when NR, Structure, Purple Fringing, or 1px Sharpening is active)
@@ -1513,7 +1533,7 @@ fn invert_film_negative(rgb: vec3<f32>) -> vec3<f32> {
     return max(pow(norm, vec3<f32>(gamma)) * density_gain, vec3<f32>(0.0));
 }
 
-fn apply_develop(
+fn apply_develop_hdr(
     src_rgb: vec3<f32>,
     img_uv: vec2<f32>,
     vig_uv: vec2<f32>,
@@ -1653,7 +1673,7 @@ fn apply_develop(
         var local_mid_ratio = 1.0;
         var local_hp_rel = 0.0;
         if need_local_detail {
-            let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0));
+            let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0)) * proxy_detail_scale();
             let y_src = max(luma709(src_rgb), 1e-5);
             let y_tight = 0.25 * (
                 luma709(sample_clean_source(img_uv - vec2<f32>(0.0, texel.y)))
@@ -1714,11 +1734,11 @@ fn apply_develop(
         rgb *= vig_gain;
     }
 
-    // 12. Photographic Film Grain (6 emulsion profiles + Granularity)
+    // 12. Photographic Film Grain (6 emulsion profiles + Granularity; anchored to native photo dims)
     if grain > 0.001 {
         let grain_type = u32(round(u.style_modes.y));
         let grain_size = u.style_modes.z;
-        rgb = apply_film_grain(rgb, floor(img_uv * u.dims.zw), grain, grain_type, grain_size);
+        rgb = apply_film_grain(rgb, floor(img_uv * native_photo_dims()), grain, grain_type, grain_size);
     }
 
     if view_range >= 0 && view_range <= 4 {
@@ -1726,8 +1746,76 @@ fn apply_develop(
         rgb = mix(vec3<f32>(mono_y), rgb, range_mask);
     }
 
+    return max(rgb, vec3<f32>(0.0));
+}
+
+fn apply_develop(
+    src_rgb: vec3<f32>,
+    img_uv: vec2<f32>,
+    vig_uv: vec2<f32>,
+    ori_uv: vec2<f32>,
+    ori_size: vec2<f32>,
+    crop_size: vec2<f32>,
+) -> vec3<f32> {
+    let rgb = apply_develop_hdr(src_rgb, img_uv, vig_uv, ori_uv, ori_size, crop_size);
     let curve_mode = u32(round(u.levels_b_out_curve.z));
     return filmic_tonemap_curve(rgb, curve_mode);
+}
+
+// Pass 1 (Cached Base Develop HDR): evaluates Stages 0..12 stopping right before filmic
+// tonemapping, writing scene-referred HDR linear RGB into an offscreen Rgba16Float texture
+// in active-frame UV space (`alpha = 1.0` inside source bounds, `0.0` outside).
+@fragment
+fn fs_develop_hdr(in: VsOut) -> @location(0) vec4<f32> {
+    let img_w = max(u.dims.z, 1.0);
+    let img_h = max(u.dims.w, 1.0);
+
+    let rot_q = u32(round(u.geo_xform.y)) % 4u;
+    let swap_axes = (rot_q % 2u) == 1u;
+    let ori_w = select(img_w, img_h, swap_axes);
+    let ori_h = select(img_h, img_w, swap_axes);
+
+    let cx = clamp(u.geo_crop.x, 0.0, 0.99);
+    let cy = clamp(u.geo_crop.y, 0.0, 0.99);
+    let crop = vec4<f32>(
+        cx,
+        cy,
+        clamp(u.geo_crop.z, 0.01, max(1.0 - cx, 0.01)),
+        clamp(u.geo_crop.w, 0.01, max(1.0 - cy, 0.01)),
+    );
+    let crop_mode = u.overlay_flags.z > 0.5;
+    let frame_uv = in.slot_uv;
+    let ori_uv = select(crop.xy + frame_uv * crop.zw, frame_uv, crop_mode);
+    let raw_img_uv = oriented_to_source_uv(ori_uv, ori_w, ori_h);
+    let hide_zoom = clamp(u.optics_ext.z, 0.25, 1.0);
+    let img_uv = apply_lens_distortion_uv(
+        vec2<f32>(0.5) + (raw_img_uv - vec2<f32>(0.5)) * hide_zoom,
+        u.lens.x,
+        img_w,
+        img_h,
+    );
+    let in_source = img_uv.x >= 0.0 && img_uv.x <= 1.0 && img_uv.y >= 0.0 && img_uv.y <= 1.0;
+    if !in_source {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+
+    let vig_uv = (ori_uv - crop.xy) / crop.zw;
+    var src = sample_photo_lens(img_uv);
+    src = apply_heal_spots(src, img_uv);
+    let hdr = apply_develop_hdr(
+        src,
+        img_uv,
+        vig_uv,
+        ori_uv,
+        vec2<f32>(ori_w, ori_h),
+        vec2<f32>(max(ori_w * crop.z, 1.0), max(ori_h * crop.w, 1.0)),
+    );
+    let hdr_clean = select(
+        vec3<f32>(0.0),
+        min(hdr, vec3<f32>(65504.0)),
+        hdr >= vec3<f32>(0.0),
+    );
+    return vec4<f32>(hdr_clean, 1.0);
 }
 
 // Approximate pixel distance from `q` (pixel offset from the circle centre) to an ellipse with

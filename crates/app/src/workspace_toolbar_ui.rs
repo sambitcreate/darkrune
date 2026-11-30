@@ -12,12 +12,13 @@ use rune_kit::{Kit, scrim_tx};
 use rune_theme_opencode::icons;
 
 use crate::scroller::darkroom_vscroll;
-use crate::state::{AppState, ShortcutAction};
+use crate::state::{AppState, ShortcutAction, WorkspaceMode};
 use crate::tokens::{self, POPOVER_OPEN_SECS, border, color, radius, size, space, ty};
 use crate::ui::lighting::MARK_PILL;
 use crate::ui::{
     ICON_MINUS, ICON_MOON, ICON_PLUS, ICON_SUN, StudioButton, StudioButtonVariant,
     StudioIconButton, StudioSegment, StudioSegmented, StudioTheme, studio_hairline,
+    studio_v_divider,
 };
 use crate::workspace_actions::{
     all_catalog_actions, custom_action_default_icon, custom_action_label, execute_custom_action_tx,
@@ -39,6 +40,28 @@ pub fn render_toolbar_clusters(s: &AppState, k: &Kit) -> (El, El) {
             space::PILL_GAP
         })
         .no_window_drag();
+
+    if !edit_mode {
+        let mode_switcher = StudioSegmented::new(
+            "toolbar-mode-seg",
+            s.workspace_mode(),
+            vec![
+                StudioSegment::new(WorkspaceMode::Studio, "Studio"),
+                StudioSegment::new(WorkspaceMode::Develop, "Develop"),
+            ],
+        )
+        .compact(true)
+        .equal_width(false)
+        .aria_label("Workspace mode: Studio or Develop")
+        .on_select(|s: &mut AppState, mode, tx| {
+            s.set_workspace_mode_tx(mode, tx);
+        })
+        .build(theme);
+        center = center.child(mode_switcher);
+        if !s.workspace.config.toolbar_center.is_empty() {
+            center = center.child(studio_v_divider(theme, size::DIVIDER_TOOLBAR_H));
+        }
+    }
 
     for (idx, item) in s.workspace.config.toolbar_center.iter().enumerate() {
         center = center.child(wrap_toolbar_item(s, k, theme, item, false, idx));

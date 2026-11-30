@@ -10,12 +10,12 @@ use std::sync::Arc;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_editor_core::{
     EditActor, IPTC_FIELDS, IptcMeta, MetaCopyOptions, MetaPatch, MetaWriteOptions, PhotoMeta,
-    apply_meta_patch, apply_meta_patch_to_file, copy_patch_from,
+    ToolCardId, apply_meta_patch, apply_meta_patch_to_file, copy_patch_from,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 use rune_theme_opencode::icons;
 
-use crate::state::AppState;
+use crate::state::{AppState, InfoTip};
 use crate::tokens::{border, space, ty};
 
 /// Buffered GUI metadata editor state (one `TextEdit` per registered IPTC field).
@@ -428,12 +428,8 @@ pub fn apply_renames(s: &mut AppState, renamed: &[(PathBuf, PathBuf)]) -> bool {
             entry.path = to.clone();
             changed = true;
         }
-        if let Some(px) = s.thumbnails.remove(from) {
-            s.thumbnails.insert(to.clone(), px);
-        }
-        if let Ok(mut cache) = s.prefetch_cache.lock() {
-            cache.remove(from);
-        }
+        s.rename_thumbnail_key(from, to);
+        s.evict_prefetch_path(from);
         if s.image.source_path.as_deref() == Some(from.as_path()) {
             let mut img = (*s.image).clone();
             img.source_path = Some(to.clone());
@@ -558,15 +554,11 @@ pub fn refresh_rename_preview(s: &mut AppState) {
 
 pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
     let count = s.catalog.filtered_indices().len();
+    let template_modified = s.meta_editor.rename_edit.text.trim() != "{ImageName}_{Counter}";
     let mut card = col()
         .key("meta-rename")
         .w_full()
         .gap(space::SM)
-        .child(
-            text("BATCH RENAME")
-                .font(ty::section_header(k))
-                .color(k.c.text_muted),
-        )
         .child(
             TextInput::new(&s.meta_editor.rename_edit)
                 .placeholder("{ImageName}_{Counter}")
@@ -591,7 +583,7 @@ pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
         );
     }
     let rename_disabled = s.demo_mode || count == 0;
-    card.child(crate::tokens::with_disabled_cursor(
+    let body = card.child(crate::tokens::with_disabled_cursor(
         Button::new(format!("Rename {count} photo(s)"))
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
@@ -599,7 +591,25 @@ pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
             .on_press_tx(batch_rename_filtered_tx)
             .build(k),
         rename_disabled,
-    ))
+    ));
+    crate::widgets::collapsible_section_card(
+        k,
+        "card-batch-rename",
+        "BATCH RENAME",
+        s.batch_rename_open,
+        template_modified,
+        |s| s.toggle_tool_card_open(ToolCardId::BatchRename),
+        s.hovered_info,
+        InfoTip {
+            title: "Batch Rename",
+            shortcut: None,
+            description: "Rename filtered session photos and companion sidecars safely using token templates with live preview.",
+            cli_key: "rd rename --template '{ImageName}_{Counter}'",
+            tier: "Tier 1 · Info",
+        },
+        None,
+        body,
+    )
 }
 
 /// IPTC Metadata & Keywords card.
@@ -607,6 +617,12 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
     let saved = active_iptc(s);
     let dirty = s.meta_editor.is_dirty(&saved);
     let has_photo = s.catalog.active_index.is_some();
+    let has_content = dirty
+        || !s.meta_editor.keywords.is_empty()
+        || s.meta_editor
+            .fields
+            .iter()
+            .any(|f| !f.text.trim().is_empty());
 
     let mut fields = col().w_full().gap(space::SM);
     for idx in 0..IPTC_FIELDS.len() {
@@ -706,37 +722,51 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
             .build(crate::tokens::active_theme()),
         );
 
-    let mut body = col().key("meta-iptc").w_full().gap(space::MD).child(
-        text("IPTC METADATA")
-            .font(ty::section_header(k))
-            .color(k.c.text_muted),
-    );
+    let mut body = col().key("meta-iptc").w_full().gap(space::MD);
     if !has_photo {
-        return body.child(
+        body = body.child(
             text("Open a photo to edit its metadata.")
                 .font(ty::caption(k))
                 .color(k.c.text_faint),
         );
+    } else {
+        body = body
+            .child(fields)
+            .child(
+                text("KEYWORDS")
+                    .font(ty::section_header(k))
+                    .color(k.c.text_muted),
+            )
+            .child(add_row)
+            .child(kw_list)
+            .child(xmp_row)
+            .child(actions);
+        if let Some(status) = &s.meta_editor.status {
+            body = body.child(
+                text(status.as_str())
+                    .font(ty::caption(k))
+                    .color(k.c.text_accent),
+            );
+        }
     }
-    body = body
-        .child(fields)
-        .child(
-            text("KEYWORDS")
-                .font(ty::section_header(k))
-                .color(k.c.text_muted),
-        )
-        .child(add_row)
-        .child(kw_list)
-        .child(xmp_row)
-        .child(actions);
-    if let Some(status) = &s.meta_editor.status {
-        body = body.child(
-            text(status.as_str())
-                .font(ty::caption(k))
-                .color(k.c.text_accent),
-        );
-    }
-    body
+    crate::widgets::collapsible_section_card(
+        k,
+        "card-iptc-metadata",
+        "IPTC METADATA",
+        s.iptc_open,
+        has_content,
+        |s| s.toggle_tool_card_open(ToolCardId::IptcMetadata),
+        s.hovered_info,
+        InfoTip {
+            title: "IPTC Metadata & Keywords",
+            shortcut: None,
+            description: "Edit non-destructive IPTC title, creator, copyright, location, and hierarchical keywords with optional .xmp sidecar sync.",
+            cli_key: "rd meta  ·  MCP: rune_metadata",
+            tier: "Tier 0 · Info",
+        },
+        None,
+        body,
+    )
 }
 
 /// Headless `--scene metadata` snapshot: Meta tab with sample IPTC fields & keywords.

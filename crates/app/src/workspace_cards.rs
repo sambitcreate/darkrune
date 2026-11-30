@@ -40,10 +40,13 @@ fn layer_placeholder_card(
         )
 }
 
-/// Renders any of the 33 [`ToolCardId`] inspector cards unconditionally.
+/// Renders any of the 37 [`ToolCardId`] inspector cards unconditionally.
 pub fn render_tool_card(s: &AppState, k: &Kit, card: ToolCardId) -> El {
-    let theme = tokens::active_theme();
     match card {
+        ToolCardId::LookDna => crate::studio_panel::look_dna_card(s, k),
+        ToolCardId::CreativeStack => crate::creative_stack_ui::creative_stack_card(s, k),
+        ToolCardId::LookGallery => crate::look_gallery_ui::look_gallery_card(s, k),
+        ToolCardId::QuickTune => crate::studio_panel::quick_tune_card(s, k),
         ToolCardId::Histogram => crate::widgets::histogram_panel(s, k),
         ToolCardId::BaseCharacteristics => crate::widgets::base_characteristics_section(s, k),
         ToolCardId::FilmNegative => crate::widgets::film_negative_section(s, k),
@@ -100,14 +103,9 @@ pub fn render_tool_card(s: &AppState, k: &Kit, card: ToolCardId) -> El {
         ToolCardId::VirtualVariants => crate::widgets::virtual_variants_card(s, k),
         ToolCardId::UserStyles => crate::widgets::user_styles_card(s, k),
         ToolCardId::AdjustmentsClipboard => crate::widgets::adjustments_clipboard_card(s, k),
-        ToolCardId::IptcMetadata => studio_card(theme, "card-iptc-metadata")
-            .child(crate::metadata_view::iptc_metadata_card(s, k)),
-        ToolCardId::BatchRename => {
-            studio_card(theme, "card-batch-rename").child(crate::metadata_view::rename_card(s, k))
-        }
-        ToolCardId::SmartAlbums => {
-            studio_card(theme, "card-smart-albums").child(crate::albums_view::albums_card(s, k))
-        }
+        ToolCardId::IptcMetadata => crate::metadata_view::iptc_metadata_card(s, k),
+        ToolCardId::BatchRename => crate::metadata_view::rename_card(s, k),
+        ToolCardId::SmartAlbums => crate::albums_view::albums_card(s, k),
     }
 }
 
@@ -307,7 +305,13 @@ pub fn active_panel_body(s: &AppState, k: &Kit) -> El {
                         ),
                 );
             } else {
+                let pin_look_dna = !edit_mode
+                    && tab_id == rune_editor_core::BuiltInTabId::Studio
+                    && cards.contains(&ToolCardId::LookDna);
                 for (idx, card) in cards.into_iter().enumerate() {
+                    if pin_look_dna && card == ToolCardId::LookDna {
+                        continue;
+                    }
                     if let Some(el) = render_tool_card_contextual(s, k, card) {
                         let item_id = format!("tool:{}", card.slug());
                         stack = stack.child(editable_tool_card(

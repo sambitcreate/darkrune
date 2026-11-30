@@ -20,6 +20,7 @@ pub use drag::{JigglePose, WorkspaceDragState, WorkspaceDragTarget, jiggle_pose,
 #[inline]
 pub const fn tab_to_builtin(tab: InspectorTab) -> BuiltInTabId {
     match tab {
+        InspectorTab::Studio => BuiltInTabId::Studio,
         InspectorTab::Light => BuiltInTabId::Light,
         InspectorTab::Color => BuiltInTabId::Color,
         InspectorTab::Detail => BuiltInTabId::Detail,
@@ -30,7 +31,7 @@ pub const fn tab_to_builtin(tab: InspectorTab) -> BuiltInTabId {
     }
 }
 
-/// Active inspector selection: one of the 7 built-in tabs or a user custom panel ID.
+/// Active inspector selection: Studio mode, one of the 7 built-in Develop tabs, or a user custom panel ID.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ActiveInspectorPanel {
     BuiltIn(InspectorTab),
@@ -46,7 +47,7 @@ pub enum ActivePanelRef<'a> {
 
 impl Default for ActiveInspectorPanel {
     fn default() -> Self {
-        Self::BuiltIn(InspectorTab::Light)
+        Self::BuiltIn(InspectorTab::Studio)
     }
 }
 
@@ -123,7 +124,7 @@ impl WorkspaceRuntimeState {
         Self {
             config,
             edit_mode: false,
-            active_panel: ActiveInspectorPanel::BuiltIn(InspectorTab::Light),
+            active_panel: ActiveInspectorPanel::BuiltIn(InspectorTab::Studio),
             jiggle_time: 0.0,
             jiggle_tick: 0,
             layout_rev: 0,
@@ -407,6 +408,147 @@ impl AppState {
             self.workspace.config.pin_histogram = pin;
             self.commit_ws(true, true, tx);
         }
+    }
+
+    pub fn set_solo_mode(&mut self, enabled: bool) {
+        if self.workspace.config.solo_mode != enabled {
+            self.workspace.config.solo_mode = enabled;
+            self.last_menu_hash.set(0);
+            self.bump_workspace_ui(false, true);
+        }
+    }
+
+    pub fn set_solo_mode_tx(&mut self, enabled: bool, tx: &mut Tx) {
+        if self.workspace.config.solo_mode != enabled {
+            self.workspace.config.solo_mode = enabled;
+            self.last_menu_hash.set(0);
+            self.commit_ws(true, true, tx);
+        }
+    }
+
+    fn tool_card_open_mut(&mut self, card: ToolCardId) -> Option<&mut bool> {
+        match card {
+            ToolCardId::CreativeStack => Some(&mut self.studio.creative_stack_open),
+            ToolCardId::LookGallery => Some(&mut self.studio.look_gallery_open),
+            ToolCardId::QuickTune => Some(&mut self.studio.quick_tune_open),
+            ToolCardId::BaseCharacteristics => Some(&mut self.base_open),
+            ToolCardId::FilmNegative => Some(&mut self.film_neg_open),
+            ToolCardId::WhiteBalance => Some(&mut self.wb_open),
+            ToolCardId::ExposureTone => Some(&mut self.tone_open),
+            ToolCardId::Levels => Some(&mut self.levels_open),
+            ToolCardId::ToneCurve => Some(&mut self.curve_open),
+            ToolCardId::ColorBalance => Some(&mut self.color_balance_open),
+            ToolCardId::Normalize => Some(&mut self.normalize.open),
+            ToolCardId::Presence => Some(&mut self.presence_open),
+            ToolCardId::BlackAndWhite => Some(&mut self.bw_open),
+            ToolCardId::ColorEditor => Some(&mut self.hsl_open),
+            ToolCardId::Clarity => Some(&mut self.clarity_open),
+            ToolCardId::Sharpening => Some(&mut self.sharpen_open),
+            ToolCardId::NoiseReduction => Some(&mut self.nr_open),
+            ToolCardId::FilmGrain => Some(&mut self.grain_open),
+            ToolCardId::Vignetting => Some(&mut self.vignette_open),
+            ToolCardId::Crop => Some(&mut self.crop_open),
+            ToolCardId::Rotate => Some(&mut self.rotate_open),
+            ToolCardId::Keystone => Some(&mut self.keystone_open),
+            ToolCardId::LensCorrection => Some(&mut self.lens_open),
+            ToolCardId::CompositionGrid => Some(&mut self.grid_open),
+            ToolCardId::LayersStack => Some(&mut self.layers_open),
+            ToolCardId::CombineMasks => Some(&mut self.masks_open),
+            ToolCardId::LocalAdjustments => Some(&mut self.local_adj_open),
+            ToolCardId::HealClone => Some(&mut self.heal_open),
+            ToolCardId::BuiltInStyles => Some(&mut self.styles_open),
+            ToolCardId::VirtualVariants => Some(&mut self.variants_open),
+            ToolCardId::UserStyles => Some(&mut self.user_styles_open),
+            ToolCardId::AdjustmentsClipboard => Some(&mut self.clipboard_open),
+            ToolCardId::IptcMetadata => Some(&mut self.iptc_open),
+            ToolCardId::BatchRename => Some(&mut self.batch_rename_open),
+            ToolCardId::SmartAlbums => Some(&mut self.smart_albums_open),
+            ToolCardId::LookDna | ToolCardId::Histogram => None,
+        }
+    }
+
+    fn active_panel_tool_cards(&self) -> Vec<ToolCardId> {
+        match self.resolved_active_panel_ref() {
+            ActivePanelRef::BuiltIn(tab) => {
+                self.workspace.config.cards_for_tab(tab_to_builtin(tab))
+            }
+            ActivePanelRef::Custom(id) => self
+                .workspace
+                .config
+                .custom_panels
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| {
+                    p.items
+                        .iter()
+                        .filter_map(|it| match it {
+                            CustomPanelItem::Tool { card } => Some(*card),
+                            CustomPanelItem::Action { .. } => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    fn set_single_card_open(&mut self, card: ToolCardId, open: bool) {
+        if let Some(slot) = self.tool_card_open_mut(card) {
+            *slot = open;
+        }
+        if card == ToolCardId::ColorEditor && !open {
+            self.camera.view_color_range = -1;
+        }
+    }
+
+    /// Sets a collapsible tool card's open state, enforcing Solo Mode accordion discipline
+    /// (auto-collapsing sibling cards in the active panel while keeping contextual
+    /// `LocalAdjustments` paired with `LayersStack`).
+    pub fn set_tool_card_open(&mut self, card: ToolCardId, open: bool) {
+        self.set_single_card_open(card, open);
+        if open {
+            // Smart Studio secondary drawer mutual exclusion even when Solo Mode is off.
+            match card {
+                ToolCardId::CreativeStack => {
+                    self.set_single_card_open(ToolCardId::QuickTune, false);
+                }
+                ToolCardId::QuickTune => {
+                    self.set_single_card_open(ToolCardId::CreativeStack, false);
+                }
+                _ => {}
+            }
+            if self.workspace.config.solo_mode {
+                let mut siblings = self.active_panel_tool_cards();
+                if !siblings.contains(&card) {
+                    siblings = ToolCardId::default_cards_for_tab(card.category());
+                }
+                for other in siblings {
+                    if other == card {
+                        continue;
+                    }
+                    // Keep contextual Local Adjustments paired with Layers Stack.
+                    if matches!(
+                        (card, other),
+                        (ToolCardId::LayersStack, ToolCardId::LocalAdjustments)
+                            | (ToolCardId::LocalAdjustments, ToolCardId::LayersStack)
+                    ) {
+                        continue;
+                    }
+                    self.set_single_card_open(other, false);
+                }
+            }
+        }
+        self.bump_inspector_rev();
+    }
+
+    /// Expands `card` and collapses sibling cards if Solo Mode is active.
+    pub fn open_tool_card(&mut self, card: ToolCardId) {
+        self.set_tool_card_open(card, true);
+    }
+
+    /// Toggles `card` open/closed via centralized Solo Mode accordion logic.
+    pub fn toggle_tool_card_open(&mut self, card: ToolCardId) {
+        let currently_open = self.tool_card_open_mut(card).is_some_and(|b| *b);
+        self.set_tool_card_open(card, !currently_open);
     }
 
     pub fn select_inspector_panel(&mut self, panel: ActiveInspectorPanel) {

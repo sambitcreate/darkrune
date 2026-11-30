@@ -657,6 +657,8 @@ mod tests {
                     display_name: "Untitled".to_owned(),
                     source_path: None,
                     image: self.image.clone(),
+                    is_working_proxy: false,
+                    native_dims: None,
                     recipe: DevelopRecipe::default(),
                     rating: 0,
                     flag: CullFlag::None,

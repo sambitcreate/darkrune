@@ -27,6 +27,16 @@ pub enum RawDecodeMode {
     AppleNativeBoost,
 }
 
+/// Decoded linear image paired with its exact pre-downscale upright native dimensions
+/// and whether `max_edge` downscaling occurred during decode.
+#[derive(Debug, Clone)]
+pub struct DecodedImageInfo {
+    pub image: LinearImage,
+    pub native_width: u32,
+    pub native_height: u32,
+    pub was_downscaled: bool,
+}
+
 /// Camera RAW & high-efficiency container extensions handled by the RAW / native OS decoder tier.
 pub const RAW_EXTENSIONS: &[&str] = &[
     "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw", "heic", "heif",
@@ -156,22 +166,43 @@ pub fn load_file_proxy_with_mode(
     max_edge: Option<u32>,
     mode: RawDecodeMode,
 ) -> Result<LinearImage, DecodeError> {
+    load_file_with_options_info(path, max_edge, mode).map(|info| info.image)
+}
+
+/// Decodes a photo file from disk into scene-referred linear `Rgba16Float` with explicit
+/// `max_edge` and [`RawDecodeMode`] options.
+pub fn load_file_with_options(
+    path: &Path,
+    max_edge: Option<u32>,
+    mode: RawDecodeMode,
+) -> Result<LinearImage, DecodeError> {
+    load_file_with_options_info(path, max_edge, mode).map(|info| info.image)
+}
+
+/// Decodes a photo file from disk into scene-referred linear `Rgba16Float`, returning the
+/// exact pre-downscale upright native dimensions and whether `max_edge` downscaling occurred
+/// across all decode paths (macOS CoreImage RAW/ImageIO, `rawler`, and raster `image`).
+pub fn load_file_with_options_info(
+    path: &Path,
+    max_edge: Option<u32>,
+    mode: RawDecodeMode,
+) -> Result<DecodedImageInfo, DecodeError> {
     let max_edge = max_edge.map(|m| m.max(1));
 
     if is_raw_extension(path) {
-        return decode_raw_or_heif(path, max_edge, mode);
+        return decode_raw_or_heif_info(path, max_edge, mode);
     }
 
-    match decode_raster_image(path, max_edge) {
-        Ok(img) => Ok(img),
+    match decode_raster_image_info(path, max_edge) {
+        Ok(info) => Ok(info),
         Err(raster_err) => {
             // Gracefully handle misnamed HEIC/RAW files on macOS via CoreImage before failing.
             #[cfg(target_os = "macos")]
             {
-                if let Ok(img) =
-                    macos::decode_coreimage_linear_with_mode(path, max_edge, false, mode)
+                if let Ok(info) =
+                    macos::decode_coreimage_linear_with_mode_info(path, max_edge, false, mode)
                 {
-                    return Ok(img);
+                    return Ok(info);
                 }
             }
             Err(raster_err)
@@ -179,24 +210,24 @@ pub fn load_file_proxy_with_mode(
     }
 }
 
-fn decode_raw_or_heif(
+fn decode_raw_or_heif_info(
     path: &Path,
     max_edge: Option<u32>,
     mode: RawDecodeMode,
-) -> Result<LinearImage, DecodeError> {
+) -> Result<DecodedImageInfo, DecodeError> {
     let is_heif = is_heif_extension(path);
 
     // Tier 1: Apple native CoreImage (CIRAWFilter for RAW/ProRAW, CIImage for HEIC/HEIF).
     #[cfg(target_os = "macos")]
     {
-        match macos::decode_coreimage_linear_with_mode(path, max_edge, !is_heif, mode) {
-            Ok(img) => Ok(img),
+        match macos::decode_coreimage_linear_with_mode_info(path, max_edge, !is_heif, mode) {
+            Ok(info) => Ok(info),
             Err(macos_err) => {
                 if is_heif {
                     return Err(macos_err);
                 }
                 // Fall through to Tier 2 pure-Rust rawler decoder for unrecognized cameras.
-                decode_rawler_linear(path, max_edge).map_err(|rawler_err| DecodeError::Raw {
+                decode_rawler_linear_info(path, max_edge).map_err(|rawler_err| DecodeError::Raw {
                     path: path.to_path_buf(),
                     message: format!(
                         "macOS CoreImage failed ({macos_err}); rawler fallback failed ({rawler_err})"
@@ -216,11 +247,14 @@ fn decode_raw_or_heif(
                 message: "HEIC/HEIF decoding requires macOS CoreImage/ImageIO".to_owned(),
             });
         }
-        decode_rawler_linear(path, max_edge)
+        decode_rawler_linear_info(path, max_edge)
     }
 }
 
-fn decode_raster_image(path: &Path, max_edge: Option<u32>) -> Result<LinearImage, DecodeError> {
+fn decode_raster_image_info(
+    path: &Path,
+    max_edge: Option<u32>,
+) -> Result<DecodedImageInfo, DecodeError> {
     use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 
     let reader = ImageReader::open(path)
@@ -257,42 +291,272 @@ fn decode_raster_image(path: &Path, max_edge: Option<u32>) -> Result<LinearImage
         dyn_img = dyn_img.resize(limit, limit, image::imageops::FilterType::Triangle);
     }
 
-    let rgba32f = dyn_img.to_rgba32f();
-    let (width, height) = rgba32f.dimensions();
-    if width == 0 || height == 0 {
-        return Err(DecodeError::EmptyDimensions(width, height));
-    }
-
-    let raw_samples = rgba32f.as_raw();
-    let pixel_count = (width as usize) * (height as usize);
-    let mut rgba16f = vec![f16::ZERO; pixel_count * 4];
-
-    rgba16f
-        .par_chunks_exact_mut(4)
-        .zip(raw_samples.par_chunks_exact(4))
-        .for_each(|(dst, src)| {
-            dst[0] = f16::from_f32(srgb_to_linear(src[0]));
-            dst[1] = f16::from_f32(srgb_to_linear(src[1]));
-            dst[2] = f16::from_f32(srgb_to_linear(src[2]));
-            dst[3] = f16::from_f32(src[3].clamp(0.0, 1.0));
-        });
+    let (width, height, rgba16f) = dynamic_image_to_linear_rgba16f(dyn_img)?;
+    let was_downscaled = width < orig_w || height < orig_h;
 
     let histogram_proxy = build_histogram_proxy(&rgba16f, width, height);
     let display_name = file_display_name(path);
     let ext = file_ext_upper(path);
     let exif = crate::exif::extract_exif_from_path(path);
 
-    Ok(LinearImage {
-        width,
-        height,
-        rgba16f,
-        histogram_proxy,
-        display_name,
-        source_path: Some(path.to_path_buf()),
-        format_label: format!("{ext} • 16-bit Linear FP16"),
-        exif,
-        camera_calibration: None,
+    Ok(DecodedImageInfo {
+        image: LinearImage {
+            width,
+            height,
+            rgba16f,
+            histogram_proxy,
+            display_name,
+            source_path: Some(path.to_path_buf()),
+            format_label: format!("{ext} • 16-bit Linear FP16"),
+            exif,
+            camera_calibration: None,
+        },
+        native_width: orig_w,
+        native_height: orig_h,
+        was_downscaled,
     })
+}
+
+fn srgb_u8_to_linear_f16_lut() -> &'static [f16; 256] {
+    static LUT: std::sync::OnceLock<[f16; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| f16::from_f32(srgb_to_linear(i as f32 / 255.0))))
+}
+
+fn u8_to_alpha_f16_lut() -> &'static [f16; 256] {
+    static LUT: std::sync::OnceLock<[f16; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| f16::from_f32(i as f32 / 255.0)))
+}
+
+/// Converts any `image::DynamicImage` directly into scene-referred linear `Rgba16Float` row-by-row
+/// in parallel without allocating an intermediate full-resolution `Rgba32F` buffer (`-960 MB` @ 60MP).
+fn dynamic_image_to_linear_rgba16f(
+    dyn_img: image::DynamicImage,
+) -> Result<(u32, u32, Vec<f16>), DecodeError> {
+    use image::{DynamicImage, GenericImageView};
+
+    let (width, height) = (dyn_img.width(), dyn_img.height());
+    if width == 0 || height == 0 {
+        return Err(DecodeError::EmptyDimensions(width, height));
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let elem_count = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| DecodeError::InvalidBuffer("Raster image dimensions overflow".to_owned()))?;
+    let mut rgba16f = vec![f16::ZERO; elem_count];
+    let dst_row_stride = w * 4;
+
+    match dyn_img {
+        DynamicImage::ImageRgb8(img) => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 3))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<3>().0)
+                    {
+                        dst[0] = lin[src[0] as usize];
+                        dst[1] = lin[src[1] as usize];
+                        dst[2] = lin[src[2] as usize];
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageRgba8(img) => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            let alpha = u8_to_alpha_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 4))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<4>().0)
+                    {
+                        dst[0] = lin[src[0] as usize];
+                        dst[1] = lin[src[1] as usize];
+                        dst[2] = lin[src[2] as usize];
+                        dst[3] = alpha[src[3] as usize];
+                    }
+                });
+        }
+        DynamicImage::ImageLuma8(img) => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, &v) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.iter())
+                    {
+                        let l = lin[v as usize];
+                        dst[0] = l;
+                        dst[1] = l;
+                        dst[2] = l;
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageLumaA8(img) => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            let alpha = u8_to_alpha_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 2))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<2>().0)
+                    {
+                        let l = lin[src[0] as usize];
+                        dst[0] = l;
+                        dst[1] = l;
+                        dst[2] = l;
+                        dst[3] = alpha[src[1] as usize];
+                    }
+                });
+        }
+        DynamicImage::ImageRgb16(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 3))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<3>().0)
+                    {
+                        dst[0] = f16::from_f32(srgb_to_linear(src[0] as f32 / 65535.0));
+                        dst[1] = f16::from_f32(srgb_to_linear(src[1] as f32 / 65535.0));
+                        dst[2] = f16::from_f32(srgb_to_linear(src[2] as f32 / 65535.0));
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageRgba16(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 4))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<4>().0)
+                    {
+                        dst[0] = f16::from_f32(srgb_to_linear(src[0] as f32 / 65535.0));
+                        dst[1] = f16::from_f32(srgb_to_linear(src[1] as f32 / 65535.0));
+                        dst[2] = f16::from_f32(srgb_to_linear(src[2] as f32 / 65535.0));
+                        dst[3] = f16::from_f32(src[3] as f32 / 65535.0);
+                    }
+                });
+        }
+        DynamicImage::ImageLuma16(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, &v) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.iter())
+                    {
+                        let l = f16::from_f32(srgb_to_linear(v as f32 / 65535.0));
+                        dst[0] = l;
+                        dst[1] = l;
+                        dst[2] = l;
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageLumaA16(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 2))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<2>().0)
+                    {
+                        let l = f16::from_f32(srgb_to_linear(src[0] as f32 / 65535.0));
+                        dst[0] = l;
+                        dst[1] = l;
+                        dst[2] = l;
+                        dst[3] = f16::from_f32(src[1] as f32 / 65535.0);
+                    }
+                });
+        }
+        DynamicImage::ImageRgb32F(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 3))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<3>().0)
+                    {
+                        dst[0] = f16::from_f32(srgb_to_linear(src[0]));
+                        dst[1] = f16::from_f32(srgb_to_linear(src[1]));
+                        dst[2] = f16::from_f32(srgb_to_linear(src[2]));
+                        dst[3] = f16::ONE;
+                    }
+                });
+        }
+        DynamicImage::ImageRgba32F(img) => {
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .zip(img.as_raw().par_chunks_exact(w * 4))
+                .for_each(|(dst_row, src_row)| {
+                    for (dst, src) in dst_row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src_row.as_chunks::<4>().0)
+                    {
+                        dst[0] = f16::from_f32(srgb_to_linear(src[0]));
+                        dst[1] = f16::from_f32(srgb_to_linear(src[1]));
+                        dst[2] = f16::from_f32(srgb_to_linear(src[2]));
+                        dst[3] = f16::from_f32(src[3].clamp(0.0, 1.0));
+                    }
+                });
+        }
+        other => {
+            let lin = srgb_u8_to_linear_f16_lut();
+            let alpha = u8_to_alpha_f16_lut();
+            rgba16f
+                .par_chunks_exact_mut(dst_row_stride)
+                .enumerate()
+                .for_each(|(y, dst_row)| {
+                    for (x, dst) in dst_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let px = other.get_pixel(x as u32, y as u32);
+                        dst[0] = lin[px[0] as usize];
+                        dst[1] = lin[px[1] as usize];
+                        dst[2] = lin[px[2] as usize];
+                        dst[3] = alpha[px[3] as usize];
+                    }
+                });
+        }
+    }
+
+    Ok((width, height, rgba16f))
 }
 
 /// Extracts dual-illuminant [`CameraCalibration`] metadata (`make`, `model`, `D65` & `StdA`
@@ -422,6 +686,15 @@ pub(crate) fn decode_rawler_linear(
     path: &Path,
     max_edge: Option<u32>,
 ) -> Result<LinearImage, DecodeError> {
+    decode_rawler_linear_info(path, max_edge).map(|info| info.image)
+}
+
+/// Tier 2 cross-platform RAW decoder built on pure-Rust `rawler`, preserving exact
+/// upright pre-downscale native dimensions and downscale status.
+pub(crate) fn decode_rawler_linear_info(
+    path: &Path,
+    max_edge: Option<u32>,
+) -> Result<DecodedImageInfo, DecodeError> {
     use rawler::decoders::RawDecodeParams;
     use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
     use rawler::rawsource::RawSource;
@@ -490,11 +763,13 @@ pub(crate) fn decode_rawler_linear(
         return Err(DecodeError::EmptyDimensions(width, height));
     }
 
-    // Apply EXIF orientation so the decoded RAW stands upright.
-    let (ow, oh, oriented) = apply_orientation_rgb(width, height, &linear_rgb, raw_img.orientation);
+    // Apply EXIF orientation so the decoded RAW stands upright (zero-copy for Normal/Unknown).
+    let (ow, oh, oriented) = apply_orientation_rgb(width, height, linear_rgb, raw_img.orientation);
     width = ow;
     height = oh;
     linear_rgb = oriented;
+    let native_width = width;
+    let native_height = height;
 
     // Optional proxy downscaling in linear light.
     if let Some(limit) = max_edge
@@ -505,6 +780,7 @@ pub(crate) fn decode_rawler_linear(
         height = dh;
         linear_rgb = scaled;
     }
+    let was_downscaled = width < native_width || height < native_height;
 
     let mut rgba16f = vec![f16::ZERO; (width as usize) * (height as usize) * 4];
     rgba16f
@@ -523,16 +799,21 @@ pub(crate) fn decode_rawler_linear(
     let exif = crate::exif::extract_exif_from_path(path);
     let camera_calibration = extract_camera_calibration_from_rawler(&raw_img);
 
-    Ok(LinearImage {
-        width,
-        height,
-        rgba16f,
-        histogram_proxy,
-        display_name,
-        source_path: Some(path.to_path_buf()),
-        format_label: format!("{ext} • RAW Linear FP16"),
-        exif,
-        camera_calibration,
+    Ok(DecodedImageInfo {
+        image: LinearImage {
+            width,
+            height,
+            rgba16f,
+            histogram_proxy,
+            display_name,
+            source_path: Some(path.to_path_buf()),
+            format_label: format!("{ext} • RAW Linear FP16"),
+            exif,
+            camera_calibration,
+        },
+        native_width,
+        native_height,
+        was_downscaled,
     })
 }
 
@@ -690,13 +971,13 @@ pub(crate) fn bilinear_demosaic_plane(
 fn apply_orientation_rgb(
     width: u32,
     height: u32,
-    pixels: &[[f32; 3]],
+    pixels: Vec<[f32; 3]>,
     orientation: rawler::Orientation,
 ) -> (u32, u32, Vec<[f32; 3]>) {
     use rawler::Orientation;
 
     if matches!(orientation, Orientation::Normal | Orientation::Unknown) {
-        return (width, height, pixels.to_vec());
+        return (width, height, pixels);
     }
 
     let w = width as usize;
@@ -794,6 +1075,13 @@ pub(crate) fn file_ext_upper(path: &Path) -> String {
         .unwrap_or_else(|| "IMAGE".to_owned())
 }
 
+/// Reclaims any cached CoreImage intermediate GPU/IOSurface buffers held by the shared
+/// decode context on macOS (no-op on other platforms or if no decode has run yet).
+pub fn clear_core_image_caches() {
+    #[cfg(target_os = "macos")]
+    macos::clear_ci_caches();
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) mod macos {
     use std::ffi::c_void;
@@ -810,7 +1098,8 @@ pub(crate) mod macos {
     };
     use objc2_core_graphics::{CGColorSpace, kCGColorSpaceExtendedLinearSRGB};
     use objc2_core_image::{
-        CIContext, CIImage, CIRAWFilter, kCIFormatRGBAh, kCIImageApplyOrientationProperty,
+        CIContext, CIImage, CIRAWFilter, kCIContextCacheIntermediates,
+        kCIContextUseSoftwareRenderer, kCIFormatRGBAh, kCIImageApplyOrientationProperty,
     };
     use objc2_foundation::{NSDictionary, NSNumber, NSObjectProtocol, NSString, NSURL};
     use objc2_image_io::{
@@ -819,8 +1108,8 @@ pub(crate) mod macos {
     };
 
     use super::{
-        RawDecodeMode, extract_raw_camera_calibration, file_display_name, file_ext_upper,
-        sanitize_linear,
+        DecodedImageInfo, RawDecodeMode, extract_raw_camera_calibration, file_display_name,
+        file_ext_upper, sanitize_linear,
     };
     use crate::{DecodeError, LinearImage, build_histogram_proxy};
 
@@ -831,14 +1120,37 @@ pub(crate) mod macos {
     struct SharedCIContext(Retained<CIContext>);
 
     // SAFETY: Apple documents `CIContext` as immutable and thread-safe for concurrent
-    // `render:toBitmap:rowBytes:bounds:format:colorSpace:` invocations across threads.
+    // `render:toBitmap:rowBytes:bounds:format:colorSpace:` and `clearCaches` invocations.
     unsafe impl Send for SharedCIContext {}
     unsafe impl Sync for SharedCIContext {}
 
+    static SHARED_CI_CONTEXT: OnceLock<SharedCIContext> = OnceLock::new();
+
     fn shared_ci_context() -> &'static CIContext {
-        static CTX: OnceLock<SharedCIContext> = OnceLock::new();
-        &CTX.get_or_init(|| SharedCIContext(unsafe { CIContext::context() }))
+        &SHARED_CI_CONTEXT
+            .get_or_init(|| {
+                autoreleasepool(|_| {
+                    let no = NSNumber::new_bool(false);
+                    let no_obj: &AnyObject = no.as_ref();
+                    // Disable intermediate IOSurface caching (`kCIContextCacheIntermediates = false`)
+                    // while keeping GPU hardware decoding (`kCIContextUseSoftwareRenderer = false`)
+                    // so multi-hundred-MB RAW demosaic intermediates are never retained across decodes.
+                    let keys =
+                        unsafe { [kCIContextCacheIntermediates, kCIContextUseSoftwareRenderer] };
+                    let vals = [no_obj, no_obj];
+                    let options = NSDictionary::from_slices(&keys, &vals);
+                    SharedCIContext(unsafe { CIContext::contextWithOptions(Some(&options)) })
+                })
+            })
             .0
+    }
+
+    pub(crate) fn clear_ci_caches() {
+        if let Some(ctx) = SHARED_CI_CONTEXT.get() {
+            autoreleasepool(|_| unsafe {
+                ctx.0.clearCaches();
+            });
+        }
     }
 
     /// Header-only `<1ms` dimension probe via `ImageIO::CGImageSourceCopyPropertiesAtIndex`,
@@ -920,17 +1232,24 @@ pub(crate) mod macos {
         max_edge: Option<u32>,
         try_raw_filter: bool,
     ) -> Result<LinearImage, DecodeError> {
-        decode_coreimage_linear_with_mode(path, max_edge, try_raw_filter, RawDecodeMode::Linear)
+        decode_coreimage_linear_with_mode_info(
+            path,
+            max_edge,
+            try_raw_filter,
+            RawDecodeMode::Linear,
+        )
+        .map(|info| info.image)
     }
 
     /// Decodes a RAW, ProRAW, HEIC, or raster file into scene-referred linear `Rgba16Float`
-    /// using Apple's native `CIRAWFilter` / `CoreImage` pipeline with explicit [`RawDecodeMode`].
-    pub(crate) fn decode_coreimage_linear_with_mode(
+    /// using Apple's native `CIRAWFilter` / `CoreImage` pipeline with explicit [`RawDecodeMode`],
+    /// capturing exact upright pre-downscale native dimensions and downscale status.
+    pub(crate) fn decode_coreimage_linear_with_mode_info(
         path: &Path,
         max_edge: Option<u32>,
         try_raw_filter: bool,
         mode: RawDecodeMode,
-    ) -> Result<LinearImage, DecodeError> {
+    ) -> Result<DecodedImageInfo, DecodeError> {
         let abs_path = if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -948,8 +1267,13 @@ pub(crate) mod macos {
             let ns_path = NSString::from_str(path_str);
             let ns_url = NSURL::fileURLWithPath(&ns_path);
 
-            let (ci_image, used_raw_filter): (Retained<CIImage>, bool) = if try_raw_filter {
+            let (ci_image, used_raw_filter, raw_scaled_native): (
+                Retained<CIImage>,
+                bool,
+                Option<(f64, f64)>,
+            ) = if try_raw_filter {
                 if let Some(raw_filter) = unsafe { CIRAWFilter::filterWithImageURL(&ns_url) } {
+                    let mut scaled_native: Option<(f64, f64)> = None;
                     unsafe {
                         // Preserve highlight headroom and enable Apple highlight recovery when supported
                         // (runtime selector guard required because highlightRecovery APIs are macOS 26+).
@@ -979,6 +1303,13 @@ pub(crate) mod macos {
                             if longest > limit as f64 && longest.is_finite() {
                                 let factor = (limit as f64 / longest).clamp(0.01, 1.0) as f32;
                                 raw_filter.setScaleFactor(factor);
+                                if native.width >= 1.0
+                                    && native.height >= 1.0
+                                    && native.width.is_finite()
+                                    && native.height.is_finite()
+                                {
+                                    scaled_native = Some((native.width, native.height));
+                                }
                             }
                         }
                     }
@@ -987,14 +1318,14 @@ pub(crate) mod macos {
                             path: path.to_path_buf(),
                             message: "CIRAWFilter produced no outputImage".to_owned(),
                         })?;
-                    (output, true)
+                    (output, true, scaled_native)
                 } else {
                     let img = load_ciimage_oriented(&ns_url, path)?;
-                    (img, false)
+                    (img, false, None)
                 }
             } else {
                 let img = load_ciimage_oriented(&ns_url, path)?;
-                (img, false)
+                (img, false, None)
             };
 
             let mut extent = unsafe { ci_image.extent() };
@@ -1005,6 +1336,21 @@ pub(crate) mod macos {
             {
                 return Err(DecodeError::EmptyDimensions(0, 0));
             }
+
+            // Capture exact upright pre-downscale native dimensions before any affine scaling.
+            // If `CIRAWFilter::setScaleFactor` already downscaled the RAW output, align
+            // `nativeSize()` orientation with the oriented `outputImage().extent()`.
+            let (native_w_f, native_h_f) = if let Some((nw, nh)) = raw_scaled_native {
+                let raw_is_landscape = nw > nh;
+                let ext_is_landscape = extent.size.width > extent.size.height;
+                if (nw - nh).abs() > 0.5 && raw_is_landscape != ext_is_landscape {
+                    (nh, nw)
+                } else {
+                    (nw, nh)
+                }
+            } else {
+                (extent.size.width, extent.size.height)
+            };
 
             // Apply scale transform when max_edge wasn't already satisfied by CIRAWFilter::scaleFactor.
             let ci_image = if let Some(limit) = max_edge {
@@ -1078,6 +1424,11 @@ pub(crate) mod macos {
                     Some(&color_space),
                 );
             }
+            // Drop the CoreImage graph immediately so per-decode intermediates are released.
+            // Do NOT call `ci_context.clearCaches()` per decode: `kCIContextCacheIntermediates = false`
+            // already prevents intermediate IOSurface hoarding while keeping compiled Metal kernels
+            // warm across concurrent decodes; idle reclaim calls `clear_core_image_caches()`.
+            drop(ci_image);
 
             // Sanitize any negative/NaN sensor excursions while preserving >1.0 HDR headroom.
             for px in rgba16f.as_chunks_mut::<4>().0 {
@@ -1094,6 +1445,11 @@ pub(crate) mod macos {
 
             let w32 = width as u32;
             let h32 = height as u32;
+            let native_width =
+                ((native_w_f.round() as usize).clamp(1, MAX_RENDER_DIM) as u32).max(w32);
+            let native_height =
+                ((native_h_f.round() as usize).clamp(1, MAX_RENDER_DIM) as u32).max(h32);
+            let was_downscaled = w32 < native_width || h32 < native_height;
             let histogram_proxy = build_histogram_proxy(&rgba16f, w32, h32);
             let display_name = file_display_name(path);
             let ext = file_ext_upper(path);
@@ -1109,16 +1465,21 @@ pub(crate) mod macos {
                 None
             };
 
-            Ok(LinearImage {
-                width: w32,
-                height: h32,
-                rgba16f,
-                histogram_proxy,
-                display_name,
-                source_path: Some(path.to_path_buf()),
-                format_label: format!("{ext} • {tier}"),
-                exif,
-                camera_calibration,
+            Ok(DecodedImageInfo {
+                image: LinearImage {
+                    width: w32,
+                    height: h32,
+                    rgba16f,
+                    histogram_proxy,
+                    display_name,
+                    source_path: Some(path.to_path_buf()),
+                    format_label: format!("{ext} • {tier}"),
+                    exif,
+                    camera_calibration,
+                },
+                native_width,
+                native_height,
+                was_downscaled,
             })
         })
     }
@@ -1137,5 +1498,152 @@ pub(crate) mod macos {
                 message: "CoreImage could not open image URL".to_owned(),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_core_image_caches_is_safe_and_idempotent() {
+        clear_core_image_caches();
+        clear_core_image_caches();
+    }
+
+    #[test]
+    fn dynamic_image_to_linear_rgba16f_matches_rgba32f_reference_for_all_formats() {
+        use image::{DynamicImage, ImageBuffer, Luma, LumaA, Rgb, Rgba};
+
+        let cases: Vec<(&str, DynamicImage)> = vec![
+            (
+                "rgb8",
+                DynamicImage::ImageRgb8(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgb([(x * 37) as u8, (y * 51) as u8, ((x + y) * 23) as u8])
+                })),
+            ),
+            (
+                "rgba8",
+                DynamicImage::ImageRgba8(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgba([
+                        (x * 37) as u8,
+                        (y * 51) as u8,
+                        ((x + y) * 23) as u8,
+                        (x * 30 + 15) as u8,
+                    ])
+                })),
+            ),
+            (
+                "luma8",
+                DynamicImage::ImageLuma8(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Luma([(x * 29 + y * 17) as u8])
+                })),
+            ),
+            (
+                "lumaa8",
+                DynamicImage::ImageLumaA8(ImageBuffer::from_fn(7, 5, |x, y| {
+                    LumaA([(x * 29 + y * 17) as u8, (y * 60 + 10) as u8])
+                })),
+            ),
+            (
+                "rgb16",
+                DynamicImage::ImageRgb16(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgb([
+                        (x * 9000) as u16,
+                        (y * 13000) as u16,
+                        ((x + y) * 5500) as u16,
+                    ])
+                })),
+            ),
+            (
+                "rgba16",
+                DynamicImage::ImageRgba16(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgba([
+                        (x * 9000) as u16,
+                        (y * 13000) as u16,
+                        ((x + y) * 5500) as u16,
+                        (x * 8000 + 4000) as u16,
+                    ])
+                })),
+            ),
+            (
+                "luma16",
+                DynamicImage::ImageLuma16(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Luma([(x * 7000 + y * 4000) as u16])
+                })),
+            ),
+            (
+                "lumaa16",
+                DynamicImage::ImageLumaA16(ImageBuffer::from_fn(7, 5, |x, y| {
+                    LumaA([(x * 7000 + y * 4000) as u16, (y * 15000) as u16])
+                })),
+            ),
+            (
+                "rgb32f",
+                DynamicImage::ImageRgb32F(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgb([x as f32 * 0.14, y as f32 * 0.22, (x + y) as f32 * 0.08])
+                })),
+            ),
+            (
+                "rgba32f",
+                DynamicImage::ImageRgba32F(ImageBuffer::from_fn(7, 5, |x, y| {
+                    Rgba([
+                        x as f32 * 0.14,
+                        y as f32 * 0.22,
+                        (x + y) as f32 * 0.08,
+                        (x as f32 * 0.2 - 0.1),
+                    ])
+                })),
+            ),
+        ];
+
+        for (label, dyn_img) in cases {
+            let ref_rgba32f = dyn_img.to_rgba32f();
+            let expected: Vec<f16> = ref_rgba32f
+                .as_raw()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|src| {
+                    [
+                        f16::from_f32(srgb_to_linear(src[0])),
+                        f16::from_f32(srgb_to_linear(src[1])),
+                        f16::from_f32(srgb_to_linear(src[2])),
+                        f16::from_f32(src[3].clamp(0.0, 1.0)),
+                    ]
+                })
+                .collect();
+
+            let (w, h, actual) = dynamic_image_to_linear_rgba16f(dyn_img).expect(label);
+            assert_eq!((w, h), (7, 5), "{label} dims");
+            assert_eq!(actual, expected, "{label} pixel parity vs to_rgba32f()");
+        }
+    }
+
+    #[test]
+    fn apply_orientation_rgb_is_zero_copy_for_normal_and_rotates_non_normal() {
+        use rawler::Orientation;
+
+        let pixels = vec![
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        let orig_ptr = pixels.as_ptr();
+        let (w, h, out) = apply_orientation_rgb(3, 2, pixels, Orientation::Normal);
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(
+            out.as_ptr(),
+            orig_ptr,
+            "Orientation::Normal must return the original Vec without reallocating"
+        );
+
+        let (rw, rh, rotated) = apply_orientation_rgb(3, 2, out, Orientation::Rotate90);
+        assert_eq!((rw, rh), (2, 3));
+        assert_eq!(rotated.len(), 6);
+        assert_ne!(rotated[0], [1.0, 0.0, 0.0]);
     }
 }

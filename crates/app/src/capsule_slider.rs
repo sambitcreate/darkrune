@@ -17,7 +17,7 @@ use rune_editor_core::{DevelopRecipe, HistoryStack};
 use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{self, border, size, space};
+use crate::tokens::{self, border, size};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct CapsuleDragState {
@@ -335,32 +335,58 @@ pub(crate) fn capsule_slider_core(
         .border(border::HAIRLINE, theme.border)
         .clip_rounded(theme.pill_radius);
 
-    // Subtle vertical center detent tick for bipolar sliders.
+    // Subtle top & bottom edge detent notches for bipolar sliders so the center text band
+    // (e.g. color wheel `Y -0.04` capsules) is never bisected by a full-height vertical tick.
+    let notch_h = 3.5_f32.min((height * 0.22).max(2.0));
     if bipolar {
         let center_x = (reset_norm * width - size::CAPSULE_ZERO_TICK_W * 0.5).max(0.0);
-        capsule = capsule.child(
-            el().absolute(center_x, space::XS)
-                .size(size::CAPSULE_ZERO_TICK_W, (height - space::MD).max(2.0))
-                .fill(theme.capsule_zero_tick)
-                .a11y_hidden(),
-        );
-    }
-
-    // Internal monochrome fill bar + crisp leading edge highlight when non-empty.
-    if fill_w >= 0.75 && (bipolar || modified) {
         capsule = capsule
             .child(
-                el().absolute(fill_left, 0.0)
-                    .size(fill_w, height)
-                    .fill(theme.capsule_fill)
+                el().absolute(center_x, 0.0)
+                    .size(size::CAPSULE_ZERO_TICK_W, notch_h)
+                    .fill(theme.capsule_zero_tick)
                     .a11y_hidden(),
             )
             .child(
+                el().absolute(center_x, (height - notch_h).max(0.0))
+                    .size(size::CAPSULE_ZERO_TICK_W, notch_h)
+                    .fill(theme.capsule_zero_tick)
+                    .a11y_hidden(),
+            );
+    }
+
+    // Internal monochrome fill bar + crisp leading edge highlight when non-empty.
+    // On compact centered capsules (e.g. color-wheel luma `Y ±0.0x`), use top/bottom edge
+    // notches for the leading edge too so small adjustments near zero never slice digits.
+    if fill_w >= 0.75 && (bipolar || modified) {
+        capsule = capsule.child(
+            el().absolute(fill_left, 0.0)
+                .size(fill_w, height)
+                .fill(theme.capsule_fill)
+                .a11y_hidden(),
+        );
+        if height <= 24.0 {
+            capsule = capsule
+                .child(
+                    el().absolute(edge_x, 0.0)
+                        .size(size::CAPSULE_EDGE_W, notch_h)
+                        .fill(theme.capsule_edge)
+                        .a11y_hidden(),
+                )
+                .child(
+                    el().absolute(edge_x, (height - notch_h).max(0.0))
+                        .size(size::CAPSULE_EDGE_W, notch_h)
+                        .fill(theme.capsule_edge)
+                        .a11y_hidden(),
+                );
+        } else {
+            capsule = capsule.child(
                 el().absolute(edge_x, 0.0)
                     .size(size::CAPSULE_EDGE_W, height)
                     .fill(theme.capsule_edge)
                     .a11y_hidden(),
             );
+        }
     }
 
     capsule
@@ -604,6 +630,7 @@ mod tests {
     #[test]
     fn capsule_double_click_reset_coalesces_click1_without_undo_pollution() {
         let mut s = AppState::default();
+        s.set_active_tab(crate::state::InspectorTab::Light);
         s.recipe.exposure = 2.0;
         let mut rt = Runtime::new(s, crate::view, size::WINDOW_DEFAULT, Env::new(true, 1.0));
         rt.set_system_scroll_bars(ScrollBars::Always);

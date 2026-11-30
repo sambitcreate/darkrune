@@ -7,7 +7,7 @@ use rune::{MenuItem, Shortcut, Tx};
 use rune_editor_core::{ALLOWED_PROFILE_EXTENSIONS, ColorTag, InspectorSide};
 use rune_editor_decode::SUPPORTED_EXTENSIONS;
 
-use crate::state::{AppState, ProofMargin, ShortcutAction};
+use crate::state::{AppState, ProofMargin, ShortcutAction, WorkspaceMode};
 
 fn sc(s: &str) -> Shortcut {
     s.parse().expect("valid menu shortcut")
@@ -165,6 +165,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
     let show_filmstrip = s.show_filmstrip;
     let show_inspector = s.show_inspector;
     let inspector_side = s.workspace.config.inspector_side;
+    let solo_mode = s.workspace.config.solo_mode;
     let edit_workspace = s.workspace.edit_mode;
     let has_disk_photo = !s.demo_mode && s.image.source_path.is_some();
     let active_tag = s
@@ -346,7 +347,22 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .id("image-auto-advance")
         .menu("Image")
         .checked(auto_adv),
-        // 4. View menu (7 top-level items with 3 submenus & unified shortcuts)
+        // 4. View menu (Studio/Develop mode + Zoom, Overlays, Proof Margin, panels)
+        MenuItem::new("Studio Mode", |s: &mut AppState, tx| {
+            s.set_workspace_mode_tx(WorkspaceMode::Studio, tx)
+        })
+        .id("view-mode-studio")
+        .menu("View")
+        .key_equivalent(sc("cmd+1"))
+        .checked(s.is_studio_mode()),
+        MenuItem::new("Develop Mode", |s: &mut AppState, tx| {
+            s.set_workspace_mode_tx(WorkspaceMode::Develop, tx)
+        })
+        .id("view-mode-develop")
+        .menu("View")
+        .key_equivalent(sc("cmd+2"))
+        .checked(!s.is_studio_mode()),
+        MenuItem::separator().menu("View"),
         MenuItem::submenu(
             "Zoom",
             [
@@ -358,12 +374,12 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
                     s.camera.pan = [0.0, 0.0];
                 })
                 .id("view-zoom-150")
-                .key_equivalent(sc("cmd+1")),
+                .key_equivalent(sc("cmd+alt+1")),
                 MenuItem::new("Zoom 200%", |s: &mut AppState, _| {
                     s.camera.zoom = 2.0;
                 })
                 .id("view-zoom-200")
-                .key_equivalent(sc("cmd+2")),
+                .key_equivalent(sc("cmd+alt+2")),
             ],
         )
         .id("view-zoom-submenu")
@@ -539,6 +555,15 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         )
         .id("view-inspector-position-submenu")
         .menu("View"),
+        MenuItem::new(
+            "Solo Mode (Auto-Collapse Sibling Panels)",
+            |s: &mut AppState, tx| {
+                s.set_solo_mode_tx(!s.workspace.config.solo_mode, tx);
+            },
+        )
+        .id("view-solo-mode")
+        .menu("View")
+        .checked(solo_mode),
         MenuItem::new("Edit Workspace", |s: &mut AppState, tx| {
             s.toggle_workspace_edit_mode_tx(tx);
         })

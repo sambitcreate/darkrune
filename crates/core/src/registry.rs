@@ -37,6 +37,7 @@ pub enum ParamGroup {
     Geometry,
     Layers,
     FilmNegative,
+    Creative,
 }
 
 impl ParamGroup {
@@ -57,6 +58,7 @@ impl ParamGroup {
             Self::Geometry => "geometry",
             Self::Layers => "layers",
             Self::FilmNegative => "film_negative",
+            Self::Creative => "creative",
         }
     }
 }
@@ -1572,6 +1574,48 @@ pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
         });
     }
 
+    out.push(ParamDescriptor {
+        id: "creative_layers".to_owned(),
+        label: "Creative Layer Stack".to_owned(),
+        group: ParamGroup::Creative.as_str().to_owned(),
+        kind: "creative_layers".to_owned(),
+        description:
+            "Ordered Creative Layer Stack (pre-tonemap linear optics + post-tonemap analog textures, grain, LUTs, and borders; up to 12 layers)."
+                .to_owned(),
+        min: None,
+        max: None,
+        default: Some(json!([])),
+        unit: None,
+        enum_values: None,
+    });
+    out.push(ParamDescriptor {
+        id: "look_seed".to_owned(),
+        label: "Look Seed".to_owned(),
+        group: ParamGroup::Creative.as_str().to_owned(),
+        kind: "u64".to_owned(),
+        description:
+            "Deterministic 64-bit seed driving creative grain, dust, and per-pass texture randomization (integer or `random`)."
+                .to_owned(),
+        min: Some(0.0),
+        max: None,
+        default: Some(json!(0)),
+        unit: None,
+        enum_values: None,
+    });
+    out.push(ParamDescriptor {
+        id: "active_look".to_owned(),
+        label: "Active Creative Look".to_owned(),
+        group: ParamGroup::Creative.as_str().to_owned(),
+        kind: "active_look".to_owned(),
+        description: "Metadata for the currently applied repeatable Creative Look (id, name, intensity, remixed_from)."
+            .to_owned(),
+        min: None,
+        max: None,
+        default: Some(Value::Null),
+        unit: None,
+        enum_values: None,
+    });
+
     out
 }
 
@@ -1712,6 +1756,7 @@ pub fn get_scalar_by_path(recipe: &DevelopRecipe, path: &str) -> Result<f32, Cor
             "white_clip" => Ok(recipe.film_negative.white_clip),
             _ => Err(CoreError::UnknownParam(key)),
         },
+        ["look_seed"] => Ok(recipe.look_seed as f32),
         _ => Err(CoreError::UnknownParam(key)),
     }
 }
@@ -2265,6 +2310,21 @@ pub fn set_param_by_str(
             recipe.geometry.grid = CompositionGrid::from_cli_str(val_trim)
                 .ok_or_else(|| CoreError::Validation(format!("Unknown grid mode '{val_trim}'")))?;
         }
+        ["look_seed"] => {
+            if val_trim.eq_ignore_ascii_case("random") || val_trim.eq_ignore_ascii_case("reroll") {
+                let mut st = recipe.look_seed.wrapping_add(0xD1B5_4A32_D192_ED03);
+                recipe.look_seed = crate::creative_math::splitmix64_step(&mut st);
+            } else {
+                let parsed: u64 = val_trim.parse().map_err(|_| {
+                    CoreError::Validation(format!("Invalid u64 for {key}: {val_trim}"))
+                })?;
+                recipe.look_seed = if delta {
+                    recipe.look_seed.wrapping_add(parsed)
+                } else {
+                    parsed
+                };
+            }
+        }
         _ => return Err(CoreError::UnknownParam(key)),
     }
 
@@ -2354,9 +2414,14 @@ pub fn reset_recipe_group(recipe: &mut DevelopRecipe, group: &str) -> Result<(),
             recipe.processing_mode = d.processing_mode;
             recipe.film_negative = d.film_negative;
         }
+        "creative" => {
+            recipe.creative_layers = d.creative_layers;
+            recipe.look_seed = d.look_seed;
+            recipe.active_look = d.active_look;
+        }
         other => {
             return Err(CoreError::Validation(format!(
-                "Unknown reset group '{other}'. Valid: all, tone, wb, color, wheels, hsl, advanced_color, skin_tone, levels, curves, detail, bw, effects, lens, geometry, layers, heal, film_negative"
+                "Unknown reset group '{other}'. Valid: all, tone, wb, color, wheels, hsl, advanced_color, skin_tone, levels, curves, detail, bw, effects, lens, geometry, layers, heal, film_negative, creative"
             )));
         }
     }
@@ -2382,6 +2447,7 @@ pub const ALL_CLIPBOARD_GROUPS: &[(&str, &str)] = &[
     ("geometry", "Geometry"),
     ("layers", "Layers & Retouch"),
     ("film_negative", "Film Negative"),
+    ("creative", "Creative Stack"),
 ];
 
 /// Shared read-only default recipe cached once for zero-allocation diff/group checks.
@@ -2477,6 +2543,9 @@ fn visit_modified_recipe_groups(recipe: &DevelopRecipe, mut visit: impl FnMut(&'
     }
     if recipe.processing_mode != ProcessingMode::Photography || !recipe.film_negative.is_default() {
         visit("film_negative");
+    }
+    if !recipe.creative_layers.is_empty() || recipe.look_seed != 0 || recipe.active_look.is_some() {
+        visit("creative");
     }
 }
 
@@ -2585,9 +2654,14 @@ pub fn copy_recipe_groups(
                 dst.processing_mode = src.processing_mode;
                 dst.film_negative = src.film_negative;
             }
+            "creative" => {
+                dst.creative_layers = src.creative_layers.clone();
+                dst.look_seed = src.look_seed;
+                dst.active_look = src.active_look.clone();
+            }
             other => {
                 return Err(CoreError::Validation(format!(
-                    "Unknown tool group '{other}'. Valid: all, tone, wb, color, wheels, hsl, advanced_color, skin_tone, levels, curves, detail, bw, effects, lens, geometry, layers, heal, film_negative"
+                    "Unknown tool group '{other}'. Valid: all, tone, wb, color, wheels, hsl, advanced_color, skin_tone, levels, curves, detail, bw, effects, lens, geometry, layers, heal, film_negative, creative"
                 )));
             }
         }
@@ -2688,6 +2762,15 @@ pub fn recipe_non_default_map(recipe: &DevelopRecipe) -> Map<String, Value> {
     }
     if !recipe.film_negative.is_default() {
         map.insert("film_negative".to_owned(), json!(recipe.film_negative));
+    }
+    if !recipe.creative_layers.is_empty() {
+        map.insert("creative_layers".to_owned(), json!(recipe.creative_layers));
+    }
+    if recipe.look_seed != 0 {
+        map.insert("look_seed".to_owned(), json!(recipe.look_seed));
+    }
+    if let Some(look) = &recipe.active_look {
+        map.insert("active_look".to_owned(), json!(look));
     }
     if let Some(name) = &recipe.preset_name
         && name != "Neutral"
@@ -2868,6 +2951,27 @@ pub fn recipe_field_diffs(before: &DevelopRecipe, after: &DevelopRecipe) -> Vec<
             after: json!(after.film_negative),
         });
     }
+    if before.creative_layers != after.creative_layers {
+        diffs.push(FieldDiff {
+            field: "creative_layers".to_owned(),
+            before: json!(before.creative_layers),
+            after: json!(after.creative_layers),
+        });
+    }
+    if before.look_seed != after.look_seed {
+        diffs.push(FieldDiff {
+            field: "look_seed".to_owned(),
+            before: json!(before.look_seed),
+            after: json!(after.look_seed),
+        });
+    }
+    if before.active_look != after.active_look {
+        diffs.push(FieldDiff {
+            field: "active_look".to_owned(),
+            before: json!(before.active_look),
+            after: json!(after.active_look),
+        });
+    }
     diffs
 }
 
@@ -2877,14 +2981,20 @@ pub fn recipe_schema_json() -> Value {
         .into_iter()
         .map(|p| json!({ "id": p.id, "name": p.name }))
         .collect();
+    let looks: Vec<Value> = crate::looks::builtin_looks()
+        .into_iter()
+        .map(|l| json!({ "id": l.id, "name": l.name, "family": l.dna.aesthetic_family }))
+        .collect();
     json!({
         "schema_version": crate::RECIPE_SCHEMA_VERSION,
-        "usage_note": "Use each parameter's exact `id` directly in `set` (e.g. `levels.in_black`, `shadows_wheel.hue_x`, `curves.rgb`, `hsl.orange.saturation`, `advanced_color.0.hue_shift`, `skin_tone.uniformity_hue`, `lens.distortion`, `geometry.keystone_vertical`, `film_negative.density`) — do NOT prepend `group.`. Tone curves accept [[x,y],...], flat [x0,y0,...], keyed maps, \"0,0;0.25,0.2;1,1\", or \"reset\".",
+        "usage_note": "Use each parameter's exact `id` directly in `set` (e.g. `levels.in_black`, `shadows_wheel.hue_x`, `curves.rgb`, `hsl.orange.saturation`, `advanced_color.0.hue_shift`, `skin_tone.uniformity_hue`, `lens.distortion`, `geometry.keystone_vertical`, `film_negative.density`, `look_seed`) — do NOT prepend `group.`. Tone curves accept [[x,y],...], flat [x0,y0,...], keyed maps, \"0,0;0.25,0.2;1,1\", or \"reset\".",
         "parameters": all_param_descriptors(),
-        "tool_groups": ["tone", "wb", "color", "wheels", "hsl", "advanced_color", "skin_tone", "levels", "curves", "detail", "bw", "effects", "lens", "geometry", "layers", "heal", "film_negative"],
+        "tool_groups": ["tone", "wb", "color", "wheels", "hsl", "advanced_color", "skin_tone", "levels", "curves", "detail", "bw", "effects", "lens", "geometry", "layers", "heal", "film_negative", "creative"],
         "hsl_bands": HSL_BAND_NAMES.iter().map(|s| s.to_ascii_lowercase()).collect::<Vec<_>>(),
         "builtin_presets": presets,
         "builtin_camera_profiles": builtin_camera_profiles(),
+        "builtin_looks": looks,
+        "builtin_textures": crate::textures::list_builtin_textures(),
     })
 }
 
@@ -3172,6 +3282,9 @@ mod tests {
             "heal_spots",
             "processing_mode",
             "film_negative",
+            "creative_layers",
+            "look_seed",
+            "active_look",
         ] {
             covered.insert(structural.to_owned());
         }
@@ -3386,5 +3499,85 @@ mod tests {
         let blended = crate::blend_recipes(&base, &patched, 0.5);
         assert_eq!(blended.camera_profile, "pro_standard");
         assert!((blended.profile_strength - 0.7).abs() < 1e-5);
+    }
+
+    #[test]
+    fn creative_group_registry_patch_and_batch_ops() {
+        let mut r = DevelopRecipe::default();
+        let look = crate::resolve_look("portra_400_cotton", None).unwrap();
+        crate::apply_look_to_recipe(&mut r, &look, 0.9, Some("img.dng"), false).unwrap();
+
+        assert!(modified_recipe_groups(&r).contains(&"creative"));
+        assert!(!r.is_neutral());
+        let non_def = recipe_non_default_map(&r);
+        assert!(non_def.contains_key("creative_layers"));
+        assert!(non_def.contains_key("look_seed"));
+        assert!(non_def.contains_key("active_look"));
+
+        // Verify copy + reset symmetry on `creative` group.
+        let mut dst = DevelopRecipe::default();
+        copy_recipe_groups(&mut dst, &r, &["creative".to_owned()]).unwrap();
+        assert_eq!(dst.creative_layers, r.creative_layers);
+        assert_eq!(dst.look_seed, r.look_seed);
+        assert_eq!(dst.active_look, r.active_look);
+        reset_recipe_group(&mut dst, "creative").unwrap();
+        assert!(dst.is_neutral());
+
+        // Verify dot-path look_seed set & reroll.
+        set_param_by_str(&mut dst, "look_seed", "4242", false, None).unwrap();
+        assert_eq!(dst.look_seed, 4242);
+        set_param_by_str(&mut dst, "look_seed", "random", false, None).unwrap();
+        assert_ne!(dst.look_seed, 4242);
+
+        // Verify RecipePatch creative_ops + EditOp ApplyLook / RemixLook JSON roundtrip.
+        let patch: crate::RecipePatch = serde_json::from_value(json!({
+            "look_seed": 777,
+            "creative_ops": [
+                {
+                    "op": "add",
+                    "layer": {
+                        "id": "grain_1",
+                        "name": "Grain",
+                        "kind": { "type": "analog_grain", "amount": 0.4 }
+                    }
+                },
+                {
+                    "op": "toggle",
+                    "id": "grain_1",
+                    "enabled": false
+                }
+            ]
+        }))
+        .expect("creative RecipePatch");
+        let mut r2 = DevelopRecipe::default();
+        let diffs = patch.apply_to(&mut r2, None).expect("apply creative patch");
+        assert_eq!(r2.look_seed, 777);
+        assert_eq!(r2.creative_layers.len(), 1);
+        assert!(!r2.creative_layers[0].enabled);
+        assert!(diffs.iter().any(|d| d.field == "creative_layers"));
+        assert!(diffs.iter().any(|d| d.field == "look_seed"));
+
+        let apply_op: crate::EditOp = serde_json::from_value(json!({
+            "op": "apply_look",
+            "id": "cinestill_800t_halation",
+            "intensity": 0.85,
+            "preserve_wb": true
+        }))
+        .expect("ApplyLook EditOp");
+        assert!(matches!(apply_op, crate::EditOp::ApplyLook { .. }));
+
+        let remix_op: crate::EditOp = serde_json::from_value(json!({
+            "op": "remix_look",
+            "look_a": "portra_400_cotton",
+            "look_b": "ilford_hp5_baryta",
+            "mix": 0.4
+        }))
+        .expect("RemixLook EditOp");
+        assert!(matches!(remix_op, crate::EditOp::RemixLook { .. }));
+
+        // Verify recipe_schema_json includes builtin_looks and builtin_textures.
+        let schema = recipe_schema_json();
+        assert_eq!(schema["builtin_looks"].as_array().unwrap().len(), 14);
+        assert_eq!(schema["builtin_textures"].as_array().unwrap().len(), 20);
     }
 }

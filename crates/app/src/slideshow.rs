@@ -226,7 +226,7 @@ pub fn slideshow_view(s: &AppState, k: &Kit, viewport: El) -> El {
         .active_index
         .and_then(|a| visible.iter().position(|&i| i == a))
         .map_or(0, |p| p + 1);
-    let name = s.image.display_name.clone();
+    let name = s.active_display_name().to_owned();
     let hud = row()
         .key("slideshow-hud")
         .w_full()

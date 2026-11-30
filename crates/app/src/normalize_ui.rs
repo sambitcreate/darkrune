@@ -23,22 +23,12 @@ pub enum NormalizePick {
 }
 
 /// Transient GUI state of the Normalize card.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NormalizeUiState {
     pub open: bool,
     pub picker: Option<NormalizePick>,
     /// Saved target colour (encoded display sRGB `0..=1`); `None` = neutral grey.
     pub target: Option<[f32; 3]>,
-}
-
-impl Default for NormalizeUiState {
-    fn default() -> Self {
-        Self {
-            open: true,
-            picker: None,
-            target: None,
-        }
-    }
 }
 
 impl AppState {
@@ -266,7 +256,7 @@ pub fn normalize_section(s: &AppState, k: &Kit) -> El {
         "NORMALIZE",
         s.normalize.open,
         s.normalize.target.is_some(),
-        |s| s.normalize.open = !s.normalize.open,
+        |s| s.toggle_tool_card_open(rune_editor_core::ToolCardId::Normalize),
         s.hovered_info,
         InfoTip {
             title: "Normalize",

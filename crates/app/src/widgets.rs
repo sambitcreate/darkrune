@@ -12,8 +12,8 @@ use rune_editor_core::{
     DEFAULT_CAMERA_PROFILE, DEFAULT_PROFILE_STRENGTH, DevelopRecipe, FilmCurve, FilmNegativeParams,
     GrainType, HISTOGRAM_BINS, HSL_BAND_COUNT, HSL_BAND_NAMES, InspectorSide, LensParams,
     LevelsParams, MonotonicSpline, ProcessingMode, ProfileCategory, SkinToneParams, ToneCurves,
-    VignetteMethod, WbPreset, canonical_profile_id, default_curve_points, linear_to_srgb,
-    temperature_to_kelvin,
+    ToolCardId, VignetteMethod, WbPreset, canonical_profile_id, default_curve_points,
+    linear_to_srgb, temperature_to_kelvin,
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch, TextInput,
@@ -103,6 +103,197 @@ fn three_way_wheel_diameter() -> f32 {
 #[inline]
 pub(crate) fn scaled_card_w(base_w: f32) -> f32 {
     (base_w + ACTIVE_INSPECTOR_DELTA.get()).max(120.0)
+}
+
+/// Slim collapsible `24pt` Studio Scope strip (`Scope ▸` + live `BLK` / `WHT` clipping pills)
+/// that expands on click to reveal the full RGB + Luminance waveform histogram.
+pub fn studio_mini_histogram(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
+    let scope_open = s.studio_scope_open;
+    let shadow_clip = s.histogram.shadow_clip_pct;
+    let highlight_clip = s.histogram.highlight_clip_pct;
+    let clip_warn_on = s.camera.exposure_warning;
+    let blk_alert = shadow_clip > 0.5 || clip_warn_on;
+    let wht_alert = highlight_clip > 0.5 || clip_warn_on;
+    let blk_color = if blk_alert {
+        k.c.info.fg
+    } else {
+        theme.ink_faint
+    };
+    let wht_color = if wht_alert {
+        theme.danger
+    } else {
+        theme.ink_faint
+    };
+
+    let clip_pill =
+        |key: &'static str, aria: &'static str, label: String, fg: Color, alert: bool| {
+            row()
+                .key(key)
+                .role("button")
+                .label(aria)
+                .focusable(true)
+                .h(18.0)
+                .px(space::XS)
+                .items_center()
+                .radius(theme.thumb_radius)
+                .continuous_corners()
+                .fill(if alert {
+                    fg.alpha(0.14)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    border::HAIRLINE,
+                    if alert {
+                        fg.alpha(0.35)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover(theme.recessed_hover)
+                .help("Toggle Exposure & Shadow Clipping Warning (⌘E)")
+                .child(text(label).font(ty::mono_micro(k)).color(fg))
+                .on_press_tx(|s: &mut AppState, tx| s.toggle_exposure_warning_tx(tx))
+        };
+
+    let toggle_btn = row()
+        .key("btn-studio-scope-toggle")
+        .role("button")
+        .label(if scope_open {
+            "Collapse RGB Scope"
+        } else {
+            "Expand RGB Scope"
+        })
+        .expanded(scope_open)
+        .focusable(true)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(20.0)
+        .px(space::XS)
+        .items_center()
+        .gap(space::XS)
+        .radius(theme.thumb_radius)
+        .hover(theme.recessed_hover)
+        .help("Click to expand or collapse the live RGB waveform scope")
+        .child(
+            text(if scope_open { "Scope ▾" } else { "Scope ▸" })
+                .font(ty::mono_compact(k))
+                .color(if scope_open {
+                    theme.ink
+                } else {
+                    theme.ink_muted
+                }),
+        )
+        .on_press(|s: &mut AppState| {
+            s.studio_scope_open = !s.studio_scope_open;
+            s.bump_inspector_rev();
+        });
+
+    let header_strip = row()
+        .w_full()
+        .h(24.0)
+        .px(space::SM)
+        .items_center()
+        .justify_between()
+        .gap(space::XS)
+        .child(toggle_btn)
+        .child(
+            row()
+                .items_center()
+                .gap(space::XS)
+                .child(clip_pill(
+                    "btn-studio-clip-blk",
+                    "Toggle shadow clipping warning",
+                    format!("BLK {shadow_clip:.1}%"),
+                    blk_color,
+                    blk_alert,
+                ))
+                .child(clip_pill(
+                    "btn-studio-clip-wht",
+                    "Toggle highlight clipping warning",
+                    format!("WHT {highlight_clip:.1}%"),
+                    wht_color,
+                    wht_alert,
+                )),
+        );
+
+    let mut container = col()
+        .key("studio-mini-histogram")
+        .w_full()
+        .radius(theme.card_radius)
+        .continuous_corners()
+        .fill(theme.card_bg)
+        .border(border::HAIRLINE, theme.border)
+        .child(header_strip);
+
+    if scope_open {
+        let plot_w = (active_card_inner_w() + (space::CARD_PAD - space::SM) * 2.0).max(160.0);
+        let plot_h = 36.0;
+        let plot = rune::region_with(
+            "studio-mini-hist-plot",
+            (
+                s.ui_inspector_rev,
+                (plot_w * 10.0) as u32,
+                theme.dark,
+                s.appearance.roundness,
+            ),
+            || {
+                let step = plot_w / (HISTOGRAM_BINS.saturating_sub(1).max(1)) as f32;
+                let build_area = |bins: &[f32; HISTOGRAM_BINS]| -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+                    let mut line = Vec::with_capacity(HISTOGRAM_BINS);
+                    let mut poly = Vec::with_capacity(HISTOGRAM_BINS + 2);
+                    poly.push([0.0, plot_h]);
+                    for (i, &val) in bins.iter().enumerate() {
+                        let x = i as f32 * step;
+                        let y = plot_h - (val.clamp(0.0, 1.0) * (plot_h - 2.0));
+                        line.push([x, y]);
+                        poly.push([x, y]);
+                    }
+                    poly.push([plot_w, plot_h]);
+                    (poly, line)
+                };
+
+                let (l_poly, l_line) = build_area(&s.histogram.luma);
+                let (r_poly, r_line) = build_area(&s.histogram.r);
+                let (g_poly, g_line) = build_area(&s.histogram.g);
+                let (b_poly, b_line) = build_area(&s.histogram.b);
+
+                let mut shape = Shape::new().view_box(plot_w, plot_h);
+                for q in 1..4 {
+                    let gx = plot_w * (q as f32 * 0.25);
+                    shape = shape.line(
+                        [gx, 1.0],
+                        [gx, plot_h],
+                        border::HAIRLINE,
+                        LineCap::Butt,
+                        theme.divider,
+                    );
+                }
+                shape = shape
+                    .fill(l_poly, theme.hist_luma_fill)
+                    .fill(r_poly, color::hist_r_fill())
+                    .fill(g_poly, color::hist_g_fill())
+                    .fill(b_poly, color::hist_b_fill())
+                    .stroke(r_line, border::HAIRLINE, color::hist_r_stroke())
+                    .stroke(g_line, border::HAIRLINE, color::hist_g_stroke())
+                    .stroke(b_line, border::HAIRLINE, color::hist_b_stroke())
+                    .stroke(l_line, border::REGULAR, theme.hist_luma_stroke);
+
+                el().key("studio-mini-hist-canvas")
+                    .w_full()
+                    .h(plot_h)
+                    .radius(theme.thumb_radius)
+                    .continuous_corners()
+                    .fill(theme.recessed_bg)
+                    .border(border::HAIRLINE, theme.divider)
+                    .shape(shape)
+            },
+        );
+        container = container.child(col().w_full().px(space::SM).pb(space::SM).child(plot));
+    }
+
+    container
 }
 
 /// Pinned live RGB + Luminance histogram with shadow/highlight clipping telemetry
@@ -899,7 +1090,7 @@ pub(crate) fn levels_section(s: &AppState, k: &Kit) -> El {
         "LEVELS",
         s.levels_open,
         !lv_all.is_identity(),
-        |s| s.levels_open = !s.levels_open,
+        |s| s.toggle_tool_card_open(ToolCardId::Levels),
         s.hovered_info,
         InfoTip {
             title: "Per-Channel Levels",
@@ -1293,7 +1484,7 @@ pub(crate) fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
         "TONE CURVE",
         s.curve_open,
         any_curve_modified,
-        |s| s.curve_open = !s.curve_open,
+        |s| s.toggle_tool_card_open(ToolCardId::ToneCurve),
         s.hovered_info,
         InfoTip {
             title: "5-Tab Tone Curve",
@@ -1643,7 +1834,7 @@ pub(crate) fn color_wheels_section(s: &AppState, k: &Kit) -> El {
         "COLOR BALANCE",
         s.color_balance_open,
         !all_neutral,
-        |s| s.color_balance_open = !s.color_balance_open,
+        |s| s.toggle_tool_card_open(ToolCardId::ColorBalance),
         s.hovered_info,
         InfoTip {
             title: "3-Way & Master Color Balance",
@@ -1830,7 +2021,7 @@ pub(crate) fn bw_section(s: &AppState, k: &Kit) -> El {
         "BLACK & WHITE",
         s.bw_open,
         !bw.is_neutral(),
-        |s| s.bw_open = !s.bw_open,
+        |s| s.toggle_tool_card_open(ToolCardId::BlackAndWhite),
         s.hovered_info,
         InfoTip {
             title: "6-Channel Black & White",
@@ -2586,12 +2777,7 @@ pub(crate) fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
         "COLOR EDITOR",
         s.hsl_open,
         any_modified,
-        |s| {
-            s.hsl_open = !s.hsl_open;
-            if !s.hsl_open {
-                s.camera.view_color_range = -1;
-            }
-        },
+        |s| s.toggle_tool_card_open(ToolCardId::ColorEditor),
         s.hovered_info,
         InfoTip {
             title: "3-Tab Color Editor",
@@ -3214,7 +3400,7 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
         "BASE CHARACTERISTICS",
         s.base_open,
         !is_default,
-        |s| s.base_open = !s.base_open,
+        |s| s.toggle_tool_card_open(ToolCardId::BaseCharacteristics),
         s.hovered_info,
         InfoTip {
             title: "Base Characteristics",
@@ -3422,7 +3608,7 @@ pub(crate) fn film_negative_section(s: &AppState, k: &Kit) -> El {
         "FILM NEGATIVE",
         s.film_neg_open,
         !is_default,
-        |s| s.film_neg_open = !s.film_neg_open,
+        |s| s.toggle_tool_card_open(ToolCardId::FilmNegative),
         s.hovered_info,
         InfoTip {
             title: "C-41 Film Negative Inversion",
@@ -3625,7 +3811,7 @@ pub(crate) fn white_balance_card(s: &AppState, k: &Kit) -> El {
         "WHITE BALANCE",
         s.wb_open,
         !wb_neutral,
-        |s| s.wb_open = !s.wb_open,
+        |s| s.toggle_tool_card_open(ToolCardId::WhiteBalance),
         s.hovered_info,
         InfoTip {
             title: "White Balance",
@@ -3775,7 +3961,7 @@ pub(crate) fn exposure_tone_card(s: &AppState, k: &Kit) -> El {
         "EXPOSURE & TONE",
         s.tone_open,
         !tone_neutral,
-        |s| s.tone_open = !s.tone_open,
+        |s| s.toggle_tool_card_open(ToolCardId::ExposureTone),
         s.hovered_info,
         InfoTip {
             title: "Exposure & Tone",
@@ -3831,7 +4017,7 @@ pub(crate) fn presence_card(s: &AppState, k: &Kit) -> El {
         "PRESENCE",
         s.presence_open,
         !presence_neutral,
-        |s| s.presence_open = !s.presence_open,
+        |s| s.toggle_tool_card_open(ToolCardId::Presence),
         s.hovered_info,
         InfoTip {
             title: "Presence (Vibrance & Saturation)",
@@ -3932,7 +4118,7 @@ pub(crate) fn clarity_card(s: &AppState, k: &Kit) -> El {
         "CLARITY & DEHAZE",
         s.clarity_open,
         !clarity_neutral,
-        |s| s.clarity_open = !s.clarity_open,
+        |s| s.toggle_tool_card_open(ToolCardId::Clarity),
         s.hovered_info,
         InfoTip {
             title: "Clarity, Structure & Dehaze",
@@ -4038,7 +4224,7 @@ pub(crate) fn sharpening_card(s: &AppState, k: &Kit) -> El {
         "SHARPENING",
         s.sharpen_open,
         !sharpen_neutral,
-        |s| s.sharpen_open = !s.sharpen_open,
+        |s| s.toggle_tool_card_open(ToolCardId::Sharpening),
         s.hovered_info,
         InfoTip {
             title: "Unsharp Mask & Halo Suppression",
@@ -4054,13 +4240,18 @@ pub(crate) fn sharpening_card(s: &AppState, k: &Kit) -> El {
 
 pub(crate) fn noise_reduction_card(s: &AppState, k: &Kit) -> El {
     let r = &s.recipe;
-    let nr_neutral = r.noise_reduction.abs() < 0.005
-        && r.nr_color.abs() < 0.005
-        && r.nr_details.abs() < 0.005
-        && r.nr_single_pixel.abs() < 0.005
-        && r.moire_amount.abs() < 0.005
-        && (r.moire_pattern - scalar_default("moire_pattern")).abs() < 0.005;
-    let nr_controls = col()
+    let nr_adv_modified = [
+        r.nr_details.abs() >= 0.005,
+        r.nr_single_pixel.abs() >= 0.005,
+        r.moire_amount.abs() >= 0.005,
+        (r.moire_pattern - scalar_default("moire_pattern")).abs() >= 0.005,
+    ]
+    .into_iter()
+    .filter(|&m| m)
+    .count();
+    let nr_neutral =
+        r.noise_reduction.abs() < 0.005 && r.nr_color.abs() < 0.005 && nr_adv_modified == 0;
+    let mut nr_controls = col()
         .w_full()
         .gap(space::ROW_GAP)
         .child(develop_scalar_slider(
@@ -4081,42 +4272,54 @@ pub(crate) fn noise_reduction_card(s: &AppState, k: &Kit) -> El {
             format!("{:.0}", r.nr_color * 100.0),
             |rec, v| rec.nr_color = v,
         ))
-        .child(develop_scalar_slider(
+        .child(advanced_disclosure_row(
             k,
-            "sl-nr-details",
-            "nr_details",
-            "Details",
-            r.nr_details,
-            format!("{:.0}", r.nr_details * 100.0),
-            |rec, v| rec.nr_details = v,
-        ))
-        .child(develop_scalar_slider(
-            k,
-            "sl-nr-single-pixel",
-            "nr_single_pixel",
-            "Single Pixel",
-            r.nr_single_pixel,
-            format!("{:.0}", r.nr_single_pixel * 100.0),
-            |rec, v| rec.nr_single_pixel = v,
-        ))
-        .child(develop_scalar_slider(
-            k,
-            "sl-moire-amount",
-            "moire_amount",
-            "Moiré",
-            r.moire_amount,
-            format!("{:.0}", r.moire_amount * 100.0),
-            |rec, v| rec.moire_amount = v,
-        ))
-        .child(develop_scalar_slider(
-            k,
-            "sl-moire-pattern",
-            "moire_pattern",
-            "Pattern",
-            r.moire_pattern,
-            format!("{:.0}", r.moire_pattern * 100.0),
-            |rec, v| rec.moire_pattern = v,
+            "disc-nr-advanced",
+            "Fine & Moiré",
+            s.nr_advanced_open,
+            nr_adv_modified,
+            4,
+            |s| s.nr_advanced_open = !s.nr_advanced_open,
         ));
+    if s.nr_advanced_open {
+        nr_controls = nr_controls
+            .child(develop_scalar_slider(
+                k,
+                "sl-nr-details",
+                "nr_details",
+                "Details",
+                r.nr_details,
+                format!("{:.0}", r.nr_details * 100.0),
+                |rec, v| rec.nr_details = v,
+            ))
+            .child(develop_scalar_slider(
+                k,
+                "sl-nr-single-pixel",
+                "nr_single_pixel",
+                "Single Pixel",
+                r.nr_single_pixel,
+                format!("{:.0}", r.nr_single_pixel * 100.0),
+                |rec, v| rec.nr_single_pixel = v,
+            ))
+            .child(develop_scalar_slider(
+                k,
+                "sl-moire-amount",
+                "moire_amount",
+                "Moiré",
+                r.moire_amount,
+                format!("{:.0}", r.moire_amount * 100.0),
+                |rec, v| rec.moire_amount = v,
+            ))
+            .child(develop_scalar_slider(
+                k,
+                "sl-moire-pattern",
+                "moire_pattern",
+                "Pattern",
+                r.moire_pattern,
+                format!("{:.0}", r.moire_pattern * 100.0),
+                |rec, v| rec.moire_pattern = v,
+            ));
+    }
     let nr_reset = mini_reset_btn(k, "Reset Noise Reduction", nr_neutral, |s, tx| {
         s.update_slider_tx(true, tx, |rec| {
             rec.noise_reduction = scalar_default("noise_reduction");
@@ -4134,7 +4337,7 @@ pub(crate) fn noise_reduction_card(s: &AppState, k: &Kit) -> El {
         "NOISE REDUCTION",
         s.nr_open,
         !nr_neutral,
-        |s| s.nr_open = !s.nr_open,
+        |s| s.toggle_tool_card_open(ToolCardId::NoiseReduction),
         s.hovered_info,
         InfoTip {
             title: "Noise Reduction",
@@ -4229,7 +4432,7 @@ pub(crate) fn film_grain_card(s: &AppState, k: &Kit) -> El {
         "FILM GRAIN",
         s.grain_open,
         !grain_neutral,
-        |s| s.grain_open = !s.grain_open,
+        |s| s.toggle_tool_card_open(ToolCardId::FilmGrain),
         s.hovered_info,
         InfoTip {
             title: "Silver-Halide Film Grain",
@@ -4305,7 +4508,7 @@ pub(crate) fn vignetting_card(s: &AppState, k: &Kit) -> El {
         "VIGNETTING",
         s.vignette_open,
         !vignette_neutral,
-        |s| s.vignette_open = !s.vignette_open,
+        |s| s.toggle_tool_card_open(ToolCardId::Vignetting),
         s.hovered_info,
         InfoTip {
             title: "Optical Vignetting",
@@ -4389,7 +4592,8 @@ pub(crate) fn crop_pill_btn(
 
 pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
     let geo = s.recipe.geometry;
-    let [out_w, out_h] = geo.cropped_output_size(s.image.width, s.image.height);
+    let [disp_w, disp_h] = s.active_display_dims();
+    let [out_w, out_h] = geo.cropped_output_size(disp_w, disp_h);
 
     let build_aspect_row = |presets: &[CropAspect]| {
         let mut r = row().w_full().gap(space::PILL_GAP);
@@ -4510,7 +4714,7 @@ pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
         "CROP & ASPECT",
         s.crop_open,
         crop_modified,
-        |s| s.crop_open = !s.crop_open,
+        |s| s.toggle_tool_card_open(ToolCardId::Crop),
         s.hovered_info,
         InfoTip {
             title: "Crop & Aspect Ratio",
@@ -4592,7 +4796,7 @@ pub(crate) fn rotate_card(s: &AppState, k: &Kit) -> El {
         "ROTATE & FLIP",
         s.rotate_open,
         rot_modified,
-        |s| s.rotate_open = !s.rotate_open,
+        |s| s.toggle_tool_card_open(ToolCardId::Rotate),
         s.hovered_info,
         InfoTip {
             title: "Rotate, Straighten & Flip",
@@ -4709,7 +4913,7 @@ pub(crate) fn keystone_card(s: &AppState, k: &Kit) -> El {
         "KEYSTONE",
         s.keystone_open,
         !ks_neutral,
-        |s| s.keystone_open = !s.keystone_open,
+        |s| s.toggle_tool_card_open(ToolCardId::Keystone),
         s.hovered_info,
         InfoTip {
             title: "Keystone Perspective Homography",
@@ -4868,7 +5072,7 @@ pub(crate) fn lens_correction_card(s: &AppState, k: &Kit) -> El {
         "LENS CORRECTION",
         s.lens_open,
         !lens_neutral,
-        |s| s.lens_open = !s.lens_open,
+        |s| s.toggle_tool_card_open(ToolCardId::LensCorrection),
         s.hovered_info,
         InfoTip {
             title: "Optical Lens Correction",
@@ -4904,7 +5108,7 @@ pub(crate) fn composition_grid_card(s: &AppState, k: &Kit) -> El {
         "COMPOSITION GRID",
         s.grid_open,
         geo.grid != CompositionGrid::None,
-        |s| s.grid_open = !s.grid_open,
+        |s| s.toggle_tool_card_open(ToolCardId::CompositionGrid),
         s.hovered_info,
         InfoTip {
             title: "Composition Grid Overlay",
@@ -4989,7 +5193,7 @@ pub(crate) fn virtual_variants_card(s: &AppState, k: &Kit) -> El {
         "VIRTUAL VARIANTS",
         s.variants_open,
         v_count > 1 || s.compare_reference.is_some(),
-        |s| s.variants_open = !s.variants_open,
+        |s| s.toggle_tool_card_open(ToolCardId::VirtualVariants),
         s.hovered_info,
         InfoTip {
             title: "Virtual Variants",
@@ -5081,7 +5285,7 @@ pub(crate) fn builtin_styles_card(s: &AppState, k: &Kit) -> El {
         "STYLES & PRESETS",
         s.styles_open,
         s.recipe.preset_name.is_some(),
-        |s| s.styles_open = !s.styles_open,
+        |s| s.toggle_tool_card_open(ToolCardId::BuiltInStyles),
         s.hovered_info,
         InfoTip {
             title: "Built-In Darkroom Styles",
@@ -5236,7 +5440,7 @@ pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
         "USER STYLES",
         s.user_styles_open,
         !s.user_styles.is_empty(),
-        |s| s.user_styles_open = !s.user_styles_open,
+        |s| s.toggle_tool_card_open(ToolCardId::UserStyles),
         s.hovered_info,
         InfoTip {
             title: "User Styles & Stacking",
@@ -5391,7 +5595,7 @@ pub(crate) fn adjustments_clipboard_card(s: &AppState, k: &Kit) -> El {
         "ADJUSTMENTS CLIPBOARD",
         s.clipboard_open,
         s.catalog.has_clipboard(),
-        |s| s.clipboard_open = !s.clipboard_open,
+        |s| s.toggle_tool_card_open(ToolCardId::AdjustmentsClipboard),
         s.hovered_info,
         InfoTip {
             title: "Selective Adjustments Clipboard",
@@ -5641,13 +5845,18 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
     let inspector_w = s
         .inspector_w
         .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W);
-    let use_rail = s.appearance.inspector_nav == InspectorNavStyle::Rail;
+    let is_studio = s.is_studio_mode();
+    let use_rail = !is_studio && s.appearance.inspector_nav == InspectorNavStyle::Rail;
     let rail_w = if use_rail { VERTICAL_RAIL_W } else { 0.0 };
     let _width_guard = InspectorDeltaGuard::enter(inspector_w, rail_w);
 
-    let pin_histogram = s.workspace.config.pin_histogram
+    let pin_look_dna = is_studio
+        && !s.workspace.edit_mode
+        && s.active_panel_contains(rune_editor_core::ToolCardId::LookDna);
+    let pin_histogram = !is_studio
+        && s.workspace.config.pin_histogram
         && !s.active_panel_contains(rune_editor_core::ToolCardId::Histogram);
-    let has_pinned_header = pin_histogram || !use_rail;
+    let has_pinned_header = pin_look_dna || pin_histogram || (!is_studio && !use_rail);
     let pinned_header = if has_pinned_header {
         let mut hdr = col()
             .key("inspector-pinned")
@@ -5658,10 +5867,24 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
                 [border::NONE, border::NONE, border::REGULAR, border::NONE],
                 theme.divider,
             );
+        if pin_look_dna {
+            let pinned_studio = rune::region_with(
+                "studio-pinned-header",
+                (controls_key, s.camera.exposure_warning),
+                || {
+                    col()
+                        .w_full()
+                        .gap(space::CARD_HEADER_GAP)
+                        .child(studio_mini_histogram(s, k))
+                        .child(crate::studio_panel::look_dna_card(s, k))
+                },
+            );
+            hdr = hdr.child(pinned_studio);
+        }
         if pin_histogram {
             hdr = hdr.child(histogram_panel(s, k));
         }
-        if !use_rail {
+        if !is_studio && !use_rail {
             hdr = hdr.child(inspector_tabs_nav(s, k));
         }
         Some(hdr)
@@ -5673,7 +5896,7 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
     let controls_region = rune::region_with("inspector-controls", controls_key, || {
         let panel_label = match &active_panel {
             ActiveInspectorPanel::BuiltIn(tab) => {
-                format!("{} adjustments", InspectorTab::LABELS[tab.index()])
+                format!("{} adjustments", tab.label())
             }
             ActiveInspectorPanel::Custom(id) => s
                 .workspace

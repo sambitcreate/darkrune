@@ -14,6 +14,8 @@ pub mod auto_dehaze;
 pub mod cmyk;
 pub mod color_science;
 pub mod costyle;
+pub mod creative;
+pub mod creative_math;
 pub mod cull_score;
 pub mod curve_pick;
 pub mod curves;
@@ -21,7 +23,9 @@ pub mod detail_ext;
 pub mod dust;
 pub mod export_output;
 pub mod geometry;
+pub mod knowledge;
 pub mod layers;
+pub mod looks;
 pub mod magic_mask;
 pub mod mask_ops;
 pub mod mask_refine;
@@ -39,6 +43,7 @@ pub mod similarity;
 pub mod smart;
 pub mod soft_proof;
 pub mod styles;
+pub mod textures;
 pub mod tool_presets;
 pub mod workspace;
 pub mod xmp;
@@ -59,12 +64,38 @@ pub use crate::color_science::{
     kelvin_to_temperature, pick_white_balance, rgb_to_hsl_and_lab, sample_color_slice_from_rgb,
     sample_film_base_from_rgb, temperature_to_kelvin, wb_preset_values,
 };
+pub use crate::creative::{
+    ActiveLookMeta, BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind,
+    CreativeLayerOp, CreativeLayerUpdate, CreativeStage, GradientStop, HalftonePattern,
+    LightLeakStyle, MAX_CREATIVE_LAYERS, MAX_GRADIENT_MAP_STOPS, MAX_TEXTURE_PASSES,
+    TexturePassSpec, TextureStackMode, apply_creative_ops, creative_kind_param_schema,
+    dedupe_creative_layer_ids,
+};
+pub use crate::creative_math::{
+    DecodedRasterMask, PassUvTransform, PreparedLayerMasks, PreparedPostCreativeStack,
+    PreparedPreCreativeLayer, PyramidLevelCpu, SPATIAL_PYRAMID_REF_LONG_EDGE, SpatialPyramidCpu,
+    blend_rgb, build_spatial_pyramid_cpu, derive_pass_uv_transform, derive_seed_u32, eval_blend_if,
+    eval_procedural_border, eval_procedural_brushed_fiber, eval_procedural_dust_scratches,
+    eval_procedural_grain, eval_procedural_halftone, eval_procedural_light_leak,
+    evaluate_creative_layer_mask, evaluate_creative_post_tonemap_cpu,
+    evaluate_creative_post_tonemap_rows, evaluate_creative_pre_tonemap_cpu,
+    evaluate_creative_pre_tonemap_rows, evaluate_creative_stack_cpu, hash_u32_2d, hash_u32_to_f32,
+    pcg_hash_u32, pre_tonemap_blend_if_luma, resolve_texture_stack_passes,
+    sample_pyramid_level_bilinear, sample_pyramid_tent_blur, spatial_pyramid_dims,
+    spatial_pyramid_level_for_radius, spatial_pyramid_level_weights, splitmix64_step,
+    transform_pass_uv,
+};
 pub use crate::curves::{
     CURVE_LUT_SIZE, MonotonicSpline, ToneCurves, default_curve_points, sample_curve_lut,
 };
 pub use crate::geometry::{
     CompositionGrid, CropAspect, GeometryParams, LensParams, apply_lens_distortion_uv,
     format_crop_ratio, parse_crop_ratio_str,
+};
+pub use crate::knowledge::{
+    AnalogProcessEntry, CoupledRecipeRule, CreativeKnowledgeBase, FilmStockEntry,
+    KnowledgeCategory, KnowledgeSearchResult, LookSuggestion, PaperSubstrateEntry,
+    creative_knowledge_base, search_knowledge, suggest_looks_for_analysis,
 };
 pub use crate::layers::{
     AdjustmentLayer, BrushDab, HealMode, HealSpot, LAYER_MASK_ATLAS_HEIGHT, LAYER_MASK_ATLAS_WIDTH,
@@ -73,6 +104,17 @@ pub use crate::layers::{
     MAX_RASTER_MASK_DIM, MaskCombineOp, MaskShape, apply_local_adjustments_linear,
     bake_layer_mask_atlas, decode_base64, encode_base64, evaluate_spatial_mask_shape,
     luma_range_mask,
+};
+pub use crate::looks::{
+    CreativeLook, LOOK_FILE_EXTENSION, LOOK_SCHEMA_VERSION, LookDna, LookMacro, LookMacroTarget,
+    MAX_LOOK_BYTES, SeedOverride, SeedPolicy, VariationMode, apply_look_macro,
+    apply_look_to_recipe, apply_look_with_seed, builtin_looks, compute_macro_value_from_layers,
+    compute_photo_seed, default_looks_dir, delete_user_look, delete_user_look_in_dir,
+    export_look_to_path, extract_look_from_recipe, import_look_from_path, is_builtin_look_id,
+    list_user_looks, list_user_looks_in_dir, load_user_look, load_user_look_in_dir,
+    look_user_texture_dependencies, photo_seed_key, randomize_look_variation, remix_looks,
+    reset_creative_look, resolve_look, resolve_look_seed, sanitize_look_slug, save_user_look,
+    save_user_look_in_dir, strip_non_creative_patch_fields, unique_user_look_id_in_dir,
 };
 pub use crate::metadata::{
     IPTC_FIELDS, IptcFieldSpec, IptcMeta, MetaCopyOptions, MetaFileResult, MetaPatch,
@@ -131,6 +173,15 @@ pub use crate::styles::{
     delete_user_style_in_dir, list_user_styles, list_user_styles_in_dir, load_user_style,
     load_user_style_in_dir, sanitize_style_slug, save_user_style, save_user_style_in_dir,
     stack_style_onto_recipe,
+};
+pub use crate::textures::{
+    BUILTIN_TEXTURE_SIZE, BUILTIN_TEXTURE_SPECS, BuiltinTextureSpec, MAX_TEXTURE_DIM,
+    MAX_USER_TEXTURE_BYTES, PROCEDURAL_TEXTURE_PREFIX, PROCEDURAL_TEXTURE_SPECS, TextureBank,
+    TextureCategory, TextureDescriptor, TextureLuminanceClass, TextureTile, USER_TEXTURE_PREFIX,
+    decode_png_to_r8, default_textures_dir, encode_r8_png, find_builtin_texture_spec,
+    import_user_texture_in_dir, is_valid_texture_id, list_builtin_textures,
+    list_user_textures_in_dir, load_user_texture_from_dir, resample_tile_bilinear,
+    sample_tile_repeat_bilinear, sanitize_texture_slug, synthesize_seamless_tile,
 };
 pub use crate::workspace::{
     BuiltInTabId, CustomButtonAction, CustomButtonSpec, CustomPanelItem, CustomPanelSpec,
@@ -257,6 +308,11 @@ const fn default_moire_pattern() -> f32 {
 
 const fn default_grain_size() -> f32 {
     0.35
+}
+
+#[inline]
+const fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 /// Capture One-style Base Characteristics Film Curve response.
@@ -644,6 +700,15 @@ pub struct DevelopRecipe {
     /// Film Negative Conversion parameters (C-41 orange mask base, density, contrast, clips).
     #[serde(default)]
     pub film_negative: FilmNegativeParams,
+    /// Ordered Creative Layer Stack (pre-tonemap linear optics + post-tonemap analog textures/LUTs/borders).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creative_layers: Vec<CreativeLayer>,
+    /// Deterministic 64-bit seed driving creative grain, dust, and per-pass texture randomization.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub look_seed: u64,
+    /// Active repeatable Creative Look provenance metadata, if applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_look: Option<ActiveLookMeta>,
 }
 
 impl Default for DevelopRecipe {
@@ -702,6 +767,9 @@ impl Default for DevelopRecipe {
             heal_spots: Vec::new(),
             processing_mode: ProcessingMode::Photography,
             film_negative: FilmNegativeParams::default(),
+            creative_layers: Vec::new(),
+            look_seed: 0,
+            active_look: None,
         }
     }
 }
@@ -759,6 +827,9 @@ impl DevelopRecipe {
             && self.heal_spots.is_empty()
             && self.processing_mode == ProcessingMode::Photography
             && self.film_negative.is_default()
+            && self.creative_layers.is_empty()
+            && self.look_seed == 0
+            && self.active_look.is_none()
     }
 
     /// Samples a raw pre-grade linear RGB pixel from the film negative rebate border,
@@ -890,6 +961,14 @@ impl DevelopRecipe {
             .collect();
         self.film_negative = self.film_negative.sanitized();
         self.camera_profile = canonical_profile_id(&self.camera_profile);
+        self.creative_layers = self
+            .creative_layers
+            .iter()
+            .take(MAX_CREATIVE_LAYERS)
+            .map(CreativeLayer::sanitized)
+            .collect();
+        dedupe_creative_layer_ids(&mut self.creative_layers);
+        self.active_look = self.active_look.as_ref().map(ActiveLookMeta::sanitized);
         self
     }
 
@@ -3271,7 +3350,7 @@ mod tests {
         assert!(del_meta.recipe.bw.enabled);
 
         // 4. Selective Adjustments Clipboard (ALL_CLIPBOARD_GROUPS + Autoselect Adjusted).
-        assert_eq!(ALL_CLIPBOARD_GROUPS.len(), 14);
+        assert_eq!(ALL_CLIPBOARD_GROUPS.len(), 15);
         assert!(modified_recipe_groups(&DevelopRecipe::default()).is_empty());
 
         let mut graded = DevelopRecipe {

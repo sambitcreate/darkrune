@@ -24,6 +24,10 @@ const fn default_one() -> f32 {
     1.0
 }
 
+const fn default_half() -> f32 {
+    0.5
+}
+
 /// Scalar mutation accepting bare numbers (`0.35`), signed relative strings (`"+0.25"`, `"-0.10"`),
 /// or explicit objects (`{"set": 0.35}`, `{"add": 0.25}`, `{"scale": 1.2}`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -415,6 +419,9 @@ pub struct RecipePatch {
     pub geometry: Option<GeometryPatch>,
     pub layers: Option<Vec<crate::AdjustmentLayer>>,
     pub heal_spots: Option<Vec<crate::HealSpot>>,
+    pub look_seed: Option<u64>,
+    pub creative_layers: Option<Vec<crate::CreativeLayer>>,
+    pub creative_ops: Option<Vec<crate::CreativeLayerOp>>,
 }
 
 impl RecipePatch {
@@ -1028,6 +1035,23 @@ impl RecipePatch {
                 .map(crate::HealSpot::sanitized)
                 .collect();
         }
+        if let Some(seed) = self.look_seed {
+            recipe.look_seed = seed;
+        }
+        if let Some(clayers) = &self.creative_layers {
+            recipe.creative_layers = clayers
+                .iter()
+                .take(crate::MAX_CREATIVE_LAYERS)
+                .map(crate::CreativeLayer::sanitized)
+                .collect();
+        }
+        if let Some(ops) = &self.creative_ops {
+            crate::creative::apply_creative_ops(
+                &mut recipe.creative_layers,
+                &mut recipe.look_seed,
+                ops,
+            )?;
+        }
 
         let diffs = recipe_field_diffs(&before, recipe);
         if !diffs.is_empty() {
@@ -1404,19 +1428,37 @@ pub fn recipe_to_sparse_patch(recipe: &DevelopRecipe) -> RecipePatch {
     if !r.heal_spots.is_empty() {
         patch.heal_spots = Some(r.heal_spots);
     }
+    if r.look_seed != 0 {
+        patch.look_seed = Some(r.look_seed);
+    }
+    if !r.creative_layers.is_empty() {
+        patch.creative_layers = Some(r.creative_layers);
+    }
 
     patch
 }
 
 /// Blends `base` toward `target` by `mix` in `0.0..=1.0`.
+///
+/// Preserves `base`'s creative stack (`creative_layers`, `look_seed`, `active_look`) unless
+/// `target` explicitly carries creative state, so applying a develop preset or style never
+/// silently deletes an active Creative Look.
 pub fn blend_recipes(base: &DevelopRecipe, target: &DevelopRecipe, mix: f32) -> DevelopRecipe {
     let t = if mix.is_finite() {
         mix.clamp(0.0, 1.0)
     } else {
         1.0
     };
+    let target_has_creative =
+        !target.creative_layers.is_empty() || target.active_look.is_some() || target.look_seed != 0;
     if (t - 1.0).abs() <= 1e-5 {
-        return target.clone();
+        let mut out = target.clone();
+        if !target_has_creative {
+            out.creative_layers = base.creative_layers.clone();
+            out.look_seed = base.look_seed;
+            out.active_look = base.active_look.clone();
+        }
+        return out;
     }
     if t <= 1e-5 {
         return base.clone();
@@ -1569,6 +1611,11 @@ pub fn blend_recipes(base: &DevelopRecipe, target: &DevelopRecipe, mix: f32) -> 
     out.bw.split_shadow_sat = lerp(base.bw.split_shadow_sat, target.bw.split_shadow_sat);
     out.bw.split_highlight_hue = lerp(base.bw.split_highlight_hue, target.bw.split_highlight_hue);
     out.bw.split_highlight_sat = lerp(base.bw.split_highlight_sat, target.bw.split_highlight_sat);
+    if t >= 0.5 && target_has_creative {
+        out.look_seed = target.look_seed;
+        out.creative_layers = target.creative_layers.clone();
+        out.active_look = target.active_look.clone();
+    }
     out.preset_name = None;
     out
 }
@@ -1624,6 +1671,31 @@ pub enum EditOp {
         preserve_geometry: bool,
         #[serde(default = "default_one")]
         mix: f32,
+    },
+    ApplyLook {
+        id: String,
+        #[serde(default = "default_one")]
+        intensity: f32,
+        #[serde(default)]
+        preserve_wb: bool,
+        #[serde(default = "default_true")]
+        preserve_geometry: bool,
+        #[serde(default)]
+        seed: Option<u64>,
+    },
+    RemixLook {
+        look_a: String,
+        look_b: String,
+        #[serde(default = "default_half")]
+        mix: f32,
+        #[serde(default = "default_one")]
+        intensity: f32,
+        #[serde(default)]
+        preserve_wb: bool,
+        #[serde(default = "default_true")]
+        preserve_geometry: bool,
+        #[serde(default)]
+        seed: Option<u64>,
     },
     Patch(Box<RecipePatch>),
     AutoWb,
@@ -1972,5 +2044,36 @@ mod tests {
         } else {
             panic!("expected EditOp::Patch");
         }
+    }
+
+    #[test]
+    fn blend_recipes_preserves_creative_stack_when_target_has_no_creative_state() {
+        let look = crate::resolve_look("portra_400_cotton", None).unwrap();
+        let mut base = DevelopRecipe::default();
+        crate::apply_look_to_recipe(&mut base, &look, 1.0, Some("frame.dng"), true).unwrap();
+        let expected_layers = base.creative_layers.clone();
+        let expected_seed = base.look_seed;
+        let expected_look = base.active_look.clone();
+
+        // Applying a develop-only preset (empty creative stack) at mix 0.5 and 1.0 must keep base's stack.
+        let preset = DevelopRecipe {
+            exposure: 0.35,
+            contrast: 0.15,
+            ..DevelopRecipe::default()
+        };
+        for mix in [0.5_f32, 0.75, 1.0] {
+            let blended = blend_recipes(&base, &preset, mix);
+            assert_eq!(blended.creative_layers, expected_layers, "mix={mix}");
+            assert_eq!(blended.look_seed, expected_seed, "mix={mix}");
+            assert_eq!(blended.active_look, expected_look, "mix={mix}");
+        }
+
+        // When target DOES carry creative data, mix >= 0.5 adopts target's creative state.
+        let mut other = DevelopRecipe::default();
+        let look_b = crate::resolve_look("cinestill_800t_halation", None).unwrap();
+        crate::apply_look_to_recipe(&mut other, &look_b, 1.0, Some("frame.dng"), true).unwrap();
+        let swapped = blend_recipes(&base, &other, 0.6);
+        assert_eq!(swapped.active_look, other.active_look);
+        assert_eq!(swapped.creative_layers, other.creative_layers);
     }
 }

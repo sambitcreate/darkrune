@@ -111,6 +111,9 @@ impl McpSettings {
 mod develop_tools_tests;
 
 #[cfg(test)]
+mod creative_tools_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Cursor, Read, Write};
@@ -253,7 +256,7 @@ mod tests {
         assert!(status.contains("200"));
         let list_json: Value = serde_json::from_str(&body).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 19);
         assert!(
             tools
                 .iter()
@@ -282,7 +285,7 @@ mod tests {
             "expected 200 on chunked POST, got {status}"
         );
         let chunk_json: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(chunk_json["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(chunk_json["result"]["tools"].as_array().unwrap().len(), 19);
 
         // 8. DELETE /mcp terminates the session cleanly
         let del_req = format!(
@@ -327,6 +330,8 @@ mod tests {
                 display_name: "demo.jpg".to_owned(),
                 source_path: None,
                 image: img,
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -678,6 +683,8 @@ mod tests {
                 display_name: "source.jpg".to_owned(),
                 source_path: Some(src_jpg.clone()),
                 image: Arc::new(demo),
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -926,6 +933,8 @@ mod tests {
                 display_name: "portrait.jpg".to_owned(),
                 source_path: Some(photo_path.clone()),
                 image: Arc::new(demo),
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: before_disk.recipe.clone(),
                 rating: 4,
                 flag: CullFlag::Pick,
@@ -1001,6 +1010,8 @@ mod tests {
                 display_name: "demo.dng".to_owned(),
                 source_path: None,
                 image: demo,
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -1159,6 +1170,8 @@ mod tests {
                 display_name: "phase1.dng".to_owned(),
                 source_path: None,
                 image: demo,
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -1356,6 +1369,8 @@ mod tests {
                 display_name: "phase2.dng".to_owned(),
                 source_path: None,
                 image: demo,
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -1870,6 +1885,8 @@ mod tests {
                 display_name: "live.dng".to_owned(),
                 source_path: None,
                 image: Arc::new(demo),
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: rune_editor_core::CullFlag::None,
@@ -1941,6 +1958,8 @@ mod tests {
                 display_name: "phase4.dng".to_owned(),
                 source_path: None,
                 image: demo,
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -2251,6 +2270,8 @@ mod tests {
                 display_name: "scan_01.jpg".to_owned(),
                 source_path: Some(photo.clone()),
                 image: demo,
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -2458,6 +2479,8 @@ LUT_3D_SIZE 2
                 display_name: "studio_frame.jpg".to_owned(),
                 source_path: Some(photo.clone()),
                 image: demo,
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -2782,6 +2805,8 @@ LUT_3D_SIZE 2
                 display_name: "ai_select.dng".to_owned(),
                 source_path: None,
                 image: demo,
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -2802,9 +2827,9 @@ LUT_3D_SIZE 2
             .unwrap()
         };
 
-        // 1. Verify `tool_definitions()` exposes 11 tools including `rune_models`, `rune_interop` & `ai_select`.
+        // 1. Verify `tool_definitions()` exposes all 19 tools including `rune_models`, `rune_interop`, `rune_creative_*`, and `rune_looks`.
         let defs = tools::tool_definitions();
-        assert_eq!(defs.len(), 16);
+        assert_eq!(defs.len(), 19);
         let models_def = defs
             .iter()
             .find(|t| t.name == "rune_models")
@@ -3235,6 +3260,8 @@ LUT_3D_SIZE 2
                 display_name: "active.jpg".to_owned(),
                 source_path: Some(active_photo.clone()),
                 image: img.clone(),
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: CullFlag::None,
@@ -3322,6 +3349,150 @@ LUT_3D_SIZE 2
             }),
         );
         assert_eq!(clobber["result"]["isError"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_working_proxy_exports_full_native_res_and_reports_native_dims() {
+        use rune_editor_core::{ColorTag, CullFlag, DevelopRecipe};
+        use rune_editor_decode::{ExportFormat, export_image, generate_demo_hdr_scene, load_file};
+        use std::sync::{Arc, Mutex};
+
+        struct ProxyHost {
+            snap: Mutex<ActiveCanvasSnapshot>,
+        }
+        impl McpHostBridge for ProxyHost {
+            fn active_canvas(&self) -> Option<ActiveCanvasSnapshot> {
+                Some(self.snap.lock().unwrap().clone())
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("rune_mcp_live_proxy_export_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let full_src = dir.join("full_native.png");
+        let full_img = generate_demo_hdr_scene(320, 200);
+        export_image(
+            &full_img,
+            &DevelopRecipe::default(),
+            &full_src,
+            ExportFormat::Png8,
+        )
+        .unwrap();
+
+        let proxy_img = Arc::new(generate_demo_hdr_scene(80, 50));
+        let live_recipe = DevelopRecipe {
+            exposure: 0.75,
+            ..DevelopRecipe::default()
+        };
+
+        let host = Arc::new(ProxyHost {
+            snap: Mutex::new(ActiveCanvasSnapshot {
+                display_name: "full_native.png".to_owned(),
+                source_path: Some(full_src.clone()),
+                image: proxy_img,
+                is_working_proxy: true,
+                native_dims: Some((320, 200)),
+                recipe: live_recipe,
+                rating: 3,
+                flag: CullFlag::Pick,
+                color_tag: ColorTag::None,
+                demo_mode: false,
+                folder: Some(dir.clone()),
+                catalog_len: 1,
+            }),
+        });
+        let svc = McpService::new(host);
+        let call = |id: u64, name: &str, args: serde_json::Value| -> serde_json::Value {
+            svc.handle_request(&protocol::JsonRpcRequest {
+                jsonrpc: "2.0".to_owned(),
+                id: Some(json!(id)),
+                method: "tools/call".to_owned(),
+                params: Some(json!({ "name": name, "arguments": args })),
+            })
+            .unwrap()
+        };
+
+        // 1. Inspect, schema, and analyze must report true native dimensions [320, 200].
+        let inspect = call(1, "rune_inspect_photo", json!({}));
+        assert_eq!(inspect["result"]["isError"], false);
+        assert_eq!(
+            inspect["result"]["structuredContent"]["dimensions"],
+            json!([320, 200])
+        );
+
+        let schema = call(2, "rune_get_schema", json!({}));
+        assert_eq!(schema["result"]["isError"], false);
+        assert_eq!(
+            schema["result"]["structuredContent"]["active_session"]["dimensions"],
+            json!([320, 200])
+        );
+
+        let analyze = call(3, "rune_analyze_photo", json!({ "fast": true }));
+        assert_eq!(analyze["result"]["isError"], false);
+        assert_eq!(
+            analyze["result"]["structuredContent"]["dimensions"],
+            json!([320, 200])
+        );
+
+        // 2. Live single export (no `path`) must reload full_native.png at 320x200 instead of
+        // silently exporting the 80x50 working proxy.
+        let single_out = dir.join("exported_single.png");
+        let single_res = call(
+            4,
+            "rune_cull_or_export",
+            json!({
+                "action": "export",
+                "out": single_out,
+                "format": "png",
+                "overwrite": true
+            }),
+        );
+        assert_eq!(single_res["result"]["isError"], false, "{single_res}");
+        let exported = load_file(&single_out).unwrap();
+        assert_eq!((exported.width, exported.height), (320, 200));
+        // Confirm the live GUI recipe (exposure = +0.75) was applied to the full-res source,
+        // not the unedited disk sidecar.
+        let mean_luma = |im: &rune_editor_decode::LinearImage| -> f32 {
+            let sum: f32 = im
+                .histogram_proxy
+                .iter()
+                .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+                .sum();
+            sum / im.histogram_proxy.len().max(1) as f32
+        };
+        let baseline = load_file(&full_src).unwrap();
+        assert!(
+            mean_luma(&exported) > mean_luma(&baseline) * 1.15,
+            "expected live exposure +0.75 recipe to brighten full-res export"
+        );
+
+        // 3. Live multi-recipe export (no `path`) must also export full 320x200 native pixels.
+        let multi_dir = dir.join("multi_out");
+        std::fs::create_dir_all(&multi_dir).unwrap();
+        let multi_res = call(
+            5,
+            "rune_cull_or_export",
+            json!({
+                "action": "export",
+                "out": multi_dir,
+                "overwrite": true,
+                "recipes": [
+                    { "name": "Full", "format": "png", "subfolder": "" }
+                ]
+            }),
+        );
+        assert_eq!(multi_res["result"]["isError"], false, "{multi_res}");
+        let multi_path = PathBuf::from(
+            multi_res["result"]["structuredContent"]["outputs"][0]["path"]
+                .as_str()
+                .unwrap(),
+        );
+        let multi_img = load_file(&multi_path).unwrap();
+        assert_eq!((multi_img.width, multi_img.height), (320, 200));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -780,6 +780,8 @@ mod rename_tests {
                 display_name: "live.jpg".to_owned(),
                 source_path: Some(self.0.clone()),
                 image: std::sync::Arc::new(rune_editor_decode::generate_demo_hdr_scene(8, 8)),
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: rune_editor_core::DevelopRecipe::default(),
                 rating: 0,
                 flag: rune_editor_core::CullFlag::None,

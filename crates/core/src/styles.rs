@@ -245,7 +245,9 @@ pub fn delete_user_style_in_dir(dir: &Path, name_or_slug: &str) -> Result<bool, 
 }
 
 /// Applies `style` in replace mode onto `target` at `strength` in `0.0..=1.0`, preserving
-/// `target.geometry` unless the style explicitly includes geometry.
+/// `target.geometry` unless the style explicitly includes geometry, and preserving `target`'s
+/// creative layer stack (`creative_layers`, `look_seed`, `active_look`) unless the style
+/// explicitly sets creative fields.
 pub fn apply_style_to_recipe(
     target: &mut DevelopRecipe,
     style: &UserStyle,
@@ -257,11 +259,22 @@ pub fn apply_style_to_recipe(
         1.0
     };
     let saved_geometry = target.geometry;
+    let saved_creative_layers = target.creative_layers.clone();
+    let saved_look_seed = target.look_seed;
+    let saved_active_look = target.active_look.clone();
     let includes_geo = style.patch.geometry.is_some()
         && style.groups.iter().any(|g| {
             let gl = g.trim().to_ascii_lowercase();
             gl == "geometry" || gl == "crop" || gl == "all"
         });
+    let includes_creative = (style.patch.creative_layers.is_some()
+        || style.patch.creative_ops.is_some()
+        || style.patch.look_seed.is_some())
+        && (style.groups.is_empty()
+            || style.groups.iter().any(|g| {
+                let gl = g.trim().to_ascii_lowercase();
+                gl == "creative" || gl == "all"
+            }));
 
     let mut replaced = DevelopRecipe::default();
     if !includes_geo {
@@ -271,6 +284,11 @@ pub fn apply_style_to_recipe(
     if !includes_geo {
         replaced.geometry = saved_geometry;
     }
+    if !includes_creative {
+        replaced.creative_layers.clear();
+        replaced.look_seed = 0;
+        replaced.active_look = None;
+    }
 
     let mut blended = blend_recipes(target, &replaced, s);
     blended.geometry = if includes_geo && s >= 0.5 {
@@ -278,6 +296,11 @@ pub fn apply_style_to_recipe(
     } else {
         saved_geometry
     };
+    if !includes_creative {
+        blended.creative_layers = saved_creative_layers;
+        blended.look_seed = saved_look_seed;
+        blended.active_look = saved_active_look;
+    }
     if (s - 1.0).abs() <= 1e-5 {
         blended.preset_name = Some(style.name.clone());
     }
@@ -655,5 +678,28 @@ mod tests {
         assert!(delete_user_style_in_dir(&dir, "Warm Portrait").unwrap());
         assert!(!delete_user_style_in_dir(&dir, "Warm Portrait").unwrap());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_style_preserves_active_creative_look_and_layers() {
+        let look = crate::resolve_look("portra_400_cotton", None).unwrap();
+        let mut target = DevelopRecipe::default();
+        crate::apply_look_to_recipe(&mut target, &look, 1.0, Some("shot.arw"), true).unwrap();
+        let saved_layers = target.creative_layers.clone();
+        let saved_seed = target.look_seed;
+        let saved_look = target.active_look.clone();
+
+        let style_src = DevelopRecipe {
+            exposure: 0.25,
+            contrast: 0.12,
+            ..DevelopRecipe::default()
+        };
+        let style = UserStyle::from_recipe("Clean Grade", "", &style_src, &[]).unwrap();
+
+        apply_style_to_recipe(&mut target, &style, 1.0).unwrap();
+        assert!((target.exposure - 0.25).abs() < 1e-5);
+        assert_eq!(target.creative_layers, saved_layers);
+        assert_eq!(target.look_seed, saved_seed);
+        assert_eq!(target.active_look, saved_look);
     }
 }

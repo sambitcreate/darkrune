@@ -6,14 +6,14 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_editor_core::CullFilter;
 use rune_editor_core::albums::{
     AlbumRule, Facets, MatchMode, PhotoFacts, SessionSettings, SmartAlbum, compute_facets,
 };
+use rune_editor_core::{CullFilter, ToolCardId};
 use rune_editor_decode::facets::photo_facts_with_meta;
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
-use crate::state::AppState;
+use crate::state::{AppState, InfoTip};
 use crate::tokens::{border, space, ty};
 
 /// GUI Smart Album / facet state.
@@ -239,14 +239,11 @@ fn facet_row(k: &Kit, title: &'static str, entries: Vec<(String, usize, AlbumRul
         .child(wrap)
 }
 
-/// "Smart Albums & Facets" card in the Meta tab.
+/// "Smart Albums & Facets" card in the Info tab.
 pub fn albums_card(s: &AppState, k: &Kit) -> El {
     let active_label = s.catalog.album_filter.as_ref().map(|(l, _)| l.clone());
-    let mut card = col().key("meta-albums").w_full().gap(space::SM).child(
-        text("SMART ALBUMS & FACETS")
-            .font(ty::section_header(k))
-            .color(k.c.text_muted),
-    );
+    let modified = active_label.is_some() || !s.albums.albums.is_empty();
+    let mut card = col().key("meta-albums").w_full().gap(space::SM);
 
     let mut list = row().w_full().gap(space::XS).flex_wrap();
     list = list.child(
@@ -379,5 +376,22 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
                 .truncate_fade(),
         );
     }
-    card
+    crate::widgets::collapsible_section_card(
+        k,
+        "card-smart-albums",
+        "SMART ALBUMS & FACETS",
+        s.smart_albums_open,
+        modified,
+        |s| s.toggle_tool_card_open(ToolCardId::SmartAlbums),
+        s.hovered_info,
+        InfoTip {
+            title: "Smart Albums & Facets",
+            shortcut: None,
+            description: "Save live rule-based Smart Albums from your current filters and explore EXIF camera, rating, orientation, and keyword facets.",
+            cli_key: "rd album  ·  rd facets  ·  MCP: rune_albums",
+            tier: "Tier 1 · Info",
+        },
+        None,
+        card,
+    )
 }

@@ -249,6 +249,7 @@ pub struct StudioSlider {
     value_fmt: String,
     width: f32,
     capsule_height: f32,
+    unipolar: bool,
     coalesce_recipe_undo: bool,
     on_change: Option<SliderCallback>,
 }
@@ -276,6 +277,7 @@ impl StudioSlider {
             value_fmt: value_fmt.into(),
             width: size::CARD_INNER_W,
             capsule_height: size::CAPSULE_SLIDER_H,
+            unipolar: false,
             coalesce_recipe_undo: false,
             on_change: None,
         }
@@ -288,6 +290,14 @@ impl StudioSlider {
 
     pub fn reset_val(mut self, reset_val: f32) -> Self {
         self.reset_val = reset_val;
+        self
+    }
+
+    /// Forces unipolar left-to-right fill from `min` (0%) with a subtle reference tick at
+    /// `reset_val` when `reset_val` lies strictly inside `range` (e.g. Studio macros `0..=150%`
+    /// defaulting to `100%`, or `Opacity` `0..=100%` defaulting to `100%`).
+    pub fn unipolar(mut self, enabled: bool) -> Self {
+        self.unipolar = enabled;
         self
     }
 
@@ -355,7 +365,8 @@ impl StudioSlider {
         let span = (max - min).max(1e-6);
         let norm = ((self.value - min) / span).clamp(0.0, 1.0);
         let reset_norm = ((self.reset_val - min) / span).clamp(0.0, 1.0);
-        let bipolar = reset_norm > 0.02 && reset_norm < 0.98;
+        let has_default_tick = reset_norm > 0.02 && reset_norm < 0.98;
+        let bipolar = !self.unipolar && has_default_tick;
         let modified = (self.value - self.reset_val).abs() > (span * 0.0025);
         let width = self.width;
         let height = self.capsule_height;
@@ -368,18 +379,37 @@ impl StudioSlider {
             .clamp(0.0, (width - size::CAPSULE_EDGE_W).max(0.0));
         let kbd_step = (f64::from(span) / 40.0).max(1e-4);
 
+        let value_text = text(self.value_fmt.clone()).font(ty::mono_value(k)).color(
+            if modified || (self.unipolar && norm > 0.005) {
+                theme.ink
+            } else {
+                theme.ink_muted
+            },
+        );
+        // On unipolar sliders (e.g. Intensity 85%–95%), wrap the right-hand numeric readout in a
+        // subtle inset contrast pill so the fill bar's hard right edge never bisects the digits.
+        let value_el = if self.unipolar {
+            row()
+                .h((height - 6.0).max(14.0))
+                .px(5.0)
+                .items_center()
+                .radius(4.0)
+                .continuous_corners()
+                .fill(theme.capsule_bg.alpha(0.88))
+                .child(value_text)
+        } else {
+            value_text
+        };
+
         let content_row = row()
             .w_full()
             .h_full()
-            .px(space::LG)
+            .pl(space::LG)
+            .pr(if self.unipolar { space::SM } else { space::LG })
             .items_center()
             .justify_between()
-            .child(self.label_cluster(theme, modified))
-            .child(
-                text(self.value_fmt.clone())
-                    .font(ty::mono_value(k))
-                    .color(if modified { theme.ink } else { theme.ink_muted }),
-            );
+            .child(self.label_cluster(theme, modified || (self.unipolar && norm > 0.005)))
+            .child(value_el);
 
         let key_for_drag = self.key.clone();
         let mut capsule = el()
@@ -411,30 +441,65 @@ impl StudioSlider {
             capsule = StudioTheme::apply_shadows(capsule, &theme.inset_shadows);
         }
 
-        if bipolar {
+        if has_default_tick {
             let center_x = (reset_norm * width - size::CAPSULE_ZERO_TICK_W * 0.5).max(0.0);
-            capsule = capsule.child(
-                el().absolute(center_x, space::XS)
-                    .size(size::CAPSULE_ZERO_TICK_W, (height - space::MD).max(2.0))
-                    .fill(theme.capsule_zero_tick)
-                    .a11y_hidden(),
-            );
-        }
-
-        if fill_w >= 0.75 && (bipolar || modified) {
-            capsule = capsule
-                .child(
-                    el().absolute(fill_left, 0.0)
-                        .size(fill_w, height)
-                        .fill(theme.capsule_fill)
-                        .a11y_hidden(),
-                )
-                .child(
-                    el().absolute(edge_x, 0.0)
-                        .size(size::CAPSULE_EDGE_W, height)
-                        .fill(theme.capsule_edge)
+            if width < 120.0 {
+                let notch_h = 3.5_f32.min((height * 0.22).max(2.0));
+                capsule = capsule
+                    .child(
+                        el().absolute(center_x, 0.0)
+                            .size(size::CAPSULE_ZERO_TICK_W, notch_h)
+                            .fill(theme.capsule_zero_tick)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        el().absolute(center_x, (height - notch_h).max(0.0))
+                            .size(size::CAPSULE_ZERO_TICK_W, notch_h)
+                            .fill(theme.capsule_zero_tick)
+                            .a11y_hidden(),
+                    );
+            } else {
+                capsule = capsule.child(
+                    el().absolute(center_x, space::XS)
+                        .size(size::CAPSULE_ZERO_TICK_W, (height - space::MD).max(2.0))
+                        .fill(theme.capsule_zero_tick)
                         .a11y_hidden(),
                 );
+            }
+        }
+
+        if fill_w >= 0.75 && (self.unipolar || bipolar || modified) {
+            capsule = capsule.child(
+                el().absolute(fill_left, 0.0)
+                    .size(fill_w, height)
+                    .fill(theme.capsule_fill)
+                    .a11y_hidden(),
+            );
+            // Draw the leading-edge handle cleanly, avoiding visual collision with the
+            // right-hand numeric readout pill (`width - 62..width`) on high unipolar values.
+            let show_edge = if self.unipolar {
+                norm > 0.01 && norm < 0.99
+            } else {
+                true
+            };
+            if show_edge {
+                let in_value_zone = self.unipolar && edge_x > (width - 62.0).max(40.0);
+                if in_value_zone {
+                    capsule = capsule.child(
+                        el().absolute(edge_x, (height - 3.5).max(0.0))
+                            .size(size::CAPSULE_EDGE_W, 3.5)
+                            .fill(theme.capsule_edge)
+                            .a11y_hidden(),
+                    );
+                } else {
+                    capsule = capsule.child(
+                        el().absolute(edge_x, 0.0)
+                            .size(size::CAPSULE_EDGE_W, height)
+                            .fill(theme.capsule_edge)
+                            .a11y_hidden(),
+                    );
+                }
+            }
         }
 
         attach_slider_handlers(
@@ -594,7 +659,8 @@ impl StudioSlider {
         let span = (max - min).max(1e-6);
         let norm = ((self.value - min) / span).clamp(0.0, 1.0);
         let reset_norm = ((self.reset_val - min) / span).clamp(0.0, 1.0);
-        let bipolar = reset_norm > 0.02 && reset_norm < 0.98;
+        let has_default_tick = reset_norm > 0.02 && reset_norm < 0.98;
+        let bipolar = !self.unipolar && has_default_tick;
         let modified = (self.value - self.reset_val).abs() > (span * 0.0025);
         let kbd_step = (f64::from(span) / 40.0).max(1e-4);
 
@@ -647,7 +713,7 @@ impl StudioSlider {
             );
         }
 
-        if bipolar {
+        if has_default_tick {
             let zero_x = reset_norm * travel + thumb_d * 0.5 - 0.5;
             track_area = track_area.child(
                 el().absolute(zero_x, track_y - 2.0)

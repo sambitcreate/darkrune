@@ -36,6 +36,8 @@ fn mcp_develop_tools_wave_schema_patch_and_set_end_to_end() {
             display_name: "devtools.dng".to_owned(),
             source_path: None,
             image: Arc::new(generate_demo_hdr_scene(120, 80)),
+            is_working_proxy: false,
+            native_dims: None,
             recipe: DevelopRecipe::default(),
             rating: 0,
             flag: CullFlag::None,

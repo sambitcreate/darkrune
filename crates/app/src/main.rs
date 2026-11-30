@@ -21,12 +21,14 @@ mod command_palette;
 mod composition_ui;
 mod compositor;
 mod context_menu;
+mod creative_stack_ui;
 mod export_output_view;
 mod export_view;
 mod filmstrip;
 mod info_popover;
 mod layers_panel;
 mod list_view;
+mod look_gallery_ui;
 mod masks_ui;
 mod mcp_bridge;
 mod menu;
@@ -44,6 +46,7 @@ mod slideshow;
 mod smart_ui;
 mod state;
 mod state_settings;
+mod studio_panel;
 mod styles_interop;
 mod toast_view;
 mod tokens;
@@ -85,6 +88,7 @@ use crate::state::{
     ActivePickerKind, AppState, CanvasTool, ColorBalanceView, ColorEditorMode, CompareReference,
     CursorColorReadout, CurveChannel, InspectorTab, LevelsChannel, PHOTO_VIEWPORT_MARK,
     PinnedReadout, ProofMargin, RailResizeState, SettingsSection, ShortcutAction, SpeedEditParam,
+    WorkspaceMode,
 };
 use crate::tokens::{DialogSize, border, color, radius, size, space, ty};
 use crate::toolbar::{overlays_popover_overlay, top_toolbar};
@@ -1116,19 +1120,29 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
         String::new()
     };
 
+    let is_studio = s.is_studio_mode();
+    let [disp_w, disp_h] = s.active_display_dims();
+    let format_display: String = if is_studio {
+        let stripped = s
+            .image
+            .format_label
+            .replace(" • 16-bit Linear FP16", "")
+            .replace("16-bit Linear FP16", "");
+        let trimmed = stripped.trim().trim_matches('•').trim();
+        if trimmed.is_empty() {
+            format!("{disp_w}×{disp_h}")
+        } else {
+            format!("{disp_w}×{disp_h}  ·  {trimmed}")
+        }
+    } else {
+        format!("{disp_w}×{disp_h}  ·  {}", s.image.format_label)
+    };
     let mut left = row()
         .items_center()
         .gap(space::MD)
         .min_w(0.0)
         .shrink()
-        .child(
-            text(format!(
-                "{}×{}  ·  {}",
-                s.image.width, s.image.height, s.image.format_label
-            ))
-            .font(mono)
-            .color(theme.ink_muted),
-        );
+        .child(text(format_display).font(mono).color(theme.ink_muted));
 
     if let Some(exif) = s.image.exif.as_ref() {
         let mut exif_parts = Vec::with_capacity(3);
@@ -1154,6 +1168,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
 
     if let Some(msg) = s.status_message.as_deref()
         && !msg.is_empty()
+        && !(is_studio && msg.starts_with("Studio Mode •"))
     {
         left = left.child(status_divider(theme)).child(
             text(msg)
@@ -1191,7 +1206,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
     }
     let crop_key = s.shortcuts.display_key(ShortcutAction::Crop);
     let compare_key = s.shortcuts.display_key(ShortcutAction::CompareSplit);
-    let right = right
+    let mut right = right
         .child(
             row()
                 .key("status-zoom-reset")
@@ -1215,9 +1230,13 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
                     s.sync_window_state(tx);
                 }),
         )
-        .child(status_divider(theme))
-        .child(status_key_hint(theme, &["Q"], "Speed Edit"))
-        .child(status_key_hint(theme, &[crop_key.as_str()], "Crop"))
+        .child(status_divider(theme));
+    if !is_studio {
+        right = right
+            .child(status_key_hint(theme, &["Q"], "Speed Edit"))
+            .child(status_key_hint(theme, &[crop_key.as_str()], "Crop"));
+    }
+    let right = right
         .child(status_key_hint(theme, &[compare_key.as_str()], "Compare"))
         .child(status_key_hint(theme, &["⌘", "Z"], "Undo"));
 
@@ -1796,12 +1815,20 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.camera.reset();
             true
         }
-        Key::Text(ch) if cmd && ch == "1" => {
+        Key::Text(ch) if cmd && ev.mods.alt && ch == "1" => {
             s.camera.zoom = 1.5;
             true
         }
-        Key::Text(ch) if cmd && ch == "2" => {
+        Key::Text(ch) if cmd && ev.mods.alt && ch == "2" => {
             s.camera.zoom = 2.0;
+            true
+        }
+        Key::Text(ch) if cmd && !ev.mods.alt && ch == "1" => {
+            s.set_workspace_mode_tx(WorkspaceMode::Studio, tx);
+            true
+        }
+        Key::Text(ch) if cmd && !ev.mods.alt && ch == "2" => {
+            s.set_workspace_mode_tx(WorkspaceMode::Develop, tx);
             true
         }
         _ => false,
@@ -2986,6 +3013,120 @@ fn scene_workspace_edit(s: &mut AppState) {
     s.status_message = Some("Workspace Edit Mode • Drag cards, custom panels & toolbar".to_owned());
 }
 
+fn scene_studio(s: &mut AppState) {
+    s.set_workspace_mode(WorkspaceMode::Studio);
+    let base = s.recipe.clone();
+    if let Ok(look) = rune_editor_core::resolve_look("portra_400_cotton", None) {
+        let mut next = base.clone();
+        if rune_editor_core::apply_look_with_seed(
+            &mut next,
+            &look,
+            1.0,
+            Some("studio_scene"),
+            true,
+            rune_editor_core::SeedOverride::UsePolicy,
+        )
+        .is_ok()
+        {
+            s.studio.look_base_recipe = Some(std::sync::Arc::new(base));
+            s.recipe = next;
+            s.rehydrate_studio_from_recipe();
+            s.status_message = None;
+        }
+    }
+    s.studio.creative_stack_open = false;
+    s.studio.selected_creative_layer_id = None;
+    s.studio.look_gallery_open = true;
+    s.studio.quick_tune_open = false;
+    s.recompute_histogram();
+}
+
+fn scene_creative_stack(s: &mut AppState) {
+    s.set_workspace_mode(WorkspaceMode::Studio);
+    let base = s.recipe.clone();
+    if let Ok(look) = rune_editor_core::resolve_look("cinestill_800t_halation", None) {
+        let mut next = base.clone();
+        if rune_editor_core::apply_look_with_seed(
+            &mut next,
+            &look,
+            1.0,
+            Some("creative_stack_scene"),
+            true,
+            rune_editor_core::SeedOverride::UsePolicy,
+        )
+        .is_ok()
+        {
+            let mut selected_tex_id = None;
+            if let Some(tex) = next.creative_layers.iter_mut().find(|l| {
+                matches!(
+                    l.kind,
+                    rune_editor_core::CreativeLayerKind::TextureStack { .. }
+                )
+            }) {
+                tex.blend_if_underlying =
+                    Some(rune_editor_core::BlendIfRange::new(0.06, 0.22, 0.78, 0.94));
+                selected_tex_id = Some(tex.id.clone());
+            }
+            if let Some(ref mut meta) = next.active_look {
+                meta.edited = true;
+            }
+            s.studio.look_base_recipe = Some(std::sync::Arc::new(base));
+            s.recipe = next;
+            s.rehydrate_studio_from_recipe();
+            if let Some(tid) = selected_tex_id {
+                s.studio.selected_creative_layer_id = Some(tid);
+            }
+            s.status_message = Some(format!(
+                "Creative Stack • {} + Screen/Diff Grain + Blend-If",
+                look.name
+            ));
+        }
+    }
+    s.studio.creative_stack_open = true;
+    s.studio.blend_if_open = true;
+    s.studio.look_gallery_open = false;
+    s.studio.quick_tune_open = false;
+    s.recompute_histogram();
+}
+
+fn scene_look_remix(s: &mut AppState) {
+    s.set_workspace_mode(WorkspaceMode::Studio);
+    let base = s.recipe.clone();
+    if let (Ok(a), Ok(b)) = (
+        rune_editor_core::resolve_look("portra_400_cotton", None),
+        rune_editor_core::resolve_look("cyanotype_sunprint", None),
+    ) {
+        let remixed = rune_editor_core::remix_looks(&a, &b, 0.5, None, None);
+        let mut next = base.clone();
+        if rune_editor_core::apply_look_with_seed(
+            &mut next,
+            &remixed,
+            0.9,
+            Some("remix_scene"),
+            true,
+            rune_editor_core::SeedOverride::UsePolicy,
+        )
+        .is_ok()
+        {
+            let remix_caption = remixed.name.clone();
+            s.studio.look_base_recipe = Some(std::sync::Arc::new(base));
+            s.studio.remix_parents = Some((a, b));
+            s.studio.active_look_def = Some(std::sync::Arc::new(remixed));
+            s.recipe = next;
+            s.rehydrate_studio_from_recipe();
+            s.status_message = Some(format!("Look Remix • {remix_caption} + Creative Knowledge"));
+        }
+    }
+    let analysis =
+        rune_editor_core::analyze_linear_proxy(&s.image.histogram_proxy, &s.recipe, None);
+    s.studio.suggestions = rune_editor_core::suggest_looks_for_analysis(&analysis);
+    s.studio.creative_stack_open = false;
+    s.studio.look_gallery_open = true;
+    s.studio.knowledge_open = true;
+    s.studio.quick_tune_open = true;
+    s.recompute_histogram();
+}
+
 fn scene_inspector_right(s: &mut AppState) {
     scene_editorial(s);
     s.workspace.config.inspector_side = InspectorSide::Right;
@@ -2996,7 +3137,9 @@ fn scene_inspector_right(s: &mut AppState) {
 /// movement, drives Workspace Edit Mode jiggle at 120 Hz, and prunes expired floating toasts.
 fn poll_app(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
     let now = std::time::Instant::now();
-    let mut changed = s.poll_hover_intent(now);
+    s.maybe_request_fullres_promotion();
+    let mut changed = s.poll_fullres_promotion_tx(tx);
+    changed |= s.poll_hover_intent(now);
     if !changed
         && s.hovered_info.is_some()
         && !s.hover_intent.hover_info_ready
@@ -3040,6 +3183,10 @@ fn main() {
         families: rune_theme_opencode::FAMILIES,
         poll: Some(poll_app),
         scenes: &[
+            ("default", |_| {}),
+            ("studio", scene_studio),
+            ("creative-stack", scene_creative_stack),
+            ("look-remix", scene_look_remix),
             ("editorial", scene_editorial),
             ("color", scene_color),
             ("color-master", scene_color_master),

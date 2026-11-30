@@ -30,10 +30,8 @@ const NAMING_TOKENS: [&str; 6] = [
 /// Full-workspace Multi-Recipe Export view shown when `s.show_export` is `true`.
 pub fn export_view(s: &AppState, k: &Kit) -> El {
     let enabled_count = s.export_recipes.iter().filter(|r| r.enabled).count();
-    let [out_w, out_h] = s
-        .recipe
-        .geometry
-        .cropped_output_size(s.image.width, s.image.height);
+    let [disp_w, disp_h] = s.active_display_dims();
+    let [out_w, out_h] = s.recipe.geometry.cropped_output_size(disp_w, disp_h);
 
     let sidebar = export_sidebar(s, k, enabled_count, out_w, out_h);
 
@@ -118,7 +116,7 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
             theme
                 .apply_card_surface(col().gap(space::SM).padding(space::LG))
                 .child(
-                    text(s.image.display_name.as_str())
+                    text(s.active_display_name())
                         .font(ty::control_label_medium(k))
                         .color(theme.ink)
                         .truncate_fade(),

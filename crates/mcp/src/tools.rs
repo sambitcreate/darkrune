@@ -48,6 +48,9 @@ mod assist_tools;
 #[path = "tools_masks.rs"]
 mod mask_tools;
 
+#[path = "tools_creative.rs"]
+mod creative_tools;
+
 /// Image extensions permitted for MCP file outputs (`out` on `rune_preview_photo` and `rune_cull_or_export`).
 const ALLOWED_MCP_OUTPUT_EXTENSIONS: &[&str] =
     &["jpg", "jpeg", "png", "tif", "tiff", "webp", "psd"];
@@ -58,6 +61,10 @@ pub struct ActiveCanvasSnapshot {
     pub display_name: String,
     pub source_path: Option<PathBuf>,
     pub image: Arc<LinearImage>,
+    /// True when `image` is a downsampled interactive working proxy rather than full native res.
+    pub is_working_proxy: bool,
+    /// Full native `(width, height)` when known (may exceed `image`'s proxy dimensions).
+    pub native_dims: Option<(u32, u32)>,
     pub recipe: DevelopRecipe,
     pub rating: u8,
     pub flag: CullFlag,
@@ -176,6 +183,8 @@ pub struct McpService {
     last_tool: Mutex<Option<String>>,
     styles_dir_override: Option<PathBuf>,
     profiles_dir_override: Option<PathBuf>,
+    looks_dir_override: Option<PathBuf>,
+    textures_dir_override: Option<PathBuf>,
 }
 
 impl McpService {
@@ -187,6 +196,8 @@ impl McpService {
             last_tool: Mutex::new(None),
             styles_dir_override: None,
             profiles_dir_override: None,
+            looks_dir_override: None,
+            textures_dir_override: None,
         }
     }
 
@@ -202,6 +213,32 @@ impl McpService {
     pub fn with_profiles_dir(mut self, dir: PathBuf) -> Self {
         self.profiles_dir_override = Some(dir);
         self
+    }
+
+    /// Configures a custom Creative Looks directory (Rust-only API for hermetic tests; never
+    /// exposed to untrusted MCP JSON-RPC arguments).
+    pub fn with_looks_dir(mut self, dir: PathBuf) -> Self {
+        self.looks_dir_override = Some(dir);
+        self
+    }
+
+    /// Configures a custom User Textures directory (Rust-only API for hermetic tests; never
+    /// exposed to untrusted MCP JSON-RPC arguments).
+    pub fn with_textures_dir(mut self, dir: PathBuf) -> Self {
+        self.textures_dir_override = Some(dir);
+        self
+    }
+
+    pub(crate) fn looks_dir(&self) -> PathBuf {
+        self.looks_dir_override
+            .clone()
+            .unwrap_or_else(rune_editor_core::default_looks_dir)
+    }
+
+    pub(crate) fn textures_dir(&self) -> PathBuf {
+        self.textures_dir_override
+            .clone()
+            .unwrap_or_else(rune_editor_core::default_textures_dir)
     }
 
     pub fn request_count(&self) -> u64 {
@@ -252,6 +289,30 @@ impl McpService {
                             "uri": "rune://session/active",
                             "name": "Active Rune Darkroom Session",
                             "description": "Current open photograph, develop recipe overrides, rating, and folder session state when connected to the desktop app.",
+                            "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "rune://creative/knowledge",
+                            "name": "Analog Creative Knowledge Base",
+                            "description": "Curated 20 film stocks, 12 paper substrates, 12 darkroom/optical analog processes, and 15 coupled analog recipe rules (Blend-If headroom, Special-8 fill opacity, post-texture LUT ordering).",
+                            "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "rune://creative/textures",
+                            "name": "Seamless Analog Texture Bank",
+                            "description": "All 14 built-in 512x512 seamless R8Unorm analog texture tiles, 6 pure-procedural tiles, and imported user textures.",
+                            "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "rune://creative/looks",
+                            "name": "Repeatable Creative Looks Catalog",
+                            "description": "All curated built-in Looks and saved user .rlook.json repeatable Creative Looks with DNA, layers, and macro controls.",
+                            "mimeType": "application/json"
+                        },
+                        {
+                            "uri": "rune://creative/schema",
+                            "name": "Creative Layer Stack Parameter Schema",
+                            "description": "Single-source schema for all 14 CreativeLayerKind variants, exact parameter bounds/defaults, Blend-If semantics, and all 17 blend modes (including all 8 Adobe Special-8 fill-opacity modes).",
                             "mimeType": "application/json"
                         }
                     ]
@@ -320,6 +381,62 @@ impl McpService {
                     }),
                 )
             }
+            "rune://creative/knowledge" => {
+                let payload = self.resource_creative_knowledge();
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }),
+                )
+            }
+            "rune://creative/textures" => {
+                let payload = self.resource_creative_textures();
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }),
+                )
+            }
+            "rune://creative/looks" => {
+                let payload = self.resource_creative_looks();
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }),
+                )
+            }
+            "rune://creative/schema" => {
+                let payload = self.resource_creative_schema();
+                let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                jsonrpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": text
+                        }]
+                    }),
+                )
+            }
             _ => jsonrpc_error(
                 Some(id),
                 rpc_err::INVALID_PARAMS,
@@ -359,6 +476,9 @@ impl McpService {
             "rune_smart_adjust" => self.tool_smart_adjust(&args),
             "rune_interop" => self.tool_interop(&args),
             "rune_cull_assist" => self.tool_cull_assist(&args),
+            "rune_creative_kb" => self.tool_creative_kb(&args),
+            "rune_creative_stack" => self.tool_creative_stack(&args),
+            "rune_looks" => self.tool_looks(&args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -379,11 +499,14 @@ impl McpService {
 
     fn active_session_json(&self) -> Value {
         if let Some(snap) = self.host.active_canvas() {
+            let (dim_w, dim_h) = snap
+                .native_dims
+                .unwrap_or((snap.image.width, snap.image.height));
             json!({
                 "connected_to_gui": true,
                 "display_name": snap.display_name,
                 "source_path": snap.source_path,
-                "dimensions": [snap.image.width, snap.image.height],
+                "dimensions": [dim_w, dim_h],
                 "demo_mode": snap.demo_mode,
                 "folder": snap.folder,
                 "catalog_len": snap.catalog_len,
@@ -568,10 +691,13 @@ impl McpService {
                 ..PhotoMeta::default()
             });
             effective_meta.color_tag = snap.color_tag;
+            let (dim_w, dim_h) = snap
+                .native_dims
+                .unwrap_or((snap.image.width, snap.image.height));
             let mut data = json!({
                 "display_name": snap.display_name,
                 "path": snap.source_path,
-                "dimensions": [snap.image.width, snap.image.height],
+                "dimensions": [dim_w, dim_h],
                 "demo_mode": snap.demo_mode,
                 "has_sidecar": disk_meta.is_some(),
                 "revision": disk_meta.as_ref().map_or(0, |m| m.revision),
@@ -632,11 +758,19 @@ impl McpService {
         };
         let detail_ref = detail.as_ref().map(|(b, w, h)| (b.as_slice(), *w, *h));
         let analysis = analyze_linear_proxy(&img.histogram_proxy, &meta.recipe, detail_ref);
+        let (dim_w, dim_h) = if is_active {
+            self.host
+                .active_canvas()
+                .and_then(|s| s.native_dims)
+                .unwrap_or((img.width, img.height))
+        } else {
+            (img.width, img.height)
+        };
 
         let data = json!({
             "path": path_opt,
             "active_gui_canvas": is_active,
-            "dimensions": [img.width, img.height],
+            "dimensions": [dim_w, dim_h],
             "exif": img.exif,
             "rating": meta.rating,
             "flag": meta.flag,
@@ -651,6 +785,7 @@ impl McpService {
             const ALLOWED: &[&str] = &[
                 "path",
                 "preset",
+                "look",
                 "mix",
                 "auto",
                 "auto_tools",
@@ -898,6 +1033,15 @@ impl McpService {
             }
         }
 
+        if let Some(look_val) = args.get("look") {
+            let photo_key = self.canonical_photo_seed_key(path_opt.as_deref(), is_active);
+            if let Err(e) =
+                self.apply_edit_photo_look_arg(look_val, &mut meta.recipe, photo_key.as_deref())
+            {
+                return e;
+            }
+        }
+
         if let Err(e) = self::smart_tools::apply_mcp_levels_pick(args, &img, &mut meta.recipe) {
             return e;
         }
@@ -971,7 +1115,14 @@ impl McpService {
         }
 
         if let Some(patch_val) = args.get("patch") {
-            let patch: RecipePatch = match serde_json::from_value(patch_val.clone()) {
+            if let Err(e) = creative_tools::validate_raw_creative_patch_json(patch_val) {
+                return e;
+            }
+            let mut normalized_patch = patch_val.clone();
+            if let Err(e) = creative_tools::normalize_u64_seed_fields_mcp(&mut normalized_patch) {
+                return e;
+            }
+            let patch: RecipePatch = match serde_json::from_value(normalized_patch) {
                 Ok(p) => p,
                 Err(e) => {
                     return tool_err(
@@ -981,6 +1132,9 @@ impl McpService {
                     );
                 }
             };
+            if let Err(e) = creative_tools::validate_creative_patch_fields(&patch) {
+                return e;
+            }
             if let Err(e) = patch.apply_to(&mut meta.recipe, src_dims) {
                 return tool_err("VALIDATION_ERROR", e.to_string(), None);
             }
@@ -1042,6 +1196,9 @@ impl McpService {
             "camera_profile": meta.recipe.camera_profile,
             "profile_strength": meta.recipe.profile_strength,
             "processing_mode": meta.recipe.processing_mode,
+            "look_seed": meta.recipe.look_seed,
+            "look_seed_str": meta.recipe.look_seed.to_string(),
+            "seed_str": meta.recipe.look_seed.to_string(),
             "changed": diffs,
             "auto": auto_outcome,
             "telemetry": {
@@ -1526,7 +1683,21 @@ impl McpService {
                                 .map(|s| s.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| "photo".to_owned())
                         });
-                    (snap.image, meta, snap.source_path, stem)
+                    // When the live GUI holds a working proxy (e.g. 3840px long edge) for a
+                    // real file on disk, reload full native resolution before exporting so
+                    // single and multi-recipe MCP exports never silently downscale.
+                    let img = if snap.is_working_proxy
+                        && let Some(p) = snap.source_path.as_deref()
+                        && p.exists()
+                    {
+                        match load_file(p) {
+                            Ok(full) => Arc::new(full),
+                            Err(e) => return tool_err("DECODE_FAILED", e.to_string(), None),
+                        }
+                    } else {
+                        snap.image
+                    };
+                    (img, meta, snap.source_path, stem)
                 } else {
                     return tool_err(
                         "MISSING_PATH",
@@ -4756,6 +4927,20 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                 "properties": {
                     "path": { "type": "string", "description": "Optional photo path; omit to edit the live GUI canvas." },
                     "preset": { "type": "string", "enum": presets },
+                    "look": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["id"],
+                        "description": "Optional repeatable Creative Look (`{id, intensity?, seed?, per_photo_seed?, salt?, preserve_wb?}`) applied before `patch`/`set` (preserves crop/geometry and base develop corrections).",
+                        "properties": {
+                            "id": { "type": "string", "description": "Built-in or user saved Look ID." },
+                            "intensity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
+                            "seed": { "type": ["integer", "string"], "description": "Locked u64 seed (integer or decimal string)." },
+                            "per_photo_seed": { "type": "boolean", "default": false },
+                            "salt": { "type": ["integer", "string"], "description": "Custom u64 salt for canonical per-photo seeding (integer or decimal string)." },
+                            "preserve_wb": { "type": "boolean", "default": false }
+                        }
+                    },
                     "mix": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0 },
                     "auto": { "type": "array", "maxItems": 16, "items": { "type": "string", "enum": ["wb", "exposure", "hdr", "contrast", "levels", "rotate", "keystone", "dehaze", "ca", "tone", "all"] }, "description": "Auto tools. `all` runs `auto_tools` (or the settings.json Auto Adjust checklist); `tone` = exposure+contrast+hdr; `rotate`/`keystone` solve geometry.straighten_deg / keystone_vertical+horizontal from line detection; `dehaze` sets dehaze from a dark-channel haze estimate; `ca` sets lens.chromatic_aberration by aligning red/blue edges to green." },
                     "levels_pick": {
@@ -5155,6 +5340,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
         interop::tool_definition(),
         assist_tools::assist_tool_definition(),
     ];
+    defs.extend(creative_tools::creative_tool_definitions());
     crate::tools_export_output::extend_export_schema(&mut defs);
     defs
 }

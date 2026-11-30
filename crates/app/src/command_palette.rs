@@ -5,7 +5,7 @@
 //! navigation, `.truncate_fade()` labels, and shortcut keycap pills.
 
 use rune::{Color, Cursor, El, Key, KeyEvent, Transition, Tx, col, icon, row, text, text_input};
-use rune_editor_core::builtin_camera_profiles;
+use rune_editor_core::{ToolCardId, builtin_camera_profiles};
 use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
@@ -233,8 +233,8 @@ pub fn all_commands(s: &AppState) -> Vec<CommandItem> {
         CommandItem::tool(
             "metadata",
             "Metadata & Smart Albums",
-            "Meta → IPTC, Keywords & EXIF Inspector",
-            "exif iptc copyright keywords caption",
+            "Info → IPTC, Keywords & EXIF Inspector",
+            "exif iptc copyright keywords caption info meta",
         ),
     ]);
 
@@ -351,6 +351,17 @@ pub fn all_commands(s: &AppState) -> Vec<CommandItem> {
             "Show or hide the right develop inspector panel",
             Some(&["I"]),
             "sidebar right panel",
+        ),
+        CommandItem::action(
+            "toggle_solo_mode",
+            if s.workspace.config.solo_mode {
+                "Solo Mode: Disable Auto-Collapse"
+            } else {
+                "Solo Mode: Auto-Collapse Sibling Panels"
+            },
+            "Automatically collapse sibling inspector cards when expanding a panel",
+            None,
+            "solo mode accordion collapse panels workspace",
         ),
         CommandItem::action(
             "export",
@@ -569,85 +580,85 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
         match tool_id {
             "camera_profile" => {
                 reveal_tool_tab(s, InspectorTab::Light);
-                s.base_open = true;
+                s.open_tool_card(ToolCardId::BaseCharacteristics);
                 s.profile_picker_open = true;
                 s.refresh_user_profiles();
             }
             "wb" => {
                 reveal_tool_tab(s, InspectorTab::Light);
-                s.wb_open = true;
+                s.open_tool_card(ToolCardId::WhiteBalance);
             }
             "exposure" => {
                 reveal_tool_tab(s, InspectorTab::Light);
-                s.tone_open = true;
+                s.open_tool_card(ToolCardId::ExposureTone);
             }
             "levels" => {
                 reveal_tool_tab(s, InspectorTab::Light);
-                s.levels_open = true;
+                s.open_tool_card(ToolCardId::Levels);
             }
             "tone_curve" => {
                 reveal_tool_tab(s, InspectorTab::Light);
-                s.curve_open = true;
+                s.open_tool_card(ToolCardId::ToneCurve);
             }
             "film_negative" => {
                 reveal_tool_tab(s, InspectorTab::Light);
-                s.film_neg_open = true;
+                s.open_tool_card(ToolCardId::FilmNegative);
             }
             "color_balance" => {
                 reveal_tool_tab(s, InspectorTab::Color);
-                s.color_balance_open = true;
+                s.open_tool_card(ToolCardId::ColorBalance);
             }
             "presence" => {
                 reveal_tool_tab(s, InspectorTab::Color);
-                s.presence_open = true;
+                s.open_tool_card(ToolCardId::Presence);
             }
             "color_editor" => {
                 reveal_tool_tab(s, InspectorTab::Color);
-                s.hsl_open = true;
+                s.open_tool_card(ToolCardId::ColorEditor);
             }
             "bw" => {
                 reveal_tool_tab(s, InspectorTab::Color);
-                s.bw_open = true;
+                s.open_tool_card(ToolCardId::BlackAndWhite);
             }
             "clarity" => {
                 reveal_tool_tab(s, InspectorTab::Detail);
-                s.clarity_open = true;
+                s.open_tool_card(ToolCardId::Clarity);
             }
             "sharpening" => {
                 reveal_tool_tab(s, InspectorTab::Detail);
-                s.sharpen_open = true;
+                s.open_tool_card(ToolCardId::Sharpening);
             }
             "noise_reduction" => {
                 reveal_tool_tab(s, InspectorTab::Detail);
-                s.nr_open = true;
+                s.open_tool_card(ToolCardId::NoiseReduction);
             }
             "film_grain" => {
                 reveal_tool_tab(s, InspectorTab::Detail);
-                s.grain_open = true;
+                s.open_tool_card(ToolCardId::FilmGrain);
             }
             "vignette" => {
                 reveal_tool_tab(s, InspectorTab::Detail);
-                s.vignette_open = true;
+                s.open_tool_card(ToolCardId::Vignetting);
             }
             "crop" => {
                 reveal_tool_tab(s, InspectorTab::Crop);
-                s.crop_open = true;
+                s.open_tool_card(ToolCardId::Crop);
             }
             "rotate" => {
                 reveal_tool_tab(s, InspectorTab::Crop);
-                s.rotate_open = true;
+                s.open_tool_card(ToolCardId::Rotate);
             }
             "keystone" => {
                 reveal_tool_tab(s, InspectorTab::Crop);
-                s.keystone_open = true;
+                s.open_tool_card(ToolCardId::Keystone);
             }
             "lens_correction" => {
                 reveal_tool_tab(s, InspectorTab::Crop);
-                s.lens_open = true;
+                s.open_tool_card(ToolCardId::LensCorrection);
             }
             "layers" => {
                 reveal_tool_tab(s, InspectorTab::Layers);
-                s.layers_open = true;
+                s.open_tool_card(ToolCardId::LayersStack);
             }
             "ai_select" => {
                 reveal_tool_tab(s, InspectorTab::Layers);
@@ -655,15 +666,16 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
             }
             "heal" => {
                 reveal_tool_tab(s, InspectorTab::Layers);
-                s.heal_open = true;
+                s.open_tool_card(ToolCardId::HealClone);
                 s.set_canvas_tool(CanvasTool::Heal);
             }
             "styles" => {
                 reveal_tool_tab(s, InspectorTab::Presets);
-                s.styles_open = true;
+                s.open_tool_card(ToolCardId::BuiltInStyles);
             }
             "metadata" => {
                 reveal_tool_tab(s, InspectorTab::Metadata);
+                s.open_tool_card(ToolCardId::IptcMetadata);
             }
             _ => return false,
         }
@@ -850,6 +862,14 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 s.toggle_inspector();
                 if let Some(t) = tx {
                     s.sync_window_state(t);
+                }
+            }
+            "toggle_solo_mode" => {
+                let next = !s.workspace.config.solo_mode;
+                if let Some(t) = tx {
+                    s.set_solo_mode_tx(next, t);
+                } else {
+                    s.set_solo_mode(next);
                 }
             }
             "export" => {

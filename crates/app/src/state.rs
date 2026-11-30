@@ -2,12 +2,12 @@
 //! live cursor color readout, interactive crop, and macOS document-state sync.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, ChromeInsets, LiveRegion, Mods, Pixels, TextEdit, Tx};
@@ -34,10 +34,11 @@ use rune_editor_decode::{
     ActiveEngineSummary, ExportColorSpace, ExportFormat, ExportOptions, ExportRecipeSpec,
     HotFolderWatcher, LinearImage, ModelDownloadProgress, NamingContext, RawDecodeMode,
     SmartMaskResult, TextWatermark, ThumbnailRgba8, WatermarkPosition, active_engine_summary,
-    builtin_export_recipes, download_model, expand_naming_template, export_image_with_options,
-    export_multi_recipe, generate_demo_hdr_scene, generate_demo_thumbnail, generate_heuristic_mask,
-    generate_smart_mask, guard_not_source, is_raw_extension, list_model_statuses, load_file,
-    load_file_proxy_with_mode, load_from_memory, load_thumbnail, remove_model, scan_photo_folder,
+    builtin_export_recipes, download_model, evict_session_cache, expand_naming_template,
+    export_image_with_options, export_multi_recipe, generate_demo_hdr_scene,
+    generate_demo_thumbnail, generate_heuristic_mask, generate_smart_mask, guard_not_source,
+    is_raw_extension, list_model_statuses, load_file_proxy_with_mode, load_file_with_options_info,
+    load_from_memory, load_thumbnail, probe_image_dimensions, remove_model, scan_photo_folder,
     setup_model_from_local_dir,
 };
 use rune_editor_mcp::{ActiveCanvasSnapshot, LocalMcpServer, McpService, McpSettings};
@@ -55,8 +56,40 @@ use crate::menu::build_menu_items;
 /// both the effect callback tag and the compositor's `LightRole::PhotoSlot` role without conflict.
 pub const PHOTO_VIEWPORT_MARK: u32 = crate::ui::lighting::MARK_PHOTO_SLOT;
 
-/// Maximum full-resolution linear images retained in the background neighbor prefetch cache.
+/// Maximum interactive long-edge resolution decoded for folder browsing & neighbor prefetch.
+/// Keeps 40–60MP RAW buffers at `~75 MiB` instead of `304–482 MiB` while preserving native
+/// full-resolution promotion on zoom (`> 1.05×`) / loupe and lossless full-res exports.
+pub const WORKING_DECODE_MAX_EDGE: u32 = 3840;
+
+/// Maximum linear images retained in the background neighbor prefetch cache.
 pub const MAX_PREFETCH_CACHE_ENTRIES: usize = 2;
+
+/// Maximum total pixel-buffer memory (`rgba16f`) retained in the background neighbor prefetch cache.
+pub const MAX_PREFETCH_CACHE_BYTES: usize = 192 * 1024 * 1024;
+
+/// Maximum decoded filmstrip/grid thumbnails retained in the LRU thumbnail cache.
+pub const MAX_THUMBNAIL_CACHE_ENTRIES: usize = 128;
+
+/// Zoom threshold above which a working-resolution proxy is lazily promoted to full native pixels.
+pub const FULLRES_PROMOTION_ZOOM_THRESHOLD: f32 = 1.05;
+
+/// Minimum idle duration after the last AI Select / smart-mask use before `on_rest_reclaim`
+/// evicts cached ONNX Runtime SAM encoder/decoder sessions (avoids reload stalls on 10s pauses).
+pub const SAM_IDLE_EVICT_AFTER: Duration = Duration::from_secs(120);
+
+pub(crate) struct PrefetchJob {
+    generation: u64,
+    neighbors: Vec<(PathBuf, RawDecodeMode)>,
+    keep_paths: Vec<PathBuf>,
+    active_path: Option<PathBuf>,
+}
+
+pub(crate) struct FullResPromotionResult {
+    seq: u64,
+    path: PathBuf,
+    mode: RawDecodeMode,
+    result: Result<Arc<LinearImage>, String>,
+}
 
 /// Canonical `(min, max)` bounds for any top-level scalar parameter in `SCALAR_PARAMS`.
 pub fn scalar_bounds(id: &str) -> (f32, f32) {
@@ -131,10 +164,19 @@ pub fn exposure_bounds() -> (f32, f32) {
     scalar_bounds("exposure")
 }
 
-/// Right inspector tab selection (Capture One / Lightroom darkroom layout).
+/// Primary titlebar workspace mode (`Studio` creativity-first default vs `Develop` 7-tab darkroom).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WorkspaceMode {
+    #[default]
+    Studio,
+    Develop,
+}
+
+/// Right inspector tab selection (`Studio` default + 7 Capture One / Lightroom Develop tabs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InspectorTab {
     #[default]
+    Studio,
     Light,
     Color,
     Detail,
@@ -145,6 +187,7 @@ pub enum InspectorTab {
 }
 
 impl InspectorTab {
+    /// The 7 precision Develop darkroom tabs shown in the Develop rail / tab bar.
     pub const ALL: [Self; 7] = [
         Self::Light,
         Self::Color,
@@ -155,7 +198,7 @@ impl InspectorTab {
         Self::Metadata,
     ];
     pub const LABELS: [&'static str; 7] = [
-        "Light", "Color", "Detail", "Lens", "Layers", "Style", "Meta",
+        "Light", "Color", "Detail", "Lens", "Layers", "Style", "Info",
     ];
 
     pub fn index(self) -> usize {
@@ -167,11 +210,23 @@ impl InspectorTab {
             Self::Layers => 4,
             Self::Presets => 5,
             Self::Metadata => 6,
+            Self::Studio => 7,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Studio => "Studio",
+            other => Self::LABELS[other.index()],
         }
     }
 
     pub fn from_index(i: usize) -> Self {
-        Self::ALL.get(i).copied().unwrap_or(Self::Light)
+        if i == 7 {
+            Self::Studio
+        } else {
+            Self::ALL.get(i).copied().unwrap_or(Self::Light)
+        }
     }
 }
 
@@ -1171,6 +1226,11 @@ pub struct AppState {
 
     // Inspector & workspace layout state
     pub active_tab: InspectorTab,
+    pub last_develop_tab: InspectorTab,
+    /// Creativity-First Studio Mode state (`studio_panel.rs`, `creative_stack_ui.rs`, `look_gallery_ui.rs`).
+    pub studio: crate::studio_panel::StudioUiState,
+    /// Expands the slim `24pt` Studio Scope bar to show the full RGB waveform histogram.
+    pub studio_scope_open: bool,
     pub curve_channel: CurveChannel,
     pub levels_channel: LevelsChannel,
     pub color_balance_view: ColorBalanceView,
@@ -1203,6 +1263,9 @@ pub struct AppState {
     pub masks_open: bool,
     pub local_adj_open: bool,
     pub heal_open: bool,
+    pub iptc_open: bool,
+    pub batch_rename_open: bool,
+    pub smart_albums_open: bool,
 
     // Studio Airy 3-tier progressive disclosure toggles (Tier 1 inline `Advanced ▸` drawers)
     pub profile_picker_open: bool,
@@ -1216,6 +1279,7 @@ pub struct AppState {
     pub bw_split_open: bool,
     pub clarity_advanced_open: bool,
     pub sharpen_advanced_open: bool,
+    pub nr_advanced_open: bool,
     pub grain_advanced_open: bool,
     pub vignette_advanced_open: bool,
     pub crop_advanced_open: bool,
@@ -1267,6 +1331,9 @@ pub struct AppState {
     pub masks_ui: crate::masks_ui::MasksUiState,
     pub ai_select_target_layer: Option<usize>,
     pub last_ai_mask_status: Option<AiMaskStatus>,
+    /// Timestamp of the last AI Select / smart-mask interaction; ONNX SAM sessions are only
+    /// evicted on idle once `>= SAM_IDLE_EVICT_AFTER` has elapsed and AI Select is inactive.
+    pub last_ai_select_used: Option<Instant>,
     pub brush_radius: f32,
     pub brush_hardness: f32,
     pub brush_opacity: f32,
@@ -1350,9 +1417,23 @@ pub struct AppState {
     // Folder / session catalog & filmstrip culling state
     pub catalog: SessionCatalog,
     pub demo_mode: bool,
+    /// Override display name for demo frame switching so we never deep-clone `self.image`.
+    pub demo_display_name: Option<String>,
+    /// `true` when `self.image` is a working-resolution proxy (`WORKING_DECODE_MAX_EDGE`)
+    /// smaller than the on-disk photo's native dimensions.
+    pub active_image_is_working_proxy: bool,
+    /// Native `[width, height]` probed from disk header (`<1ms`) for status/crop/export UI.
+    pub active_image_native_dims: Option<[u32; 2]>,
     pub thumbnails: HashMap<PathBuf, Pixels>,
+    pub(crate) thumbnail_lru: VecDeque<PathBuf>,
     pub prefetch_cache: Arc<Mutex<HashMap<PathBuf, Arc<LinearImage>>>>,
+    pub(crate) prefetch_modes: Arc<Mutex<HashMap<PathBuf, RawDecodeMode>>>,
     pub prefetch_in_flight: Arc<Mutex<HashSet<PathBuf>>>,
+    pub(crate) prefetch_gen: Arc<AtomicU64>,
+    pub(crate) prefetch_worker_tx: Mutex<Option<mpsc::Sender<PrefetchJob>>>,
+    pub(crate) fullres_promo_seq: Arc<AtomicU64>,
+    pub(crate) fullres_promo_in_flight: Option<(PathBuf, RawDecodeMode, u64)>,
+    pub(crate) fullres_promo_result: Arc<Mutex<Option<FullResPromotionResult>>>,
 
     // Pointer / drag & drop interaction state
     pub drag_undo_snapshot: Option<DevelopRecipe>,
@@ -1465,6 +1546,8 @@ impl Default for AppState {
             display_name: image.display_name.clone(),
             source_path: image.source_path.clone(),
             image: image.clone(),
+            is_working_proxy: false,
+            native_dims: None,
             recipe: recipe.clone(),
             rating: catalog.active_meta().map_or(0, |m| m.rating),
             flag: catalog.active_meta().map_or(CullFlag::None, |m| m.flag),
@@ -1496,7 +1579,10 @@ impl Default for AppState {
             camera: ViewportCamera::default(),
             histogram,
             presets,
-            active_tab: InspectorTab::Light,
+            active_tab: InspectorTab::Studio,
+            last_develop_tab: InspectorTab::Light,
+            studio: crate::studio_panel::StudioUiState::default(),
+            studio_scope_open: false,
             curve_channel: CurveChannel::Luma,
             levels_channel: LevelsChannel::Rgb,
             color_balance_view: ColorBalanceView::ThreeWay,
@@ -1506,7 +1592,7 @@ impl Default for AppState {
             selected_hsl_band: 0,
             show_inspector: true,
             show_filmstrip: false,
-            base_open: true,
+            base_open: false,
             wb_open: true,
             tone_open: true,
             levels_open: false,
@@ -1529,6 +1615,9 @@ impl Default for AppState {
             masks_open: false,
             local_adj_open: true,
             heal_open: false,
+            iptc_open: true,
+            batch_rename_open: false,
+            smart_albums_open: false,
             profile_picker_open: false,
             base_advanced_open: false,
             wb_presets_open: false,
@@ -1540,6 +1629,7 @@ impl Default for AppState {
             bw_split_open: false,
             clarity_advanced_open: false,
             sharpen_advanced_open: false,
+            nr_advanced_open: false,
             grain_advanced_open: false,
             vignette_advanced_open: false,
             crop_advanced_open: false,
@@ -1585,6 +1675,7 @@ impl Default for AppState {
             masks_ui: crate::masks_ui::MasksUiState::default(),
             ai_select_target_layer: None,
             last_ai_mask_status: None,
+            last_ai_select_used: None,
             brush_radius: 0.06,
             brush_hardness: 0.45,
             brush_opacity: 0.85,
@@ -1655,9 +1746,19 @@ impl Default for AppState {
             recording_shortcut_error: None,
             catalog,
             demo_mode: true,
+            demo_display_name: None,
+            active_image_is_working_proxy: false,
+            active_image_native_dims: None,
+            thumbnail_lru: thumbnails.keys().cloned().collect(),
             thumbnails,
             prefetch_cache: Arc::new(Mutex::new(HashMap::new())),
+            prefetch_modes: Arc::new(Mutex::new(HashMap::new())),
             prefetch_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            prefetch_gen: Arc::new(AtomicU64::new(0)),
+            prefetch_worker_tx: Mutex::new(None),
+            fullres_promo_seq: Arc::new(AtomicU64::new(0)),
+            fullres_promo_in_flight: None,
+            fullres_promo_result: Arc::new(Mutex::new(None)),
             drag_undo_snapshot: None,
             last_drag_pos: None,
             drop_hover: false,
@@ -1705,6 +1806,65 @@ impl AppState {
         self.recipe != self.saved_recipe
     }
 
+    /// Active photo display name (honoring zero-clone `demo_display_name` in demo sessions).
+    pub fn active_display_name(&self) -> &str {
+        self.demo_display_name
+            .as_deref()
+            .unwrap_or(&self.image.display_name)
+    }
+
+    /// Native `[width, height]` of the active photo (from `<1ms` header probe when displaying
+    /// a working-resolution proxy, otherwise the active `LinearImage` dimensions).
+    pub fn active_display_dims(&self) -> [u32; 2] {
+        self.active_image_native_dims
+            .unwrap_or([self.image.width, self.image.height])
+    }
+
+    /// Inserts a filmstrip/grid thumbnail into the bounded LRU cache (`MAX_THUMBNAIL_CACHE_ENTRIES`).
+    pub(crate) fn insert_thumbnail_bounded(&mut self, path: PathBuf, px: Pixels) {
+        if let Some(pos) = self.thumbnail_lru.iter().position(|p| p == &path) {
+            self.thumbnail_lru.remove(pos);
+        } else {
+            let active_path = self.image.source_path.as_deref();
+            while self.thumbnails.len() >= MAX_THUMBNAIL_CACHE_ENTRIES {
+                let victim = self
+                    .thumbnail_lru
+                    .iter()
+                    .position(|p| Some(p.as_path()) != active_path)
+                    .and_then(|idx| self.thumbnail_lru.remove(idx))
+                    .or_else(|| self.thumbnail_lru.pop_front());
+                if let Some(old) = victim {
+                    self.thumbnails.remove(&old);
+                } else {
+                    self.thumbnails.clear();
+                    break;
+                }
+            }
+        }
+        self.thumbnail_lru.push_back(path.clone());
+        self.thumbnails.insert(path, px);
+    }
+
+    /// Re-keys a cached thumbnail after an on-disk rename while preserving LRU tracking.
+    pub(crate) fn rename_thumbnail_key(&mut self, from: &Path, to: &Path) {
+        if let Some(px) = self.thumbnails.remove(from) {
+            if let Some(pos) = self.thumbnail_lru.iter().position(|p| p == from) {
+                self.thumbnail_lru.remove(pos);
+            }
+            self.insert_thumbnail_bounded(to.to_path_buf(), px);
+        }
+    }
+
+    /// Removes `path` from the prefetch cache and its mode map.
+    pub(crate) fn evict_prefetch_path(&self, path: &Path) {
+        if let Ok(mut cache) = self.prefetch_cache.lock() {
+            cache.remove(path);
+        }
+        if let Ok(mut modes) = self.prefetch_modes.lock() {
+            modes.remove(path);
+        }
+    }
+
     pub fn any_text_input_focused(&self) -> bool {
         self.command_palette.open
             || self.command_palette.query_edit.focused
@@ -1720,6 +1880,7 @@ impl AppState {
             || self.settings_search.focused
             || self.settings_shortcut_filter.focused
             || self.workspace_any_text_focused()
+            || self.studio.any_text_focused()
     }
 
     // -------------------------------------------------------------------------
@@ -1789,6 +1950,7 @@ impl AppState {
         self.workspace.layout_rev.hash(h);
         self.workspace.config.inspector_side.hash(h);
         self.workspace.config.pin_histogram.hash(h);
+        self.workspace.config.solo_mode.hash(h);
         self.resolved_active_panel_ref().hash(h);
         if let Some(ed) = &self.workspace.panel_editor {
             true.hash(h);
@@ -1831,7 +1993,7 @@ impl AppState {
         insets.trailing.to_bits().hash(&mut h);
         insets.height.to_bits().hash(&mut h);
         self.image_generation.hash(&mut h);
-        self.image.display_name.hash(&mut h);
+        self.active_display_name().hash(&mut h);
         self.is_dirty().hash(&mut h);
         self.camera.zoom.to_bits().hash(&mut h);
         self.camera.split_compare.hash(&mut h);
@@ -1850,6 +2012,7 @@ impl AppState {
         self.is_mcp_running().hash(&mut h);
         self.show_settings.hash(&mut h);
         self.show_export.hash(&mut h);
+        self.is_studio_mode().hash(&mut h);
         h.finish()
     }
 
@@ -1861,14 +2024,16 @@ impl AppState {
         self.appearance.hash(&mut h);
         crate::tokens::last_resolved_dark().hash(&mut h);
         self.image_generation.hash(&mut h);
-        self.image.width.hash(&mut h);
-        self.image.height.hash(&mut h);
+        let [disp_w, disp_h] = self.active_display_dims();
+        disp_w.hash(&mut h);
+        disp_h.hash(&mut h);
         self.image.format_label.hash(&mut h);
         self.camera.zoom.to_bits().hash(&mut h);
         self.camera.rotation_deg.to_bits().hash(&mut h);
         self.status_message.hash(&mut h);
         std::mem::discriminant(&self.proof_margin).hash(&mut h);
         self.shortcuts.overrides.hash(&mut h);
+        self.is_studio_mode().hash(&mut h);
         h.finish()
     }
 
@@ -1937,6 +2102,7 @@ impl AppState {
         self.selected_hsl_band.hash(&mut h);
         // Card & progressive disclosure booleans (may be toggled directly from widgets.rs)
         for flag in [
+            self.studio_scope_open,
             self.base_open,
             self.wb_open,
             self.tone_open,
@@ -1960,6 +2126,9 @@ impl AppState {
             self.masks_open,
             self.local_adj_open,
             self.heal_open,
+            self.iptc_open,
+            self.batch_rename_open,
+            self.smart_albums_open,
             self.film_neg_open,
             self.profile_picker_open,
             self.base_advanced_open,
@@ -1972,6 +2141,7 @@ impl AppState {
             self.bw_split_open,
             self.clarity_advanced_open,
             self.sharpen_advanced_open,
+            self.nr_advanced_open,
             self.grain_advanced_open,
             self.vignette_advanced_open,
             self.crop_advanced_open,
@@ -2077,6 +2247,51 @@ impl AppState {
             .map(|m| self.meta_editor.is_dirty(&m.iptc))
             .hash(&mut h);
         self.recipe.layers.len().hash(&mut h);
+        self.recipe.creative_layers.len().hash(&mut h);
+        self.recipe.look_seed.hash(&mut h);
+        if let Some(ref meta) = self.recipe.active_look {
+            true.hash(&mut h);
+            meta.id.hash(&mut h);
+            meta.name.hash(&mut h);
+            meta.intensity.to_bits().hash(&mut h);
+            meta.remixed_from.len().hash(&mut h);
+            for p in &meta.remixed_from {
+                p.hash(&mut h);
+            }
+            meta.edited.hash(&mut h);
+            meta.macro_values.len().hash(&mut h);
+            for (k, v) in &meta.macro_values {
+                k.hash(&mut h);
+                v.to_bits().hash(&mut h);
+            }
+        } else {
+            false.hash(&mut h);
+        }
+        for cl in &self.recipe.creative_layers {
+            cl.id.hash(&mut h);
+            cl.name.hash(&mut h);
+            cl.enabled.hash(&mut h);
+            cl.opacity.to_bits().hash(&mut h);
+            cl.fill_opacity.to_bits().hash(&mut h);
+            cl.blend_mode.hash(&mut h);
+            cl.seed.hash(&mut h);
+            hash_creative_layer_kind(&cl.kind, &mut h);
+            cl.masks.len().hash(&mut h);
+            for mask in &cl.masks {
+                hash_layer_mask_item(mask, &mut h);
+            }
+            cl.blend_if_underlying
+                .map(|r| {
+                    [
+                        r.black_lo.to_bits(),
+                        r.black_hi.to_bits(),
+                        r.white_lo.to_bits(),
+                        r.white_hi.to_bits(),
+                    ]
+                })
+                .hash(&mut h);
+        }
+        self.studio.hash_ui_state(&mut h);
         self.recipe.heal_spots.len().hash(&mut h);
         self.recipe.camera_profile.hash(&mut h);
         self.recipe.preset_name.hash(&mut h);
@@ -2106,22 +2321,28 @@ impl AppState {
     }
 
     /// Region cache key for `develop-inspector` reusing a precomputed `controls_key`.
+    ///
+    /// In Studio mode, `studio_mini_histogram` and `look_dna_card` do not display cursor RGB
+    /// probe values or pinned readouts, so hover movement over the canvas does ZERO Studio
+    /// inspector widget tree rebuilds.
     pub fn inspector_region_key_with(&self, controls_key: u64) -> u64 {
         let mut h = DefaultHasher::new();
         controls_key.hash(&mut h);
         self.camera.exposure_warning.hash(&mut h);
         self.hovered_info.map(|t| t.title).hash(&mut h);
-        self.ui_cursor_rev.hash(&mut h);
-        self.cursor_readout.map(|c| c.rgb8).hash(&mut h);
-        self.pinned_readouts.len().hash(&mut h);
-        for pin in &self.pinned_readouts {
-            for v in [
-                pin.source_uv[0],
-                pin.source_uv[1],
-                pin.slot_uv[0],
-                pin.slot_uv[1],
-            ] {
-                v.to_bits().hash(&mut h);
+        if !self.is_studio_mode() {
+            self.ui_cursor_rev.hash(&mut h);
+            self.cursor_readout.map(|c| c.rgb8).hash(&mut h);
+            self.pinned_readouts.len().hash(&mut h);
+            for pin in &self.pinned_readouts {
+                for v in [
+                    pin.source_uv[0],
+                    pin.source_uv[1],
+                    pin.slot_uv[0],
+                    pin.slot_uv[1],
+                ] {
+                    v.to_bits().hash(&mut h);
+                }
             }
         }
         h.finish()
@@ -2409,9 +2630,10 @@ impl AppState {
         self.hover_intent = HoverIntentState::default();
     }
 
-    /// Idle memory reclaim hook (`App::on_rest`): trims non-adjacent full-res FP16 frames from
-    /// `prefetch_cache` (retaining only active ± 1 neighbors up to `MAX_PREFETCH_CACHE_ENTRIES`)
-    /// and prunes expired toasts. Returns `true` only when visible UI state changed.
+    /// Idle memory reclaim hook (`App::on_rest`): trims non-adjacent frames from
+    /// `prefetch_cache` (retaining only active ± 1 neighbors within `MAX_PREFETCH_CACHE_ENTRIES`
+    /// and `MAX_PREFETCH_CACHE_BYTES`), evicts idle ONNX SAM sessions, and prunes expired toasts.
+    /// Returns `true` only when visible UI state changed.
     pub fn on_rest_reclaim(&mut self) -> bool {
         let keep: HashSet<PathBuf> = self
             .catalog
@@ -2422,6 +2644,36 @@ impl AppState {
 
         if let Ok(mut cache) = self.prefetch_cache.lock() {
             cache.retain(|path, _| keep.contains(path));
+            let mut total_bytes: usize = cache.values().map(|img| linear_image_bytes(img)).sum();
+            while total_bytes > MAX_PREFETCH_CACHE_BYTES && !cache.is_empty() {
+                if let Some(victim) = cache.keys().next().cloned() {
+                    if let Some(removed) = cache.remove(&victim) {
+                        total_bytes = total_bytes.saturating_sub(linear_image_bytes(&removed));
+                    }
+                } else {
+                    break;
+                }
+            }
+            if let Ok(mut modes) = self.prefetch_modes.lock() {
+                modes.retain(|path, _| cache.contains_key(path));
+            }
+        }
+
+        // Flush macOS CoreImage compiled/intermediate caches during genuine idle rests rather
+        // than per-decode (avoids kernel recompiles during prefetch/promotion/export).
+        rune_editor_decode::raw::clear_core_image_caches();
+
+        // Only evict ONNX Runtime SAM sessions after prolonged idle (`>= 120s`) when AI Select
+        // is not active and no segmentation is running, so pausing 10s while refining a mask
+        // never triggers a costly model reload + re-encode on the next click.
+        if self.active_tool != CanvasTool::AiSelect
+            && self.ai_segmenting_label.is_none()
+            && self
+                .last_ai_select_used
+                .is_some_and(|t| t.elapsed() >= SAM_IDLE_EVICT_AFTER)
+        {
+            evict_session_cache();
+            self.last_ai_select_used = None;
         }
 
         self.prune_expired_toasts()
@@ -2569,9 +2821,11 @@ impl AppState {
     /// Keeps the lock-protected MCP snapshot in sync with the active canvas without blocking UI.
     pub fn sync_mcp_canvas_snapshot(&self) {
         if let Ok(mut snap) = self.mcp_shared_canvas.lock() {
-            snap.display_name = self.image.display_name.clone();
+            snap.display_name = self.active_display_name().to_owned();
             snap.source_path = self.image.source_path.clone();
             snap.image = self.image.clone();
+            snap.is_working_proxy = self.active_image_is_working_proxy;
+            snap.native_dims = self.active_image_native_dims.map(|[w, h]| (w, h));
             snap.recipe = self.recipe.clone();
             snap.rating = self.catalog.active_meta().map_or(0, |m| m.rating);
             snap.flag = self
@@ -3071,6 +3325,7 @@ impl AppState {
             self.saved_recipe = self.recipe.clone();
         }
         if changed {
+            self.rehydrate_studio_from_recipe();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
         }
@@ -3218,6 +3473,9 @@ impl AppState {
             self.history.push(self.recipe.clone());
             self.recipe = next;
             self.catalog.update_active_recipe(self.recipe.clone());
+            if !self.studio.suppress_commit_rehydrate {
+                self.rehydrate_studio_from_recipe();
+            }
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some(status.into());
@@ -3324,7 +3582,13 @@ impl AppState {
             self.active_raw_decode_mode = desired_mode;
             return;
         }
-        if let Ok(decoded) = load_file_proxy_with_mode(&path, None, desired_mode) {
+        let max_edge = if self.active_image_is_working_proxy {
+            Some(WORKING_DECODE_MAX_EDGE)
+        } else {
+            None
+        };
+        if let Ok(decoded) = load_file_proxy_with_mode(&path, max_edge, desired_mode) {
+            self.cancel_pending_fullres_promotion();
             self.image = Arc::new(decoded);
             self.image_generation = self.image_generation.wrapping_add(1);
             self.active_raw_decode_mode = desired_mode;
@@ -3480,11 +3744,63 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
+    /// Returns `true` when the workspace is currently in Creativity-First Studio mode.
+    #[inline]
+    pub fn is_studio_mode(&self) -> bool {
+        matches!(
+            self.resolved_active_panel_ref(),
+            crate::workspace_state::ActivePanelRef::BuiltIn(InspectorTab::Studio)
+        )
+    }
+
+    #[inline]
+    pub fn workspace_mode(&self) -> WorkspaceMode {
+        if self.is_studio_mode() {
+            WorkspaceMode::Studio
+        } else {
+            WorkspaceMode::Develop
+        }
+    }
+
+    pub fn set_workspace_mode(&mut self, mode: WorkspaceMode) {
+        self.reveal_develop_inspector();
+        match mode {
+            WorkspaceMode::Studio => {
+                if self.active_tab != InspectorTab::Studio {
+                    self.last_develop_tab = self.active_tab;
+                }
+                self.set_active_tab(InspectorTab::Studio);
+            }
+            WorkspaceMode::Develop => {
+                let target = if self.last_develop_tab == InspectorTab::Studio {
+                    InspectorTab::Light
+                } else {
+                    self.last_develop_tab
+                };
+                self.set_active_tab(target);
+            }
+        }
+        self.bump_all_ui_revs();
+    }
+
+    pub fn set_workspace_mode_tx(&mut self, mode: WorkspaceMode, tx: &mut Tx) {
+        self.set_workspace_mode(mode);
+        self.sync_window_state(tx);
+    }
+
     fn switch_builtin_tab_preserving_pickers(&mut self, tab: InspectorTab) {
+        let was_studio = self.is_studio_mode();
+        if tab != InspectorTab::Studio {
+            self.last_develop_tab = tab;
+        }
         self.active_tab = tab;
         self.workspace.active_panel = crate::workspace_state::ActiveInspectorPanel::BuiltIn(tab);
         self.workspace.drag = None;
         self.workspace.item_rects.borrow_mut().clear();
+        if was_studio != (tab == InspectorTab::Studio) {
+            self.bump_chrome_rev();
+        }
+        self.bump_inspector_rev();
     }
 
     pub fn set_active_tab(&mut self, tab: InspectorTab) {
@@ -4144,9 +4460,9 @@ impl AppState {
             self.sync_window_state(tx);
             return;
         };
+        let [disp_w, disp_h] = self.active_display_dims();
         let mut next = self.recipe.clone();
-        next.geometry
-            .set_custom_ratio(ratio, self.image.width, self.image.height);
+        next.geometry.set_custom_ratio(ratio, disp_w, disp_h);
         next.preset_name = None;
         self.crop_ratio_edit.clear();
         if next != self.recipe {
@@ -4164,9 +4480,9 @@ impl AppState {
 
     /// Capture One `Switch Orientation` (`Shift+X`): landscape <-> portrait crop swap.
     pub fn switch_crop_orientation_tx(&mut self, tx: &mut Tx) {
+        let [disp_w, disp_h] = self.active_display_dims();
         let mut next = self.recipe.clone();
-        next.geometry
-            .switch_crop_orientation(self.image.width, self.image.height);
+        next.geometry.switch_crop_orientation(disp_w, disp_h);
         next.preset_name = None;
         if next != self.recipe {
             self.history.push(self.recipe.clone());
@@ -4179,9 +4495,9 @@ impl AppState {
     }
 
     pub fn set_crop_aspect_tx(&mut self, preset: CropAspect, tx: &mut Tx) {
+        let [disp_w, disp_h] = self.active_display_dims();
         let mut next = self.recipe.clone();
-        next.geometry
-            .apply_aspect_preset(preset, self.image.width, self.image.height);
+        next.geometry.apply_aspect_preset(preset, disp_w, disp_h);
         next.preset_name = None;
         if next != self.recipe {
             self.history.push(self.recipe.clone());
@@ -4213,10 +4529,20 @@ impl AppState {
             );
             blended.geometry = self.recipe.geometry;
             blended.preset_name = None;
+            if preset.recipe.creative_layers.is_empty() && preset.recipe.active_look.is_none() {
+                blended.creative_layers = self.recipe.creative_layers.clone();
+                blended.look_seed = self.recipe.look_seed;
+                blended.active_look = self.recipe.active_look.clone();
+            }
             blended
         } else {
-            let mut replaced = preset.recipe;
+            let mut replaced = preset.recipe.clone();
             replaced.geometry = self.recipe.geometry;
+            if preset.recipe.creative_layers.is_empty() && preset.recipe.active_look.is_none() {
+                replaced.creative_layers = self.recipe.creative_layers.clone();
+                replaced.look_seed = self.recipe.look_seed;
+                replaced.active_look = self.recipe.active_look.clone();
+            }
             replaced
         };
         next.geometry = self.recipe.geometry;
@@ -4263,6 +4589,7 @@ impl AppState {
         };
         self.clear_transient_interactions();
         self.history.clear();
+        self.rehydrate_studio_for_photo_switch();
         self.sync_profile_state_after_recipe_change();
         self.recompute_histogram();
         self.status_message = Some(format!("Created Variant V{} (Neutral)", idx + 1));
@@ -4292,6 +4619,7 @@ impl AppState {
         };
         self.clear_transient_interactions();
         self.history.clear();
+        self.rehydrate_studio_for_photo_switch();
         self.recompute_histogram();
         self.status_message = Some(format!("Cloned Variant V{}", idx + 1));
         idx
@@ -4324,6 +4652,7 @@ impl AppState {
         if switched {
             self.clear_transient_interactions();
             self.history.clear();
+            self.rehydrate_studio_for_photo_switch();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some(format!("Selected Variant V{}", index + 1));
@@ -4367,6 +4696,7 @@ impl AppState {
         if deleted {
             self.clear_transient_interactions();
             self.history.clear();
+            self.rehydrate_studio_for_photo_switch();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some(format!(
@@ -4392,7 +4722,7 @@ impl AppState {
     pub fn pin_compare_variant(&mut self) {
         let pixels = render_graded_demo_pixels(&self.image, &self.recipe, 960);
         let variant_tag = format!("V{}", self.active_variant_index() + 1);
-        let label = self.image.display_name.clone();
+        let label = self.active_display_name().to_owned();
         self.compare_reference = Some(CompareReference {
             label: label.clone(),
             variant_tag: variant_tag.clone(),
@@ -4477,6 +4807,7 @@ impl AppState {
             if tool == CanvasTool::AiSelect {
                 self.layers_open = true;
                 self.ai_select_target_layer = self.active_layer_index;
+                self.last_ai_select_used = Some(Instant::now());
             }
         }
         self.bump_all_ui_revs();
@@ -4684,6 +5015,7 @@ impl AppState {
     }
 
     pub fn add_ai_subject_layer(&mut self, background: bool) -> Option<usize> {
+        self.last_ai_select_used = Some(Instant::now());
         let prompt = if background {
             SmartMaskPrompt::AutoBackground
         } else {
@@ -4713,6 +5045,7 @@ impl AppState {
     }
 
     pub fn add_ai_subject_layer_tx(&mut self, background: bool, tx: &mut Tx) {
+        self.last_ai_select_used = Some(Instant::now());
         if let Some(handle) = self.app_handle.clone() {
             let prompt = if background {
                 SmartMaskPrompt::AutoBackground
@@ -4848,6 +5181,7 @@ impl AppState {
         if self.ai_select_points.is_empty() && self.ai_select_bbox.is_none() {
             return false;
         }
+        self.last_ai_select_used = Some(Instant::now());
         let prompt = SmartMaskPrompt::Interactive {
             points: self.ai_select_points.clone(),
             bbox: self.ai_select_bbox,
@@ -5878,7 +6212,86 @@ impl AppState {
             respect_crop: true,
             ..ExportOptions::default()
         };
-        match export_image_with_options(&self.image, &self.recipe, &dest, &opts) {
+        let _ = self.apply_fullres_promotion_if_ready();
+        let needs_fullres = self.active_image_is_working_proxy && self.image.source_path.is_some();
+        if let Some(handle) = self.app_handle.clone() {
+            let image = Arc::clone(&self.image);
+            let is_proxy = self.active_image_is_working_proxy;
+            let decode_mode = self.active_raw_decode_mode;
+            let recipe = self.recipe.clone();
+            let toast_title = if needs_fullres {
+                "Decoding full resolution for export…"
+            } else {
+                "Exporting 16-bit TIFF…"
+            };
+            self.status_message = Some(toast_title.to_owned());
+            self.push_toast(toast_title, None, ToastTone::Info, None);
+            self.schedule_toast_wakeup(tx);
+            self.bump_status_rev();
+            let _ = std::thread::Builder::new()
+                .name("rune-export-external".to_owned())
+                .spawn(move || {
+                    let result =
+                        Self::resolve_fullres_image_for_export_from(&image, is_proxy, decode_mode)
+                            .and_then(|export_img| {
+                                export_image_with_options(&export_img, &recipe, &dest, &opts)
+                                    .map_err(|e| e.to_string())
+                            });
+                    let launch_res = result.as_ref().ok().map(|()| {
+                        #[cfg(target_os = "macos")]
+                        {
+                            Command::new("open").arg(&dest).spawn()
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            Err::<std::process::Child, std::io::Error>(std::io::Error::new(
+                                std::io::ErrorKind::Unsupported,
+                                "external launch supported on macOS",
+                            ))
+                        }
+                    });
+                    handle.update_if(move |s, tx| {
+                        let fname = dest
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "edit.tif".to_owned());
+                        match (result, launch_res) {
+                            (Ok(()), Some(Ok(_))) => {
+                                s.status_message = Some(format!(
+                                    "Exported 16-bit TIFF {fname} → opened externally"
+                                ));
+                                s.sync_window_state(tx);
+                            }
+                            (Ok(()), Some(Err(err))) => {
+                                s.status_message =
+                                    Some(format!("Exported {fname} (open failed: {err})"));
+                                s.sync_window_state(tx);
+                            }
+                            (Ok(()), None) => {
+                                s.status_message = Some(format!("Exported 16-bit TIFF {fname}"));
+                                s.sync_window_state(tx);
+                            }
+                            (Err(err), _) => {
+                                s.status_message =
+                                    Some(format!("External edit export failed: {err}"));
+                                s.push_toast("Export failed", Some(err), ToastTone::Error, None);
+                                s.schedule_toast_wakeup(tx);
+                            }
+                        }
+                        s.bump_status_rev();
+                        true
+                    });
+                });
+            return;
+        }
+        let export_img = match self.resolve_fullres_image_for_export() {
+            Ok(img) => img,
+            Err(err) => {
+                self.status_message = Some(format!("External editor decode failed: {err}"));
+                return;
+            }
+        };
+        match export_image_with_options(&export_img, &self.recipe, &dest, &opts) {
             Ok(()) => {
                 #[cfg(target_os = "macos")]
                 let launch = Command::new("open").arg(&dest).spawn();
@@ -6066,7 +6479,7 @@ impl AppState {
         let groups: Vec<String> = self.clipboard_groups.iter().cloned().collect();
         let style = UserStyle::from_recipe(
             name,
-            format!("Saved from {}", self.image.display_name),
+            format!("Saved from {}", self.active_display_name()),
             &self.recipe,
             &groups,
         )
@@ -6141,6 +6554,7 @@ impl AppState {
         if self.camera.loupe_enabled {
             self.show_grid_browser = false;
             self.camera.crop_mode = false;
+            self.maybe_request_fullres_promotion();
             self.status_message = Some(format!(
                 "120Hz GPU Loupe ON ({:.1}×) — move pointer to inspect",
                 self.camera.loupe_zoom
@@ -6309,8 +6723,92 @@ impl AppState {
             })
             .collect();
         let ctx = self.current_naming_context("");
+        let _ = self.apply_fullres_promotion_if_ready();
+        let needs_fullres = self.active_image_is_working_proxy && self.image.source_path.is_some();
+        if let Some(handle) = self.app_handle.clone() {
+            let image = Arc::clone(&self.image);
+            let is_proxy = self.active_image_is_working_proxy;
+            let decode_mode = self.active_raw_decode_mode;
+            let recipe = self.recipe.clone();
+            let src_path = self.image.source_path.clone();
+            let toast_title = if needs_fullres {
+                "Decoding full resolution for export…"
+            } else {
+                "Exporting recipes…"
+            };
+            self.status_message = Some(toast_title.to_owned());
+            self.push_toast(toast_title, None, ToastTone::Info, None);
+            self.schedule_toast_wakeup(tx);
+            self.bump_status_rev();
+            let _ = std::thread::Builder::new()
+                .name("rune-export-multi".to_owned())
+                .spawn(move || {
+                    let result =
+                        Self::resolve_fullres_image_for_export_from(&image, is_proxy, decode_mode)
+                            .and_then(|export_img| {
+                                export_multi_recipe(
+                                    &export_img,
+                                    &recipe,
+                                    &out_dir,
+                                    &recipes,
+                                    &ctx,
+                                    src_path.as_deref(),
+                                    false,
+                                )
+                                .map_err(|e| e.to_string())
+                            });
+                    handle.update_if(move |s, tx| {
+                        match result {
+                            Ok(items) => {
+                                let msg = format!(
+                                    "Exported {} recipe(s) to {}",
+                                    items.len(),
+                                    out_dir.display()
+                                );
+                                s.status_message = Some(msg.clone());
+                                s.push_toast(
+                                    format!("Exported {} recipe(s)", items.len()),
+                                    Some(out_dir.display().to_string()),
+                                    ToastTone::Success,
+                                    Some((
+                                        "Reveal in Finder".to_owned(),
+                                        ToastAction::RevealPath(out_dir),
+                                    )),
+                                );
+                                s.show_export = false;
+                                s.bump_all_ui_revs();
+                                s.sync_window_state(tx);
+                                tx.announce(msg, LiveRegion::Polite);
+                            }
+                            Err(err_str) => {
+                                s.status_message =
+                                    Some(format!("Multi-recipe export failed: {err_str}"));
+                                s.push_toast(
+                                    "Export failed",
+                                    Some(err_str),
+                                    ToastTone::Error,
+                                    None,
+                                );
+                                s.schedule_toast_wakeup(tx);
+                                s.bump_status_rev();
+                            }
+                        }
+                        true
+                    });
+                });
+            return;
+        }
+        let export_img = match self.resolve_fullres_image_for_export() {
+            Ok(img) => img,
+            Err(err) => {
+                self.status_message = Some(format!("Multi-recipe export decode failed: {err}"));
+                self.push_toast("Export failed", Some(err), ToastTone::Error, None);
+                self.schedule_toast_wakeup(tx);
+                return;
+            }
+        };
         match export_multi_recipe(
-            &self.image,
+            &export_img,
             &self.recipe,
             &out_dir,
             &recipes,
@@ -6380,6 +6878,7 @@ impl AppState {
         self.clear_transient_interactions();
         if self.history.undo(&mut self.recipe) {
             self.catalog.update_active_recipe(self.recipe.clone());
+            self.rehydrate_studio_from_recipe();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some("Undid last adjustment".to_owned());
@@ -6395,6 +6894,7 @@ impl AppState {
         self.clear_transient_interactions();
         if self.history.redo(&mut self.recipe) {
             self.catalog.update_active_recipe(self.recipe.clone());
+            self.rehydrate_studio_from_recipe();
             self.sync_profile_state_after_recipe_change();
             self.recompute_histogram();
             self.status_message = Some("Redid adjustment".to_owned());
@@ -6470,32 +6970,221 @@ impl AppState {
         }
     }
 
+    /// Removes `path` from `prefetch_cache` (so active + prefetch never hold duplicate copies)
+    /// and returns the cached image if its decode mode matches `decode_mode`.
+    fn take_prefetched_image(
+        &self,
+        path: &Path,
+        decode_mode: RawDecodeMode,
+    ) -> Option<Arc<LinearImage>> {
+        let img = self
+            .prefetch_cache
+            .lock()
+            .ok()
+            .and_then(|mut c| c.remove(path));
+        let cached_mode = self
+            .prefetch_modes
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(path));
+        let img = img?;
+        if !is_raw_extension(path)
+            || cached_mode == Some(decode_mode)
+            || (cached_mode.is_none() && decode_mode == RawDecodeMode::Linear)
+        {
+            Some(img)
+        } else {
+            None
+        }
+    }
+
+    /// Cancels any in-flight lazy full-resolution promotion decode so stale results are discarded.
+    fn cancel_pending_fullres_promotion(&mut self) {
+        self.fullres_promo_seq.fetch_add(1, Ordering::AcqRel);
+        self.fullres_promo_in_flight = None;
+        if let Ok(mut slot) = self.fullres_promo_result.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Records native dimensions via `<1ms` header probe and determines whether `decoded` is a
+    /// working-resolution proxy (`max_edge = WORKING_DECODE_MAX_EDGE`) smaller than native pixels.
+    fn record_decoded_resolution_metadata(&mut self, path: &Path, decoded: &LinearImage) {
+        let native_dims = probe_image_dimensions(path)
+            .ok()
+            .and_then(|[nw, nh]| (nw >= decoded.width && nh >= decoded.height).then_some([nw, nh]));
+        let decoded_long = decoded.width.max(decoded.height);
+        let is_proxy = match native_dims {
+            Some([nw, nh]) => {
+                nw > decoded.width
+                    || nh > decoded.height
+                    || (nw.max(nh) > WORKING_DECODE_MAX_EDGE
+                        && decoded_long <= WORKING_DECODE_MAX_EDGE)
+            }
+            // Safety net: if header probing fails (or reports dims smaller than decoded pixels)
+            // and the decoded long edge hit the working proxy cap, conservatively treat it as a
+            // working proxy so exports always re-decode full native pixels from disk.
+            None => decoded_long >= WORKING_DECODE_MAX_EDGE.saturating_sub(1),
+        };
+        self.active_image_native_dims = native_dims.or(Some([decoded.width, decoded.height]));
+        self.active_image_is_working_proxy = is_proxy;
+    }
+
+    fn resolve_fullres_image_for_export_from(
+        image: &Arc<LinearImage>,
+        is_working_proxy: bool,
+        decode_mode: RawDecodeMode,
+    ) -> Result<Arc<LinearImage>, String> {
+        if !is_working_proxy {
+            return Ok(Arc::clone(image));
+        }
+        let Some(path) = image.source_path.as_deref() else {
+            return Ok(Arc::clone(image));
+        };
+        load_file_proxy_with_mode(path, None, decode_mode)
+            .map(Arc::new)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Returns a full native-resolution [`LinearImage`] for lossless exports.
+    ///
+    /// When the active viewport image is a working-resolution proxy (`WORKING_DECODE_MAX_EDGE`),
+    /// decodes native full resolution (`max_edge: None`) directly from `source_path` so exports
+    /// are NEVER downscaled.
+    pub(crate) fn resolve_fullres_image_for_export(&self) -> Result<Arc<LinearImage>, String> {
+        Self::resolve_fullres_image_for_export_from(
+            &self.image,
+            self.active_image_is_working_proxy,
+            self.active_raw_decode_mode,
+        )
+    }
+
+    /// Lazily kicks off a single background native full-resolution (`max_edge: None`) promotion
+    /// when viewing a working-res proxy at `camera.zoom > 1.05` or with `loupe_enabled`.
+    pub fn maybe_request_fullres_promotion(&mut self) {
+        if self.demo_mode || !self.active_image_is_working_proxy {
+            return;
+        }
+        if self.camera.zoom <= FULLRES_PROMOTION_ZOOM_THRESHOLD && !self.camera.loupe_enabled {
+            return;
+        }
+        let Some(path) = self.image.source_path.clone() else {
+            return;
+        };
+        let mode = self.active_raw_decode_mode;
+        let seq = self.fullres_promo_seq.load(Ordering::Acquire);
+        if self
+            .fullres_promo_in_flight
+            .as_ref()
+            .is_some_and(|(p, m, s)| p == &path && *m == mode && *s == seq)
+        {
+            return;
+        }
+        self.fullres_promo_in_flight = Some((path.clone(), mode, seq));
+        let seq_atomic = Arc::clone(&self.fullres_promo_seq);
+        let result_slot = Arc::clone(&self.fullres_promo_result);
+        let handle = self.app_handle.clone();
+        let spawned = std::thread::Builder::new()
+            .name("rune-fullres-promote".to_owned())
+            .spawn(move || {
+                if seq_atomic.load(Ordering::Acquire) != seq {
+                    return;
+                }
+                let result = load_file_proxy_with_mode(&path, None, mode)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string());
+                if seq_atomic.load(Ordering::Acquire) != seq {
+                    return;
+                }
+                if let Ok(mut slot) = result_slot.lock() {
+                    *slot = Some(FullResPromotionResult {
+                        seq,
+                        path,
+                        mode,
+                        result,
+                    });
+                }
+                if let Some(h) = handle {
+                    h.update_if(|s, tx| s.poll_fullres_promotion_tx(tx));
+                }
+            });
+        if let Err(err) = spawned {
+            self.fullres_promo_in_flight = None;
+            self.status_message = Some(format!("Full-res zoom decode failed to start: {err}"));
+            self.bump_status_rev();
+        }
+    }
+
+    /// Swaps in a completed background full-resolution promotion if its generation still matches
+    /// the active photo and decode mode; clears `fullres_promo_in_flight` and reports a clean
+    /// status message on failure so subsequent zoom/loupe retries are never permanently wedged.
+    pub(crate) fn apply_fullres_promotion_if_ready(&mut self) -> bool {
+        let ready = self
+            .fullres_promo_result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let Some(res) = ready else {
+            return false;
+        };
+        let current_seq = self.fullres_promo_seq.load(Ordering::Acquire);
+        let matches_active = res.seq == current_seq
+            && self.image.source_path.as_deref() == Some(res.path.as_path())
+            && self.active_raw_decode_mode == res.mode
+            && !self.demo_mode;
+        if !matches_active {
+            return false;
+        }
+        self.fullres_promo_in_flight = None;
+        match res.result {
+            Ok(img) => {
+                self.image = img;
+                self.active_image_is_working_proxy = false;
+                self.active_image_native_dims = Some([self.image.width, self.image.height]);
+                self.image_generation = self.image_generation.wrapping_add(1);
+                self.sync_mcp_canvas_snapshot();
+                self.bump_status_rev();
+                true
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Full-res zoom decode failed: {err}"));
+                self.bump_status_rev();
+                true
+            }
+        }
+    }
+
+    pub fn poll_fullres_promotion_tx(&mut self, tx: &mut Tx) -> bool {
+        if self.apply_fullres_promotion_if_ready() {
+            self.sync_window_state(tx);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn open_image_path_tx(&mut self, path: PathBuf, tx: &mut Tx) {
         let restored_meta = PhotoMeta::load_sidecar(&path)
             .ok()
             .flatten()
             .unwrap_or_default();
         let decode_mode = Self::raw_decode_mode_for_recipe(&restored_meta.recipe);
-        let use_cache = decode_mode == RawDecodeMode::Linear || !is_raw_extension(&path);
 
-        let cached = if use_cache {
-            self.prefetch_cache
-                .lock()
-                .ok()
-                .and_then(|c| c.get(&path).cloned())
-        } else {
-            None
-        };
-
+        let cached = self.take_prefetched_image(&path, decode_mode);
         let decoded_res = match cached {
-            Some(img) => Ok(img),
-            None => load_file_proxy_with_mode(&path, None, decode_mode).map(Arc::new),
+            Some(img) => Ok((img, None)),
+            None => load_file_with_options_info(&path, Some(WORKING_DECODE_MAX_EDGE), decode_mode)
+                .map(|info| {
+                    (
+                        Arc::new(info.image),
+                        Some(([info.native_width, info.native_height], info.was_downscaled)),
+                    )
+                }),
         };
 
         match decoded_res {
-            Ok(decoded) => {
+            Ok((decoded, decoded_meta)) => {
                 let name = decoded.display_name.clone();
-                let dims = format!("{}×{}", decoded.width, decoded.height);
 
                 if self.demo_mode || !self.catalog.entries.iter().any(|e| e.path == path) {
                     self.demo_mode = false;
@@ -6512,14 +7201,26 @@ impl AppState {
                         self.catalog.select_index(pos);
                     }
                     self.thumbnails.clear();
+                    self.thumbnail_lru.clear();
                     self.populate_visible_thumbnails(24);
                 }
 
+                self.cancel_pending_fullres_promotion();
+                self.demo_display_name = None;
+                if let Some((native_dims, was_downscaled)) = decoded_meta {
+                    self.active_image_native_dims = Some(native_dims);
+                    self.active_image_is_working_proxy = was_downscaled;
+                } else {
+                    self.record_decoded_resolution_metadata(&path, &decoded);
+                }
+                let [disp_w, disp_h] = self.active_display_dims();
+                let dims = format!("{disp_w}×{disp_h}");
                 self.image = decoded;
                 self.image_generation = self.image_generation.wrapping_add(1);
                 self.active_raw_decode_mode = decode_mode;
                 self.recipe = restored_meta.recipe.clone();
                 self.saved_recipe = restored_meta.recipe;
+                self.rehydrate_studio_for_photo_switch();
                 self.refresh_user_profiles();
                 self.clear_transient_interactions();
                 self.reset_ai_select_for_photo_switch();
@@ -6555,8 +7256,13 @@ impl AppState {
                 self.demo_mode = false;
                 self.catalog.load_paths(Some(dir), paths);
                 self.thumbnails.clear();
+                self.thumbnail_lru.clear();
+                self.prefetch_gen.fetch_add(1, Ordering::AcqRel);
                 if let Ok(mut cache) = self.prefetch_cache.lock() {
                     cache.clear();
+                }
+                if let Ok(mut modes) = self.prefetch_modes.lock() {
+                    modes.clear();
                 }
                 self.populate_visible_thumbnails(32);
                 self.show_filmstrip = true;
@@ -6680,11 +7386,10 @@ impl AppState {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Alpine_Twilight_HDR.dng".to_owned());
-            let mut img = (*self.image).clone();
-            img.display_name = format!("{name} (Demo)");
-            self.image = Arc::new(img);
+            self.demo_display_name = Some(format!("{name} (Demo)"));
             self.recipe = entry.meta.recipe.clone();
             self.saved_recipe = entry.meta.recipe;
+            self.rehydrate_studio_for_photo_switch();
             self.clear_transient_interactions();
             self.reset_ai_select_for_photo_switch();
             crate::metadata_view::on_photo_switch(self);
@@ -6704,28 +7409,36 @@ impl AppState {
 
         let path = entry.path;
         let decode_mode = Self::raw_decode_mode_for_recipe(&entry.meta.recipe);
-        let use_cache = decode_mode == RawDecodeMode::Linear || !is_raw_extension(&path);
-        let cached = if use_cache {
-            self.prefetch_cache
-                .lock()
-                .ok()
-                .and_then(|c| c.get(&path).cloned())
-        } else {
-            None
-        };
+        let cached = self.take_prefetched_image(&path, decode_mode);
         let decoded_res = match cached {
-            Some(img) => Ok(img),
-            None => load_file_proxy_with_mode(&path, None, decode_mode).map(Arc::new),
+            Some(img) => Ok((img, None)),
+            None => load_file_with_options_info(&path, Some(WORKING_DECODE_MAX_EDGE), decode_mode)
+                .map(|info| {
+                    (
+                        Arc::new(info.image),
+                        Some(([info.native_width, info.native_height], info.was_downscaled)),
+                    )
+                }),
         };
         match decoded_res {
-            Ok(decoded) => {
+            Ok((decoded, decoded_meta)) => {
                 let name = decoded.display_name.clone();
-                let dims = format!("{}×{}", decoded.width, decoded.height);
+                self.cancel_pending_fullres_promotion();
+                self.demo_display_name = None;
+                if let Some((native_dims, was_downscaled)) = decoded_meta {
+                    self.active_image_native_dims = Some(native_dims);
+                    self.active_image_is_working_proxy = was_downscaled;
+                } else {
+                    self.record_decoded_resolution_metadata(&path, &decoded);
+                }
+                let [disp_w, disp_h] = self.active_display_dims();
+                let dims = format!("{disp_w}×{disp_h}");
                 self.image = decoded;
                 self.image_generation = self.image_generation.wrapping_add(1);
                 self.active_raw_decode_mode = decode_mode;
                 self.recipe = entry.meta.recipe.clone();
                 self.saved_recipe = entry.meta.recipe;
+                self.rehydrate_studio_for_photo_switch();
                 self.refresh_user_profiles();
                 self.clear_transient_interactions();
                 self.reset_ai_select_for_photo_switch();
@@ -6925,7 +7638,87 @@ impl AppState {
                 return;
             }
         }
-        match export_image_with_options(&self.image, &self.recipe, &dest, &options) {
+        let _ = self.apply_fullres_promotion_if_ready();
+        let needs_fullres = self.active_image_is_working_proxy && self.image.source_path.is_some();
+        if let Some(handle) = self.app_handle.clone() {
+            let image = Arc::clone(&self.image);
+            let is_proxy = self.active_image_is_working_proxy;
+            let decode_mode = self.active_raw_decode_mode;
+            let recipe = self.recipe.clone();
+            let label_owned = label.to_owned();
+            let toast_title = if needs_fullres {
+                "Decoding full resolution for export…"
+            } else {
+                "Exporting photo…"
+            };
+            self.status_message = Some(toast_title.to_owned());
+            self.push_toast(
+                toast_title,
+                Some(label_owned.clone()),
+                ToastTone::Info,
+                None,
+            );
+            self.schedule_toast_wakeup(tx);
+            self.bump_status_rev();
+            let _ = std::thread::Builder::new()
+                .name("rune-export-single".to_owned())
+                .spawn(move || {
+                    let result =
+                        Self::resolve_fullres_image_for_export_from(&image, is_proxy, decode_mode)
+                            .and_then(|export_img| {
+                                export_image_with_options(&export_img, &recipe, &dest, &options)
+                                    .map_err(|e| e.to_string())
+                            });
+                    handle.update_if(move |s, tx| {
+                        match result {
+                            Ok(()) => {
+                                let name = dest
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| dest.display().to_string());
+                                let msg = format!("Exported {name} ({label_owned})");
+                                s.status_message = Some(msg.clone());
+                                s.push_toast(
+                                    format!("Exported {name}"),
+                                    Some(label_owned),
+                                    ToastTone::Success,
+                                    Some((
+                                        "Reveal in Finder".to_owned(),
+                                        ToastAction::RevealPath(dest),
+                                    )),
+                                );
+                                s.schedule_toast_wakeup(tx);
+                                s.bump_status_rev();
+                                tx.announce(msg, LiveRegion::Polite);
+                            }
+                            Err(err_str) => {
+                                s.status_message = Some(format!("Export failed: {err_str}"));
+                                s.push_toast(
+                                    "Export failed",
+                                    Some(err_str),
+                                    ToastTone::Error,
+                                    None,
+                                );
+                                s.schedule_toast_wakeup(tx);
+                                s.bump_status_rev();
+                            }
+                        }
+                        true
+                    });
+                });
+            return;
+        }
+        let export_img = match self.resolve_fullres_image_for_export() {
+            Ok(img) => img,
+            Err(err) => {
+                self.status_message = Some(format!("Export decode failed: {err}"));
+                self.push_toast("Export failed", Some(err), ToastTone::Error, None);
+                self.schedule_toast_wakeup(tx);
+                self.bump_status_rev();
+                return;
+            }
+        };
+        match export_image_with_options(&export_img, &self.recipe, &dest, &options) {
             Ok(()) => {
                 let name = dest
                     .file_name()
@@ -6953,73 +7746,177 @@ impl AppState {
         }
     }
 
-    /// Generates thumbnails for up to `limit` catalog entries that don't have one cached yet.
+    /// Generates thumbnails for up to `limit` catalog entries that don't have one cached yet,
+    /// enforcing the bounded LRU cap (`MAX_THUMBNAIL_CACHE_ENTRIES`).
     fn populate_visible_thumbnails(&mut self, limit: usize) {
         let mut loaded = 0usize;
-        for entry in &self.catalog.entries {
+        let paths: Vec<PathBuf> = self
+            .catalog
+            .entries
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        for path in paths {
             if loaded >= limit {
                 break;
             }
-            if self.thumbnails.contains_key(&entry.path) {
+            if self.thumbnails.contains_key(&path) {
                 continue;
             }
-            if let Ok(thumb) = load_thumbnail(&entry.path, 220) {
-                self.thumbnails
-                    .insert(entry.path.clone(), thumbnail_to_pixels(thumb));
+            if let Ok(thumb) = load_thumbnail(&path, 220) {
+                self.insert_thumbnail_bounded(path, thumbnail_to_pixels(thumb));
                 loaded += 1;
             }
         }
     }
 
-    /// Prefetches adjacent catalog images on a background thread for instant `←`/`→` switching,
-    /// bounding cached full-resolution images to `MAX_PREFETCH_CACHE_ENTRIES` and deduplicating
-    /// in-flight decodes across rapid key repeats.
+    /// Prefetches adjacent catalog images on a **single serialized background worker**
+    /// (`mpsc` latest-request channel + `AtomicU64` generation token) at working resolution
+    /// (`WORKING_DECODE_MAX_EDGE`), honoring each neighbor's `RawDecodeMode` and bounding
+    /// cached memory to `MAX_PREFETCH_CACHE_BYTES` (`192 MiB`, max `2` entries).
     fn spawn_prefetch_neighbors(&self) {
         if self.demo_mode {
             return;
         }
-        let neighbors = self.catalog.neighbor_paths();
+        let keep_paths = self.catalog.neighbor_paths();
+        if keep_paths.is_empty() {
+            return;
+        }
+        let active_path = self.image.source_path.clone();
+        let neighbors: Vec<(PathBuf, RawDecodeMode)> = keep_paths
+            .iter()
+            .filter(|p| active_path.as_ref() != Some(*p))
+            .map(|path| {
+                let mode = self
+                    .catalog
+                    .entries
+                    .iter()
+                    .find(|e| &e.path == path)
+                    .map(|e| Self::raw_decode_mode_for_recipe(&e.meta.recipe))
+                    .unwrap_or(self.active_raw_decode_mode);
+                (path.clone(), mode)
+            })
+            .collect();
         if neighbors.is_empty() {
             return;
         }
-        let mut to_fetch = Vec::new();
-        for path in &neighbors {
-            let already_cached = self
-                .prefetch_cache
-                .lock()
-                .map(|c| c.contains_key(path))
-                .unwrap_or(true);
-            if already_cached {
-                continue;
-            }
-            let claimed = self
-                .prefetch_in_flight
-                .lock()
-                .map(|mut set| set.insert(path.clone()))
-                .unwrap_or(false);
-            if claimed {
-                to_fetch.push(path.clone());
-            }
-        }
-        if to_fetch.is_empty() {
+
+        let generation = self.prefetch_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let job = PrefetchJob {
+            generation,
+            neighbors,
+            keep_paths,
+            active_path,
+        };
+
+        let Ok(mut tx_guard) = self.prefetch_worker_tx.lock() else {
+            return;
+        };
+        if let Some(tx) = tx_guard.as_ref()
+            && tx.send(job).is_ok()
+        {
             return;
         }
 
+        // Lazily spawn the single serialized prefetch worker thread.
+        let (tx, rx) = mpsc::channel::<PrefetchJob>();
         let cache = Arc::clone(&self.prefetch_cache);
+        let modes = Arc::clone(&self.prefetch_modes);
         let in_flight = Arc::clone(&self.prefetch_in_flight);
-        std::thread::spawn(move || {
-            for path in to_fetch {
-                let decoded = load_file(&path);
-                if let Ok(img) = decoded
-                    && let Ok(mut guard) = cache.lock()
-                {
-                    insert_prefetch_bounded(&mut guard, path.clone(), Arc::new(img), &neighbors);
+        let gen_counter = Arc::clone(&self.prefetch_gen);
+        if std::thread::Builder::new()
+            .name("rune-prefetch".to_owned())
+            .spawn(move || {
+                while let Ok(mut job) = rx.recv() {
+                    // Collapse bursts of rapid `←`/`→` keypresses into the latest request.
+                    while let Ok(newer) = rx.try_recv() {
+                        job = newer;
+                    }
+                    if job.generation != gen_counter.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    for (path, mode) in &job.neighbors {
+                        if job.generation != gen_counter.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if job.active_path.as_ref() == Some(path) {
+                            continue;
+                        }
+                        let already_cached =
+                            cache
+                                .lock()
+                                .ok()
+                                .zip(modes.lock().ok())
+                                .is_some_and(|(c, m)| {
+                                    c.contains_key(path)
+                                        && (!is_raw_extension(path) || m.get(path) == Some(mode))
+                                });
+                        if already_cached {
+                            continue;
+                        }
+                        if let Ok(mut set) = in_flight.lock() {
+                            set.insert(path.clone());
+                        }
+                        let decoded =
+                            load_file_proxy_with_mode(path, Some(WORKING_DECODE_MAX_EDGE), *mode);
+                        if let Ok(mut set) = in_flight.lock() {
+                            set.remove(path);
+                        }
+                        if job.generation != gen_counter.load(Ordering::Acquire) {
+                            // Superseded while decoding: drop buffer immediately.
+                            break;
+                        }
+                        if let Ok(img) = decoded
+                            && let Ok(mut guard) = cache.lock()
+                        {
+                            if let Some(active) = job.active_path.as_deref() {
+                                guard.remove(active);
+                            }
+                            let inserted = insert_prefetch_bounded(
+                                &mut guard,
+                                path.clone(),
+                                Arc::new(img),
+                                &job.keep_paths,
+                            );
+                            if let Ok(mut m_guard) = modes.lock() {
+                                m_guard.retain(|k, _| guard.contains_key(k));
+                                if inserted {
+                                    m_guard.insert(path.clone(), *mode);
+                                }
+                            }
+                        }
+                    }
                 }
-                if let Ok(mut set) = in_flight.lock() {
-                    set.remove(&path);
-                }
-            }
-        });
+            })
+            .is_ok()
+        {
+            // Re-build a fresh job for the newly spawned worker (first send failed only if worker
+            // was not started yet or had exited).
+            let neighbors: Vec<(PathBuf, RawDecodeMode)> = self
+                .catalog
+                .neighbor_paths()
+                .iter()
+                .filter(|p| self.image.source_path.as_ref() != Some(*p))
+                .map(|path| {
+                    let mode = self
+                        .catalog
+                        .entries
+                        .iter()
+                        .find(|e| &e.path == path)
+                        .map(|e| Self::raw_decode_mode_for_recipe(&e.meta.recipe))
+                        .unwrap_or(self.active_raw_decode_mode);
+                    (path.clone(), mode)
+                })
+                .collect();
+            let retry_job = PrefetchJob {
+                generation,
+                neighbors,
+                keep_paths: self.catalog.neighbor_paths(),
+                active_path: self.image.source_path.clone(),
+            };
+            let _ = tx.send(retry_job);
+            *tx_guard = Some(tx);
+        }
     }
 }
 
@@ -7033,29 +7930,408 @@ pub(crate) fn hash_text_edit(edit: &TextEdit, h: &mut impl Hasher) {
     edit.preedit().hash(h);
 }
 
+/// Hashes every parameter of a [`rune_editor_core::CreativeLayerKind`] without heap
+/// allocation so MCP / CLI `kind` updates immediately invalidate the Selected Layer Inspector.
+pub(crate) fn hash_creative_layer_kind(
+    kind: &rune_editor_core::CreativeLayerKind,
+    h: &mut impl Hasher,
+) {
+    use rune_editor_core::{CreativeLayerKind, TextureStackMode};
+    std::mem::discriminant(kind).hash(h);
+    match kind {
+        CreativeLayerKind::Halation {
+            amount,
+            threshold,
+            radius,
+            scatter,
+            red_shift,
+            tint,
+        } => {
+            for v in [
+                *amount, *threshold, *radius, *scatter, *red_shift, tint[0], tint[1], tint[2],
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::Bloom {
+            amount,
+            threshold,
+            radius,
+            warmth,
+            contrast_preserve,
+        } => {
+            for v in [*amount, *threshold, *radius, *warmth, *contrast_preserve] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::LensBlur {
+            amount,
+            focus_center,
+            focus_radius,
+            feather,
+            tilt_deg,
+            linear_band,
+        } => {
+            for v in [
+                *amount,
+                focus_center[0],
+                focus_center[1],
+                *focus_radius,
+                *feather,
+                *tilt_deg,
+            ] {
+                v.to_bits().hash(h);
+            }
+            linear_band.hash(h);
+        }
+        CreativeLayerKind::ChromaticDispersion {
+            amount,
+            radial_falloff,
+            angle_deg,
+            cyan_red_balance,
+        } => {
+            for v in [*amount, *radial_falloff, *angle_deg, *cyan_red_balance] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::TonalHeadroom {
+            shadow_lift,
+            shadow_range_lo,
+            shadow_range_hi,
+            highlight_pull,
+            highlight_range_lo,
+            highlight_range_hi,
+        } => {
+            for v in [
+                *shadow_lift,
+                *shadow_range_lo,
+                *shadow_range_hi,
+                *highlight_pull,
+                *highlight_range_lo,
+                *highlight_range_hi,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::BaseSubstrate {
+            grain_texture_id,
+            grain_opacity,
+            halftone_texture_id,
+            halftone_opacity,
+            paper_texture_id,
+            paper_opacity,
+            scale,
+            orthogonal_weave,
+        } => {
+            grain_texture_id.hash(h);
+            halftone_texture_id.hash(h);
+            paper_texture_id.hash(h);
+            for v in [*grain_opacity, *halftone_opacity, *paper_opacity, *scale] {
+                v.to_bits().hash(h);
+            }
+            orthogonal_weave.hash(h);
+        }
+        CreativeLayerKind::TextureStack {
+            texture_id,
+            secondary_texture_id,
+            mode,
+            pass_count,
+            scale,
+            contrast,
+            randomize_passes,
+            tint,
+            tint_strength,
+        } => {
+            texture_id.hash(h);
+            secondary_texture_id.hash(h);
+            std::mem::discriminant(mode).hash(h);
+            if let TextureStackMode::Custom { passes } = mode {
+                passes.len().hash(h);
+                for p in passes {
+                    p.texture_id.hash(h);
+                    p.blend_mode.hash(h);
+                    p.opacity.to_bits().hash(h);
+                    p.fill_opacity.to_bits().hash(h);
+                    p.scale.to_bits().hash(h);
+                    p.rotation_deg.to_bits().hash(h);
+                    p.flip_x.hash(h);
+                    p.flip_y.hash(h);
+                    p.invert.hash(h);
+                    p.contrast.to_bits().hash(h);
+                    p.exposure_bias.to_bits().hash(h);
+                }
+            }
+            pass_count.hash(h);
+            randomize_passes.hash(h);
+            for v in [*scale, *contrast, tint[0], tint[1], tint[2], *tint_strength] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::AnalogGrain {
+            amount,
+            size,
+            roughness,
+            color_chroma,
+            shadow_weight,
+            highlight_rolloff,
+        } => {
+            for v in [
+                *amount,
+                *size,
+                *roughness,
+                *color_chroma,
+                *shadow_weight,
+                *highlight_rolloff,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::DustAndScratches {
+            dust_density,
+            hair_density,
+            scratch_density,
+            brightness,
+            size,
+            contrast,
+        } => {
+            for v in [
+                *dust_density,
+                *hair_density,
+                *scratch_density,
+                *brightness,
+                *size,
+                *contrast,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::LightLeak {
+            style,
+            amount,
+            position,
+            angle_deg,
+            spread,
+            color_a,
+            color_b,
+        } => {
+            std::mem::discriminant(style).hash(h);
+            for v in [
+                *amount,
+                position[0],
+                position[1],
+                *angle_deg,
+                *spread,
+                color_a[0],
+                color_a[1],
+                color_a[2],
+                color_b[0],
+                color_b[1],
+                color_b[2],
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::FilmLut {
+            profile_id,
+            strength,
+            shadow_toe_crush,
+            matte_white_cap,
+            dither,
+        } => {
+            profile_id.hash(h);
+            for v in [*strength, *shadow_toe_crush, *matte_white_cap, *dither] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::GradientMap {
+            stops,
+            preserve_luma,
+        } => {
+            stops.len().hash(h);
+            for st in stops {
+                st.pos.to_bits().hash(h);
+                for c in st.color {
+                    c.to_bits().hash(h);
+                }
+            }
+            preserve_luma.to_bits().hash(h);
+        }
+        CreativeLayerKind::Halftone {
+            pattern,
+            frequency,
+            angle_deg,
+            contrast,
+            dot_gain,
+            ink_color,
+            paper_color,
+            color_mix,
+        } => {
+            std::mem::discriminant(pattern).hash(h);
+            for v in [
+                *frequency,
+                *angle_deg,
+                *contrast,
+                *dot_gain,
+                ink_color[0],
+                ink_color[1],
+                ink_color[2],
+                paper_color[0],
+                paper_color[1],
+                paper_color[2],
+                *color_mix,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        CreativeLayerKind::BorderFrame {
+            style,
+            width,
+            aspect_inner,
+            roughness,
+            corner_radius,
+            color,
+            inner_shadow,
+        } => {
+            std::mem::discriminant(style).hash(h);
+            for v in [
+                *width,
+                *aspect_inner,
+                *roughness,
+                *corner_radius,
+                color[0],
+                color[1],
+                color[2],
+                *inner_shadow,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+    }
+}
+
+/// Hashes a [`LayerMaskItem`] (metadata + shape parameters + fast bounded raster fingerprint)
+/// so MCP / CLI mask mutations immediately refresh creative stack badges & inspectors.
+pub(crate) fn hash_layer_mask_item(mask: &LayerMaskItem, h: &mut impl Hasher) {
+    mask.enabled.hash(h);
+    std::mem::discriminant(&mask.op).hash(h);
+    mask.inverted.hash(h);
+    mask.feather.to_bits().hash(h);
+    std::mem::discriminant(&mask.shape).hash(h);
+    match &mask.shape {
+        MaskShape::Filled => {}
+        MaskShape::LinearGradient {
+            start,
+            end,
+            feather,
+        } => {
+            for v in [start[0], start[1], end[0], end[1], *feather] {
+                v.to_bits().hash(h);
+            }
+        }
+        MaskShape::RadialGradient {
+            center,
+            radius,
+            angle_deg,
+            feather,
+        } => {
+            for v in [
+                center[0], center[1], radius[0], radius[1], *angle_deg, *feather,
+            ] {
+                v.to_bits().hash(h);
+            }
+        }
+        MaskShape::LumaRange {
+            low,
+            high,
+            low_falloff,
+            high_falloff,
+        } => {
+            for v in [*low, *high, *low_falloff, *high_falloff] {
+                v.to_bits().hash(h);
+            }
+        }
+        MaskShape::BrushStrokes { strokes } => {
+            strokes.len().hash(h);
+            for dab in strokes.iter().take(64) {
+                for v in [dab.x, dab.y, dab.radius, dab.hardness, dab.opacity] {
+                    v.to_bits().hash(h);
+                }
+                dab.erase.hash(h);
+            }
+            if let Some(last) = strokes.last() {
+                for v in [last.x, last.y, last.radius, last.opacity] {
+                    v.to_bits().hash(h);
+                }
+            }
+        }
+        MaskShape::RasterMask {
+            width,
+            height,
+            data_b64,
+        } => {
+            width.hash(h);
+            height.hash(h);
+            let bytes = data_b64.as_bytes();
+            bytes.len().hash(h);
+            if bytes.len() <= 4096 {
+                bytes.hash(h);
+            } else {
+                // Fast O(1) strided fingerprint across large base64 raster payloads
+                bytes[..256].hash(h);
+                bytes[bytes.len() - 256..].hash(h);
+                let stride = (bytes.len() / 64).max(1);
+                let mut pos = 0usize;
+                while pos < bytes.len() {
+                    let end = (pos + 16).min(bytes.len());
+                    bytes[pos..end].hash(h);
+                    pos += stride;
+                }
+            }
+        }
+    }
+}
+
+/// Returns the pixel-buffer memory footprint (`rgba16f`) of a [`LinearImage`] in bytes.
+#[inline]
+pub(crate) fn linear_image_bytes(img: &LinearImage) -> usize {
+    img.rgba16f.len().saturating_mul(2)
+}
+
 /// Inserts `img` into `cache`, evicting stale non-neighbor entries so at most
-/// `MAX_PREFETCH_CACHE_ENTRIES` full-resolution linear buffers stay resident.
+/// `MAX_PREFETCH_CACHE_ENTRIES` buffers AND at most `MAX_PREFETCH_CACHE_BYTES`
+/// of `rgba16f` pixel memory stay resident. Returns `true` if `img` was stored.
 pub(crate) fn insert_prefetch_bounded(
     cache: &mut HashMap<PathBuf, Arc<LinearImage>>,
     path: PathBuf,
     img: Arc<LinearImage>,
     keep_paths: &[PathBuf],
-) {
-    if !cache.contains_key(&path) {
-        while cache.len() >= MAX_PREFETCH_CACHE_ENTRIES {
-            let victim = cache
-                .keys()
-                .find(|k| !keep_paths.contains(*k))
-                .or_else(|| cache.keys().next())
-                .cloned();
-            if let Some(k) = victim {
-                cache.remove(&k);
-            } else {
-                break;
+) -> bool {
+    let incoming_bytes = linear_image_bytes(&img);
+    if incoming_bytes > MAX_PREFETCH_CACHE_BYTES {
+        cache.remove(&path);
+        return false;
+    }
+    cache.remove(&path);
+    let mut total_bytes: usize = cache.values().map(|v| linear_image_bytes(v)).sum();
+    while cache.len() >= MAX_PREFETCH_CACHE_ENTRIES
+        || (total_bytes.saturating_add(incoming_bytes) > MAX_PREFETCH_CACHE_BYTES
+            && !cache.is_empty())
+    {
+        let victim = cache
+            .keys()
+            .find(|k| !keep_paths.contains(*k))
+            .or_else(|| cache.keys().next())
+            .cloned();
+        if let Some(k) = victim {
+            if let Some(removed) = cache.remove(&k) {
+                total_bytes = total_bytes.saturating_sub(linear_image_bytes(&removed));
             }
+        } else {
+            break;
         }
     }
     cache.insert(path, img);
+    true
 }
 
 fn thumbnail_to_pixels(thumb: ThumbnailRgba8) -> Pixels {
@@ -7919,8 +9195,8 @@ mod tests {
     fn studio_airy_progressive_disclosure_hovered_info_and_overlays_popover() {
         let mut s = AppState::default();
 
-        // 1. Calmer defaults: primary cards open, secondary cards collapsed
-        assert!(s.base_open);
+        // 1. Calmer defaults: primary cards open (<=2 per tab), secondary cards collapsed
+        assert!(!s.base_open);
         assert!(s.wb_open);
         assert!(s.tone_open);
         assert!(s.color_balance_open);
@@ -7930,9 +9206,11 @@ mod tests {
         assert!(s.rotate_open);
         assert!(s.layers_open);
         assert!(s.styles_open);
+        assert!(s.iptc_open);
 
         assert!(!s.levels_open);
         assert!(!s.curve_open);
+        assert!(!s.normalize.open);
         assert!(!s.hsl_open);
         assert!(!s.bw_open);
         assert!(!s.sharpen_open);
@@ -7947,11 +9225,16 @@ mod tests {
         assert!(!s.user_styles_open);
         assert!(!s.clipboard_open);
         assert!(!s.variants_open);
+        assert!(!s.batch_rename_open);
+        assert!(!s.smart_albums_open);
+        assert!(!s.studio_scope_open);
+        assert!(!s.workspace.config.solo_mode);
 
         // 2. Tier 1 inline Advanced disclosure defaults collapsed and toggles cleanly
         assert!(!s.tone_advanced_open);
         assert!(!s.levels_advanced_open);
         assert!(!s.sharpen_advanced_open);
+        assert!(!s.nr_advanced_open);
         assert!(!s.grain_advanced_open);
         assert!(!s.vignette_advanced_open);
         assert!(!s.keystone_advanced_open);
@@ -8450,5 +9733,243 @@ LUT_3D_SIZE 2
         assert!(!s.ai_select_invert);
         assert!(s.ai_select_target_layer.is_none());
         assert!(s.last_ai_mask_status.is_none());
+    }
+
+    #[test]
+    fn prefetch_cache_enforces_byte_budget_and_evicts_active_on_take() {
+        // Create two images whose combined rgba16f exceeds MAX_PREFETCH_CACHE_BYTES (192 MiB)
+        // by crafting lightweight Vec<f16> of 120 MiB each (60M f16s = 120 MiB).
+        let half_120m = 60 * 1024 * 1024;
+        let big_a = Arc::new(LinearImage {
+            width: 3840,
+            height: 2560,
+            rgba16f: vec![half::f16::ZERO; half_120m],
+            histogram_proxy: Vec::new(),
+            display_name: "a.arw".to_owned(),
+            source_path: Some(PathBuf::from("a.arw")),
+            format_label: "ARW".to_owned(),
+            exif: None,
+            camera_calibration: None,
+        });
+        let big_b = Arc::new(LinearImage {
+            width: 3840,
+            height: 2560,
+            rgba16f: vec![half::f16::ZERO; half_120m],
+            histogram_proxy: Vec::new(),
+            display_name: "b.arw".to_owned(),
+            source_path: Some(PathBuf::from("b.arw")),
+            format_label: "ARW".to_owned(),
+            exif: None,
+            camera_calibration: None,
+        });
+        let keep = vec![PathBuf::from("a.arw"), PathBuf::from("b.arw")];
+        let mut cache: HashMap<PathBuf, Arc<LinearImage>> = HashMap::new();
+        assert!(insert_prefetch_bounded(
+            &mut cache,
+            PathBuf::from("a.arw"),
+            big_a,
+            &keep
+        ));
+        assert_eq!(cache.len(), 1);
+        // Inserting a second 120 MiB image must evict the first so total <= 192 MiB.
+        assert!(insert_prefetch_bounded(
+            &mut cache,
+            PathBuf::from("b.arw"),
+            big_b,
+            &keep
+        ));
+        assert_eq!(cache.len(), 1);
+        assert!(cache.contains_key(&PathBuf::from("b.arw")));
+        let total: usize = cache.values().map(|v| linear_image_bytes(v)).sum();
+        assert!(total <= MAX_PREFETCH_CACHE_BYTES);
+
+        // Taking the active photo evicts it from prefetch_cache so active + prefetch never duplicate.
+        let s = AppState::default();
+        let small = Arc::new(generate_demo_hdr_scene(16, 16));
+        {
+            let mut guard = s.prefetch_cache.lock().unwrap();
+            guard.insert(PathBuf::from("shot.arw"), Arc::clone(&small));
+        }
+        let taken = s.take_prefetched_image(Path::new("shot.arw"), RawDecodeMode::Linear);
+        assert!(taken.is_some());
+        assert!(
+            !s.prefetch_cache
+                .lock()
+                .unwrap()
+                .contains_key(&PathBuf::from("shot.arw"))
+        );
+    }
+
+    #[test]
+    fn thumbnail_cache_enforces_lru_cap() {
+        let mut s = AppState::default();
+        s.thumbnails.clear();
+        s.thumbnail_lru.clear();
+        for i in 0..(MAX_THUMBNAIL_CACHE_ENTRIES + 12) {
+            let p = PathBuf::from(format!("/tmp/thumb_{i:04}.dng"));
+            s.insert_thumbnail_bounded(p, Pixels::new());
+        }
+        assert_eq!(s.thumbnails.len(), MAX_THUMBNAIL_CACHE_ENTRIES);
+        assert_eq!(s.thumbnail_lru.len(), MAX_THUMBNAIL_CACHE_ENTRIES);
+        assert!(
+            !s.thumbnails
+                .contains_key(&PathBuf::from("/tmp/thumb_0000.dng"))
+        );
+        assert!(s.thumbnails.contains_key(&PathBuf::from(format!(
+            "/tmp/thumb_{:04}.dng",
+            MAX_THUMBNAIL_CACHE_ENTRIES + 11
+        ))));
+    }
+
+    #[test]
+    fn working_proxy_export_decodes_full_native_and_promotion_guards_generation() {
+        // Write a real 64x48 PNG to disk, then attach a 16x12 working proxy in AppState.
+        let tmp = std::env::temp_dir().join(format!(
+            "rune_working_proxy_export_{}.png",
+            std::process::id()
+        ));
+        let full_src = generate_demo_hdr_scene(64, 48);
+        export_image_with_options(
+            &full_src,
+            &DevelopRecipe::default(),
+            &tmp,
+            &ExportOptions {
+                format: ExportFormat::Png16,
+                ..ExportOptions::default()
+            },
+        )
+        .expect("write native test PNG");
+
+        let mut proxy = generate_demo_hdr_scene(16, 12);
+        proxy.source_path = Some(tmp.clone());
+        let mut s = AppState {
+            demo_mode: false,
+            image: Arc::new(proxy),
+            ..AppState::default()
+        };
+        s.record_decoded_resolution_metadata(&tmp, &s.image.clone());
+        assert!(s.active_image_is_working_proxy);
+        assert_eq!(s.active_display_dims(), [64, 48]);
+
+        // Lossless export resolver MUST decode native 64x48 from disk, NOT 16x12 proxy!
+        let export_img = s
+            .resolve_fullres_image_for_export()
+            .expect("fullres export decode");
+        assert_eq!((export_img.width, export_img.height), (64, 48));
+
+        // Stale promotion sequence must be discarded silently.
+        let current_seq = s.fullres_promo_seq.load(Ordering::Acquire);
+        *s.fullres_promo_result.lock().unwrap() = Some(FullResPromotionResult {
+            seq: current_seq.wrapping_add(99),
+            path: tmp.clone(),
+            mode: s.active_raw_decode_mode,
+            result: Ok(Arc::clone(&export_img)),
+        });
+        assert!(!s.apply_fullres_promotion_if_ready());
+        assert!(s.active_image_is_working_proxy);
+        assert_eq!((s.image.width, s.image.height), (16, 12));
+
+        // Failed promotion MUST clear `fullres_promo_in_flight` and report status so retry works.
+        s.fullres_promo_in_flight = Some((tmp.clone(), s.active_raw_decode_mode, current_seq));
+        *s.fullres_promo_result.lock().unwrap() = Some(FullResPromotionResult {
+            seq: current_seq,
+            path: tmp.clone(),
+            mode: s.active_raw_decode_mode,
+            result: Err("simulated I/O error".to_owned()),
+        });
+        assert!(s.apply_fullres_promotion_if_ready());
+        assert!(s.fullres_promo_in_flight.is_none());
+        assert!(s.active_image_is_working_proxy);
+        assert!(
+            s.status_message
+                .as_deref()
+                .is_some_and(|m| m.contains("simulated I/O error"))
+        );
+
+        // Current promotion sequence swaps in native full-res smoothly and clears proxy flag.
+        *s.fullres_promo_result.lock().unwrap() = Some(FullResPromotionResult {
+            seq: current_seq,
+            path: tmp.clone(),
+            mode: s.active_raw_decode_mode,
+            result: Ok(Arc::clone(&export_img)),
+        });
+        assert!(s.apply_fullres_promotion_if_ready());
+        assert!(!s.active_image_is_working_proxy);
+        assert_eq!((s.image.width, s.image.height), (64, 48));
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn probe_failure_safety_net_flags_working_edge_decode_as_proxy() {
+        let missing = PathBuf::from("/nonexistent/unprobable_raw_frame.dng");
+        let mut s = AppState::default();
+
+        // Small image whose header probe fails is NOT flagged as a proxy.
+        let small = generate_demo_hdr_scene(64, 48);
+        s.record_decoded_resolution_metadata(&missing, &small);
+        assert!(!s.active_image_is_working_proxy);
+
+        // Image hitting WORKING_DECODE_MAX_EDGE - 1 when header probe fails IS flagged as proxy
+        // so exports always re-decode native full resolution from disk.
+        let mut cap_img = generate_demo_hdr_scene(4, 4);
+        cap_img.width = WORKING_DECODE_MAX_EDGE - 1;
+        cap_img.height = 2560;
+        s.record_decoded_resolution_metadata(&missing, &cap_img);
+        assert!(s.active_image_is_working_proxy);
+    }
+
+    #[test]
+    fn on_rest_reclaim_delays_sam_eviction_until_idle_threshold_and_tool_inactive() {
+        // Recently used AI Select (10s ago) must NOT be evicted on rest.
+        let mut s = AppState {
+            active_tool: CanvasTool::Hand,
+            last_ai_select_used: Some(Instant::now() - Duration::from_secs(10)),
+            ..AppState::default()
+        };
+        let _ = s.on_rest_reclaim();
+        assert!(
+            s.last_ai_select_used.is_some(),
+            "SAM session must not be evicted after only 10s idle"
+        );
+
+        // Even after >= 120s, if AI Select tool is still active, keep SAM warm.
+        s.active_tool = CanvasTool::AiSelect;
+        s.last_ai_select_used =
+            Some(Instant::now() - SAM_IDLE_EVICT_AFTER - Duration::from_secs(5));
+        let _ = s.on_rest_reclaim();
+        assert!(
+            s.last_ai_select_used.is_some(),
+            "SAM session must stay warm while AI Select tool is active"
+        );
+
+        // Once AI Select is inactive AND >= 120s idle has elapsed, evict and clear timestamp.
+        s.active_tool = CanvasTool::Hand;
+        let _ = s.on_rest_reclaim();
+        assert!(
+            s.last_ai_select_used.is_none(),
+            "SAM session should evict once inactive and >= 120s idle"
+        );
+    }
+
+    #[test]
+    fn studio_inspector_region_key_is_invariant_to_canvas_hover() {
+        let mut s = AppState {
+            viewport_rect_pts: [800.0, 600.0],
+            viewport_scale: 1.0,
+            ..AppState::default()
+        };
+        s.set_workspace_mode(WorkspaceMode::Studio);
+        assert!(s.is_studio_mode());
+        let ctrl_before = s.inspector_controls_region_key();
+        let insp_before = s.inspector_region_key_with(ctrl_before);
+        assert!(s.update_cursor_readout_changed(400.0, 300.0));
+        let ctrl_after = s.inspector_controls_region_key();
+        let insp_after = s.inspector_region_key_with(ctrl_after);
+        assert_eq!(ctrl_before, ctrl_after);
+        assert_eq!(
+            insp_before, insp_after,
+            "Studio mode inspector key must not rebuild on 120Hz canvas hover"
+        );
     }
 }
