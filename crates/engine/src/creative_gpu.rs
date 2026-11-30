@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
+use half::f16;
 use rune_editor_core::creative::{
     CreativeLayer, CreativeLayerKind, CreativeStage, MAX_CREATIVE_LAYERS, MAX_GRADIENT_MAP_STOPS,
     MAX_TEXTURE_PASSES, TextureStackMode,
@@ -31,10 +32,16 @@ const CREATIVE_SPATIAL_WGSL: &str = include_str!("../../../shaders/creative_spat
 const CREATIVE_COMPOSE_WGSL: &str = include_str!("../../../shaders/creative_compose.wgsl");
 
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const CREATIVE_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const CREATIVE_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const FIT_HDR_MAX_EDGE: u32 = 2560;
-const ZOOM_HDR_MAX_EDGE: u32 = 4096;
+const ZOOM_HDR_MAX_EDGE: u32 = 6144;
 const HDR_SIZE_BUCKET: u32 = 128;
+/// Minimum ratio (`0.75`, i.e. within 25% slack) before shrinking an existing HDR target during
+/// interactive zoom/resize so pinch-zoom never thrashes Pass 1+2 on every 128px bucket step.
+const ZOOM_HYSTERESIS_MIN_RATIO: f32 = 0.75;
+/// Headroom multiplier when growing an active zoomed HDR target so continuous pinch-in crosses
+/// far fewer reallocation boundaries.
+const ZOOM_GROW_HEADROOM: f32 = 1.25;
 const MAX_CREATIVE_LUT_SLOTS: usize = 4;
 const BUILTIN_TEX_COUNT: usize = 14;
 const PROC_TEX_COUNT: usize = 6;
@@ -1013,11 +1020,11 @@ impl CreativeGpuState {
             }
         }
 
-        // 1x1x1 dummy Rgba8Unorm D2Array used when no creative layer has spatial masks (0 MB idle VRAM).
-        // The real compact 512x512xN Rgba8Unorm array (N = active spatial layers, 1 MiB/slice vs 24 MiB
-        // eager Rgba16Float) is allocated lazily.
+        // 1x1x1 dummy Rgba16Float D2Array used when no creative layer has spatial masks (0 B idle VRAM).
+        // The real compact 512x512xN Rgba16Float array (N = active spatial layers only, 2 MiB/slice vs
+        // 24 MiB eager 12-slice allocation) is allocated lazily to eliminate 8-bit feather banding.
         let creative_mask_dummy_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor creative mask dummy 1x1x1 rgba8unorm"),
+            label: Some("rune-editor creative mask dummy 1x1x1 rgba16f"),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -1209,7 +1216,7 @@ impl CreativeGpuState {
                 }
                 let tile_sz = LAYER_MASK_TILE_SIZE as u32;
                 let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("rune-editor creative mask array rgba8unorm"),
+                    label: Some("rune-editor creative mask array rgba16f"),
                     size: wgpu::Extent3d {
                         width: tile_sz,
                         height: tile_sz,
@@ -1232,7 +1239,7 @@ impl CreativeGpuState {
             }
             let (tex, _, _) = self.creative_mask_atlas.as_ref().unwrap();
             let tile_sz = LAYER_MASK_TILE_SIZE as u32;
-            for (slice_idx, tile_rgba8) in baked_layers {
+            for (slice_idx, tile_rgba16f) in baked_layers {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: tex,
@@ -1244,10 +1251,10 @@ impl CreativeGpuState {
                         },
                         aspect: wgpu::TextureAspect::All,
                     },
-                    bytemuck::cast_slice(&tile_rgba8),
+                    bytemuck::cast_slice(&tile_rgba16f),
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(tile_sz * 4),
+                        bytes_per_row: Some(tile_sz * 8),
                         rows_per_image: Some(tile_sz),
                     },
                     wgpu::Extent3d {
@@ -1335,9 +1342,13 @@ impl CreativeGpuState {
         // Ensure creative layer mask atlas is up to date before Pass 2 & Pass 3
         self.ensure_creative_masks_uploaded(device, queue, &sanitized);
 
-        // Compute viewport-adaptive HDR frame dimensions (<=2560px fit, <=4096px zoom/loupe)
+        // Compute viewport-adaptive HDR frame dimensions with pinch-zoom hysteresis:
+        // <=2560px at fit, up to min(photo_long, max_dim.min(6144)) on moderate zoom,
+        // and crisp 1:1 up to min(photo_long, max_dim) when effective pixel scale >= 0.95.
         let max_dim = device.limits().max_texture_dimension_2d;
-        let (hdr_w, hdr_h) = compute_hdr_size(image_size, base_uniforms, max_dim);
+        let current_hdr = self.developed_hdr.as_ref().map(|t| (t.width, t.height));
+        let (hdr_w, hdr_h) =
+            resolve_hdr_size_with_hysteresis(image_size, base_uniforms, max_dim, current_hdr);
 
         // Reallocate offscreen HDR texture only when dimensions change (release old targets first!)
         let need_hdr_alloc = self
@@ -2589,11 +2600,34 @@ fn begin_hdr_pass<'e>(
     })
 }
 
-pub(crate) fn compute_hdr_size(
+struct HdrSizingContext {
+    fw: f32,
+    fh: f32,
+    photo_w: u32,
+    photo_h: u32,
+    photo_long: f32,
+    zoomed_or_loupe: bool,
+    max_cap: u32,
+    desired: (u32, u32),
+}
+
+fn scale_frame_to_long_edge(fw: f32, fh: f32, photo_long: f32, target_long: f32) -> (u32, u32) {
+    if photo_long > target_long {
+        let s = target_long / photo_long;
+        (
+            (fw * s).round().max(1.0) as u32,
+            (fh * s).round().max(1.0) as u32,
+        )
+    } else {
+        (fw.round().max(1.0) as u32, fh.round().max(1.0) as u32)
+    }
+}
+
+fn compute_hdr_sizing_context(
     image_size: [u32; 2],
     uniforms: &DevelopUniforms,
     max_dim: u32,
-) -> (u32, u32) {
+) -> HdrSizingContext {
     let img_w = image_size[0].max(1) as f32;
     let img_h = image_size[1].max(1) as f32;
     let rot_q = (uniforms.geo_xform[1].round() as u32) % 4;
@@ -2613,28 +2647,25 @@ pub(crate) fn compute_hdr_size(
         ((ori_w * cw).round().max(1.0), (ori_h * ch).round().max(1.0))
     };
 
+    let photo_w = fw.round().max(1.0) as u32;
+    let photo_h = fh.round().max(1.0) as u32;
     let photo_long = fw.max(fh);
     let zoom = uniforms.camera[0].max(0.05);
     let loupe_enabled = uniforms.viewport_extra[1] > 0.5;
     let zoomed_or_loupe = zoom > 1.05 || loupe_enabled;
-    let max_cap = max_dim.clamp(
-        1,
-        if zoomed_or_loupe {
-            ZOOM_HDR_MAX_EDGE
-        } else {
-            FIT_HDR_MAX_EDGE
-        },
-    );
+    let max_dim = max_dim.max(1);
 
-    // Viewport-adaptive HDR sizing: size interactive targets to `min(photo_dims, ceil(fit_px * 1.25))`
-    // capped at 2560px at fit (~33 MiB vs 85-308 MiB) and 4096px max when zoomed/loupe (never 8192px!).
-    // Small/parity test images where `slot >= photo_dims` stay exact 1:1.
     let (vp_w, vp_h) = if uniforms.slot_rect[2] > 1.0 && uniforms.slot_rect[3] > 1.0 {
         (uniforms.slot_rect[2], uniforms.slot_rect[3])
     } else if uniforms.dims[0] > 1.0 && uniforms.dims[1] > 1.0 {
         (uniforms.dims[0], uniforms.dims[1])
     } else {
-        (max_cap as f32, max_cap as f32)
+        let fallback_cap = if zoomed_or_loupe {
+            max_dim.min(ZOOM_HDR_MAX_EDGE)
+        } else {
+            max_dim.min(FIT_HDR_MAX_EDGE)
+        };
+        (fallback_cap as f32, fallback_cap as f32)
     };
 
     let fit_scale = (vp_w / fw).min(vp_h / fh);
@@ -2645,8 +2676,20 @@ pub(crate) fn compute_hdr_size(
     } else {
         1.0
     };
-    let desired_long = (photo_long * fit_scale * eff_zoom * 1.25).ceil().max(1.0);
+    let effective_pixel_scale = fit_scale * eff_zoom;
 
+    // Fit view stays strictly capped at 2560px (~33 MiB, zero 8K bloat at fit).
+    // Moderate zoom allows up to min(photo_long, max_dim.min(6144)).
+    // Crisp 1:1 / 200% zoom or loupe (effective_pixel_scale >= 0.95) allows up to min(photo_long, max_dim).
+    let max_cap = if !zoomed_or_loupe {
+        max_dim.min(FIT_HDR_MAX_EDGE)
+    } else if effective_pixel_scale >= 0.95 {
+        max_dim
+    } else {
+        max_dim.min(ZOOM_HDR_MAX_EDGE)
+    };
+
+    let desired_long = (photo_long * effective_pixel_scale * 1.25).ceil().max(1.0);
     let target_long = if desired_long >= photo_long {
         photo_long.min(max_cap as f32)
     } else {
@@ -2654,16 +2697,90 @@ pub(crate) fn compute_hdr_size(
         let bucketed = raw.div_ceil(HDR_SIZE_BUCKET) * HDR_SIZE_BUCKET;
         (bucketed.min(max_cap) as f32).min(photo_long)
     };
+    let desired = scale_frame_to_long_edge(fw, fh, photo_long, target_long);
 
-    if photo_long > target_long {
-        let s = target_long / photo_long;
-        (
-            (fw * s).round().max(1.0) as u32,
-            (fh * s).round().max(1.0) as u32,
-        )
-    } else {
-        (fw.round().max(1.0) as u32, fh.round().max(1.0) as u32)
+    HdrSizingContext {
+        fw,
+        fh,
+        photo_w,
+        photo_h,
+        photo_long,
+        zoomed_or_loupe,
+        max_cap,
+        desired,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn compute_hdr_size(
+    image_size: [u32; 2],
+    uniforms: &DevelopUniforms,
+    max_dim: u32,
+) -> (u32, u32) {
+    compute_hdr_sizing_context(image_size, uniforms, max_dim).desired
+}
+
+/// Resolves the offscreen HDR target size with hysteresis so continuous pinch-zoom reuses an
+/// existing slightly larger target (within 25%) and grows with 25% headroom rather than
+/// reallocating and re-running Pass 1+2 on every 128px step, while immediately shrinking back
+/// down to `<= 2560px` fit when `zoom <= 1.05 && !loupe_enabled`.
+pub(crate) fn resolve_hdr_size_with_hysteresis(
+    image_size: [u32; 2],
+    uniforms: &DevelopUniforms,
+    max_dim: u32,
+    current: Option<(u32, u32)>,
+) -> (u32, u32) {
+    let ctx = compute_hdr_sizing_context(image_size, uniforms, max_dim);
+    let Some((cur_w, cur_h)) = current else {
+        return ctx.desired;
+    };
+    let (want_w, want_h) = ctx.desired;
+    if (cur_w, cur_h) == (want_w, want_h) {
+        return (cur_w, cur_h);
+    }
+
+    // Reallocate immediately if aspect ratio changed (crop/rotation/photo switch) or current target
+    // exceeds the active photo's native frame dimensions.
+    let cur_aspect = cur_w as f32 / cur_h.max(1) as f32;
+    let want_aspect = want_w as f32 / want_h.max(1) as f32;
+    if (cur_aspect - want_aspect).abs() > 0.02 || cur_w > ctx.photo_w || cur_h > ctx.photo_h {
+        return ctx.desired;
+    }
+
+    let cur_long = cur_w.max(cur_h);
+    let want_long = want_w.max(want_h);
+
+    if !ctx.zoomed_or_loupe {
+        // Returned to fit view: shrink immediately if holding an oversized zoom target (>2560px).
+        if cur_long > FIT_HDR_MAX_EDGE {
+            return ctx.desired;
+        }
+        // Within fit range, keep an existing slightly larger target within 25% across minor window jitter.
+        if want_w <= cur_w
+            && want_h <= cur_h
+            && (want_long as f32) >= (cur_long as f32 * ZOOM_HYSTERESIS_MIN_RATIO)
+        {
+            return (cur_w, cur_h);
+        }
+        return ctx.desired;
+    }
+
+    // Zoomed / loupe active: respect device cap, reuse existing target within 25% slack, or grow
+    // with 25% headroom to amortize smooth pinch-zoom steps.
+    if cur_long > ctx.max_cap {
+        return ctx.desired;
+    }
+    if want_w <= cur_w && want_h <= cur_h {
+        if (want_long as f32) >= (cur_long as f32 * ZOOM_HYSTERESIS_MIN_RATIO) {
+            return (cur_w, cur_h);
+        }
+        return ctx.desired;
+    }
+
+    let grown_raw = ((want_long as f32 * ZOOM_GROW_HEADROOM).ceil() as u32).min(ctx.max_cap);
+    let grown_bucket = grown_raw.div_ceil(HDR_SIZE_BUCKET) * HDR_SIZE_BUCKET;
+    let grown_long = (grown_bucket.min(ctx.max_cap) as f32).min(ctx.photo_long);
+    scale_frame_to_long_edge(ctx.fw, ctx.fh, ctx.photo_long, grown_long)
 }
 
 /// Computes a cache key covering ONLY Pass 1 inputs (`image_generation`, HDR size, base develop
@@ -2845,12 +2962,12 @@ fn write_creative_lut_slot(
     );
 }
 
-type BakedMaskTile = (u32, Vec<[u8; 4]>);
+type BakedMaskTile = (u32, Vec<[f16; 4]>);
 
-/// Bakes each creative layer's spatial mask items into per-item RGBA8Unorm channels (`0..4`) of a
-/// compact `512×512` array slice (`0..active_spatial_count`, 1 MiB/slice vs 24 MiB eager RGBA16F),
-/// preserving ordered evaluation of mixed `Add`/`Subtract`/`Intersect` chains matching
-/// `creative_math::PreparedLayerMasks::evaluate`.
+/// Bakes each creative layer's spatial mask items into per-item `Rgba16Float` channels (`0..4`) of
+/// a compact `512×512` array slice (`0..active_spatial_count`, 2 MiB/slice vs 24 MiB eager
+/// 12-slice allocation), preserving f16 feather precision and ordered evaluation of mixed
+/// `Add`/`Subtract`/`Intersect` chains matching `creative_math::PreparedLayerMasks::evaluate`.
 fn bake_creative_mask_atlas(
     layers: &[CreativeLayer],
 ) -> (Vec<BakedMaskTile>, [CreativeMaskMeta; MAX_CREATIVE_LAYERS]) {
@@ -2909,13 +3026,13 @@ fn bake_creative_mask_atlas(
             continue;
         }
 
-        let mut tile = vec![[0u8; 4]; tile_sz * tile_sz];
+        let mut tile = vec![[f16::ZERO; 4]; tile_sz * tile_sz];
         for ly in 0..tile_sz {
             let v = ly as f32 / denom;
             let row_off = ly * tile_sz;
             for lx in 0..tile_sz {
                 let u = lx as f32 / denom;
-                let mut channels = [0u8; 4];
+                let mut channels = [f16::ZERO; 4];
                 for &(slot_idx, item, ref raster_opt) in &spatial_slots {
                     let mut val = if let Some((rw, rh, bytes)) = raster_opt {
                         sample_raster_u8_local(bytes, *rw, *rh, u, v)
@@ -2927,7 +3044,7 @@ fn bake_creative_mask_atlas(
                     if item.inverted {
                         val = 1.0 - val;
                     }
-                    channels[slot_idx] = (val.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    channels[slot_idx] = f16::from_f32(val.clamp(0.0, 1.0));
                 }
                 tile[row_off + lx] = channels;
             }

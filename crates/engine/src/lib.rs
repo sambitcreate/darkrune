@@ -114,7 +114,7 @@ pub struct DevelopUniforms {
     pub detail_nr: [f32; 4],
     /// Lens optics `[sharpness_falloff, diffraction, hide_distorted_zoom, keystone_skew]`.
     pub optics_ext: [f32; 4],
-    /// Reconstruction `[highlight_recovery, 0.0, 0.0, 0.0]`.
+    /// Reconstruction & proxy-to-native scale `[highlight_recovery, native_w, native_h, detail_scale]`.
     pub recon_ext: [f32; 4],
     /// Viewer soft proof `[profile (0..4), gamut_warning (0/1), ink_limit (1.5..4), 0.0]`
     /// (see `rune_editor_core::soft_proof`).
@@ -467,9 +467,35 @@ impl DevelopUniforms {
             profile_params,
             detail_nr: rune_editor_core::detail_ext::detail_nr_uniform(recipe),
             optics_ext: rune_editor_core::detail_ext::optics_ext_uniform(recipe, image_size),
-            recon_ext: rune_editor_core::detail_ext::recon_ext_uniform(recipe),
+            recon_ext: {
+                let mut r = rune_editor_core::detail_ext::recon_ext_uniform(recipe);
+                r[1] = image_size[0].max(1) as f32;
+                r[2] = image_size[1].max(1) as f32;
+                r[3] = 1.0;
+                r
+            },
             soft_proof: camera.soft_proof.to_uniform(),
         }
+    }
+
+    /// Sets the photo's native full-resolution dimensions (`[width, height]`) so downscaled
+    /// working proxies scale spatial detail offsets (`detail_scale = clamp(proxy_long / native_long, 0.05, 1.0)`)
+    /// and photographic film grain coordinates identically to native full-resolution exports.
+    pub fn with_native_dims(mut self, native_size: [u32; 2]) -> Self {
+        if native_size[0] == 0 || native_size[1] == 0 {
+            return self;
+        }
+        let nw = native_size[0] as f32;
+        let nh = native_size[1] as f32;
+        let pw = self.dims[2].max(1.0);
+        let ph = self.dims[3].max(1.0);
+        let proxy_long = pw.max(ph);
+        let native_long = nw.max(nh);
+        let detail_scale = (proxy_long / native_long).clamp(0.05, 1.0);
+        self.recon_ext[1] = nw;
+        self.recon_ext[2] = nh;
+        self.recon_ext[3] = detail_scale;
+        self
     }
 }
 
@@ -1362,8 +1388,32 @@ mod tests {
         target_w: u32,
         target_h: u32,
     ) -> Vec<[f32; 4]> {
-        render_offscreen_rgba32f_with_profiles_dir(
-            device, queue, gpu, camera, recipe, target_w, target_h, None,
+        render_offscreen_rgba32f_full(
+            device, queue, gpu, camera, recipe, target_w, target_h, None, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_offscreen_rgba32f_with_native_dims(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        gpu: &mut DevelopGpuResources,
+        camera: &ViewportCamera,
+        recipe: &DevelopRecipe,
+        target_w: u32,
+        target_h: u32,
+        native_dims: [u32; 2],
+    ) -> Vec<[f32; 4]> {
+        render_offscreen_rgba32f_full(
+            device,
+            queue,
+            gpu,
+            camera,
+            recipe,
+            target_w,
+            target_h,
+            None,
+            Some(native_dims),
         )
     }
 
@@ -1377,6 +1427,31 @@ mod tests {
         target_w: u32,
         target_h: u32,
         profiles_dir: Option<&Path>,
+    ) -> Vec<[f32; 4]> {
+        render_offscreen_rgba32f_full(
+            device,
+            queue,
+            gpu,
+            camera,
+            recipe,
+            target_w,
+            target_h,
+            profiles_dir,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_offscreen_rgba32f_full(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        gpu: &mut DevelopGpuResources,
+        camera: &ViewportCamera,
+        recipe: &DevelopRecipe,
+        target_w: u32,
+        target_h: u32,
+        profiles_dir: Option<&Path>,
+        native_dims: Option<[u32; 2]>,
     ) -> Vec<[f32; 4]> {
         gpu.ensure_curve_lut_uploaded(queue, recipe);
         gpu.ensure_layer_masks_uploaded(queue, recipe);
@@ -1397,7 +1472,7 @@ mod tests {
         });
         let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let uniforms = DevelopUniforms::build_with_profiles_dir(
+        let mut uniforms = DevelopUniforms::build_with_profiles_dir(
             [0.0, 0.0, target_w as f32, target_h as f32],
             [target_w, target_h],
             gpu.image_size(),
@@ -1406,6 +1481,9 @@ mod tests {
             false,
             profiles_dir,
         );
+        if let Some(native) = native_dims {
+            uniforms = uniforms.with_native_dims(native);
+        }
         queue.write_buffer(gpu.uniform_buffer(), 0, bytemuck::bytes_of(&uniforms));
 
         let unpadded_bpr = target_w * 16;

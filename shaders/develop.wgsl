@@ -90,7 +90,7 @@ struct DevelopUniforms {
     detail_nr: vec4<f32>,
     // Lens optics: [sharpness_falloff (0..1), diffraction (0..1), hide_distorted_zoom (<=1), keystone_skew (-1..1)]
     optics_ext: vec4<f32>,
-    // Reconstruction: [highlight_recovery (0..1), 0.0, 0.0, 0.0]
+    // Reconstruction & proxy-to-native scale: [highlight_recovery (0..1), native_w, native_h, detail_scale (0.05..1.0)]
     recon_ext: vec4<f32>,
     // Viewer soft proof: [profile (0=off,1=sRGB,2=P3,3=AdobeRGB,4=CMYK), gamut_warning (0/1), ink_limit (1.5..4), 0.0]
     soft_proof: vec4<f32>,
@@ -743,6 +743,17 @@ fn highlight_reconstruct(center: vec3<f32>, img_uv: vec2<f32>, texel: vec2<f32>,
     return center + max(rec - center, vec3<f32>(0.0)) * (vec3<f32>(1.0) - mc) * amount;
 }
 
+fn proxy_detail_scale() -> f32 {
+    return select(1.0, clamp(u.recon_ext.w, 0.05, 1.0), u.recon_ext.w > 0.001);
+}
+
+fn native_photo_dims() -> vec2<f32> {
+    return vec2<f32>(
+        select(max(u.dims.z, 1.0), u.recon_ext.y, u.recon_ext.y > 0.5),
+        select(max(u.dims.w, 1.0), u.recon_ext.z, u.recon_ext.z > 0.5),
+    );
+}
+
 // Fast single-pass spatial Detail (Noise Reduction, Clarity, Structure, Unsharp Mask Sharpening).
 // Completely bypassed when all controls are inactive (zero texture fetch overhead).
 fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f32>) -> vec3<f32> {
@@ -779,7 +790,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
         return center_rgb;
     }
 
-    let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0));
+    let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0)) * proxy_detail_scale();
     var rgb = max(center_rgb, vec3<f32>(0.0));
 
     // Tight 4-tap cardinal samples (fetched only when NR, Structure, Purple Fringing, or 1px Sharpening is active)
@@ -1662,7 +1673,7 @@ fn apply_develop_hdr(
         var local_mid_ratio = 1.0;
         var local_hp_rel = 0.0;
         if need_local_detail {
-            let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0));
+            let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0)) * proxy_detail_scale();
             let y_src = max(luma709(src_rgb), 1e-5);
             let y_tight = 0.25 * (
                 luma709(sample_clean_source(img_uv - vec2<f32>(0.0, texel.y)))
@@ -1723,11 +1734,11 @@ fn apply_develop_hdr(
         rgb *= vig_gain;
     }
 
-    // 12. Photographic Film Grain (6 emulsion profiles + Granularity)
+    // 12. Photographic Film Grain (6 emulsion profiles + Granularity; anchored to native photo dims)
     if grain > 0.001 {
         let grain_type = u32(round(u.style_modes.y));
         let grain_size = u.style_modes.z;
-        rgb = apply_film_grain(rgb, floor(img_uv * u.dims.zw), grain, grain_type, grain_size);
+        rgb = apply_film_grain(rgb, floor(img_uv * native_photo_dims()), grain, grain_type, grain_size);
     }
 
     if view_range >= 0 && view_range <= 4 {

@@ -1948,7 +1948,27 @@ fn viewport_adaptive_hdr_sizing_and_zoom_shrink() {
         "5K fit HDR must cap at 2560px long edge"
     );
 
-    // Zoom > 1.05 or Loupe ON: capped strictly at 4096px (never 8192px!)
+    // Moderate zoom (effective_pixel_scale < 0.95): capped at 6144px
+    let cam_mid_zoom = ViewportCamera {
+        zoom: 1.5,
+        ..ViewportCamera::default()
+    };
+    let u_mid_zoom = DevelopUniforms::build(
+        [0.0, 0.0, 3800.0, 2400.0],
+        [5120, 2880],
+        img_40mp,
+        &cam_mid_zoom,
+        &recipe,
+        false,
+    );
+    let (w_mid, h_mid) = crate::creative_gpu::compute_hdr_size(img_40mp, &u_mid_zoom, 16384);
+    assert_eq!(
+        (w_mid, h_mid),
+        (6144, 4096),
+        "moderate zoomed HDR must cap at 6144px"
+    );
+
+    // Crisp 1:1 / 200% zoom (effective_pixel_scale >= 0.95): full native photo dims within max_dim
     let cam_zoom = ViewportCamera {
         zoom: 3.0,
         ..ViewportCamera::default()
@@ -1964,9 +1984,12 @@ fn viewport_adaptive_hdr_sizing_and_zoom_shrink() {
     let (w_zoom, h_zoom) = crate::creative_gpu::compute_hdr_size(img_40mp, &u_zoom, 16384);
     assert_eq!(
         (w_zoom, h_zoom),
-        (4096, 2731),
-        "zoomed HDR must cap at 4096px (never 8192px)"
+        (7728, 5152),
+        "1:1/200% zoomed HDR must stay crisp at native photo dims within device max_dim"
     );
+    // Respects device max_dim when smaller than photo_long
+    let (w_capped, h_capped) = crate::creative_gpu::compute_hdr_size(img_40mp, &u_zoom, 4096);
+    assert_eq!((w_capped, h_capped), (4096, 2731));
 
     let cam_loupe = ViewportCamera {
         loupe_enabled: true,
@@ -1984,8 +2007,72 @@ fn viewport_adaptive_hdr_sizing_and_zoom_shrink() {
     let (w_loupe, h_loupe) = crate::creative_gpu::compute_hdr_size(img_40mp, &u_loupe, 16384);
     assert_eq!(
         (w_loupe, h_loupe),
-        (4096, 2731),
-        "loupe HDR must cap at 4096px"
+        (7728, 5152),
+        "4x loupe (effective_pixel_scale >= 0.95) must resolve crisp 1:1 HDR"
+    );
+
+    // Pinch-zoom hysteresis: growing allocates with 25% headroom so small pinch steps reuse
+    // without reallocating, minor pinch-out within 25% reuses, and returning to fit shrinks immediately!
+    let mut cur = Some(crate::creative_gpu::resolve_hdr_size_with_hysteresis(
+        img_40mp, &u_1080, 16384, None,
+    ));
+    let mut reallocs = 0usize;
+    for step in 0..8 {
+        let z = 1.2 + step as f32 * 0.12;
+        let cam_z = ViewportCamera {
+            zoom: z,
+            ..ViewportCamera::default()
+        };
+        let u_z = DevelopUniforms::build(
+            [100.0, 60.0, 1280.0, 820.0],
+            [1920, 1080],
+            img_40mp,
+            &cam_z,
+            &recipe,
+            false,
+        );
+        let next =
+            crate::creative_gpu::resolve_hdr_size_with_hysteresis(img_40mp, &u_z, 16384, cur);
+        if Some(next) != cur {
+            reallocs += 1;
+            cur = Some(next);
+        }
+    }
+    assert!(
+        reallocs <= 4,
+        "expected pinch-zoom hysteresis to amortize 8 zoom steps into <= 4 reallocations, got {reallocs}"
+    );
+    // Minor zoom-out (~10% smaller) must reuse existing target (zero reallocation).
+    let prev = cur.unwrap();
+    let cam_back = ViewportCamera {
+        zoom: 1.9,
+        ..ViewportCamera::default()
+    };
+    let u_back = DevelopUniforms::build(
+        [100.0, 60.0, 1280.0, 820.0],
+        [1920, 1080],
+        img_40mp,
+        &cam_back,
+        &recipe,
+        false,
+    );
+    let after_wobble =
+        crate::creative_gpu::resolve_hdr_size_with_hysteresis(img_40mp, &u_back, 16384, cur);
+    assert_eq!(
+        after_wobble, prev,
+        "minor pinch-out within 25% slack must reuse existing target without reallocating"
+    );
+    // Returning to fit view (zoom <= 1.05 && !loupe_enabled) must shrink immediately from 7728px -> 2560px!
+    let shrunk = crate::creative_gpu::resolve_hdr_size_with_hysteresis(
+        img_40mp,
+        &u_5k,
+        16384,
+        Some((7728, 5152)),
+    );
+    assert_eq!(
+        shrunk,
+        (2560, 1707),
+        "returning to fit must immediately shrink oversized zoom HDR target back to <= 2560px"
     );
 
     // Small / parity test image stays exact 1:1
@@ -2001,6 +2088,194 @@ fn viewport_adaptive_hdr_sizing_and_zoom_shrink() {
     assert_eq!(
         crate::creative_gpu::compute_hdr_size(small, &u_small, 16384),
         (1200, 800)
+    );
+}
+
+#[test]
+fn proxy_with_native_dims_matches_fullres_detail_and_grain() {
+    use crate::tests::render_offscreen_rgba32f_with_native_dims;
+    use rune_editor_core::{GrainType, LensParams};
+
+    // Unit-check uniform packing & defensive guards first.
+    let base_u = DevelopUniforms::build(
+        [0.0, 0.0, 1280.0, 800.0],
+        [1280, 800],
+        [3840, 2560],
+        &ViewportCamera::default(),
+        &DevelopRecipe::default(),
+        false,
+    );
+    assert_eq!(base_u.recon_ext[1..4], [3840.0, 2560.0, 1.0]);
+    let scaled_u = base_u.with_native_dims([6000, 4000]);
+    assert_eq!(scaled_u.recon_ext[1], 6000.0);
+    assert_eq!(scaled_u.recon_ext[2], 4000.0);
+    assert!((scaled_u.recon_ext[3] - 0.64).abs() < 1e-5);
+    assert_eq!(base_u.with_native_dims([0, 0]).recon_ext, base_u.recon_ext);
+
+    let Some((device, queue)) = require_gpu_device() else {
+        return;
+    };
+
+    // Smooth analytical scene sampled at native 128x128 and 2x working proxy 64x64.
+    let make_smooth = |w: u32, h: u32| -> LinearImage {
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let v = (y as f32 + 0.5) / h as f32;
+            for x in 0..w {
+                let u = (x as f32 + 0.5) / w as f32;
+                let wave = (u * std::f32::consts::TAU * 2.0).sin() * 0.08
+                    + (v * std::f32::consts::TAU * 1.5).cos() * 0.06;
+                let ridge = (-((u - 0.52).powi(2) * 35.0)).exp() * 0.14;
+                let r = (0.22 + wave + ridge).max(0.02);
+                let g = (0.19 + wave * 0.7 + ridge * 0.85).max(0.02);
+                let b = (0.16 - wave * 0.5 + ridge * 0.65).max(0.02);
+                rgba.push(half::f16::from_f32(r));
+                rgba.push(half::f16::from_f32(g));
+                rgba.push(half::f16::from_f32(b));
+                rgba.push(half::f16::ONE);
+            }
+        }
+        LinearImage {
+            width: w,
+            height: h,
+            rgba16f: rgba,
+            histogram_proxy: vec![[0.2, 0.2, 0.2]],
+            display_name: format!("smooth_{w}x{h}"),
+            source_path: None,
+            format_label: "TEST".to_owned(),
+            exif: None,
+            camera_calibration: None,
+        }
+    };
+
+    let native = make_smooth(128, 128);
+    let proxy = make_smooth(64, 64);
+    let mut gpu_native = DevelopGpuResources::new(&device);
+    let mut gpu_proxy = DevelopGpuResources::new(&device);
+    gpu_native.ensure_image_uploaded(&device, &queue, 501, &native);
+    gpu_proxy.ensure_image_uploaded(&device, &queue, 502, &proxy);
+
+    let cam = ViewportCamera::default();
+    let tw = 128 + 56;
+    let th = 128 + 56;
+
+    let max_interior_srgb_diff = |a: &[[f32; 4]], b: &[[f32; 4]]| -> f32 {
+        let mut max_d = 0.0_f32;
+        for y in 12..116u32 {
+            for x in 12..116u32 {
+                let idx = ((28 + y) * tw + (28 + x)) as usize;
+                for c in 0..3 {
+                    let ga = rune_editor_core::linear_to_srgb(a[idx][c]);
+                    let gb = rune_editor_core::linear_to_srgb(b[idx][c]);
+                    max_d = max_d.max((ga - gb).abs());
+                }
+            }
+        }
+        max_d
+    };
+
+    // 1. Spatial detail parity: Clarity + Structure + Sharpen + NR + Moire + Diffraction.
+    let detail_recipe = DevelopRecipe {
+        clarity: 0.70,
+        structure: 0.50,
+        sharpen: 0.65,
+        sharpen_radius: 2.0,
+        noise_reduction: 0.30,
+        moire_amount: 0.40,
+        lens: LensParams {
+            diffraction: 0.45,
+            ..LensParams::default()
+        },
+        ..DevelopRecipe::default()
+    };
+    let native_detail = render_offscreen_rgba32f(
+        &device,
+        &queue,
+        &mut gpu_native,
+        &cam,
+        &detail_recipe,
+        tw,
+        th,
+    );
+    let proxy_scaled_detail = render_offscreen_rgba32f_with_native_dims(
+        &device,
+        &queue,
+        &mut gpu_proxy,
+        &cam,
+        &detail_recipe,
+        tw,
+        th,
+        [128, 128],
+    );
+    let proxy_unscaled_detail = render_offscreen_rgba32f(
+        &device,
+        &queue,
+        &mut gpu_proxy,
+        &cam,
+        &detail_recipe,
+        tw,
+        th,
+    );
+
+    let diff_scaled_detail = max_interior_srgb_diff(&native_detail, &proxy_scaled_detail);
+    let diff_unscaled_detail = max_interior_srgb_diff(&native_detail, &proxy_unscaled_detail);
+    assert!(
+        diff_scaled_detail < 2e-3,
+        "proxy + with_native_dims spatial detail must match full-res native within 2e-3, got {diff_scaled_detail:.6} (unscaled={diff_unscaled_detail:.6})"
+    );
+    assert!(
+        diff_unscaled_detail > diff_scaled_detail * 4.0,
+        "expected unscaled proxy detail to drift noticeably vs scaled proxy: scaled={diff_scaled_detail:.6}, unscaled={diff_unscaled_detail:.6}"
+    );
+
+    // 2. Photographic Film Grain parity: identical grain cells on proxy and native full-res!
+    for grain_type in [
+        GrainType::Fine,
+        GrainType::SilverRich,
+        GrainType::Soft,
+        GrainType::Cubic,
+    ] {
+        let grain_recipe = DevelopRecipe {
+            grain: 0.75,
+            grain_type,
+            grain_size: 0.55,
+            ..DevelopRecipe::default()
+        };
+        let native_grain = render_offscreen_rgba32f(
+            &device,
+            &queue,
+            &mut gpu_native,
+            &cam,
+            &grain_recipe,
+            tw,
+            th,
+        );
+        let proxy_scaled_grain = render_offscreen_rgba32f_with_native_dims(
+            &device,
+            &queue,
+            &mut gpu_proxy,
+            &cam,
+            &grain_recipe,
+            tw,
+            th,
+            [128, 128],
+        );
+        let proxy_unscaled_grain =
+            render_offscreen_rgba32f(&device, &queue, &mut gpu_proxy, &cam, &grain_recipe, tw, th);
+
+        let diff_scaled_grain = max_interior_srgb_diff(&native_grain, &proxy_scaled_grain);
+        let diff_unscaled_grain = max_interior_srgb_diff(&native_grain, &proxy_unscaled_grain);
+        assert!(
+            diff_scaled_grain < 2e-3,
+            "proxy + with_native_dims grain ({grain_type:?}) must match full-res within 2e-3, got {diff_scaled_grain:.6} (unscaled={diff_unscaled_grain:.6})"
+        );
+        assert!(
+            diff_unscaled_grain > 0.02,
+            "expected unscaled proxy grain ({grain_type:?}) to mismatch native cells: got {diff_unscaled_grain:.6}"
+        );
+    }
+    eprintln!(
+        "proxy vs native parity: detail_scaled={diff_scaled_detail:.2e} vs detail_unscaled={diff_unscaled_detail:.2e}"
     );
 }
 
