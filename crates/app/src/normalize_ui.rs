@@ -266,7 +266,7 @@ pub fn normalize_section(s: &AppState, k: &Kit) -> El {
         "NORMALIZE",
         s.normalize.open,
         s.normalize.target.is_some(),
-        |s| s.normalize.open = !s.normalize.open,
+        |s| s.toggle_tool_card_open(rune_editor_core::ToolCardId::Normalize),
         s.hovered_info,
         InfoTip {
             title: "Normalize",

@@ -1120,17 +1120,29 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
         String::new()
     };
 
+    let is_studio = s.is_studio_mode();
     let [disp_w, disp_h] = s.active_display_dims();
+    let format_display: String = if is_studio {
+        let stripped = s
+            .image
+            .format_label
+            .replace(" • 16-bit Linear FP16", "")
+            .replace("16-bit Linear FP16", "");
+        let trimmed = stripped.trim().trim_matches('•').trim();
+        if trimmed.is_empty() {
+            format!("{disp_w}×{disp_h}")
+        } else {
+            format!("{disp_w}×{disp_h}  ·  {trimmed}")
+        }
+    } else {
+        format!("{disp_w}×{disp_h}  ·  {}", s.image.format_label)
+    };
     let mut left = row()
         .items_center()
         .gap(space::MD)
         .min_w(0.0)
         .shrink()
-        .child(
-            text(format!("{disp_w}×{disp_h}  ·  {}", s.image.format_label))
-                .font(mono)
-                .color(theme.ink_muted),
-        );
+        .child(text(format_display).font(mono).color(theme.ink_muted));
 
     if let Some(exif) = s.image.exif.as_ref() {
         let mut exif_parts = Vec::with_capacity(3);
@@ -1156,6 +1168,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
 
     if let Some(msg) = s.status_message.as_deref()
         && !msg.is_empty()
+        && !(is_studio && msg.starts_with("Studio Mode •"))
     {
         left = left.child(status_divider(theme)).child(
             text(msg)
@@ -1193,7 +1206,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
     }
     let crop_key = s.shortcuts.display_key(ShortcutAction::Crop);
     let compare_key = s.shortcuts.display_key(ShortcutAction::CompareSplit);
-    let right = right
+    let mut right = right
         .child(
             row()
                 .key("status-zoom-reset")
@@ -1217,9 +1230,13 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
                     s.sync_window_state(tx);
                 }),
         )
-        .child(status_divider(theme))
-        .child(status_key_hint(theme, &["Q"], "Speed Edit"))
-        .child(status_key_hint(theme, &[crop_key.as_str()], "Crop"))
+        .child(status_divider(theme));
+    if !is_studio {
+        right = right
+            .child(status_key_hint(theme, &["Q"], "Speed Edit"))
+            .child(status_key_hint(theme, &[crop_key.as_str()], "Crop"));
+    }
+    let right = right
         .child(status_key_hint(theme, &[compare_key.as_str()], "Compare"))
         .child(status_key_hint(theme, &["⌘", "Z"], "Undo"));
 
@@ -3014,10 +3031,11 @@ fn scene_studio(s: &mut AppState) {
             s.studio.look_base_recipe = Some(std::sync::Arc::new(base));
             s.recipe = next;
             s.rehydrate_studio_from_recipe();
-            s.status_message = Some(format!("Studio Mode • {} • Analog Stack", look.name));
+            s.status_message = None;
         }
     }
-    s.studio.creative_stack_open = true;
+    s.studio.creative_stack_open = false;
+    s.studio.selected_creative_layer_id = None;
     s.studio.look_gallery_open = true;
     s.studio.quick_tune_open = false;
     s.recompute_histogram();

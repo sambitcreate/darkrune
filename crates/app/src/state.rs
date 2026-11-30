@@ -1225,6 +1225,8 @@ pub struct AppState {
     pub last_develop_tab: InspectorTab,
     /// Creativity-First Studio Mode state (`studio_panel.rs`, `creative_stack_ui.rs`, `look_gallery_ui.rs`).
     pub studio: crate::studio_panel::StudioUiState,
+    /// Expands the slim `24pt` Studio Scope bar to show the full RGB waveform histogram.
+    pub studio_scope_open: bool,
     pub curve_channel: CurveChannel,
     pub levels_channel: LevelsChannel,
     pub color_balance_view: ColorBalanceView,
@@ -1567,6 +1569,7 @@ impl Default for AppState {
             active_tab: InspectorTab::Studio,
             last_develop_tab: InspectorTab::Light,
             studio: crate::studio_panel::StudioUiState::default(),
+            studio_scope_open: false,
             curve_channel: CurveChannel::Luma,
             levels_channel: LevelsChannel::Rgb,
             color_balance_view: ColorBalanceView::ThreeWay,
@@ -1929,6 +1932,7 @@ impl AppState {
         self.workspace.layout_rev.hash(h);
         self.workspace.config.inspector_side.hash(h);
         self.workspace.config.pin_histogram.hash(h);
+        self.workspace.config.solo_mode.hash(h);
         self.resolved_active_panel_ref().hash(h);
         if let Some(ed) = &self.workspace.panel_editor {
             true.hash(h);
@@ -2011,6 +2015,7 @@ impl AppState {
         self.status_message.hash(&mut h);
         std::mem::discriminant(&self.proof_margin).hash(&mut h);
         self.shortcuts.overrides.hash(&mut h);
+        self.is_studio_mode().hash(&mut h);
         h.finish()
     }
 
@@ -2079,6 +2084,7 @@ impl AppState {
         self.selected_hsl_band.hash(&mut h);
         // Card & progressive disclosure booleans (may be toggled directly from widgets.rs)
         for flag in [
+            self.studio_scope_open,
             self.base_open,
             self.wb_open,
             self.tone_open,

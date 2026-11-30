@@ -588,16 +588,23 @@ fn studio_mode_default_switching_looks_remix_creative_stack_and_layout() {
     assert_eq!(rt.state.workspace_mode(), WorkspaceMode::Studio);
     assert_no_traffic_light_overlap(&rt, "studio-default");
 
-    // Mode switcher pill, pinned mini-histogram, and Studio cards render cleanly
+    // Mode switcher pill, slim collapsible Scope strip, and reordered Studio cards render cleanly
     let mode_seg = find_rect(&rt, "toolbar-mode-seg");
     assert!(mode_seg[2] > 90.0 && mode_seg[3] >= 24.0);
     let mini_hist = find_rect(&rt, "studio-mini-histogram");
-    assert!(mini_hist[2] > 280.0 && mini_hist[3] >= 30.0);
+    assert!(
+        mini_hist[2] > 280.0 && mini_hist[3] >= 20.0,
+        "mini_hist={mini_hist:?}"
+    );
     let dna = find_rect(&rt, "card-look-dna");
     let stack = find_rect(&rt, "card-creative-stack");
     let gallery = find_rect(&rt, "card-look-gallery");
     let qt = find_rect(&rt, "card-quick-tune");
     assert!(dna[2] > 280.0 && stack[2] > 280.0 && gallery[2] > 280.0 && qt[2] > 280.0);
+    assert!(
+        gallery[1] < stack[1],
+        "Looks Gallery ({gallery:?}) must render above Effect Layers ({stack:?}) in Studio default"
+    );
 
     // ⌘2 switches to Develop mode (revealing 7-tab rail); ⌘1 returns to Studio mode
     rt.update(|s, tx| {
@@ -919,4 +926,84 @@ fn studio_p0_intensity_roundtrip_preserve_develop_reset_rehydrate_remix_save_and
             "UI hash must invalidate when layer mask contents change"
         );
     });
+}
+
+#[test]
+fn solo_mode_accordion_slim_scope_and_chrome_declutter() {
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+
+    // 1. Default titlebar omits ThemeToggle (moved into Overlays popover), keeping it in all_builtins
+    assert!(
+        !rt.state
+            .workspace
+            .config
+            .toolbar_right
+            .contains(&ToolbarItemId::ThemeToggle)
+    );
+    assert!(ToolbarItemId::all_builtins().contains(&ToolbarItemId::ThemeToggle));
+
+    // 2. Slim Studio Scope expands from ~24pt strip to full RGB waveform and hashes into controls key
+    assert!(!rt.state.studio_scope_open);
+    let collapsed = find_rect(&rt, "studio-mini-histogram");
+    assert!(
+        collapsed[3] >= 20.0 && collapsed[3] <= 30.0,
+        "{collapsed:?}"
+    );
+    let ctrl_before = rt.state.inspector_controls_region_key();
+    rt.update(|s, tx| {
+        s.studio_scope_open = true;
+        s.bump_inspector_rev();
+        tx.instant();
+    });
+    assert_ne!(ctrl_before, rt.state.inspector_controls_region_key());
+    rt.frame(1.0 / 60.0);
+    let expanded = find_rect(&rt, "studio-mini-histogram");
+    assert!(
+        expanded[3] >= collapsed[3] + 28.0,
+        "expanded={expanded:?} collapsed={collapsed:?}"
+    );
+
+    // 3. Status bar region key invalidates on Studio <-> Develop mode switch
+    let st_studio = rt.state.status_region_key();
+    rt.update(|s, tx| s.set_workspace_mode_tx(WorkspaceMode::Develop, tx));
+    let st_develop = rt.state.status_region_key();
+    assert_ne!(st_studio, st_develop);
+
+    // 4. Solo Mode accordion auto-collapses siblings while keeping LayersStack + LocalAdjustments paired
+    rt.update(|s, tx| {
+        s.set_active_tab(InspectorTab::Light);
+        s.set_solo_mode_tx(true, tx);
+        assert!(s.workspace.config.solo_mode);
+        s.wb_open = true;
+        s.tone_open = true;
+        s.toggle_tool_card_open(ToolCardId::Levels);
+        assert!(s.levels_open);
+        assert!(!s.wb_open);
+        assert!(!s.tone_open);
+        assert!(!s.base_open);
+
+        // LayersStack + LocalAdjustments stay paired under Solo Mode
+        s.set_active_tab(InspectorTab::Layers);
+        s.layers_open = true;
+        s.local_adj_open = true;
+        s.masks_open = true;
+        s.open_tool_card(ToolCardId::LocalAdjustments);
+        assert!(s.local_adj_open);
+        assert!(s.layers_open);
+        assert!(!s.masks_open);
+        assert!(!s.heal_open);
+
+        // Command Palette toggles Solo Mode cleanly
+        assert!(s.execute_command_palette_item("action:toggle_solo_mode", Some(tx)));
+        assert!(!s.workspace.config.solo_mode);
+    });
+
+    // 5. Overlays popover includes Dark | Light appearance segmented control
+    rt.update(|s, _| s.overlays_popover_open = true);
+    rt.frame(1.0 / 60.0);
+    let theme_seg = find_rect(&rt, "overlays-theme-mode");
+    assert!(
+        theme_seg[2] > 100.0 && theme_seg[3] >= 20.0,
+        "{theme_seg:?}"
+    );
 }

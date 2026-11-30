@@ -38,6 +38,15 @@ pub(super) fn ergonomics_card(s: &AppState, theme: &StudioTheme) -> El {
     .on_toggle(|s, tx| s.set_pin_histogram_tx(!s.workspace.config.pin_histogram, tx))
     .build(theme);
 
+    let solo_mode_sw = StudioSwitch::new(
+        "settings-switch-solo-mode",
+        "Solo Mode (Auto-Collapse Sibling Panels)",
+        s.workspace.config.solo_mode,
+    )
+    .help("Automatically collapse sibling tool cards when expanding a panel in the inspector")
+    .on_toggle(|s, tx| s.set_solo_mode_tx(!s.workspace.config.solo_mode, tx))
+    .build(theme);
+
     let edit_ws_btn = StudioButton::new("Edit Workspace…")
         .key("settings-btn-edit-workspace")
         .variant(StudioButtonVariant::PrimaryCta)
@@ -159,6 +168,12 @@ pub(super) fn ergonomics_card(s: &AppState, theme: &StudioTheme) -> El {
             "Pin Histogram",
             "Keep the live RGB histogram pinned above scrolling develop cards.",
             pin_hist_sw,
+        ))
+        .child(studio_hairline(theme))
+        .child(ergonomics_row(
+            "Solo Mode (Auto-Collapse Sibling Panels)",
+            "Keep the inspector calm by collapsing sibling cards whenever you expand another tool.",
+            solo_mode_sw,
         ))
         .child(studio_hairline(theme))
         .child(ergonomics_row(

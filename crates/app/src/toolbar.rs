@@ -17,7 +17,7 @@ use crate::state::{AppState, ShortcutAction};
 use crate::tokens::{self, POPOVER_OPEN_SECS, border, color, radius, size, space, ty};
 use crate::ui::{
     AmbientLightingMode, CanvasMat, StudioBadge, StudioBadgeTone, StudioKeycap, StudioSegment,
-    StudioSegmented, StudioTheme, studio_hairline, studio_v_divider,
+    StudioSegmented, StudioTheme, ThemeMode, studio_hairline, studio_v_divider,
 };
 
 pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
@@ -187,6 +187,29 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
     let mask_red_key = s.shortcuts.display_key(ShortcutAction::RedMaskOverlay);
     let mask_gray_key = format!("⌥{mask_red_key}");
     let loupe_key = s.shortcuts.display_key(ShortcutAction::Loupe);
+
+    let appearance_seg = StudioSegmented::new(
+        "overlays-theme-mode",
+        theme.dark,
+        vec![
+            StudioSegment::new(true, "Dark"),
+            StudioSegment::new(false, "Light"),
+        ],
+    )
+    .compact(true)
+    .full_width(true)
+    .aria_label("Workspace appearance: Dark or Light")
+    .on_select(|s: &mut AppState, dark, tx| {
+        s.set_theme_mode_tx(
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            tx,
+        );
+    })
+    .build(theme);
 
     let mat_seg = StudioSegmented::new(
         "overlays-canvas-mat",
@@ -371,10 +394,11 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                     .w_full()
                     .gap(space::SM)
                     .child(
-                        text("CANVAS MAT & AMBIENT LIGHT")
+                        text("APPEARANCE, MAT & AMBIENT LIGHT")
                             .font(ty::section_header(k))
                             .color(theme.ink_muted),
                     )
+                    .child(appearance_seg)
                     .child(mat_seg)
                     .child(ambient_seg),
             ),
