@@ -3566,7 +3566,7 @@ dependencies = [
 
 [[package]]
 name = "rune-editor"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "half",
@@ -3584,7 +3584,7 @@ dependencies = [
 
 [[package]]
 name = "rune-editor-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -3600,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "rune-editor-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "half",
  "miniz_oxide 0.8.9",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "rune-editor-decode"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "half",
@@ -3635,7 +3635,7 @@ dependencies = [
 
 [[package]]
 name = "rune-editor-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "half",
@@ -3646,7 +3646,7 @@ dependencies = [
 
 [[package]]
 name = "rune-editor-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "half",
  "image",
