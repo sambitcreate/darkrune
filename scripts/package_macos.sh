@@ -127,9 +127,14 @@ build_dmg() {
   mkdir -p "${DMG_STAGE}"
   cp -R "${APP_BUNDLE}" "${DMG_STAGE}/${APP_NAME}.app"
   ln -s /Applications "${DMG_STAGE}/Applications"
+  local stage_mb dmg_size_mb
+  stage_mb="$(du -sm "${DMG_STAGE}" | awk '{print $1}')"
+  dmg_size_mb="$((stage_mb + 128))"
   hdiutil create \
     -volname "${APP_NAME} ${TAG}" \
     -srcfolder "${DMG_STAGE}" \
+    -size "${dmg_size_mb}m" \
+    -fs HFS+ \
     -ov \
     -format UDZO \
     "${DMG_PATH}"
@@ -139,9 +144,6 @@ build_dmg() {
     codesign --verify --verbose=2 "${DMG_PATH}"
   fi
 }
-
-echo "==> Building DMG"
-build_dmg
 
 if [[ "${SIGNED}" -eq 1 && -n "${ASC_KEY_ID:-}" && -n "${ASC_ISSUER_ID:-}" && -n "${ASC_PRIVATE_KEY_PATH:-}" ]]; then
   echo "==> Submitting ${APP_NAME}.app zip for Apple notarization"
@@ -168,7 +170,7 @@ if [[ "${SIGNED}" -eq 1 && -n "${ASC_KEY_ID:-}" && -n "${ASC_ISSUER_ID:-}" && -n
     --wait
   rm -f "${RD_ZIP}"
 
-  echo "==> Rebuilding signed DMG with stapled ${APP_NAME}.app and notarizing DMG"
+  echo "==> Building signed DMG with stapled ${APP_NAME}.app and notarizing DMG"
   build_dmg
   xcrun notarytool submit "${DMG_PATH}" \
     --key "${ASC_PRIVATE_KEY_PATH}" \
@@ -180,8 +182,12 @@ if [[ "${SIGNED}" -eq 1 && -n "${ASC_KEY_ID:-}" && -n "${ASC_ISSUER_ID:-}" && -n
 
   echo "==> Verifying Gatekeeper assessment"
   spctl -a -vv -t exec "${APP_BUNDLE}" || true
-elif [[ "${SIGNED}" -eq 1 ]]; then
-  echo "warning: signed with Developer ID, but ASC_* notarization env vars not set; skipping notarization" >&2
+else
+  if [[ "${SIGNED}" -eq 1 ]]; then
+    echo "warning: signed with Developer ID, but ASC_* notarization env vars not set; skipping notarization" >&2
+  fi
+  echo "==> Building DMG"
+  build_dmg
 fi
 
 echo "==> Building tarball archive"
