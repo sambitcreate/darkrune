@@ -1539,6 +1539,8 @@ impl Default for AppState {
             display_name: image.display_name.clone(),
             source_path: image.source_path.clone(),
             image: image.clone(),
+            is_working_proxy: false,
+            native_dims: None,
             recipe: recipe.clone(),
             rating: catalog.active_meta().map_or(0, |m| m.rating),
             flag: catalog.active_meta().map_or(CullFlag::None, |m| m.flag),
@@ -2800,6 +2802,8 @@ impl AppState {
             snap.display_name = self.active_display_name().to_owned();
             snap.source_path = self.image.source_path.clone();
             snap.image = self.image.clone();
+            snap.is_working_proxy = self.active_image_is_working_proxy;
+            snap.native_dims = self.active_image_native_dims.map(|[w, h]| (w, h));
             snap.recipe = self.recipe.clone();
             snap.rating = self.catalog.active_meta().map_or(0, |m| m.rating);
             snap.flag = self

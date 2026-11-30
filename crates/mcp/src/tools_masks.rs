@@ -278,6 +278,8 @@ mod tests {
                 display_name: "masks.dng".to_owned(),
                 source_path: None,
                 image: Arc::new(rune_editor_decode::generate_demo_hdr_scene(120, 80)),
+                is_working_proxy: false,
+                native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
                 flag: rune_editor_core::CullFlag::None,

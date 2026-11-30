@@ -61,6 +61,10 @@ pub struct ActiveCanvasSnapshot {
     pub display_name: String,
     pub source_path: Option<PathBuf>,
     pub image: Arc<LinearImage>,
+    /// True when `image` is a downsampled interactive working proxy rather than full native res.
+    pub is_working_proxy: bool,
+    /// Full native `(width, height)` when known (may exceed `image`'s proxy dimensions).
+    pub native_dims: Option<(u32, u32)>,
     pub recipe: DevelopRecipe,
     pub rating: u8,
     pub flag: CullFlag,
@@ -495,11 +499,14 @@ impl McpService {
 
     fn active_session_json(&self) -> Value {
         if let Some(snap) = self.host.active_canvas() {
+            let (dim_w, dim_h) = snap
+                .native_dims
+                .unwrap_or((snap.image.width, snap.image.height));
             json!({
                 "connected_to_gui": true,
                 "display_name": snap.display_name,
                 "source_path": snap.source_path,
-                "dimensions": [snap.image.width, snap.image.height],
+                "dimensions": [dim_w, dim_h],
                 "demo_mode": snap.demo_mode,
                 "folder": snap.folder,
                 "catalog_len": snap.catalog_len,
@@ -684,10 +691,13 @@ impl McpService {
                 ..PhotoMeta::default()
             });
             effective_meta.color_tag = snap.color_tag;
+            let (dim_w, dim_h) = snap
+                .native_dims
+                .unwrap_or((snap.image.width, snap.image.height));
             let mut data = json!({
                 "display_name": snap.display_name,
                 "path": snap.source_path,
-                "dimensions": [snap.image.width, snap.image.height],
+                "dimensions": [dim_w, dim_h],
                 "demo_mode": snap.demo_mode,
                 "has_sidecar": disk_meta.is_some(),
                 "revision": disk_meta.as_ref().map_or(0, |m| m.revision),
@@ -748,11 +758,19 @@ impl McpService {
         };
         let detail_ref = detail.as_ref().map(|(b, w, h)| (b.as_slice(), *w, *h));
         let analysis = analyze_linear_proxy(&img.histogram_proxy, &meta.recipe, detail_ref);
+        let (dim_w, dim_h) = if is_active {
+            self.host
+                .active_canvas()
+                .and_then(|s| s.native_dims)
+                .unwrap_or((img.width, img.height))
+        } else {
+            (img.width, img.height)
+        };
 
         let data = json!({
             "path": path_opt,
             "active_gui_canvas": is_active,
-            "dimensions": [img.width, img.height],
+            "dimensions": [dim_w, dim_h],
             "exif": img.exif,
             "rating": meta.rating,
             "flag": meta.flag,
@@ -1665,7 +1683,21 @@ impl McpService {
                                 .map(|s| s.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| "photo".to_owned())
                         });
-                    (snap.image, meta, snap.source_path, stem)
+                    // When the live GUI holds a working proxy (e.g. 3840px long edge) for a
+                    // real file on disk, reload full native resolution before exporting so
+                    // single and multi-recipe MCP exports never silently downscale.
+                    let img = if snap.is_working_proxy
+                        && let Some(p) = snap.source_path.as_deref()
+                        && p.exists()
+                    {
+                        match load_file(p) {
+                            Ok(full) => Arc::new(full),
+                            Err(e) => return tool_err("DECODE_FAILED", e.to_string(), None),
+                        }
+                    } else {
+                        snap.image
+                    };
+                    (img, meta, snap.source_path, stem)
                 } else {
                     return tool_err(
                         "MISSING_PATH",
