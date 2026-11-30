@@ -73,6 +73,10 @@ pub const MAX_THUMBNAIL_CACHE_ENTRIES: usize = 128;
 /// Zoom threshold above which a working-resolution proxy is lazily promoted to full native pixels.
 pub const FULLRES_PROMOTION_ZOOM_THRESHOLD: f32 = 1.05;
 
+/// Minimum idle duration after the last AI Select / smart-mask use before `on_rest_reclaim`
+/// evicts cached ONNX Runtime SAM encoder/decoder sessions (avoids reload stalls on 10s pauses).
+pub const SAM_IDLE_EVICT_AFTER: Duration = Duration::from_secs(120);
+
 pub(crate) struct PrefetchJob {
     generation: u64,
     neighbors: Vec<(PathBuf, RawDecodeMode)>,
@@ -84,7 +88,7 @@ pub(crate) struct FullResPromotionResult {
     seq: u64,
     path: PathBuf,
     mode: RawDecodeMode,
-    image: Arc<LinearImage>,
+    result: Result<Arc<LinearImage>, String>,
 }
 
 /// Canonical `(min, max)` bounds for any top-level scalar parameter in `SCALAR_PARAMS`.
@@ -1327,6 +1331,9 @@ pub struct AppState {
     pub masks_ui: crate::masks_ui::MasksUiState,
     pub ai_select_target_layer: Option<usize>,
     pub last_ai_mask_status: Option<AiMaskStatus>,
+    /// Timestamp of the last AI Select / smart-mask interaction; ONNX SAM sessions are only
+    /// evicted on idle once `>= SAM_IDLE_EVICT_AFTER` has elapsed and AI Select is inactive.
+    pub last_ai_select_used: Option<Instant>,
     pub brush_radius: f32,
     pub brush_hardness: f32,
     pub brush_opacity: f32,
@@ -1668,6 +1675,7 @@ impl Default for AppState {
             masks_ui: crate::masks_ui::MasksUiState::default(),
             ai_select_target_layer: None,
             last_ai_mask_status: None,
+            last_ai_select_used: None,
             brush_radius: 0.06,
             brush_hardness: 0.45,
             brush_opacity: 0.85,
@@ -2651,8 +2659,22 @@ impl AppState {
             }
         }
 
-        // Release idle ONNX Runtime SAM encoder/decoder sessions & cached feature pyramids.
-        evict_session_cache();
+        // Flush macOS CoreImage compiled/intermediate caches during genuine idle rests rather
+        // than per-decode (avoids kernel recompiles during prefetch/promotion/export).
+        rune_editor_decode::raw::clear_core_image_caches();
+
+        // Only evict ONNX Runtime SAM sessions after prolonged idle (`>= 120s`) when AI Select
+        // is not active and no segmentation is running, so pausing 10s while refining a mask
+        // never triggers a costly model reload + re-encode on the next click.
+        if self.active_tool != CanvasTool::AiSelect
+            && self.ai_segmenting_label.is_none()
+            && self
+                .last_ai_select_used
+                .is_some_and(|t| t.elapsed() >= SAM_IDLE_EVICT_AFTER)
+        {
+            evict_session_cache();
+            self.last_ai_select_used = None;
+        }
 
         self.prune_expired_toasts()
     }
@@ -4785,6 +4807,7 @@ impl AppState {
             if tool == CanvasTool::AiSelect {
                 self.layers_open = true;
                 self.ai_select_target_layer = self.active_layer_index;
+                self.last_ai_select_used = Some(Instant::now());
             }
         }
         self.bump_all_ui_revs();
@@ -4992,6 +5015,7 @@ impl AppState {
     }
 
     pub fn add_ai_subject_layer(&mut self, background: bool) -> Option<usize> {
+        self.last_ai_select_used = Some(Instant::now());
         let prompt = if background {
             SmartMaskPrompt::AutoBackground
         } else {
@@ -5021,6 +5045,7 @@ impl AppState {
     }
 
     pub fn add_ai_subject_layer_tx(&mut self, background: bool, tx: &mut Tx) {
+        self.last_ai_select_used = Some(Instant::now());
         if let Some(handle) = self.app_handle.clone() {
             let prompt = if background {
                 SmartMaskPrompt::AutoBackground
@@ -5156,6 +5181,7 @@ impl AppState {
         if self.ai_select_points.is_empty() && self.ai_select_bbox.is_none() {
             return false;
         }
+        self.last_ai_select_used = Some(Instant::now());
         let prompt = SmartMaskPrompt::Interactive {
             points: self.ai_select_points.clone(),
             bbox: self.ai_select_bbox,
@@ -6186,6 +6212,78 @@ impl AppState {
             respect_crop: true,
             ..ExportOptions::default()
         };
+        let _ = self.apply_fullres_promotion_if_ready();
+        let needs_fullres = self.active_image_is_working_proxy && self.image.source_path.is_some();
+        if let Some(handle) = self.app_handle.clone() {
+            let image = Arc::clone(&self.image);
+            let is_proxy = self.active_image_is_working_proxy;
+            let decode_mode = self.active_raw_decode_mode;
+            let recipe = self.recipe.clone();
+            let toast_title = if needs_fullres {
+                "Decoding full resolution for export…"
+            } else {
+                "Exporting 16-bit TIFF…"
+            };
+            self.status_message = Some(toast_title.to_owned());
+            self.push_toast(toast_title, None, ToastTone::Info, None);
+            self.schedule_toast_wakeup(tx);
+            self.bump_status_rev();
+            let _ = std::thread::Builder::new()
+                .name("rune-export-external".to_owned())
+                .spawn(move || {
+                    let result =
+                        Self::resolve_fullres_image_for_export_from(&image, is_proxy, decode_mode)
+                            .and_then(|export_img| {
+                                export_image_with_options(&export_img, &recipe, &dest, &opts)
+                                    .map_err(|e| e.to_string())
+                            });
+                    let launch_res = result.as_ref().ok().map(|()| {
+                        #[cfg(target_os = "macos")]
+                        {
+                            Command::new("open").arg(&dest).spawn()
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            Err::<std::process::Child, std::io::Error>(std::io::Error::new(
+                                std::io::ErrorKind::Unsupported,
+                                "external launch supported on macOS",
+                            ))
+                        }
+                    });
+                    handle.update_if(move |s, tx| {
+                        let fname = dest
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "edit.tif".to_owned());
+                        match (result, launch_res) {
+                            (Ok(()), Some(Ok(_))) => {
+                                s.status_message = Some(format!(
+                                    "Exported 16-bit TIFF {fname} → opened externally"
+                                ));
+                                s.sync_window_state(tx);
+                            }
+                            (Ok(()), Some(Err(err))) => {
+                                s.status_message =
+                                    Some(format!("Exported {fname} (open failed: {err})"));
+                                s.sync_window_state(tx);
+                            }
+                            (Ok(()), None) => {
+                                s.status_message = Some(format!("Exported 16-bit TIFF {fname}"));
+                                s.sync_window_state(tx);
+                            }
+                            (Err(err), _) => {
+                                s.status_message =
+                                    Some(format!("External edit export failed: {err}"));
+                                s.push_toast("Export failed", Some(err), ToastTone::Error, None);
+                                s.schedule_toast_wakeup(tx);
+                            }
+                        }
+                        s.bump_status_rev();
+                        true
+                    });
+                });
+            return;
+        }
         let export_img = match self.resolve_fullres_image_for_export() {
             Ok(img) => img,
             Err(err) => {
@@ -6625,6 +6723,81 @@ impl AppState {
             })
             .collect();
         let ctx = self.current_naming_context("");
+        let _ = self.apply_fullres_promotion_if_ready();
+        let needs_fullres = self.active_image_is_working_proxy && self.image.source_path.is_some();
+        if let Some(handle) = self.app_handle.clone() {
+            let image = Arc::clone(&self.image);
+            let is_proxy = self.active_image_is_working_proxy;
+            let decode_mode = self.active_raw_decode_mode;
+            let recipe = self.recipe.clone();
+            let src_path = self.image.source_path.clone();
+            let toast_title = if needs_fullres {
+                "Decoding full resolution for export…"
+            } else {
+                "Exporting recipes…"
+            };
+            self.status_message = Some(toast_title.to_owned());
+            self.push_toast(toast_title, None, ToastTone::Info, None);
+            self.schedule_toast_wakeup(tx);
+            self.bump_status_rev();
+            let _ = std::thread::Builder::new()
+                .name("rune-export-multi".to_owned())
+                .spawn(move || {
+                    let result =
+                        Self::resolve_fullres_image_for_export_from(&image, is_proxy, decode_mode)
+                            .and_then(|export_img| {
+                                export_multi_recipe(
+                                    &export_img,
+                                    &recipe,
+                                    &out_dir,
+                                    &recipes,
+                                    &ctx,
+                                    src_path.as_deref(),
+                                    false,
+                                )
+                                .map_err(|e| e.to_string())
+                            });
+                    handle.update_if(move |s, tx| {
+                        match result {
+                            Ok(items) => {
+                                let msg = format!(
+                                    "Exported {} recipe(s) to {}",
+                                    items.len(),
+                                    out_dir.display()
+                                );
+                                s.status_message = Some(msg.clone());
+                                s.push_toast(
+                                    format!("Exported {} recipe(s)", items.len()),
+                                    Some(out_dir.display().to_string()),
+                                    ToastTone::Success,
+                                    Some((
+                                        "Reveal in Finder".to_owned(),
+                                        ToastAction::RevealPath(out_dir),
+                                    )),
+                                );
+                                s.show_export = false;
+                                s.bump_all_ui_revs();
+                                s.sync_window_state(tx);
+                                tx.announce(msg, LiveRegion::Polite);
+                            }
+                            Err(err_str) => {
+                                s.status_message =
+                                    Some(format!("Multi-recipe export failed: {err_str}"));
+                                s.push_toast(
+                                    "Export failed",
+                                    Some(err_str),
+                                    ToastTone::Error,
+                                    None,
+                                );
+                                s.schedule_toast_wakeup(tx);
+                                s.bump_status_rev();
+                            }
+                        }
+                        true
+                    });
+                });
+            return;
+        }
         let export_img = match self.resolve_fullres_image_for_export() {
             Ok(img) => img,
             Err(err) => {
@@ -6840,14 +7013,37 @@ impl AppState {
         let native_dims = probe_image_dimensions(path)
             .ok()
             .and_then(|[nw, nh]| (nw >= decoded.width && nh >= decoded.height).then_some([nw, nh]));
-        let is_proxy = native_dims.is_some_and(|[nw, nh]| {
-            nw > decoded.width
-                || nh > decoded.height
-                || nw.max(nh) > WORKING_DECODE_MAX_EDGE
-                    && decoded.width.max(decoded.height) <= WORKING_DECODE_MAX_EDGE
-        });
+        let decoded_long = decoded.width.max(decoded.height);
+        let is_proxy = match native_dims {
+            Some([nw, nh]) => {
+                nw > decoded.width
+                    || nh > decoded.height
+                    || (nw.max(nh) > WORKING_DECODE_MAX_EDGE
+                        && decoded_long <= WORKING_DECODE_MAX_EDGE)
+            }
+            // Safety net: if header probing fails (or reports dims smaller than decoded pixels)
+            // and the decoded long edge hit the working proxy cap, conservatively treat it as a
+            // working proxy so exports always re-decode full native pixels from disk.
+            None => decoded_long >= WORKING_DECODE_MAX_EDGE.saturating_sub(1),
+        };
         self.active_image_native_dims = native_dims.or(Some([decoded.width, decoded.height]));
         self.active_image_is_working_proxy = is_proxy;
+    }
+
+    fn resolve_fullres_image_for_export_from(
+        image: &Arc<LinearImage>,
+        is_working_proxy: bool,
+        decode_mode: RawDecodeMode,
+    ) -> Result<Arc<LinearImage>, String> {
+        if !is_working_proxy {
+            return Ok(Arc::clone(image));
+        }
+        let Some(path) = image.source_path.as_deref() else {
+            return Ok(Arc::clone(image));
+        };
+        load_file_proxy_with_mode(path, None, decode_mode)
+            .map(Arc::new)
+            .map_err(|e| e.to_string())
     }
 
     /// Returns a full native-resolution [`LinearImage`] for lossless exports.
@@ -6856,15 +7052,11 @@ impl AppState {
     /// decodes native full resolution (`max_edge: None`) directly from `source_path` so exports
     /// are NEVER downscaled.
     pub(crate) fn resolve_fullres_image_for_export(&self) -> Result<Arc<LinearImage>, String> {
-        if !self.active_image_is_working_proxy {
-            return Ok(Arc::clone(&self.image));
-        }
-        let Some(path) = self.image.source_path.as_deref() else {
-            return Ok(Arc::clone(&self.image));
-        };
-        load_file_proxy_with_mode(path, None, self.active_raw_decode_mode)
-            .map(Arc::new)
-            .map_err(|e| e.to_string())
+        Self::resolve_fullres_image_for_export_from(
+            &self.image,
+            self.active_image_is_working_proxy,
+            self.active_raw_decode_mode,
+        )
     }
 
     /// Lazily kicks off a single background native full-resolution (`max_edge: None`) promotion
@@ -6892,15 +7084,15 @@ impl AppState {
         let seq_atomic = Arc::clone(&self.fullres_promo_seq);
         let result_slot = Arc::clone(&self.fullres_promo_result);
         let handle = self.app_handle.clone();
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("rune-fullres-promote".to_owned())
             .spawn(move || {
                 if seq_atomic.load(Ordering::Acquire) != seq {
                     return;
                 }
-                let Ok(img) = load_file_proxy_with_mode(&path, None, mode) else {
-                    return;
-                };
+                let result = load_file_proxy_with_mode(&path, None, mode)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string());
                 if seq_atomic.load(Ordering::Acquire) != seq {
                     return;
                 }
@@ -6909,17 +7101,23 @@ impl AppState {
                         seq,
                         path,
                         mode,
-                        image: Arc::new(img),
+                        result,
                     });
                 }
                 if let Some(h) = handle {
                     h.update_if(|s, tx| s.poll_fullres_promotion_tx(tx));
                 }
             });
+        if let Err(err) = spawned {
+            self.fullres_promo_in_flight = None;
+            self.status_message = Some(format!("Full-res zoom decode failed to start: {err}"));
+            self.bump_status_rev();
+        }
     }
 
     /// Swaps in a completed background full-resolution promotion if its generation still matches
-    /// the active photo and decode mode; discards stale decodes silently.
+    /// the active photo and decode mode; clears `fullres_promo_in_flight` and reports a clean
+    /// status message on failure so subsequent zoom/loupe retries are never permanently wedged.
     pub(crate) fn apply_fullres_promotion_if_ready(&mut self) -> bool {
         let ready = self
             .fullres_promo_result
@@ -6937,14 +7135,23 @@ impl AppState {
         if !matches_active {
             return false;
         }
-        self.image = res.image;
-        self.active_image_is_working_proxy = false;
-        self.active_image_native_dims = Some([self.image.width, self.image.height]);
-        self.image_generation = self.image_generation.wrapping_add(1);
         self.fullres_promo_in_flight = None;
-        self.sync_mcp_canvas_snapshot();
-        self.bump_status_rev();
-        true
+        match res.result {
+            Ok(img) => {
+                self.image = img;
+                self.active_image_is_working_proxy = false;
+                self.active_image_native_dims = Some([self.image.width, self.image.height]);
+                self.image_generation = self.image_generation.wrapping_add(1);
+                self.sync_mcp_canvas_snapshot();
+                self.bump_status_rev();
+                true
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Full-res zoom decode failed: {err}"));
+                self.bump_status_rev();
+                true
+            }
+        }
     }
 
     pub fn poll_fullres_promotion_tx(&mut self, tx: &mut Tx) -> bool {
@@ -7410,6 +7617,76 @@ impl AppState {
                 self.bump_status_rev();
                 return;
             }
+        }
+        let _ = self.apply_fullres_promotion_if_ready();
+        let needs_fullres = self.active_image_is_working_proxy && self.image.source_path.is_some();
+        if let Some(handle) = self.app_handle.clone() {
+            let image = Arc::clone(&self.image);
+            let is_proxy = self.active_image_is_working_proxy;
+            let decode_mode = self.active_raw_decode_mode;
+            let recipe = self.recipe.clone();
+            let label_owned = label.to_owned();
+            let toast_title = if needs_fullres {
+                "Decoding full resolution for export…"
+            } else {
+                "Exporting photo…"
+            };
+            self.status_message = Some(toast_title.to_owned());
+            self.push_toast(
+                toast_title,
+                Some(label_owned.clone()),
+                ToastTone::Info,
+                None,
+            );
+            self.schedule_toast_wakeup(tx);
+            self.bump_status_rev();
+            let _ = std::thread::Builder::new()
+                .name("rune-export-single".to_owned())
+                .spawn(move || {
+                    let result =
+                        Self::resolve_fullres_image_for_export_from(&image, is_proxy, decode_mode)
+                            .and_then(|export_img| {
+                                export_image_with_options(&export_img, &recipe, &dest, &options)
+                                    .map_err(|e| e.to_string())
+                            });
+                    handle.update_if(move |s, tx| {
+                        match result {
+                            Ok(()) => {
+                                let name = dest
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| dest.display().to_string());
+                                let msg = format!("Exported {name} ({label_owned})");
+                                s.status_message = Some(msg.clone());
+                                s.push_toast(
+                                    format!("Exported {name}"),
+                                    Some(label_owned),
+                                    ToastTone::Success,
+                                    Some((
+                                        "Reveal in Finder".to_owned(),
+                                        ToastAction::RevealPath(dest),
+                                    )),
+                                );
+                                s.schedule_toast_wakeup(tx);
+                                s.bump_status_rev();
+                                tx.announce(msg, LiveRegion::Polite);
+                            }
+                            Err(err_str) => {
+                                s.status_message = Some(format!("Export failed: {err_str}"));
+                                s.push_toast(
+                                    "Export failed",
+                                    Some(err_str),
+                                    ToastTone::Error,
+                                    None,
+                                );
+                                s.schedule_toast_wakeup(tx);
+                                s.bump_status_rev();
+                            }
+                        }
+                        true
+                    });
+                });
+            return;
         }
         let export_img = match self.resolve_fullres_image_for_export() {
             Ok(img) => img,
@@ -9566,24 +9843,93 @@ LUT_3D_SIZE 2
             seq: current_seq.wrapping_add(99),
             path: tmp.clone(),
             mode: s.active_raw_decode_mode,
-            image: Arc::clone(&export_img),
+            result: Ok(Arc::clone(&export_img)),
         });
         assert!(!s.apply_fullres_promotion_if_ready());
         assert!(s.active_image_is_working_proxy);
         assert_eq!((s.image.width, s.image.height), (16, 12));
+
+        // Failed promotion MUST clear `fullres_promo_in_flight` and report status so retry works.
+        s.fullres_promo_in_flight = Some((tmp.clone(), s.active_raw_decode_mode, current_seq));
+        *s.fullres_promo_result.lock().unwrap() = Some(FullResPromotionResult {
+            seq: current_seq,
+            path: tmp.clone(),
+            mode: s.active_raw_decode_mode,
+            result: Err("simulated I/O error".to_owned()),
+        });
+        assert!(s.apply_fullres_promotion_if_ready());
+        assert!(s.fullres_promo_in_flight.is_none());
+        assert!(s.active_image_is_working_proxy);
+        assert!(
+            s.status_message
+                .as_deref()
+                .is_some_and(|m| m.contains("simulated I/O error"))
+        );
 
         // Current promotion sequence swaps in native full-res smoothly and clears proxy flag.
         *s.fullres_promo_result.lock().unwrap() = Some(FullResPromotionResult {
             seq: current_seq,
             path: tmp.clone(),
             mode: s.active_raw_decode_mode,
-            image: Arc::clone(&export_img),
+            result: Ok(Arc::clone(&export_img)),
         });
         assert!(s.apply_fullres_promotion_if_ready());
         assert!(!s.active_image_is_working_proxy);
         assert_eq!((s.image.width, s.image.height), (64, 48));
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn probe_failure_safety_net_flags_working_edge_decode_as_proxy() {
+        let missing = PathBuf::from("/nonexistent/unprobable_raw_frame.dng");
+        let mut s = AppState::default();
+
+        // Small image whose header probe fails is NOT flagged as a proxy.
+        let small = generate_demo_hdr_scene(64, 48);
+        s.record_decoded_resolution_metadata(&missing, &small);
+        assert!(!s.active_image_is_working_proxy);
+
+        // Image hitting WORKING_DECODE_MAX_EDGE - 1 when header probe fails IS flagged as proxy
+        // so exports always re-decode native full resolution from disk.
+        let mut cap_img = generate_demo_hdr_scene(4, 4);
+        cap_img.width = WORKING_DECODE_MAX_EDGE - 1;
+        cap_img.height = 2560;
+        s.record_decoded_resolution_metadata(&missing, &cap_img);
+        assert!(s.active_image_is_working_proxy);
+    }
+
+    #[test]
+    fn on_rest_reclaim_delays_sam_eviction_until_idle_threshold_and_tool_inactive() {
+        // Recently used AI Select (10s ago) must NOT be evicted on rest.
+        let mut s = AppState {
+            active_tool: CanvasTool::Hand,
+            last_ai_select_used: Some(Instant::now() - Duration::from_secs(10)),
+            ..AppState::default()
+        };
+        let _ = s.on_rest_reclaim();
+        assert!(
+            s.last_ai_select_used.is_some(),
+            "SAM session must not be evicted after only 10s idle"
+        );
+
+        // Even after >= 120s, if AI Select tool is still active, keep SAM warm.
+        s.active_tool = CanvasTool::AiSelect;
+        s.last_ai_select_used =
+            Some(Instant::now() - SAM_IDLE_EVICT_AFTER - Duration::from_secs(5));
+        let _ = s.on_rest_reclaim();
+        assert!(
+            s.last_ai_select_used.is_some(),
+            "SAM session must stay warm while AI Select tool is active"
+        );
+
+        // Once AI Select is inactive AND >= 120s idle has elapsed, evict and clear timestamp.
+        s.active_tool = CanvasTool::Hand;
+        let _ = s.on_rest_reclaim();
+        assert!(
+            s.last_ai_select_used.is_none(),
+            "SAM session should evict once inactive and >= 120s idle"
+        );
     }
 
     #[test]
