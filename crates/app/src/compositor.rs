@@ -14,46 +14,11 @@ use crate::ui::lighting::{
 };
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-
-const LINEARIZE_WGSL: &str = r#"
-@group(0) @binding(0) var src_tex: texture_2d<f32>;
-
-struct VsOut {
-    @builtin(position) pos: vec4<f32>,
-};
-
-@vertex
-fn vs(@builtin(vertex_index) vi: u32) -> VsOut {
-    let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
-    var o: VsOut;
-    o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-    return o;
-}
-
-fn from_srgb_ch(x: f32) -> f32 {
-    let c = clamp(x, 0.0, 1.0);
-    if c <= 0.04045 {
-        return c / 12.92;
-    }
-    return pow((c + 0.055) / 1.055, 2.4);
-}
-
-fn from_srgb(c: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(from_srgb_ch(c.r), from_srgb_ch(c.g), from_srgb_ch(c.b));
-}
-
-// Converts premultiplied sRGB-encoded Rune UI pixels into premultiplied linear light for rune-light.
-@fragment
-fn fs(in: VsOut) -> @location(0) vec4<f32> {
-    let c = textureLoad(src_tex, vec2<i32>(in.pos.xy), 0);
-    let a = clamp(c.a, 0.0, 1.0);
-    if a <= 1e-5 {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
-    }
-    let straight = clamp(c.rgb / a, vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(from_srgb(straight) * a, a);
-}
-"#;
+const UI_UNORM: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const UI_SRGB: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Debounce window (seconds) before rebuilding `LightGpuResources` after live window drag-resize,
+/// preventing 3× Metal VRAM spikes while old resize targets are still in flight.
+const LIGHT_RESIZE_DEBOUNCE_SECS: f64 = 0.12;
 
 struct HdrTex {
     _tex: wgpu::Texture,
@@ -79,89 +44,44 @@ fn hdr_tex(device: &wgpu::Device, label: &str, size: (u32, u32)) -> HdrTex {
     HdrTex { _tex: tex, view }
 }
 
-struct LinearizeResources {
-    base_lin: HdrTex,
-    text_lin: HdrTex,
-    pipe: wgpu::RenderPipeline,
-    base_bg: wgpu::BindGroup,
-    text_bg: wgpu::BindGroup,
+/// 8-bit UI chrome target with dual views:
+/// - `unorm_view` (`Rgba8Unorm`) for sRGB-blended Rune UI rendering (`srgb_blend == true`)
+/// - `srgb_view` (`Rgba8UnormSrgb`) for linear-blended Rune UI rendering (`srgb_blend == false`)
+///   AND hardware sRGB->linear decode when sampled by `rune-light` (eliminates `base_lin` +
+///   `text_lin` `Rgba16Float` targets and halves `base_raw`/`text_raw` from 8 B/px to 4 B/px).
+struct UiSrgbTex {
+    _tex: wgpu::Texture,
+    unorm_view: wgpu::TextureView,
+    srgb_view: wgpu::TextureView,
 }
 
-impl LinearizeResources {
-    fn new(
-        device: &wgpu::Device,
-        size: (u32, u32),
-        base_raw: &wgpu::TextureView,
-        text_raw: &wgpu::TextureView,
-    ) -> Self {
-        let base_lin = hdr_tex(device, "darkroom light base_lin", size);
-        let text_lin = hdr_tex(device, "darkroom light text_lin", size);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("darkroom linearize"),
-            source: wgpu::ShaderSource::Wgsl(LINEARIZE_WGSL.into()),
-        });
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("darkroom linearize bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("darkroom linearize layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("darkroom linearize pipe"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let make_bg = |label: &str, view: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(view),
-                }],
-            })
-        };
-        let base_bg = make_bg("darkroom base_lin bg", base_raw);
-        let text_bg = make_bg("darkroom text_lin bg", text_raw);
-        Self {
-            base_lin,
-            text_lin,
-            pipe,
-            base_bg,
-            text_bg,
-        }
+fn ui_srgb_tex(device: &wgpu::Device, label: &str, size: (u32, u32)) -> UiSrgbTex {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size.0.max(1),
+            height: size.1.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: UI_UNORM,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[UI_SRGB],
+    });
+    let unorm_view = tex.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(UI_UNORM),
+        ..Default::default()
+    });
+    let srgb_view = tex.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(UI_SRGB),
+        ..Default::default()
+    });
+    UiSrgbTex {
+        _tex: tex,
+        unorm_view,
+        srgb_view,
     }
 }
 
@@ -170,10 +90,8 @@ struct LightGpuResources {
     size: (u32, u32),
     format: wgpu::TextureFormat,
     emit_size: (u32, u32),
-    base_raw: HdrTex,
-    text_raw: HdrTex,
-    /// Lazily allocated only when `srgb_blend == true` (saves ~74 MB VRAM on linear swapchains).
-    linearize: Option<LinearizeResources>,
+    base_raw: UiSrgbTex,
+    text_raw: UiSrgbTex,
     emission: HdrTex,
     /// Fingerprint of the last rendered half-res Pass C emission texture so UI-only/damping
     /// frames skip re-running `develop.wgsl`.
@@ -190,10 +108,11 @@ impl LightGpuResources {
         format: wgpu::TextureFormat,
         ui: &mut rune::render::Renderer,
     ) -> Self {
-        ui.add_format(device, HDR);
+        ui.add_format(device, UI_UNORM);
+        ui.add_format(device, UI_SRGB);
         let emit_size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
-        let base_raw = hdr_tex(device, "darkroom light base_raw", size);
-        let text_raw = hdr_tex(device, "darkroom light text_raw", size);
+        let base_raw = ui_srgb_tex(device, "darkroom light base_raw", size);
+        let text_raw = ui_srgb_tex(device, "darkroom light text_raw", size);
         let emission = hdr_tex(device, "darkroom photo emission", emit_size);
         let light = LightRenderer::new(device, queue, size.0.max(1), size.1.max(1), format);
 
@@ -204,7 +123,6 @@ impl LightGpuResources {
             emit_size,
             base_raw,
             text_raw,
-            linearize: None,
             emission,
             last_emission_key: None,
             light,
@@ -262,6 +180,8 @@ pub struct DarkroomCompositor {
     gpu: Option<DevelopGpuResources>,
     light_gpu: Option<LightGpuResources>,
     light_rig: PhotoLightRig,
+    last_seen_size: (u32, u32),
+    resize_settle_until: f64,
     /// Reusable per-frame scratch buffers avoiding 5 Vec allocs + memmove at 120 Hz.
     base_ui: Vec<Instance>,
     text_ui: Vec<Instance>,
@@ -272,13 +192,43 @@ pub struct DarkroomCompositor {
     animating: bool,
 }
 
+fn find_photo_slot_rect(instances: &[Instance], marks: &[u32]) -> Option<[f32; 4]> {
+    for (i, ins) in instances.iter().enumerate() {
+        if ins.kind() == Some(Kind::Effect)
+            && marks.get(i).copied().unwrap_or(0) == PHOTO_VIEWPORT_MARK
+        {
+            return Some(ins.rect);
+        }
+    }
+    None
+}
+
 impl DarkroomCompositor {
-    fn render_unlit(&mut self, f: &mut Frame<'_, AppState>, base_uniforms: DevelopUniforms) {
-        let Some(gpu) = self.gpu.as_mut() else {
+    fn render_unlit(
+        &mut self,
+        f: &mut Frame<'_, AppState>,
+        base_uniforms: DevelopUniforms,
+        keep_animating: bool,
+    ) {
+        if self.gpu.is_none() {
             self.drew_own = false;
+            self.animating = keep_animating;
             f.draw_ui();
             return;
-        };
+        }
+        // Pre-upload develop uniforms via Rune's staging ring BEFORE `draw_with` opens a render
+        // pass (`Shared::recording == 0`) so `uniform_buffer` never permanently pins in Metal.
+        let mut pre_uniforms = base_uniforms;
+        pre_uniforms.dims[0] = f.size.0 as f32;
+        pre_uniforms.dims[1] = f.size.1 as f32;
+        pre_uniforms.flags[3] = if f.srgb_blend() { 1.0 } else { 0.0 };
+        let pre_uploaded = pre_uniforms.slot_rect[2] > 0.0 && pre_uniforms.slot_rect[3] > 0.0;
+        if pre_uploaded {
+            let uniform_buf = self.gpu.as_ref().unwrap().uniform_buffer();
+            f.write_buffer(uniform_buf, 0, bytemuck::bytes_of(&pre_uniforms));
+        }
+
+        let gpu = self.gpu.as_mut().unwrap();
         let device = f.device;
         let queue = f.queue;
         let clear = f.rt.clear_color();
@@ -301,23 +251,37 @@ impl DarkroomCompositor {
             site_uniforms.dims[0] = site.size[0] as f32;
             site_uniforms.dims[1] = site.size[1] as f32;
             site_uniforms.flags[3] = if site.srgb_blend { 1.0 } else { 0.0 };
-            queue.write_buffer(gpu.uniform_buffer(), 0, bytemuck::bytes_of(&site_uniforms));
+            if !pre_uploaded
+                || bytemuck::bytes_of(&site_uniforms) != bytemuck::bytes_of(&pre_uniforms)
+            {
+                queue.write_buffer(gpu.uniform_buffer(), 0, bytemuck::bytes_of(&site_uniforms));
+            }
             gpu.draw(device, site.format, pass);
         });
         self.drew_own = drew_photo;
-        self.animating = false;
+        self.animating = keep_animating;
     }
 }
 
 impl Compositor<AppState> for DarkroomCompositor {
     fn render(&mut self, f: &mut Frame<'_, AppState>) {
-        // Fast-path pure-UI modes (Settings, Export, Grid Browser) — skip GPU photo/LUT/mask
-        // upload checks and lighting passes when no photo viewport is active.
+        // Fast-path pure-UI modes (Settings, Export, Grid Browser) — release offscreen lighting
+        // and creative HDR VRAM immediately so non-photo views stay lean.
         let photo_viewport_active = f.rt.state.slideshow.active
             || !(f.rt.state.show_settings
                 || f.rt.state.show_export
                 || f.rt.state.show_grid_browser);
         if !photo_viewport_active {
+            let mut released_heavy = self.light_gpu.take().is_some();
+            if let Some(gpu) = self.gpu.as_mut() {
+                released_heavy |= gpu.release_idle_vram();
+            }
+            if released_heavy {
+                let _ = f.device.poll(wgpu::PollType::Poll);
+            }
+            self.last_seen_size = f.size;
+            self.resize_settle_until = 0.0;
+            self.light_rig.reset();
             self.drew_own = false;
             self.animating = false;
             f.draw_ui();
@@ -326,9 +290,14 @@ impl Compositor<AppState> for DarkroomCompositor {
 
         let key = f.device_key();
         if self.device_key != Some(key) {
+            let had_prev = self.gpu.take().is_some() || self.light_gpu.take().is_some();
+            if had_prev {
+                let _ = f.device.poll(wgpu::PollType::Poll);
+            }
             self.gpu = Some(DevelopGpuResources::new(f.device));
-            self.light_gpu = None;
             self.light_rig.reset();
+            self.last_seen_size = f.size;
+            self.resize_settle_until = 0.0;
             self.device_key = Some(key);
         }
 
@@ -341,7 +310,7 @@ impl Compositor<AppState> for DarkroomCompositor {
 
         // Upload linear Rgba16Float photo texture once per image generation, 256x1 curve LUT
         // when tone curves change, 33x33x33 Rgba16Float camera profile 3D LUT when profile
-        // changes (O(1) Arc::ptr_eq cache), and 2048x2048 R8Unorm layer mask atlas when layers change.
+        // changes (O(1) Arc::ptr_eq cache), and lazy 2048x2048 R8Unorm layer mask atlas.
         let generation = f.rt.state.image_generation;
         gpu.ensure_image_uploaded(f.device, f.queue, generation, &f.rt.state.image);
         gpu.ensure_curve_lut_uploaded(f.queue, &f.rt.state.recipe);
@@ -354,8 +323,9 @@ impl Compositor<AppState> for DarkroomCompositor {
 
         let image_size = gpu.image_size();
         let srgb_blend = f.srgb_blend();
+        let slot_rect_hint = find_photo_slot_rect(&f.rt.instances, &f.rt.marks).unwrap_or([0.0; 4]);
         let base_uniforms = DevelopUniforms::build_with_profile_active(
-            [0.0; 4],
+            slot_rect_hint,
             [f.size.0, f.size.1],
             image_size,
             &f.rt.state.camera,
@@ -380,9 +350,31 @@ impl Compositor<AppState> for DarkroomCompositor {
             && f.size.1 > 0;
 
         if !want_lighting {
-            self.light_gpu = None;
+            if self.light_gpu.take().is_some() {
+                let _ = f.device.poll(wgpu::PollType::Poll);
+            }
+            self.last_seen_size = f.size;
+            self.resize_settle_until = 0.0;
             self.light_rig.reset();
-            self.render_unlit(f, base_uniforms);
+            self.render_unlit(f, base_uniforms, false);
+            return;
+        }
+
+        // Debounce `LightGpuResources` reallocation during live window drag-resize so we never
+        // allocate 3× full-window Metal target sets while prior resize frames are still in flight.
+        let headless = rune::tooling::is_headless();
+        if self.last_seen_size == (0, 0) {
+            self.last_seen_size = f.size;
+        } else if !headless && f.size != self.last_seen_size {
+            self.last_seen_size = f.size;
+            if self.light_gpu.take().is_some() {
+                let _ = f.device.poll(wgpu::PollType::Poll);
+            }
+            self.resize_settle_until = f.rt.t + LIGHT_RESIZE_DEBOUNCE_SECS;
+            self.render_unlit(f, base_uniforms, true);
+            return;
+        } else if !headless && f.rt.t < self.resize_settle_until {
+            self.render_unlit(f, base_uniforms, true);
             return;
         }
 
@@ -483,11 +475,11 @@ impl Compositor<AppState> for DarkroomCompositor {
         }
 
         let Some(slot_inst) = photo_slot else {
-            self.render_unlit(f, base_uniforms);
+            self.render_unlit(f, base_uniforms, false);
             return;
         };
         if chrome_has_unsupported || chrome_layer_depth != 0 || hud_layer_depth != 0 {
-            self.render_unlit(f, base_uniforms);
+            self.render_unlit(f, base_uniforms, false);
             return;
         }
 
@@ -527,13 +519,16 @@ impl Compositor<AppState> for DarkroomCompositor {
         let mut settings = lighting_settings(lighting_mode, dark, photo_rect);
         settings.time = if snap_instant { 0.0 } else { f.rt.t as f32 };
 
-        // Ensure offscreen lighting textures and LightRenderer match current device/size/format.
+        // Ensure offscreen lighting textures and LightRenderer match current device/size/format,
+        // retiring old Metal targets before creating new ones.
         let rebuild_light = self
             .light_gpu
             .as_ref()
             .is_none_or(|lg| lg.device_key != key || lg.size != f.size || lg.format != f.format);
         if rebuild_light {
-            self.light_gpu = None;
+            if self.light_gpu.take().is_some() {
+                let _ = f.device.poll(wgpu::PollType::Poll);
+            }
             self.light_gpu = Some(LightGpuResources::new(
                 f.device, f.queue, key, f.size, f.format, f.ui,
             ));
@@ -553,7 +548,11 @@ impl Compositor<AppState> for DarkroomCompositor {
         );
         f.ui.encode_layers(f.encoder);
 
-        // 2. Pass A: draw non-glyph UI chrome (`base_raw`) and glyph chrome (`text_raw`) into HDR.
+        // 2. Pass A: draw non-glyph UI chrome (`base_raw`) and glyph chrome (`text_raw`) into
+        //    8-bit sRGB-backed targets. When `srgb_blend == true`, Rune writes sRGB-encoded bytes
+        //    through `unorm_view`; when `srgb_blend == false`, hardware encodes linear -> sRGB
+        //    through `srgb_view`. In BOTH modes, `rune-light` reads `srgb_view` with free hardware
+        //    sRGB -> linear decode (eliminating `base_lin`/`text_lin` and Pass B!).
         let clear_a = clear[3].max(1e-4);
         let base_clear = [
             clear[0] / clear_a,
@@ -561,57 +560,40 @@ impl Compositor<AppState> for DarkroomCompositor {
             clear[2] / clear_a,
             1.0,
         ];
+        let (ui_render_format, base_render_view, text_render_view) = if srgb_blend {
+            (
+                UI_UNORM,
+                &light_gpu.base_raw.unorm_view,
+                &light_gpu.text_raw.unorm_view,
+            )
+        } else {
+            (
+                UI_SRGB,
+                &light_gpu.base_raw.srgb_view,
+                &light_gpu.text_raw.srgb_view,
+            )
+        };
         {
             let mut pass = begin_pass(
                 f.encoder,
                 "light base_raw",
-                &light_gpu.base_raw.view,
+                base_render_view,
                 Some(base_clear),
             );
-            f.ui.draw_range(&mut pass, HDR, ranges[0].clone());
+            f.ui.draw_range(&mut pass, ui_render_format, ranges[0].clone());
         }
         {
             let mut pass = begin_pass(
                 f.encoder,
                 "light text_raw",
-                &light_gpu.text_raw.view,
+                text_render_view,
                 Some([0.0; 4]),
             );
-            f.ui.draw_range(&mut pass, HDR, ranges[1].clone());
+            f.ui.draw_range(&mut pass, ui_render_format, ranges[1].clone());
         }
 
-        // 3. Pass B: when Rune blends in sRGB-encoded space, decode premultiplied sRGB -> linear
-        //    so rune-light's physical shading, GGX bevels, and GI operate in true linear light.
-        let (base_view, text_view) = if srgb_blend {
-            let lin = light_gpu.linearize.get_or_insert_with(|| {
-                LinearizeResources::new(
-                    f.device,
-                    light_gpu.size,
-                    &light_gpu.base_raw.view,
-                    &light_gpu.text_raw.view,
-                )
-            });
-            {
-                let mut pass =
-                    begin_pass(f.encoder, "light linearize base", &lin.base_lin.view, None);
-                pass.set_pipeline(&lin.pipe);
-                pass.set_bind_group(0, &lin.base_bg, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            let text_out = if self.text_ui.is_empty() {
-                &light_gpu.text_raw.view
-            } else {
-                let mut pass =
-                    begin_pass(f.encoder, "light linearize text", &lin.text_lin.view, None);
-                pass.set_pipeline(&lin.pipe);
-                pass.set_bind_group(0, &lin.text_bg, &[]);
-                pass.draw(0..3, 0..1);
-                &lin.text_lin.view
-            };
-            (&lin.base_lin.view, text_out)
-        } else {
-            (&light_gpu.base_raw.view, &light_gpu.text_raw.view)
-        };
+        let base_view = &light_gpu.base_raw.srgb_view;
+        let text_view = &light_gpu.text_raw.srgb_view;
 
         // 4. Pass C: render the live GPU-graded photograph in pure linear light into half-res `emission`
         //    ONLY when image/grade/camera/scissor actually changed (skips Pass C on UI hover/scroll
@@ -701,7 +683,7 @@ impl Compositor<AppState> for DarkroomCompositor {
             f.target,
         );
         if !lit_ok {
-            self.render_unlit(f, base_uniforms);
+            self.render_unlit(f, base_uniforms, false);
             return;
         }
 
@@ -766,6 +748,8 @@ impl Compositor<AppState> for DarkroomCompositor {
         self.gpu = None;
         self.light_gpu = None;
         self.device_key = None;
+        self.last_seen_size = (0, 0);
+        self.resize_settle_until = 0.0;
         self.drew_own = false;
         self.animating = false;
         self.light_rig.reset();
