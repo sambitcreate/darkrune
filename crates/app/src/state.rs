@@ -194,7 +194,7 @@ impl InspectorTab {
         Self::Metadata,
     ];
     pub const LABELS: [&'static str; 7] = [
-        "Light", "Color", "Detail", "Lens", "Layers", "Style", "Meta",
+        "Light", "Color", "Detail", "Lens", "Layers", "Style", "Info",
     ];
 
     pub fn index(self) -> usize {
@@ -1259,6 +1259,9 @@ pub struct AppState {
     pub masks_open: bool,
     pub local_adj_open: bool,
     pub heal_open: bool,
+    pub iptc_open: bool,
+    pub batch_rename_open: bool,
+    pub smart_albums_open: bool,
 
     // Studio Airy 3-tier progressive disclosure toggles (Tier 1 inline `Advanced ▸` drawers)
     pub profile_picker_open: bool,
@@ -1272,6 +1275,7 @@ pub struct AppState {
     pub bw_split_open: bool,
     pub clarity_advanced_open: bool,
     pub sharpen_advanced_open: bool,
+    pub nr_advanced_open: bool,
     pub grain_advanced_open: bool,
     pub vignette_advanced_open: bool,
     pub crop_advanced_open: bool,
@@ -1579,7 +1583,7 @@ impl Default for AppState {
             selected_hsl_band: 0,
             show_inspector: true,
             show_filmstrip: false,
-            base_open: true,
+            base_open: false,
             wb_open: true,
             tone_open: true,
             levels_open: false,
@@ -1602,6 +1606,9 @@ impl Default for AppState {
             masks_open: false,
             local_adj_open: true,
             heal_open: false,
+            iptc_open: true,
+            batch_rename_open: false,
+            smart_albums_open: false,
             profile_picker_open: false,
             base_advanced_open: false,
             wb_presets_open: false,
@@ -1613,6 +1620,7 @@ impl Default for AppState {
             bw_split_open: false,
             clarity_advanced_open: false,
             sharpen_advanced_open: false,
+            nr_advanced_open: false,
             grain_advanced_open: false,
             vignette_advanced_open: false,
             crop_advanced_open: false,
@@ -2108,6 +2116,9 @@ impl AppState {
             self.masks_open,
             self.local_adj_open,
             self.heal_open,
+            self.iptc_open,
+            self.batch_rename_open,
+            self.smart_albums_open,
             self.film_neg_open,
             self.profile_picker_open,
             self.base_advanced_open,
@@ -2120,6 +2131,7 @@ impl AppState {
             self.bw_split_open,
             self.clarity_advanced_open,
             self.sharpen_advanced_open,
+            self.nr_advanced_open,
             self.grain_advanced_open,
             self.vignette_advanced_open,
             self.crop_advanced_open,
@@ -8882,8 +8894,8 @@ mod tests {
     fn studio_airy_progressive_disclosure_hovered_info_and_overlays_popover() {
         let mut s = AppState::default();
 
-        // 1. Calmer defaults: primary cards open, secondary cards collapsed
-        assert!(s.base_open);
+        // 1. Calmer defaults: primary cards open (<=2 per tab), secondary cards collapsed
+        assert!(!s.base_open);
         assert!(s.wb_open);
         assert!(s.tone_open);
         assert!(s.color_balance_open);
@@ -8893,9 +8905,11 @@ mod tests {
         assert!(s.rotate_open);
         assert!(s.layers_open);
         assert!(s.styles_open);
+        assert!(s.iptc_open);
 
         assert!(!s.levels_open);
         assert!(!s.curve_open);
+        assert!(!s.normalize.open);
         assert!(!s.hsl_open);
         assert!(!s.bw_open);
         assert!(!s.sharpen_open);
@@ -8910,11 +8924,16 @@ mod tests {
         assert!(!s.user_styles_open);
         assert!(!s.clipboard_open);
         assert!(!s.variants_open);
+        assert!(!s.batch_rename_open);
+        assert!(!s.smart_albums_open);
+        assert!(!s.studio_scope_open);
+        assert!(!s.workspace.config.solo_mode);
 
         // 2. Tier 1 inline Advanced disclosure defaults collapsed and toggles cleanly
         assert!(!s.tone_advanced_open);
         assert!(!s.levels_advanced_open);
         assert!(!s.sharpen_advanced_open);
+        assert!(!s.nr_advanced_open);
         assert!(!s.grain_advanced_open);
         assert!(!s.vignette_advanced_open);
         assert!(!s.keystone_advanced_open);

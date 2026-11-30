@@ -460,11 +460,10 @@ impl AppState {
             ToolCardId::VirtualVariants => Some(&mut self.variants_open),
             ToolCardId::UserStyles => Some(&mut self.user_styles_open),
             ToolCardId::AdjustmentsClipboard => Some(&mut self.clipboard_open),
-            ToolCardId::LookDna
-            | ToolCardId::Histogram
-            | ToolCardId::IptcMetadata
-            | ToolCardId::BatchRename
-            | ToolCardId::SmartAlbums => None,
+            ToolCardId::IptcMetadata => Some(&mut self.iptc_open),
+            ToolCardId::BatchRename => Some(&mut self.batch_rename_open),
+            ToolCardId::SmartAlbums => Some(&mut self.smart_albums_open),
+            ToolCardId::LookDna | ToolCardId::Histogram => None,
         }
     }
 

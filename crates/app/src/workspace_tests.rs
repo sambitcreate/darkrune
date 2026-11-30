@@ -1007,3 +1007,49 @@ fn solo_mode_accordion_slim_scope_and_chrome_declutter() {
         "{theme_seg:?}"
     );
 }
+
+#[test]
+fn develop_progressive_disclosure_detail_nr_and_info_collapsible_cards() {
+    let mut s = AppState::default();
+    assert_eq!(InspectorTab::Metadata.label(), "Info");
+    assert!(!s.base_open);
+    assert!(!s.normalize.open);
+    assert!(!s.nr_advanced_open);
+    assert!(s.iptc_open);
+    assert!(!s.batch_rename_open);
+    assert!(!s.smart_albums_open);
+
+    // Detail tab: NR shows Fine & Moiré disclosure row when NR card is opened
+    s.set_active_tab(InspectorTab::Detail);
+    s.nr_open = true;
+    let mut rt = make_ws_runtime(s, size::WINDOW_DEFAULT);
+    let nr_disc = find_rect(&rt, "disc-nr-advanced");
+    assert!(nr_disc[2] > 200.0 && nr_disc[3] >= 20.0, "{nr_disc:?}");
+
+    // Info tab: IPTC open by default; Batch Rename & Smart Albums collapsed; Solo Mode toggles cleanly
+    rt.update(|s, tx| {
+        s.set_active_tab(InspectorTab::Metadata);
+        s.set_solo_mode_tx(true, tx);
+        tx.instant();
+    });
+    rt.frame(1.0 / 60.0);
+    let iptc_open_rect = find_rect(&rt, "card-iptc-metadata");
+    let rename_closed_rect = find_rect(&rt, "card-batch-rename");
+    let albums_closed_rect = find_rect(&rt, "card-smart-albums");
+    assert!(
+        iptc_open_rect[3] > rename_closed_rect[3] + 80.0,
+        "IPTC should start expanded above collapsed Batch Rename: iptc={iptc_open_rect:?} rename={rename_closed_rect:?}"
+    );
+    assert!(
+        albums_closed_rect[3] < 80.0,
+        "Smart Albums should start collapsed: {albums_closed_rect:?}"
+    );
+
+    rt.update(|s, tx| {
+        s.toggle_tool_card_open(ToolCardId::BatchRename);
+        tx.instant();
+    });
+    assert!(rt.state.batch_rename_open);
+    assert!(!rt.state.iptc_open);
+    assert!(!rt.state.smart_albums_open);
+}

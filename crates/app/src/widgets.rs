@@ -4240,13 +4240,18 @@ pub(crate) fn sharpening_card(s: &AppState, k: &Kit) -> El {
 
 pub(crate) fn noise_reduction_card(s: &AppState, k: &Kit) -> El {
     let r = &s.recipe;
-    let nr_neutral = r.noise_reduction.abs() < 0.005
-        && r.nr_color.abs() < 0.005
-        && r.nr_details.abs() < 0.005
-        && r.nr_single_pixel.abs() < 0.005
-        && r.moire_amount.abs() < 0.005
-        && (r.moire_pattern - scalar_default("moire_pattern")).abs() < 0.005;
-    let nr_controls = col()
+    let nr_adv_modified = [
+        r.nr_details.abs() >= 0.005,
+        r.nr_single_pixel.abs() >= 0.005,
+        r.moire_amount.abs() >= 0.005,
+        (r.moire_pattern - scalar_default("moire_pattern")).abs() >= 0.005,
+    ]
+    .into_iter()
+    .filter(|&m| m)
+    .count();
+    let nr_neutral =
+        r.noise_reduction.abs() < 0.005 && r.nr_color.abs() < 0.005 && nr_adv_modified == 0;
+    let mut nr_controls = col()
         .w_full()
         .gap(space::ROW_GAP)
         .child(develop_scalar_slider(
@@ -4267,42 +4272,54 @@ pub(crate) fn noise_reduction_card(s: &AppState, k: &Kit) -> El {
             format!("{:.0}", r.nr_color * 100.0),
             |rec, v| rec.nr_color = v,
         ))
-        .child(develop_scalar_slider(
+        .child(advanced_disclosure_row(
             k,
-            "sl-nr-details",
-            "nr_details",
-            "Details",
-            r.nr_details,
-            format!("{:.0}", r.nr_details * 100.0),
-            |rec, v| rec.nr_details = v,
-        ))
-        .child(develop_scalar_slider(
-            k,
-            "sl-nr-single-pixel",
-            "nr_single_pixel",
-            "Single Pixel",
-            r.nr_single_pixel,
-            format!("{:.0}", r.nr_single_pixel * 100.0),
-            |rec, v| rec.nr_single_pixel = v,
-        ))
-        .child(develop_scalar_slider(
-            k,
-            "sl-moire-amount",
-            "moire_amount",
-            "Moiré",
-            r.moire_amount,
-            format!("{:.0}", r.moire_amount * 100.0),
-            |rec, v| rec.moire_amount = v,
-        ))
-        .child(develop_scalar_slider(
-            k,
-            "sl-moire-pattern",
-            "moire_pattern",
-            "Pattern",
-            r.moire_pattern,
-            format!("{:.0}", r.moire_pattern * 100.0),
-            |rec, v| rec.moire_pattern = v,
+            "disc-nr-advanced",
+            "Fine & Moiré",
+            s.nr_advanced_open,
+            nr_adv_modified,
+            4,
+            |s| s.nr_advanced_open = !s.nr_advanced_open,
         ));
+    if s.nr_advanced_open {
+        nr_controls = nr_controls
+            .child(develop_scalar_slider(
+                k,
+                "sl-nr-details",
+                "nr_details",
+                "Details",
+                r.nr_details,
+                format!("{:.0}", r.nr_details * 100.0),
+                |rec, v| rec.nr_details = v,
+            ))
+            .child(develop_scalar_slider(
+                k,
+                "sl-nr-single-pixel",
+                "nr_single_pixel",
+                "Single Pixel",
+                r.nr_single_pixel,
+                format!("{:.0}", r.nr_single_pixel * 100.0),
+                |rec, v| rec.nr_single_pixel = v,
+            ))
+            .child(develop_scalar_slider(
+                k,
+                "sl-moire-amount",
+                "moire_amount",
+                "Moiré",
+                r.moire_amount,
+                format!("{:.0}", r.moire_amount * 100.0),
+                |rec, v| rec.moire_amount = v,
+            ))
+            .child(develop_scalar_slider(
+                k,
+                "sl-moire-pattern",
+                "moire_pattern",
+                "Pattern",
+                r.moire_pattern,
+                format!("{:.0}", r.moire_pattern * 100.0),
+                |rec, v| rec.moire_pattern = v,
+            ));
+    }
     let nr_reset = mini_reset_btn(k, "Reset Noise Reduction", nr_neutral, |s, tx| {
         s.update_slider_tx(true, tx, |rec| {
             rec.noise_reduction = scalar_default("noise_reduction");

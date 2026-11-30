@@ -23,22 +23,12 @@ pub enum NormalizePick {
 }
 
 /// Transient GUI state of the Normalize card.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NormalizeUiState {
     pub open: bool,
     pub picker: Option<NormalizePick>,
     /// Saved target colour (encoded display sRGB `0..=1`); `None` = neutral grey.
     pub target: Option<[f32; 3]>,
-}
-
-impl Default for NormalizeUiState {
-    fn default() -> Self {
-        Self {
-            open: true,
-            picker: None,
-            target: None,
-        }
-    }
 }
 
 impl AppState {

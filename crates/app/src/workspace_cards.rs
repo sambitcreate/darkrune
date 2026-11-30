@@ -42,7 +42,6 @@ fn layer_placeholder_card(
 
 /// Renders any of the 37 [`ToolCardId`] inspector cards unconditionally.
 pub fn render_tool_card(s: &AppState, k: &Kit, card: ToolCardId) -> El {
-    let theme = tokens::active_theme();
     match card {
         ToolCardId::LookDna => crate::studio_panel::look_dna_card(s, k),
         ToolCardId::CreativeStack => crate::creative_stack_ui::creative_stack_card(s, k),
@@ -104,14 +103,9 @@ pub fn render_tool_card(s: &AppState, k: &Kit, card: ToolCardId) -> El {
         ToolCardId::VirtualVariants => crate::widgets::virtual_variants_card(s, k),
         ToolCardId::UserStyles => crate::widgets::user_styles_card(s, k),
         ToolCardId::AdjustmentsClipboard => crate::widgets::adjustments_clipboard_card(s, k),
-        ToolCardId::IptcMetadata => studio_card(theme, "card-iptc-metadata")
-            .child(crate::metadata_view::iptc_metadata_card(s, k)),
-        ToolCardId::BatchRename => {
-            studio_card(theme, "card-batch-rename").child(crate::metadata_view::rename_card(s, k))
-        }
-        ToolCardId::SmartAlbums => {
-            studio_card(theme, "card-smart-albums").child(crate::albums_view::albums_card(s, k))
-        }
+        ToolCardId::IptcMetadata => crate::metadata_view::iptc_metadata_card(s, k),
+        ToolCardId::BatchRename => crate::metadata_view::rename_card(s, k),
+        ToolCardId::SmartAlbums => crate::albums_view::albums_card(s, k),
     }
 }
 

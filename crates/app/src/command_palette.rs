@@ -233,8 +233,8 @@ pub fn all_commands(s: &AppState) -> Vec<CommandItem> {
         CommandItem::tool(
             "metadata",
             "Metadata & Smart Albums",
-            "Meta → IPTC, Keywords & EXIF Inspector",
-            "exif iptc copyright keywords caption",
+            "Info → IPTC, Keywords & EXIF Inspector",
+            "exif iptc copyright keywords caption info meta",
         ),
     ]);
 
@@ -675,6 +675,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
             }
             "metadata" => {
                 reveal_tool_tab(s, InspectorTab::Metadata);
+                s.open_tool_card(ToolCardId::IptcMetadata);
             }
             _ => return false,
         }
