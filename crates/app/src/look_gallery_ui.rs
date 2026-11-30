@@ -1,31 +1,32 @@
-//! Card 3 — `LOOKS & KNOWLEDGE` Gallery (Studio Mode).
+//! Card 2 — `LOOKS` Gallery (Studio Mode · Expanded Default Above the Fold).
 //!
 //! Features:
-//! - Category filter pills (`All | Film | Print | Moody | B&W | Saved`)
-//! - 2-column visual Look cards with mini 3-dot palette/substrate DNA chips, name,
-//!   category/mood tag, 1-click Apply (`apply_look_to_recipe`), and quick `Remix`
-//!   button (`remix_looks` 50/50 with active Look)
-//! - Collapsible **Creative Knowledge** drawer browsing all 20 film stocks, 12 paper
-//!   substrates, and 15 coupled analog rules from `creative_knowledge_base()`, plus
-//!   1-click **`Suggest for Photo`** powered by `suggest_looks_for_analysis`.
+//! - Category filter pills (`All | Film | Print | Moody | B&W | Saved`) + 1-click **`✦ Suggest`**
+//!   adaptive photo-aware recommendation chip right in the filter bar
+//! - Clean 2-column visual Look tiles with 3-dot palette DNA swatch, Look title, subtle mood label,
+//!   active highlight border, 1-click Apply, and a feather-light borderless remix icon on non-active
+//!   cards when a Look is active
+//! - Quiet collapsed **`Film & Paper Guide`** drawer browsing all 20 film stocks, 12 paper
+//!   substrates (`+ Stack`), and 15 darkroom rules from `creative_knowledge_base()`.
 
-use rune::{Cursor, El, Haptic, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Haptic, col, el, icon, row, text};
 use rune_editor_core::looks::builtin_looks_ref;
 use rune_editor_core::{
     CreativeLayer, CreativeLayerKind, CreativeLayerOp, CreativeLook, TextureStackMode,
     creative_knowledge_base, resolve_look,
 };
 use rune_kit::Kit;
+use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip};
 use crate::studio_panel::{
     ICON_REMIX_BLEND, ICON_STUDIO_SPARK, KnowledgeDrawerTab, LookGalleryFilter, studio_chip,
     tiny_swatch_dot,
 };
-use crate::tokens::{self, border, space, ty};
+use crate::tokens::{self, border, size, space, ty};
 use crate::ui::{
-    StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
-    StudioSegmented, StudioTheme, collapsible_studio_card, studio_disclosure_row, studio_hairline,
+    StudioBadge, StudioBadgeTone, StudioSegment, StudioSegmented, StudioTheme,
+    collapsible_studio_card, studio_disclosure_row, studio_hairline,
 };
 use crate::widgets::info_badge;
 
@@ -140,8 +141,8 @@ fn look_card_tile(
             .unwrap_or_else(|| "Analog".to_owned())
     };
 
+    let has_active_look = s.recipe.active_look.is_some();
     let look_id_apply = look.id.clone();
-    let look_id_remix = look.id.clone();
 
     let dots_row = row()
         .items_center()
@@ -150,35 +151,46 @@ fn look_card_tile(
         .child(tiny_swatch_dot(theme, dots[1], 7.0))
         .child(tiny_swatch_dot(theme, dots[2], 7.0));
 
-    let remix_btn = row()
-        .key(format!("btn-look-remix-{}", look.id))
-        .role("button")
-        .label(format!("Remix with {}", look.name))
-        .help(format!("50/50 Remix current Look with {}", look.name))
-        .cursor(Cursor::Default)
-        .focusable(true)
-        .press_scale(0.95)
-        .h(20.0)
-        .px(space::XS)
-        .center()
-        .gap(3.0)
-        .radius(theme.thumb_radius)
-        .continuous_corners()
-        .fill(theme.recessed_bg)
-        .hover(theme.accent_soft)
-        .border(border::HAIRLINE, theme.border)
-        .child(
-            icon(&ICON_REMIX_BLEND, 9.5)
-                .color(theme.ink_muted)
-                .a11y_hidden(),
-        )
-        .child(text("Remix").font(ty::mono_micro(k)).color(theme.ink_muted))
-        .on_press_tx(move |s: &mut AppState, tx| {
-            if s.appearance.haptics {
-                tx.haptic(Haptic::Selection);
-            }
-            s.remix_with_look_id_tx(&look_id_remix, tx);
-        });
+    let mut top_row = row()
+        .w_full()
+        .h(18.0)
+        .items_center()
+        .justify_between()
+        .gap(space::XS)
+        .child(dots_row);
+
+    // Lightweight icon-only remix affordance on non-active tiles when a Look is already active,
+    // eliminating 14 competing boxed `Remix` buttons so the grid breathes like Lightroom/VSCO.
+    if has_active_look && !is_active {
+        let look_id_remix = look.id.clone();
+        top_row = top_row.child(
+            row()
+                .key(format!("btn-look-remix-{}", look.id))
+                .role("button")
+                .label(format!("Remix with {}", look.name))
+                .help(format!("50/50 Remix active Look with {}", look.name))
+                .cursor(Cursor::Default)
+                .focusable(true)
+                .press_scale(0.92)
+                .size(18.0, 18.0)
+                .center()
+                .radius(theme.thumb_radius)
+                .continuous_corners()
+                .fill(Color::TRANSPARENT)
+                .hover(theme.accent_soft)
+                .child(
+                    icon(&ICON_REMIX_BLEND, 10.5)
+                        .color(theme.ink_faint)
+                        .a11y_hidden(),
+                )
+                .on_press_tx(move |s: &mut AppState, tx| {
+                    if s.appearance.haptics {
+                        tx.haptic(Haptic::Selection);
+                    }
+                    s.remix_with_look_id_tx(&look_id_remix, tx);
+                }),
+        );
+    }
 
     col()
         .key(format!("look-card-{}", look.id))
@@ -217,15 +229,7 @@ fn look_card_tile(
                 theme.border
             },
         )
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(space::XS)
-                .child(dots_row)
-                .child(remix_btn),
-        )
+        .child(top_row)
         .child(
             col()
                 .w_full()
@@ -251,6 +255,105 @@ fn look_card_tile(
         })
 }
 
+fn suggestions_strip(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
+    let mut sug_col = col()
+        .key("studio-suggestions-list")
+        .w_full()
+        .padding(space::MD)
+        .gap(space::SM)
+        .radius(theme.control_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.accent.alpha(0.35))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(space::XS)
+                .child(
+                    row()
+                        .items_center()
+                        .gap(space::XS)
+                        .child(
+                            icon(&ICON_STUDIO_SPARK, size::ICON_XS)
+                                .color(theme.accent)
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            text("SUGGESTED FOR THIS PHOTO")
+                                .font(ty::mono_micro(k))
+                                .color(theme.accent),
+                        ),
+                )
+                .child(
+                    row()
+                        .key("btn-dismiss-suggestions")
+                        .role("button")
+                        .label("Dismiss suggestions")
+                        .help("Hide photo suggestions")
+                        .cursor(Cursor::Default)
+                        .focusable(true)
+                        .size(18.0, 18.0)
+                        .center()
+                        .radius(theme.thumb_radius)
+                        .hover(theme.recessed_hover)
+                        .child(
+                            icon(&icons::CLOSE, size::ICON_XS)
+                                .color(theme.ink_faint)
+                                .a11y_hidden(),
+                        )
+                        .on_press(|s: &mut AppState| {
+                            s.studio.suggestions.clear();
+                            s.bump_inspector_rev();
+                        }),
+                ),
+        );
+
+    for sug in s.studio.suggestions.iter().take(3) {
+        let lid = sug.look_id.clone();
+        let intensity = sug.suggested_intensity;
+        sug_col = sug_col.child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::XS)
+                        .child(
+                            text(sug.look_name.clone())
+                                .font(ty::control_label_medium(k))
+                                .color(theme.ink)
+                                .truncate_fade(),
+                        )
+                        .child(studio_chip(
+                            k,
+                            theme,
+                            format!("btn-apply-sug-{}", sug.look_id),
+                            format!("Apply {:.0}%", intensity * 100.0),
+                            false,
+                            move |s: &mut AppState, tx| {
+                                if let Ok(look) = resolve_look(&lid, None) {
+                                    s.apply_creative_look_tx(&look, intensity, tx);
+                                }
+                            },
+                        )),
+                )
+                .child(
+                    text(sug.rationale.clone())
+                        .font(ty::mono_micro(k))
+                        .color(theme.ink_muted)
+                        .wrap(),
+                ),
+        );
+    }
+
+    sug_col
+}
+
 fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
     let kb = creative_knowledge_base();
     let mut wrap = col()
@@ -258,81 +361,7 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
         .w_full()
         .gap(space::ROW_GAP);
 
-    // 1-click "Suggest for Photo" powered by suggest_looks_for_analysis
-    wrap = wrap.child(
-        StudioButton::new("Suggest Looks for This Photo")
-            .key("btn-studio-suggest-photo")
-            .icon(&ICON_STUDIO_SPARK)
-            .variant(StudioButtonVariant::Secondary)
-            .compact(true)
-            .full_width(true)
-            .help("Analyze tonal key, skin coverage & clipping to recommend tailored analog Looks")
-            .on_press_tx(|s: &mut AppState, tx| {
-                s.suggest_looks_for_current_photo_tx(tx);
-            })
-            .build(theme),
-    );
-
-    if !s.studio.suggestions.is_empty() {
-        let mut sug_col = col()
-            .key("studio-suggestions-list")
-            .w_full()
-            .padding(space::MD)
-            .gap(space::SM)
-            .radius(theme.control_radius)
-            .continuous_corners()
-            .fill(theme.recessed_bg)
-            .border(border::HAIRLINE, theme.accent.alpha(0.35))
-            .child(
-                text("RECOMMENDED FOR THIS PHOTO")
-                    .font(ty::mono_micro(k))
-                    .color(theme.accent),
-            );
-
-        for sug in s.studio.suggestions.iter().take(3) {
-            let lid = sug.look_id.clone();
-            let intensity = sug.suggested_intensity;
-            sug_col = sug_col.child(
-                col()
-                    .w_full()
-                    .gap(2.0)
-                    .child(
-                        row()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(space::XS)
-                            .child(
-                                text(sug.look_name.clone())
-                                    .font(ty::control_label_medium(k))
-                                    .color(theme.ink)
-                                    .truncate_fade(),
-                            )
-                            .child(studio_chip(
-                                k,
-                                theme,
-                                format!("btn-apply-sug-{}", sug.look_id),
-                                format!("Apply {:.0}%", intensity * 100.0),
-                                false,
-                                move |s: &mut AppState, tx| {
-                                    if let Ok(look) = resolve_look(&lid, None) {
-                                        s.apply_creative_look_tx(&look, intensity, tx);
-                                    }
-                                },
-                            )),
-                    )
-                    .child(
-                        text(sug.rationale.clone())
-                            .font(ty::mono_micro(k))
-                            .color(theme.ink_muted)
-                            .wrap(),
-                    ),
-            );
-        }
-        wrap = wrap.child(sug_col);
-    }
-
-    // Knowledge tabs: Film Stocks | Substrates | Coupled Rules
+    // Knowledge tabs: Film Stocks (20) | Papers (12) | Rules (15)
     let tab_seg = StudioSegmented::new(
         "studio-kb-tabs",
         s.studio.knowledge_tab,
@@ -344,7 +373,7 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
     )
     .compact(true)
     .full_width(true)
-    .aria_label("Creative Knowledge category")
+    .aria_label("Film and Paper Guide category")
     .on_select(|s: &mut AppState, tab, _tx| {
         s.studio.knowledge_tab = tab;
         s.bump_inspector_rev();
@@ -356,7 +385,7 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
     let mut items_col = col().w_full().gap(space::SM);
     match s.studio.knowledge_tab {
         KnowledgeDrawerTab::Stocks => {
-            for stock in kb.film_stocks.iter().take(8) {
+            for stock in &kb.film_stocks {
                 items_col = items_col.child(
                     col()
                         .key(format!("kb-stock-{}", stock.id))
@@ -394,7 +423,7 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
             }
         }
         KnowledgeDrawerTab::Substrates => {
-            for sub in kb.paper_substrates.iter().take(8) {
+            for sub in &kb.paper_substrates {
                 let tex_id = sub.primary_texture_id.clone();
                 let sec_id = sub.secondary_texture_id.clone();
                 let sub_name = sub.name.clone();
@@ -468,7 +497,7 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
             }
         }
         KnowledgeDrawerTab::Rules => {
-            for rule in kb.recipe_rules.iter().take(6) {
+            for rule in &kb.recipe_rules {
                 items_col = items_col.child(
                     col()
                         .key(format!("kb-rule-{}", rule.id))
@@ -499,24 +528,25 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
     wrap.child(items_col)
 }
 
-/// Card 3 — `LOOKS & KNOWLEDGE` Gallery.
+/// Card 2 — `LOOKS` Gallery.
 pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
     let theme = tokens::active_theme();
     let builtins = builtin_looks_ref();
     let user_count = s.studio.user_looks.len();
 
     let gallery_tip = InfoTip {
-        title: "Looks & Creative Knowledge",
+        title: "Looks",
         shortcut: None,
-        description: "Browse curated repeatable .rlook.json analog Looks, apply in 1 click, 50/50 Remix any Look with your current grade, or explore film stocks, paper substrates, and AI photo suggestions.",
-        cli_key: "rd look list / apply  ·  rd creative kb suggest  ·  MCP: rune_creative_kb",
+        description: "Browse curated repeatable .rlook.json analog Looks, apply in 1 click, tap ✦ Suggest for adaptive photo-aware matches, or open the Film & Paper Guide for stocks, substrates, and darkroom rules.",
+        cli_key: "rd look list / apply  ·  MCP: rune_looks / rune_creative_kb",
         tier: "Studio · Gallery",
     };
 
-    // Category filter pills (All | Film | Print | Moody | B&W | Saved)
+    // Category filter pills (All | Film | Print | Moody | B&W | Saved) + 1-click `✦ Suggest` chip
     let mut filter_row = row()
         .key("studio-look-filters")
         .w_full()
+        .items_center()
         .gap(space::XS)
         .flex_wrap();
     for filter in LookGalleryFilter::ALL {
@@ -539,6 +569,58 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
         ));
     }
 
+    let has_suggestions = !s.studio.suggestions.is_empty();
+    let suggest_chip = row()
+        .key("btn-studio-suggest-photo")
+        .role("button")
+        .label("Suggest Looks for this photo")
+        .help("Analyze tonal key, skin coverage & dynamic range to suggest tailored Looks")
+        .checked(has_suggestions)
+        .cursor(Cursor::Default)
+        .focusable(true)
+        .press_scale(0.97)
+        .h(24.0)
+        .px(space::SM)
+        .center()
+        .gap(space::XS)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(if has_suggestions {
+            theme.accent_soft
+        } else {
+            theme.elevated_bg
+        })
+        .hover(if has_suggestions {
+            theme.accent.alpha(0.22)
+        } else {
+            theme.accent_soft
+        })
+        .border(
+            border::HAIRLINE,
+            if has_suggestions {
+                theme.accent.alpha(0.45)
+            } else {
+                theme.accent.alpha(0.28)
+            },
+        )
+        .child(
+            icon(&ICON_STUDIO_SPARK, size::ICON_XS)
+                .color(theme.accent)
+                .a11y_hidden(),
+        )
+        .child(
+            text("Suggest")
+                .font(ty::mono_compact(k))
+                .color(theme.accent),
+        )
+        .on_press_tx(|s: &mut AppState, tx| {
+            if s.appearance.haptics {
+                tx.haptic(Haptic::Selection);
+            }
+            s.suggest_looks_for_current_photo_tx(tx);
+        });
+    filter_row = filter_row.child(suggest_chip);
+
     let mut filtered: Vec<(&CreativeLook, bool)> = Vec::new();
     for l in &s.studio.user_looks {
         if look_matches_filter(l, true, s.studio.look_filter) {
@@ -555,7 +637,7 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
     if filtered.is_empty() {
         grid = grid.child(
             text(if s.studio.look_filter == LookGalleryFilter::Saved {
-                "No saved Looks yet. Use Save in Look DNA to store your current stack as a repeatable .rlook.json."
+                "No saved Looks yet. Use … → Save as Look in the Active Look card to store your current stack."
             } else {
                 "No Looks match this filter."
             })
@@ -576,18 +658,21 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
         }
     }
 
-    let mut body = col()
-        .w_full()
-        .gap(space::ROW_GAP)
-        .child(filter_row)
+    let mut body = col().w_full().gap(space::ROW_GAP).child(filter_row);
+
+    if has_suggestions {
+        body = body.child(suggestions_strip(s, k, theme));
+    }
+
+    body = body
         .child(grid)
         .child(studio_hairline(theme))
         .child(studio_disclosure_row(
             theme,
             "studio-knowledge-toggle",
-            "Creative Knowledge & Suggest",
+            "Film & Paper Guide",
             s.studio.knowledge_open,
-            s.studio.suggestions.len(),
+            0,
             47,
             |s: &mut AppState| {
                 s.studio.knowledge_open = !s.studio.knowledge_open;
@@ -613,7 +698,7 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
     collapsible_studio_card(
         theme,
         "card-look-gallery",
-        "LOOKS & KNOWLEDGE",
+        "LOOKS",
         s.studio.look_gallery_open,
         s.recipe.active_look.is_some(),
         |s: &mut AppState| {
