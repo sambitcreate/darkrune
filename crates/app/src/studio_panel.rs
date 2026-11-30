@@ -6,10 +6,11 @@
 //! `AppState::sync_window_state(tx)` so GUI ↔ CLI ↔ MCP stay 1:1.
 
 use std::collections::hash_map::DefaultHasher;
+use std::f32::consts::FRAC_PI_2;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use rune::{Color, Cursor, El, Haptic, Icon, TextEdit, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Haptic, Icon, Spring, TextEdit, Tx, col, el, icon, row, text};
 use rune_editor_core::looks::builtin_looks_ref;
 use rune_editor_core::{
     ActiveLookMeta, CreativeLayer, CreativeLayerKind, CreativeLayerOp, CreativeLook, DevelopRecipe,
@@ -58,6 +59,20 @@ pub static ICON_SAVE_LOOK: Icon = Icon {
     name: "studio-save-look",
     view: 16.0,
     body: r#"<path d="M4.2 2.4h7.6a.8.8 0 0 1 .8.8v10.4l-4.6-2.8-4.6 2.8V3.2a.8.8 0 0 1 .8-.8Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Capture One-style horizontal overflow ellipsis (`…`) icon.
+pub static ICON_MORE_HORIZONTAL: Icon = Icon {
+    name: "studio-more-horizontal",
+    view: 16.0,
+    body: r#"<circle cx="3.5" cy="8" r="1.25" fill="currentColor"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/><circle cx="12.5" cy="8" r="1.25" fill="currentColor"/>"#,
+};
+
+/// Open book icon for the Film & Paper Guide.
+pub static ICON_GUIDE_BOOK: Icon = Icon {
+    name: "studio-guide-book",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.6c1.8-.6 3.7-.4 5.5.8 1.8-1.2 3.7-1.4 5.5-.8v8.8c-1.8-.6-3.7-.4-5.5.8-1.8-1.2-3.7-1.4-5.5-.8V3.6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M8 4.4v8.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#,
 };
 
 /// Category filter for the `LOOKS & KNOWLEDGE` gallery card.
@@ -119,6 +134,10 @@ pub struct StudioUiState {
     pub creative_stack_open: bool,
     pub look_gallery_open: bool,
     pub quick_tune_open: bool,
+    pub show_look_macros: bool,
+    pub show_look_actions_menu: bool,
+    pub layer_blend_open: bool,
+    pub layer_advanced_open: bool,
     pub selected_creative_layer_id: Option<String>,
     pub add_layer_picker_open: bool,
     pub blend_mode_picker_layer_id: Option<String>,
@@ -162,9 +181,13 @@ impl Default for StudioUiState {
             list_user_textures_in_dir(&default_textures_dir()).unwrap_or_default()
         };
         Self {
-            creative_stack_open: true,
+            creative_stack_open: false,
             look_gallery_open: true,
             quick_tune_open: false,
+            show_look_macros: false,
+            show_look_actions_menu: false,
+            layer_blend_open: false,
+            layer_advanced_open: false,
             selected_creative_layer_id: None,
             add_layer_picker_open: false,
             blend_mode_picker_layer_id: None,
@@ -199,6 +222,10 @@ impl StudioUiState {
         self.creative_stack_open.hash(h);
         self.look_gallery_open.hash(h);
         self.quick_tune_open.hash(h);
+        self.show_look_macros.hash(h);
+        self.show_look_actions_menu.hash(h);
+        self.layer_blend_open.hash(h);
+        self.layer_advanced_open.hash(h);
         self.selected_creative_layer_id.hash(h);
         self.add_layer_picker_open.hash(h);
         self.blend_mode_picker_layer_id.hash(h);
@@ -233,21 +260,10 @@ impl StudioUiState {
     }
 }
 
-/// Resolves the currently selected creative layer index, falling back to the first layer.
+/// Resolves the explicitly selected creative layer index (`None` when no layer is expanded).
 pub fn selected_creative_layer_index(s: &AppState) -> Option<usize> {
-    if s.recipe.creative_layers.is_empty() {
-        return None;
-    }
-    if let Some(ref sel_id) = s.studio.selected_creative_layer_id
-        && let Some(idx) = s
-            .recipe
-            .creative_layers
-            .iter()
-            .position(|l| l.id == *sel_id)
-    {
-        return Some(idx);
-    }
-    Some(0)
+    let sel_id = s.studio.selected_creative_layer_id.as_deref()?;
+    s.recipe.creative_layers.iter().position(|l| l.id == sel_id)
 }
 
 /// Descriptor for a single macro capsule rendered inside the pinned `LOOK DNA` card.
@@ -340,7 +356,7 @@ fn resolve_macro_slots(s: &AppState) -> Vec<ResolvedMacroSlot> {
         let mut slots = Vec::with_capacity(4);
         slots.push(ResolvedMacroSlot {
             id: "look_intensity".to_owned(),
-            label: "Look Intensity".to_owned(),
+            label: "Intensity".to_owned(),
             min: 0.0,
             max: 1.0,
             default_val: 1.0,
@@ -391,7 +407,7 @@ fn resolve_macro_slots(s: &AppState) -> Vec<ResolvedMacroSlot> {
     vec![
         ResolvedMacroSlot {
             id: "fallback_intensity".to_owned(),
-            label: "Stack Intensity".to_owned(),
+            label: "Intensity".to_owned(),
             min: 0.0,
             max: 1.0,
             default_val: 1.0,
@@ -546,14 +562,12 @@ impl AppState {
             self.studio.macro_values = [1.0, 1.0, 1.0, 1.0];
         }
 
-        if let Some(ref sel) = self.studio.selected_creative_layer_id {
-            if !self.recipe.creative_layers.iter().any(|l| l.id == *sel) {
-                self.studio.selected_creative_layer_id =
-                    self.recipe.creative_layers.first().map(|l| l.id.clone());
-            }
-        } else {
-            self.studio.selected_creative_layer_id =
-                self.recipe.creative_layers.first().map(|l| l.id.clone());
+        if let Some(ref sel) = self.studio.selected_creative_layer_id
+            && !self.recipe.creative_layers.iter().any(|l| l.id == *sel)
+        {
+            self.studio.selected_creative_layer_id = None;
+            self.studio.layer_blend_open = false;
+            self.studio.layer_advanced_open = false;
         }
     }
 
@@ -567,6 +581,9 @@ impl AppState {
         self.studio.suggestions.clear();
         self.studio.save_look_open = false;
         self.studio.save_look_name_edit = TextEdit::new("");
+        self.studio.show_look_actions_menu = false;
+        self.studio.layer_blend_open = false;
+        self.studio.layer_advanced_open = false;
         self.studio.selected_creative_layer_id = None;
         self.rehydrate_studio_from_recipe();
     }
@@ -639,7 +656,10 @@ impl AppState {
                 derive_macro_slot_value(&next, &self.studio.macro_base_layers, &cm);
         }
         self.studio.active_look_def = Some(Arc::new(clean_look));
-        self.studio.selected_creative_layer_id = next.creative_layers.first().map(|l| l.id.clone());
+        self.studio.selected_creative_layer_id = None;
+        self.studio.show_look_actions_menu = false;
+        self.studio.layer_blend_open = false;
+        self.studio.layer_advanced_open = false;
         self.studio.blend_mode_picker_layer_id = None;
         self.studio.texture_picker_open = false;
         self.studio.add_layer_picker_open = false;
@@ -912,6 +932,10 @@ impl AppState {
         self.studio.macro_base_layers.clear();
         self.studio.macro_values = [1.0, 1.0, 1.0, 1.0];
         self.studio.selected_creative_layer_id = None;
+        self.studio.show_look_actions_menu = false;
+        self.studio.show_look_macros = false;
+        self.studio.layer_blend_open = false;
+        self.studio.layer_advanced_open = false;
         self.studio.blend_mode_picker_layer_id = None;
         self.studio.texture_picker_open = false;
         self.studio.add_layer_picker_open = false;
@@ -946,11 +970,9 @@ impl AppState {
         if let Some(ref sel) = self.studio.selected_creative_layer_id
             && !next.creative_layers.iter().any(|l| l.id == *sel)
         {
-            self.studio.selected_creative_layer_id =
-                next.creative_layers.first().map(|l| l.id.clone());
-        } else if self.studio.selected_creative_layer_id.is_none() {
-            self.studio.selected_creative_layer_id =
-                next.creative_layers.first().map(|l| l.id.clone());
+            self.studio.selected_creative_layer_id = None;
+            self.studio.layer_blend_open = false;
+            self.studio.layer_advanced_open = false;
         }
         self.commit_studio_recipe_change(next, status);
         self.bump_all_ui_revs();
@@ -1146,11 +1168,10 @@ impl AppState {
     }
 
     /// Runs live perceptual image analysis (`analyze_linear_proxy`) + `suggest_looks_for_analysis`
-    /// and opens the Creative Knowledge recommendations panel.
+    /// and surfaces recommendations inline at the top of the Looks gallery.
     pub fn suggest_looks_for_current_photo_tx(&mut self, tx: &mut Tx) {
         let analysis = analyze_linear_proxy(&self.image.histogram_proxy, &self.recipe, None);
         self.studio.suggestions = suggest_looks_for_analysis(&analysis);
-        self.studio.knowledge_open = true;
         self.studio.look_gallery_open = true;
         self.status_message = Some(format!(
             "Suggested {} Looks for {} ({:.1} stops DR)",
@@ -1163,25 +1184,80 @@ impl AppState {
     }
 }
 
+/// Formats a snake_case stock or substrate DNA ID into clean Title Case (e.g. `Portra 400`, `Cotton Rag`).
+fn pretty_dna_label(raw: &str) -> String {
+    match raw.trim() {
+        "portra_400" => "Portra 400".to_owned(),
+        "cinestill_800t" => "CineStill 800T".to_owned(),
+        "hp5_plus_400" => "HP5+ 400".to_owned(),
+        "trix_400" => "Tri-X 400".to_owned(),
+        "gold_200" => "Kodak Gold 200".to_owned(),
+        "velvia_50" => "Velvia 50".to_owned(),
+        "polaroid_sx70" => "Polaroid SX-70".to_owned(),
+        "kodachrome_64" => "Kodachrome 64".to_owned(),
+        "pro_400h" => "Pro 400H".to_owned(),
+        "delta_3200" => "Delta 3200".to_owned(),
+        "ortho_80_bw" => "Ortho 80 B&W".to_owned(),
+        "superia_400" => "Superia 400".to_owned(),
+        "cine_green_noir" => "Cine Green Noir".to_owned(),
+        "warm_editorial_print" => "Editorial Print".to_owned(),
+        "cotton_rag_fine_art" => "Cotton Rag".to_owned(),
+        "high_iso_negative_base" => "High-ISO Negative".to_owned(),
+        "silver_gelatin_baryta" => "Silver-Gelatin Baryta".to_owned(),
+        "xerox_toner_zine" => "Xerox Zine".to_owned(),
+        "fine_35mm_emulsion" => "Fine 35mm".to_owned(),
+        "velvet_matte_haze" => "Velvet Matte".to_owned(),
+        "handmade_mottled_pulp" => "Handmade Pulp".to_owned(),
+        "archival_laid_roller" => "Archival Laid".to_owned(),
+        "brushed_scanner_fiber" => "Brushed Fiber".to_owned(),
+        "distressed_contact_sheet" => "Contact Sheet".to_owned(),
+        "micro_ribbed_fleck" => "Micro-Ribbed Film".to_owned(),
+        other => other
+            .split(['_', '-'])
+            .filter(|w| !w.is_empty())
+            .map(|word| match word.to_ascii_lowercase().as_str() {
+                "bw" => "B&W".to_owned(),
+                "iso" => "ISO".to_owned(),
+                "35mm" => "35mm".to_owned(),
+                "800t" => "800T".to_owned(),
+                "400h" => "400H".to_owned(),
+                "sx70" => "SX-70".to_owned(),
+                _ => {
+                    let mut chars = word.chars();
+                    match chars.next() {
+                        Some(first) => {
+                            let mut s = first.to_uppercase().to_string();
+                            s.push_str(chars.as_str());
+                            s
+                        }
+                        None => String::new(),
+                    }
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
 /// Formats a concise display name for a Look when paired in a `"Short A × Short B"` remix title
-/// so long parent names never clip on the Look DNA title line.
+/// so long parent names never clip on the Active Look title line.
 fn concise_look_short_name(full_name: &str) -> String {
     let trimmed = full_name.trim();
     match trimmed {
         "Portra 400 Cotton Print" => "Portra 400".to_owned(),
         "CineStill 800T Halation" => "CineStill 800T".to_owned(),
-        "Ilford HP5 Baryta Print" => "Ilford HP5".to_owned(),
-        "Tri-X 400 Xerox Zine" => "Tri-X 400".to_owned(),
+        "Ilford HP5 Baryta Print" | "HP5+ Silver Baryta" => "HP5+ Baryta".to_owned(),
+        "Tri-X 400 Xerox Zine" | "Tri-X Xerox Zine" => "Tri-X 400".to_owned(),
         "Velvia 50 Slide Chrome" => "Velvia 50".to_owned(),
-        "Classic Chrome Editorial" => "Classic Chrome".to_owned(),
-        "Dreamy Pro-Mist Pastel" => "Pro-Mist Pastel".to_owned(),
+        "Classic Chrome Editorial" | "Classic Chrome Laid Print" => "Classic Chrome".to_owned(),
+        "Dreamy Pro-Mist Pastel" | "Pro-Mist Pastel Astia" => "Pro-Mist Pastel".to_owned(),
         "Polaroid SX-70 Instant" => "Polaroid SX-70".to_owned(),
         "Prussian Blue Cyanotype" => "Cyanotype".to_owned(),
-        "Risograph Duotone Print" => "Risograph".to_owned(),
-        "Expired Fog 35mm" => "Expired 35mm".to_owned(),
+        "Risograph Duotone Print" | "Risograph 2-Ink Print" => "Risograph".to_owned(),
+        "Expired Fog 35mm" | "Expired 1998 35mm Fog" => "Expired 35mm".to_owned(),
         "Bleached Cine Noir" => "Cine Noir".to_owned(),
         "Kodak Gold Sunburst" => "Kodak Gold".to_owned(),
-        "Distressed Darkroom Print" => "Darkroom Print".to_owned(),
+        "Distressed Darkroom Print" | "Distressed Contact Print" => "Darkroom Print".to_owned(),
         _ => {
             let mut words = trimmed.split_whitespace();
             let w1 = words.next().unwrap_or("");
@@ -1194,7 +1270,27 @@ fn concise_look_short_name(full_name: &str) -> String {
     }
 }
 
-/// Card 1 — `LOOK DNA` (Pinned Top in Studio Mode).
+/// Concise 1-word preview label for the collapsed `Fine-Tune ▸` disclosure row.
+fn concise_macro_preview_label(label: &str) -> &str {
+    match label {
+        "Matte Finish" => "Matte",
+        "Halation & Bloom" | "Halation / Glow" => "Halation",
+        "Texture & Paper" => "Texture",
+        "Analog Grain" | "High-ISO Grain" | "35mm Grain" | "Velvet Grain" | "Archival Grain"
+        | "Emulsion Grain" | "Expired Grain" => "Grain",
+        "Border Width" | "Rebate Width" | "Mount Width" | "Deckled Edge" => "Border",
+        "Color Strength" | "Tungsten LUT" | "Tungsten Color" | "Chrome LUT" | "Chrome Color"
+        | "Golden Print" | "Slide Punch" | "Ink Strength" | "Prussian Ink" => "Color",
+        "Cotton Substrate" | "Laid Paper" | "Cotton Paper" | "Paper & Halftone" => "Paper",
+        "Bloom & Leak" | "Instant Bloom" | "Pro-Mist Bloom" => "Bloom",
+        "Noir Halation" => "Halation",
+        "Matte Fade" | "Airy Matte" | "Fogged Matte" | "Silver Toe" | "Silver Matte"
+        | "Ink Crush" => "Matte",
+        other => other.split_whitespace().next().unwrap_or(other),
+    }
+}
+
+/// Card 1 — Active Look Hero Card (Pinned Top in Studio Mode).
 pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
     let theme = tokens::active_theme();
     let w = active_card_inner_w();
@@ -1221,11 +1317,11 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                     let a_name = s
                         .resolve_studio_look_def(&meta.remixed_from[0])
                         .map(|l| l.name)
-                        .unwrap_or_else(|| meta.remixed_from[0].replace('_', " "));
+                        .unwrap_or_else(|| pretty_dna_label(&meta.remixed_from[0]));
                     let b_name = s
                         .resolve_studio_look_def(&meta.remixed_from[1])
                         .map(|l| l.name)
-                        .unwrap_or_else(|| meta.remixed_from[1].replace('_', " "));
+                        .unwrap_or_else(|| pretty_dna_label(&meta.remixed_from[1]));
                     (a_name, b_name)
                 } else {
                     (meta.name.clone(), String::new())
@@ -1249,10 +1345,10 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                 let sub = if let Some(ref def) = s.studio.active_look_def {
                     match (def.dna.stock_id.as_deref(), def.dna.substrate_id.as_deref()) {
                         (Some(st), Some(sub)) => {
-                            format!("{} · {}", st.replace('_', " "), sub.replace('_', " "))
+                            format!("{} · {}", pretty_dna_label(st), pretty_dna_label(sub))
                         }
-                        (Some(st), None) => st.replace('_', " "),
-                        (None, Some(sub)) => sub.replace('_', " "),
+                        (Some(st), None) => pretty_dna_label(st),
+                        (None, Some(sub)) => pretty_dna_label(sub),
                         (None, None) => format!("{} layers", s.recipe.creative_layers.len()),
                     }
                 } else {
@@ -1279,223 +1375,263 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
         } else {
             (
                 "Neutral Raw".to_owned(),
-                "Pick a Look below or add analog layers".to_owned(),
+                "Pick a Look below or add effect layers".to_owned(),
                 "Base".to_owned(),
                 false,
             )
         };
 
     let dna_tip = InfoTip {
-        title: "Look DNA & Macros",
+        title: "Active Look",
         shortcut: Some("⌘1"),
-        description: "Displays the active Creative Look lineage, deterministic seed reroll, 50/50 look remixing, atomic .rlook.json saving, and tactile macro controls.",
+        description: "Controls the active repeatable Look intensity and fine-tune macros. Use the … menu to remix Looks, roll a new analog texture variation, save as a .rlook.json, or reset.",
         cli_key: "rd look apply / remix / randomize  ·  MCP: rune_looks",
-        tier: "Studio · Pinned",
+        tier: "Studio · Active Look",
     };
 
-    // Place the `#XXXX` seed chip and optional `Edited` pill cleanly in the card header row
-    // so long Look titles never crowd or clip into them.
-    let mut header_badges = row().items_center().gap(space::XS);
-    if is_edited {
-        header_badges = header_badges.child(
-            StudioBadge::new("Edited")
-                .tone(StudioBadgeTone::Warning)
-                .build(theme),
-        );
-    }
-    if s.recipe.look_seed != 0 {
-        header_badges = header_badges.child(
-            StudioBadge::new(format!("#{:04X}", s.recipe.look_seed & 0xFFFF))
-                .mono(true)
-                .tone(StudioBadgeTone::Neutral)
-                .build(theme),
-        );
-    }
-    header_badges = header_badges.child(
-        StudioBadge::new(badge_label)
-            .tone(if is_modified {
-                StudioBadgeTone::Accent
-            } else {
-                StudioBadgeTone::Neutral
-            })
-            .build(theme),
-    );
-
-    let header_row = row()
-        .w_full()
+    // Calm hero header: Look Name + subtle Edited dot + info badge | subtle category tag + `…` menu
+    let menu_open = s.studio.show_look_actions_menu;
+    let mut title_cluster = row()
+        .grow(1.0)
+        .min_w(0.0)
         .items_center()
-        .justify_between()
         .gap(space::XS)
-        .child(
-            row()
-                .items_center()
-                .gap(space::XS)
-                .child(
-                    icon(&ICON_STUDIO_SPARK, size::ICON_SM)
-                        .color(if is_modified {
-                            theme.accent
-                        } else {
-                            theme.ink_muted
-                        })
-                        .a11y_hidden(),
-                )
-                .child(
-                    text("LOOK DNA")
-                        .font(ty::section_header(k))
-                        .color(if is_modified {
-                            theme.ink
-                        } else {
-                            theme.ink_muted
-                        }),
-                )
-                .child(info_badge(
-                    k,
-                    dna_tip,
-                    s.hovered_info.is_some_and(|h| h.title == dna_tip.title),
-                )),
-        )
-        .child(header_badges);
-
-    let title_line = col()
-        .w_full()
-        .gap(1.0)
         .child(
             text(title_str)
                 .font(ty::brand_title(k))
                 .color(theme.ink)
                 .truncate_fade(),
-        )
-        .child(
-            text(subtitle_str)
-                .font(ty::caption(k))
-                .color(theme.ink_muted)
-                .truncate_fade(),
         );
+    if is_edited {
+        title_cluster = title_cluster.child(
+            el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
+                .radius(radius::circle(size::MODIFIED_DOT))
+                .fill(theme.accent)
+                .help("Look modified from preset defaults"),
+        );
+    }
+    title_cluster = title_cluster.child(info_badge(
+        k,
+        dna_tip,
+        s.hovered_info.is_some_and(|h| h.title == dna_tip.title),
+    ));
 
-    // Tactile 4-button action strip: Reroll Seed · Remix · Save Look · Reset
-    let strip_btn = |key: &'static str,
-                     label: &'static str,
-                     ic: &'static Icon,
-                     help: &'static str,
-                     active: bool,
-                     danger: bool,
-                     on_press: fn(&mut AppState, &mut Tx)| {
-        let fg = if danger {
-            theme.danger
-        } else if active {
-            theme.accent
-        } else {
-            theme.ink
-        };
-        let bg = if danger {
-            theme.danger_bg
-        } else if active {
+    let overflow_btn = row()
+        .key("btn-studio-look-menu")
+        .role("button")
+        .label("Look actions")
+        .help("Remix, New Variation, Save as Look, Guide, or Reset")
+        .expanded(menu_open)
+        .cursor(Cursor::Default)
+        .focusable(true)
+        .press_scale(0.94)
+        .size(24.0, 24.0)
+        .center()
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(if menu_open {
             theme.accent_soft
         } else {
-            theme.elevated_bg
-        };
-        let border_c = if danger {
-            theme.danger.alpha(0.35)
-        } else if active {
-            theme.accent.alpha(0.45)
+            Color::TRANSPARENT
+        })
+        .hover(if menu_open {
+            theme.accent.alpha(0.22)
         } else {
-            theme.border
-        };
-        row()
-            .key(key)
-            .role("button")
-            .label(label)
-            .help(help)
-            .focusable(true)
-            .cursor(Cursor::Default)
-            .press_scale(0.97)
-            .grow(1.0)
-            .min_w(0.0)
-            .h(size::PILL_COMPACT_H)
-            .px(space::XS)
-            .center()
-            .gap(space::XS)
-            .radius(theme.pill_radius)
-            .continuous_corners()
-            .fill(bg)
-            .hover(if danger {
-                theme.danger.alpha(0.22)
+            theme.recessed_hover
+        })
+        .border(
+            border::HAIRLINE,
+            if menu_open {
+                theme.accent.alpha(0.45)
             } else {
-                theme.recessed_hover
-            })
-            .border(border::HAIRLINE, border_c)
-            .child(icon(ic, size::ICON_SM).color(fg).a11y_hidden())
-            .child(
-                text(label)
-                    .font(ty::mono_compact(k))
-                    .color(fg)
-                    .truncate_fade(),
-            )
-            .on_press_tx(on_press)
-    };
-
-    let action_strip = row()
-        .key("studio-dna-actions")
-        .w_full()
-        .gap(space::XS)
-        .child(strip_btn(
-            "btn-studio-reroll",
-            "Reroll",
-            &ICON_REROLL_SEED,
-            "Reroll Seed — Instant deterministic texture, dust & light leak re-scatter",
-            false,
-            false,
-            |s, tx| s.reroll_look_seed_tx(tx),
-        ))
-        .child(strip_btn(
-            "btn-studio-remix",
-            "Remix",
-            &ICON_REMIX_BLEND,
-            "Remix — 50/50 blend current Look with a contrasting analog Look",
-            false,
-            false,
-            |s, tx| s.remix_active_look_tx(tx),
-        ))
-        .child(strip_btn(
-            "btn-studio-save-look",
-            "Save",
-            &ICON_SAVE_LOOK,
-            "Save Look — Save repeatable .rlook.json to user Looks directory",
-            s.studio.save_look_open,
-            false,
-            |s, tx| {
-                s.studio.save_look_open = !s.studio.save_look_open;
-                if s.studio.save_look_open && s.studio.save_look_name_edit.text.trim().is_empty() {
-                    let suggested = s
-                        .recipe
-                        .active_look
-                        .as_ref()
-                        .map(|m| format!("{} Custom", m.name))
-                        .unwrap_or_else(|| "My Analog Look".to_owned());
-                    s.studio.save_look_name_edit = TextEdit::new(&suggested);
-                    s.studio.save_look_name_edit.focused = true;
-                    tx.focus("studio-save-look-input", false);
-                } else {
-                    s.studio.save_look_name_edit.focused = false;
-                }
-                s.bump_inspector_rev();
+                Color::TRANSPARENT
             },
-        ))
-        .child(strip_btn(
-            "btn-studio-reset",
-            "Reset",
-            &icons::CLOSE,
-            "Reset — Clear creative stack & active Look back to Neutral Raw",
-            false,
-            is_modified,
-            |s, tx| s.reset_studio_look_tx(tx),
-        ));
+        )
+        .child(
+            icon(&ICON_MORE_HORIZONTAL, size::ICON_MD)
+                .color(if menu_open {
+                    theme.accent
+                } else {
+                    theme.ink_muted
+                })
+                .a11y_hidden(),
+        )
+        .on_press_tx(|s: &mut AppState, tx| {
+            if s.appearance.haptics {
+                tx.haptic(Haptic::Selection);
+            }
+            s.studio.show_look_actions_menu = !s.studio.show_look_actions_menu;
+            s.bump_inspector_rev();
+        });
+
+    let hero_header = col()
+        .w_full()
+        .gap(2.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(space::XS)
+                .child(title_cluster)
+                .child(
+                    row()
+                        .items_center()
+                        .gap(space::XS)
+                        .child(
+                            StudioBadge::new(badge_label)
+                                .tone(StudioBadgeTone::Neutral)
+                                .build(theme),
+                        )
+                        .child(overflow_btn),
+                ),
+        )
+        .child(
+            text(if is_edited {
+                format!("{subtitle_str} · Edited")
+            } else {
+                subtitle_str
+            })
+            .font(ty::caption(k))
+            .color(theme.ink_muted)
+            .truncate_fade(),
+        );
 
     let mut card = studio_card(theme, "card-look-dna")
         .gap(space::ROW_GAP)
-        .child(header_row)
-        .child(title_line)
-        .child(action_strip);
+        .child(hero_header);
+
+    // Capture One-style `…` overflow action drawer (zero features removed)
+    if menu_open {
+        let menu_item = |key: &'static str,
+                         label: String,
+                         ic: &'static Icon,
+                         help: &'static str,
+                         danger: bool,
+                         on_press: fn(&mut AppState, &mut Tx)| {
+            let fg = if danger { theme.danger } else { theme.ink };
+            let ic_col = if danger {
+                theme.danger
+            } else {
+                theme.ink_muted
+            };
+            row()
+                .key(key)
+                .role("button")
+                .label(label.clone())
+                .help(help)
+                .focusable(true)
+                .cursor(Cursor::Default)
+                .press_scale(0.99)
+                .w_full()
+                .h(size::PILL_COMPACT_H)
+                .px(space::SM)
+                .items_center()
+                .gap(space::SM)
+                .radius(theme.thumb_radius)
+                .continuous_corners()
+                .hover(if danger {
+                    theme.danger_bg
+                } else {
+                    theme.recessed_hover
+                })
+                .child(icon(ic, size::ICON_SM).color(ic_col).a11y_hidden())
+                .child(
+                    text(label)
+                        .font(ty::control_label(k))
+                        .color(fg)
+                        .truncate_fade(),
+                )
+                .on_press_tx(on_press)
+        };
+
+        let variation_label = if s.recipe.look_seed != 0 {
+            format!("New Variation · #{:04X}", s.recipe.look_seed & 0xFFFF)
+        } else {
+            "New Variation".to_owned()
+        };
+
+        let menu_drawer = col()
+            .key("studio-look-actions-menu")
+            .w_full()
+            .padding(space::XS)
+            .gap(2.0)
+            .radius(theme.control_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg)
+            .border(border::HAIRLINE, theme.border_strong)
+            .child(menu_item(
+                "btn-studio-remix",
+                "Remix Look".to_owned(),
+                &ICON_REMIX_BLEND,
+                "50/50 blend active Look with a contrasting analog Look",
+                false,
+                |s, tx| {
+                    s.studio.show_look_actions_menu = false;
+                    s.remix_active_look_tx(tx);
+                },
+            ))
+            .child(menu_item(
+                "btn-studio-reroll",
+                variation_label,
+                &ICON_REROLL_SEED,
+                "Reroll analog texture, grain, dust & light leak variation seed",
+                false,
+                |s, tx| {
+                    s.reroll_look_seed_tx(tx);
+                },
+            ))
+            .child(menu_item(
+                "btn-studio-save-look",
+                "Save as Look…".to_owned(),
+                &ICON_SAVE_LOOK,
+                "Save repeatable .rlook.json to user Looks directory",
+                false,
+                |s, tx| {
+                    s.studio.show_look_actions_menu = false;
+                    s.studio.save_look_open = true;
+                    if s.studio.save_look_name_edit.text.trim().is_empty() {
+                        let suggested = s
+                            .recipe
+                            .active_look
+                            .as_ref()
+                            .map(|m| format!("{} Custom", m.name))
+                            .unwrap_or_else(|| "My Analog Look".to_owned());
+                        s.studio.save_look_name_edit = TextEdit::new(&suggested);
+                    }
+                    s.studio.save_look_name_edit.focused = true;
+                    tx.focus("studio-save-look-input", false);
+                    s.bump_inspector_rev();
+                },
+            ))
+            .child(menu_item(
+                "btn-studio-open-guide",
+                "Film & Paper Guide".to_owned(),
+                &ICON_GUIDE_BOOK,
+                "Open Film Stocks, Paper Substrates, and Darkroom Rules",
+                false,
+                |s, _tx| {
+                    s.studio.show_look_actions_menu = false;
+                    s.studio.look_gallery_open = true;
+                    s.studio.knowledge_open = true;
+                    s.bump_inspector_rev();
+                },
+            ))
+            .child(studio_hairline(theme))
+            .child(menu_item(
+                "btn-studio-reset",
+                "Reset Look".to_owned(),
+                &icons::CLOSE,
+                "Clear creative stack & active Look back to Neutral Raw",
+                is_modified,
+                |s, tx| {
+                    s.studio.show_look_actions_menu = false;
+                    s.reset_studio_look_tx(tx);
+                },
+            ));
+
+        card = card.child(menu_drawer);
+    }
 
     // Inline Save Look name drawer
     if s.studio.save_look_open {
@@ -1532,32 +1668,141 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
         card = card.child(save_row);
     }
 
-    // 3–4 tactile 32pt scrubbable macro capsules
-    let macros = resolve_macro_slots(s);
-    let mut macro_col = col().key("studio-dna-macros").w_full().gap(space::ROW_GAP);
-    for (idx, slot) in macros.into_iter().enumerate() {
-        let action = slot.action;
-        let fmt = format_macro_value(&slot);
-        let slider = StudioSlider::new(
-            format!("studio-macro-{idx}-{}", slot.id),
-            slot.label,
-            slot.value,
-            slot.min..=slot.max,
+    // Tier 0: 1 Master `Intensity` slider + Tier 1 `Fine-Tune ▸` disclosure for characteristic macros
+    let mut slots = resolve_macro_slots(s).into_iter();
+    if let Some(master) = slots.next() {
+        let action = master.action;
+        let fmt = format_macro_value(&master);
+        let intensity_slider = StudioSlider::new(
+            format!("studio-macro-0-{}", master.id),
+            master.label,
+            master.value,
+            master.min..=master.max,
             fmt,
         )
-        .reset_val(slot.default_val)
+        .reset_val(master.default_val)
         .unipolar(true)
         .width(w)
         .capsule_height(size::CAPSULE_SLIDER_H)
         .coalesce_recipe_undo(true)
         .on_change(move |s: &mut AppState, v, done, tx| {
-            s.update_studio_macro_tx(idx, action, v, done, tx);
+            s.update_studio_macro_tx(0, action, v, done, tx);
         })
         .build(theme);
-        macro_col = macro_col.child(slider);
+        card = card.child(intensity_slider);
     }
 
-    card.child(studio_hairline(theme)).child(macro_col)
+    let fine_slots: Vec<ResolvedMacroSlot> = slots.collect();
+    if !fine_slots.is_empty() {
+        let modified_macros = fine_slots
+            .iter()
+            .filter(|slot| (slot.value - slot.default_val).abs() > 0.015)
+            .count();
+        let preview_names = fine_slots
+            .iter()
+            .map(|slot| concise_macro_preview_label(&slot.label))
+            .collect::<Vec<_>>()
+            .join(" · ");
+
+        let fine_open = s.studio.show_look_macros;
+        let chev = icon(&icons::CHEVRON_RIGHT, size::ICON_XS)
+            .color(theme.ink_muted)
+            .icon_rotation(if fine_open { FRAC_PI_2 } else { 0.0 })
+            .motion(Spring::new(0.20, 0.06))
+            .a11y_hidden();
+
+        let right_meta = if modified_macros > 0 {
+            row()
+                .items_center()
+                .gap(space::XS)
+                .px(space::SM)
+                .h(18.0)
+                .radius(radius::circle(18.0))
+                .fill(theme.accent_soft)
+                .border(border::HAIRLINE, theme.accent.alpha(0.35))
+                .child(
+                    el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
+                        .radius(radius::circle(size::MODIFIED_DOT))
+                        .fill(theme.accent)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(format!("{modified_macros}"))
+                        .font(ty::mono_probe(k))
+                        .color(theme.accent),
+                )
+        } else {
+            row().items_center().child(
+                text(preview_names)
+                    .font(ty::mono_micro(k))
+                    .color(theme.ink_faint)
+                    .truncate_fade(),
+            )
+        };
+
+        let fine_toggle_base = row()
+            .key("studio-fine-tune-toggle")
+            .role("button")
+            .label("Toggle Fine-Tune")
+            .expanded(fine_open)
+            .focusable(true)
+            .press_scale(0.99)
+            .w_full()
+            .h(size::PILL_H)
+            .px(space::MD)
+            .items_center()
+            .justify_between()
+            .gap(space::SM)
+            .hover(theme.recessed_hover)
+            .child(row().items_center().gap(space::SM).child(chev).child(
+                text("Fine-Tune").font(ty::control_label(k)).color(
+                    if fine_open || modified_macros > 0 {
+                        theme.ink
+                    } else {
+                        theme.ink_muted
+                    },
+                ),
+            ))
+            .child(right_meta)
+            .on_press_tx(|s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(Haptic::Selection);
+                }
+                s.studio.show_look_macros = !s.studio.show_look_macros;
+                s.bump_inspector_rev();
+            });
+
+        card = card.child(theme.apply_recessed_field(fine_toggle_base));
+
+        if fine_open {
+            let mut macro_col = col().key("studio-dna-macros").w_full().gap(space::ROW_GAP);
+            for (offset, slot) in fine_slots.into_iter().enumerate() {
+                let idx = offset + 1;
+                let action = slot.action;
+                let fmt = format_macro_value(&slot);
+                let slider = StudioSlider::new(
+                    format!("studio-macro-{idx}-{}", slot.id),
+                    slot.label,
+                    slot.value,
+                    slot.min..=slot.max,
+                    fmt,
+                )
+                .reset_val(slot.default_val)
+                .unipolar(true)
+                .width(w)
+                .capsule_height(size::CAPSULE_SLIDER_H)
+                .coalesce_recipe_undo(true)
+                .on_change(move |s: &mut AppState, v, done, tx| {
+                    s.update_studio_macro_tx(idx, action, v, done, tx);
+                })
+                .build(theme);
+                macro_col = macro_col.child(slider);
+            }
+            card = card.child(macro_col);
+        }
+    }
+
+    card
 }
 
 /// Card 4 — `QUICK TUNE` (Collapsed Default in Studio Mode).
@@ -1689,7 +1934,7 @@ pub fn quick_tune_card(s: &AppState, k: &Kit) -> El {
             .radius(radius::circle(20.0))
             .hover(theme.recessed_hover)
             .child(
-                text("Develop ▸")
+                text("Open Full Develop ▸")
                     .font(ty::mono_probe(k))
                     .color(theme.accent),
             )
@@ -1704,11 +1949,15 @@ pub fn quick_tune_card(s: &AppState, k: &Kit) -> El {
     collapsible_studio_card(
         theme,
         "card-quick-tune",
-        "QUICK TUNE",
+        "QUICK ADJUST",
         s.studio.quick_tune_open,
         modified,
         |s: &mut AppState| {
-            s.studio.quick_tune_open = !s.studio.quick_tune_open;
+            let next = !s.studio.quick_tune_open;
+            s.studio.quick_tune_open = next;
+            if next {
+                s.studio.creative_stack_open = false;
+            }
             s.bump_inspector_rev();
         },
         Some(info_badge(
