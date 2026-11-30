@@ -462,6 +462,7 @@ impl Compositor<AppState> for DarkroomCompositor {
         gpu.ensure_layer_masks_uploaded(f.queue, &f.rt.state.recipe);
 
         let image_size = gpu.image_size();
+        let native_size = f.rt.state.active_image_native_dims.unwrap_or(image_size);
         let srgb_blend = f.srgb_blend();
         let slot_rect_hint = find_photo_slot_rect(&f.rt.instances, &f.rt.marks).unwrap_or([0.0; 4]);
         let base_uniforms = DevelopUniforms::build_with_profile_active(
@@ -472,7 +473,8 @@ impl Compositor<AppState> for DarkroomCompositor {
             &f.rt.state.recipe,
             srgb_blend,
             profile_lut_present,
-        );
+        )
+        .with_native_dims(native_size);
         gpu.prepare_creative_passes(
             f.device,
             f.queue,

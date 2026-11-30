@@ -37,8 +37,8 @@ use rune_editor_decode::{
     builtin_export_recipes, download_model, evict_session_cache, expand_naming_template,
     export_image_with_options, export_multi_recipe, generate_demo_hdr_scene,
     generate_demo_thumbnail, generate_heuristic_mask, generate_smart_mask, guard_not_source,
-    is_raw_extension, list_model_statuses, load_file_proxy_with_mode, load_from_memory,
-    load_thumbnail, probe_image_dimensions, remove_model, scan_photo_folder,
+    is_raw_extension, list_model_statuses, load_file_proxy_with_mode, load_file_with_options_info,
+    load_from_memory, load_thumbnail, probe_image_dimensions, remove_model, scan_photo_folder,
     setup_model_from_local_dir,
 };
 use rune_editor_mcp::{ActiveCanvasSnapshot, LocalMcpServer, McpService, McpSettings};
@@ -7172,13 +7172,18 @@ impl AppState {
 
         let cached = self.take_prefetched_image(&path, decode_mode);
         let decoded_res = match cached {
-            Some(img) => Ok(img),
-            None => load_file_proxy_with_mode(&path, Some(WORKING_DECODE_MAX_EDGE), decode_mode)
-                .map(Arc::new),
+            Some(img) => Ok((img, None)),
+            None => load_file_with_options_info(&path, Some(WORKING_DECODE_MAX_EDGE), decode_mode)
+                .map(|info| {
+                    (
+                        Arc::new(info.image),
+                        Some(([info.native_width, info.native_height], info.was_downscaled)),
+                    )
+                }),
         };
 
         match decoded_res {
-            Ok(decoded) => {
+            Ok((decoded, decoded_meta)) => {
                 let name = decoded.display_name.clone();
 
                 if self.demo_mode || !self.catalog.entries.iter().any(|e| e.path == path) {
@@ -7202,7 +7207,12 @@ impl AppState {
 
                 self.cancel_pending_fullres_promotion();
                 self.demo_display_name = None;
-                self.record_decoded_resolution_metadata(&path, &decoded);
+                if let Some((native_dims, was_downscaled)) = decoded_meta {
+                    self.active_image_native_dims = Some(native_dims);
+                    self.active_image_is_working_proxy = was_downscaled;
+                } else {
+                    self.record_decoded_resolution_metadata(&path, &decoded);
+                }
                 let [disp_w, disp_h] = self.active_display_dims();
                 let dims = format!("{disp_w}×{disp_h}");
                 self.image = decoded;
@@ -7401,16 +7411,26 @@ impl AppState {
         let decode_mode = Self::raw_decode_mode_for_recipe(&entry.meta.recipe);
         let cached = self.take_prefetched_image(&path, decode_mode);
         let decoded_res = match cached {
-            Some(img) => Ok(img),
-            None => load_file_proxy_with_mode(&path, Some(WORKING_DECODE_MAX_EDGE), decode_mode)
-                .map(Arc::new),
+            Some(img) => Ok((img, None)),
+            None => load_file_with_options_info(&path, Some(WORKING_DECODE_MAX_EDGE), decode_mode)
+                .map(|info| {
+                    (
+                        Arc::new(info.image),
+                        Some(([info.native_width, info.native_height], info.was_downscaled)),
+                    )
+                }),
         };
         match decoded_res {
-            Ok(decoded) => {
+            Ok((decoded, decoded_meta)) => {
                 let name = decoded.display_name.clone();
                 self.cancel_pending_fullres_promotion();
                 self.demo_display_name = None;
-                self.record_decoded_resolution_metadata(&path, &decoded);
+                if let Some((native_dims, was_downscaled)) = decoded_meta {
+                    self.active_image_native_dims = Some(native_dims);
+                    self.active_image_is_working_proxy = was_downscaled;
+                } else {
+                    self.record_decoded_resolution_metadata(&path, &decoded);
+                }
                 let [disp_w, disp_h] = self.active_display_dims();
                 let dims = format!("{disp_w}×{disp_h}");
                 self.image = decoded;
