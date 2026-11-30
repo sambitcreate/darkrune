@@ -16,9 +16,6 @@ use crate::ui::lighting::{
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const UI_UNORM: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const UI_SRGB: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-/// Debounce window (seconds) before rebuilding `LightGpuResources` after live window drag-resize,
-/// preventing 3× Metal VRAM spikes while old resize targets are still in flight.
-const LIGHT_RESIZE_DEBOUNCE_SECS: f64 = 0.12;
 
 struct HdrTex {
     _tex: wgpu::Texture,
@@ -180,8 +177,6 @@ pub struct DarkroomCompositor {
     gpu: Option<DevelopGpuResources>,
     light_gpu: Option<LightGpuResources>,
     light_rig: PhotoLightRig,
-    last_seen_size: (u32, u32),
-    resize_settle_until: f64,
     /// Reusable per-frame scratch buffers avoiding 5 Vec allocs + memmove at 120 Hz.
     base_ui: Vec<Instance>,
     text_ui: Vec<Instance>,
@@ -204,15 +199,10 @@ fn find_photo_slot_rect(instances: &[Instance], marks: &[u32]) -> Option<[f32; 4
 }
 
 impl DarkroomCompositor {
-    fn render_unlit(
-        &mut self,
-        f: &mut Frame<'_, AppState>,
-        base_uniforms: DevelopUniforms,
-        keep_animating: bool,
-    ) {
+    fn render_unlit(&mut self, f: &mut Frame<'_, AppState>, base_uniforms: DevelopUniforms) {
         if self.gpu.is_none() {
             self.drew_own = false;
-            self.animating = keep_animating;
+            self.animating = false;
             f.draw_ui();
             return;
         }
@@ -259,7 +249,7 @@ impl DarkroomCompositor {
             gpu.draw(device, site.format, pass);
         });
         self.drew_own = drew_photo;
-        self.animating = keep_animating;
+        self.animating = false;
     }
 }
 
@@ -279,8 +269,6 @@ impl Compositor<AppState> for DarkroomCompositor {
             if released_heavy {
                 let _ = f.device.poll(wgpu::PollType::Poll);
             }
-            self.last_seen_size = f.size;
-            self.resize_settle_until = 0.0;
             self.light_rig.reset();
             self.drew_own = false;
             self.animating = false;
@@ -296,8 +284,6 @@ impl Compositor<AppState> for DarkroomCompositor {
             }
             self.gpu = Some(DevelopGpuResources::new(f.device));
             self.light_rig.reset();
-            self.last_seen_size = f.size;
-            self.resize_settle_until = 0.0;
             self.device_key = Some(key);
         }
 
@@ -353,28 +339,8 @@ impl Compositor<AppState> for DarkroomCompositor {
             if self.light_gpu.take().is_some() {
                 let _ = f.device.poll(wgpu::PollType::Poll);
             }
-            self.last_seen_size = f.size;
-            self.resize_settle_until = 0.0;
             self.light_rig.reset();
-            self.render_unlit(f, base_uniforms, false);
-            return;
-        }
-
-        // Debounce `LightGpuResources` reallocation during live window drag-resize so we never
-        // allocate 3× full-window Metal target sets while prior resize frames are still in flight.
-        let headless = rune::tooling::is_headless();
-        if self.last_seen_size == (0, 0) {
-            self.last_seen_size = f.size;
-        } else if !headless && f.size != self.last_seen_size {
-            self.last_seen_size = f.size;
-            if self.light_gpu.take().is_some() {
-                let _ = f.device.poll(wgpu::PollType::Poll);
-            }
-            self.resize_settle_until = f.rt.t + LIGHT_RESIZE_DEBOUNCE_SECS;
-            self.render_unlit(f, base_uniforms, true);
-            return;
-        } else if !headless && f.rt.t < self.resize_settle_until {
-            self.render_unlit(f, base_uniforms, true);
+            self.render_unlit(f, base_uniforms);
             return;
         }
 
@@ -475,11 +441,11 @@ impl Compositor<AppState> for DarkroomCompositor {
         }
 
         let Some(slot_inst) = photo_slot else {
-            self.render_unlit(f, base_uniforms, false);
+            self.render_unlit(f, base_uniforms);
             return;
         };
         if chrome_has_unsupported || chrome_layer_depth != 0 || hud_layer_depth != 0 {
-            self.render_unlit(f, base_uniforms, false);
+            self.render_unlit(f, base_uniforms);
             return;
         }
 
@@ -683,7 +649,7 @@ impl Compositor<AppState> for DarkroomCompositor {
             f.target,
         );
         if !lit_ok {
-            self.render_unlit(f, base_uniforms, false);
+            self.render_unlit(f, base_uniforms);
             return;
         }
 
@@ -748,8 +714,6 @@ impl Compositor<AppState> for DarkroomCompositor {
         self.gpu = None;
         self.light_gpu = None;
         self.device_key = None;
-        self.last_seen_size = (0, 0);
-        self.resize_settle_until = 0.0;
         self.drew_own = false;
         self.animating = false;
         self.light_rig.reset();
