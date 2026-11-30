@@ -379,18 +379,37 @@ impl StudioSlider {
             .clamp(0.0, (width - size::CAPSULE_EDGE_W).max(0.0));
         let kbd_step = (f64::from(span) / 40.0).max(1e-4);
 
+        let value_text = text(self.value_fmt.clone()).font(ty::mono_value(k)).color(
+            if modified || (self.unipolar && norm > 0.005) {
+                theme.ink
+            } else {
+                theme.ink_muted
+            },
+        );
+        // On unipolar sliders (e.g. Intensity 85%–95%), wrap the right-hand numeric readout in a
+        // subtle inset contrast pill so the fill bar's hard right edge never bisects the digits.
+        let value_el = if self.unipolar {
+            row()
+                .h((height - 6.0).max(14.0))
+                .px(5.0)
+                .items_center()
+                .radius(4.0)
+                .continuous_corners()
+                .fill(theme.capsule_bg.alpha(0.88))
+                .child(value_text)
+        } else {
+            value_text
+        };
+
         let content_row = row()
             .w_full()
             .h_full()
-            .px(space::LG)
+            .pl(space::LG)
+            .pr(if self.unipolar { space::SM } else { space::LG })
             .items_center()
             .justify_between()
             .child(self.label_cluster(theme, modified || (self.unipolar && norm > 0.005)))
-            .child(
-                text(self.value_fmt.clone())
-                    .font(ty::mono_value(k))
-                    .color(if modified { theme.ink } else { theme.ink_muted }),
-            );
+            .child(value_el);
 
         let key_for_drag = self.key.clone();
         let mut capsule = el()
@@ -424,12 +443,29 @@ impl StudioSlider {
 
         if has_default_tick {
             let center_x = (reset_norm * width - size::CAPSULE_ZERO_TICK_W * 0.5).max(0.0);
-            capsule = capsule.child(
-                el().absolute(center_x, space::XS)
-                    .size(size::CAPSULE_ZERO_TICK_W, (height - space::MD).max(2.0))
-                    .fill(theme.capsule_zero_tick)
-                    .a11y_hidden(),
-            );
+            if width < 120.0 {
+                let notch_h = 3.5_f32.min((height * 0.22).max(2.0));
+                capsule = capsule
+                    .child(
+                        el().absolute(center_x, 0.0)
+                            .size(size::CAPSULE_ZERO_TICK_W, notch_h)
+                            .fill(theme.capsule_zero_tick)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        el().absolute(center_x, (height - notch_h).max(0.0))
+                            .size(size::CAPSULE_ZERO_TICK_W, notch_h)
+                            .fill(theme.capsule_zero_tick)
+                            .a11y_hidden(),
+                    );
+            } else {
+                capsule = capsule.child(
+                    el().absolute(center_x, space::XS)
+                        .size(size::CAPSULE_ZERO_TICK_W, (height - space::MD).max(2.0))
+                        .fill(theme.capsule_zero_tick)
+                        .a11y_hidden(),
+                );
+            }
         }
 
         if fill_w >= 0.75 && (self.unipolar || bipolar || modified) {
@@ -440,14 +476,14 @@ impl StudioSlider {
                     .a11y_hidden(),
             );
             // Draw the leading-edge handle cleanly, avoiding visual collision with the
-            // right-hand numeric readout zone (`width - 54..width`) on high unipolar values.
+            // right-hand numeric readout pill (`width - 62..width`) on high unipolar values.
             let show_edge = if self.unipolar {
                 norm > 0.01 && norm < 0.99
             } else {
                 true
             };
             if show_edge {
-                let in_value_zone = self.unipolar && edge_x > (width - 54.0).max(40.0);
+                let in_value_zone = self.unipolar && edge_x > (width - 62.0).max(40.0);
                 if in_value_zone {
                     capsule = capsule.child(
                         el().absolute(edge_x, (height - 3.5).max(0.0))

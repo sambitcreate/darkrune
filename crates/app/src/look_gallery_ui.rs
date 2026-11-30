@@ -192,11 +192,17 @@ fn look_card_tile(
         );
     }
 
+    let tooltip = if look.description.is_empty() {
+        look.name.clone()
+    } else {
+        format!("{} — {}", look.name, look.description)
+    };
+
     col()
         .key(format!("look-card-{}", look.id))
         .role("button")
         .label(format!("Apply Look {}", look.name))
-        .help(look.description.clone())
+        .help(tooltip)
         .checked(is_active)
         .cursor(Cursor::Default)
         .focusable(true)
@@ -233,18 +239,18 @@ fn look_card_tile(
         .child(
             col()
                 .w_full()
-                .gap(1.0)
+                .gap(2.0)
                 .child(
                     text(look.name.clone())
                         .font(ty::control_label_medium(k))
                         .color(if is_active { theme.accent } else { theme.ink })
-                        .truncate_fade(),
+                        .max_lines(2),
                 )
                 .child(
                     text(mood_tag)
                         .font(ty::mono_micro(k))
                         .color(theme.ink_faint)
-                        .truncate_fade(),
+                        .truncate(),
                 ),
         )
         .on_press_tx(move |s: &mut AppState, tx| {
@@ -327,7 +333,7 @@ fn suggestions_strip(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                             text(sug.look_name.clone())
                                 .font(ty::control_label_medium(k))
                                 .color(theme.ink)
-                                .truncate_fade(),
+                                .truncate(),
                         )
                         .child(studio_chip(
                             k,
