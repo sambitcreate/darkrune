@@ -24,8 +24,9 @@ use crate::studio_panel::{
     tiny_swatch_dot,
 };
 use crate::tokens::{self, border, size, space, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
-    StudioBadge, StudioBadgeTone, StudioSegment, StudioSegmented, StudioTheme,
+    CardSurface, StudioBadge, StudioBadgeTone, StudioSegment, StudioSegmented, StudioTheme,
     collapsible_studio_card, studio_disclosure_row, studio_hairline,
 };
 use crate::widgets::info_badge;
@@ -151,7 +152,7 @@ fn look_card_tile(
         .child(tiny_swatch_dot(theme, dots[1], 7.0))
         .child(tiny_swatch_dot(theme, dots[2], 7.0));
 
-    let mut top_row = row()
+    let top_row = row()
         .w_full()
         .h(18.0)
         .items_center()
@@ -159,38 +160,38 @@ fn look_card_tile(
         .gap(space::XS)
         .child(dots_row);
 
-    // Lightweight icon-only remix affordance on non-active tiles when a Look is already active,
-    // eliminating 14 competing boxed `Remix` buttons so the grid breathes like Lightroom/VSCO.
-    if has_active_look && !is_active {
+    // Lightweight icon-only remix affordance placed as a pinned sibling (not nested inside
+    // the focusable `look-card-{id}` button) on non-active tiles when a Look is already active.
+    let remix_btn = (has_active_look && !is_active).then(|| {
         let look_id_remix = look.id.clone();
-        top_row = top_row.child(
-            row()
-                .key(format!("btn-look-remix-{}", look.id))
-                .role("button")
-                .label(format!("Remix with {}", look.name))
-                .help(format!("50/50 Remix active Look with {}", look.name))
-                .cursor(Cursor::Default)
-                .focusable(true)
-                .press_scale(0.92)
-                .size(18.0, 18.0)
-                .center()
-                .radius(theme.thumb_radius)
-                .continuous_corners()
-                .fill(Color::TRANSPARENT)
-                .hover(theme.accent_soft)
-                .child(
-                    icon(&ICON_REMIX_BLEND, 10.5)
-                        .color(theme.ink_faint)
-                        .a11y_hidden(),
-                )
-                .on_press_tx(move |s: &mut AppState, tx| {
-                    if s.appearance.haptics {
-                        tx.haptic(Haptic::Selection);
-                    }
-                    s.remix_with_look_id_tx(&look_id_remix, tx);
-                }),
-        );
-    }
+        row()
+            .key(format!("btn-look-remix-{}", look.id))
+            .pin(None, Some(space::LG), Some(space::LG), None)
+            .role("button")
+            .label(format!("Remix with {}", look.name))
+            .help(format!("50/50 Remix active Look with {}", look.name))
+            .cursor(Cursor::Default)
+            .focusable(true)
+            .press_scale(0.92)
+            .size(18.0, 18.0)
+            .center()
+            .radius(theme.thumb_radius)
+            .continuous_corners()
+            .fill(Color::TRANSPARENT)
+            .hover(theme.accent_soft)
+            .mark(MARK_PILL)
+            .child(
+                icon(&ICON_REMIX_BLEND, 10.5)
+                    .color(theme.ink_faint)
+                    .a11y_hidden(),
+            )
+            .on_press_tx(move |s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(Haptic::Selection);
+                }
+                s.remix_with_look_id_tx(&look_id_remix, tx);
+            })
+    });
 
     let tooltip = if look.description.is_empty() {
         look.name.clone()
@@ -198,7 +199,7 @@ fn look_card_tile(
         format!("{} — {}", look.name, look.description)
     };
 
-    col()
+    let mut tile = col()
         .key(format!("look-card-{}", look.id))
         .role("button")
         .label(format!("Apply Look {}", look.name))
@@ -207,9 +208,10 @@ fn look_card_tile(
         .cursor(Cursor::Default)
         .focusable(true)
         .press_scale(0.985)
+        .w_full()
         .grow(1.0)
         .min_w(0.0)
-        .padding(space::MD)
+        .padding(space::LG)
         .gap(space::SM)
         .radius(theme.control_radius)
         .continuous_corners()
@@ -222,19 +224,23 @@ fn look_card_tile(
             theme.accent_soft
         } else {
             theme.recessed_hover
-        })
-        .border(
-            if is_active {
-                border::REGULAR
-            } else {
-                border::HAIRLINE
-            },
-            if is_active {
-                theme.accent.alpha(0.55)
-            } else {
-                theme.border
-            },
-        )
+        });
+
+    if is_active {
+        tile = StudioTheme::apply_shadows(
+            tile.border(border::HAIRLINE, theme.accent.alpha(0.45)),
+            &theme.pill_shadows,
+        );
+    } else {
+        tile = match theme.cfg.card_surface {
+            CardSurface::Shadow => tile,
+            CardSurface::Filled => tile.border(border::HAIRLINE, theme.border),
+            CardSurface::Outline => tile.border(border::REGULAR, theme.border_strong),
+        };
+    }
+
+    let tile_btn = tile
+        .mark(if is_active { MARK_PILL } else { MARK_CONTROL })
         .child(top_row)
         .child(
             col()
@@ -248,7 +254,7 @@ fn look_card_tile(
                 )
                 .child(
                     text(mood_tag)
-                        .font(ty::mono_micro(k))
+                        .font(ty::caption(k))
                         .color(theme.ink_faint)
                         .truncate(),
                 ),
@@ -258,19 +264,26 @@ fn look_card_tile(
                 tx.haptic(Haptic::Selection);
             }
             s.apply_creative_look_by_id_tx(&look_id_apply, 1.0, tx);
-        })
+        });
+
+    let mut wrap = col().grow(1.0).min_w(0.0).child(tile_btn);
+    if let Some(btn) = remix_btn {
+        wrap = wrap.child(btn);
+    }
+    wrap
 }
 
 fn suggestions_strip(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
     let mut sug_col = col()
         .key("studio-suggestions-list")
         .w_full()
-        .padding(space::MD)
+        .padding(space::LG)
         .gap(space::SM)
         .radius(theme.control_radius)
         .continuous_corners()
         .fill(theme.recessed_bg)
-        .border(border::HAIRLINE, theme.accent.alpha(0.35))
+        .border(border::HAIRLINE, theme.accent.alpha(0.32))
+        .mark(MARK_FLAT)
         .child(
             row()
                 .w_full()
@@ -287,8 +300,8 @@ fn suggestions_strip(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                                 .a11y_hidden(),
                         )
                         .child(
-                            text("SUGGESTED FOR THIS PHOTO")
-                                .font(ty::mono_micro(k))
+                            text("Suggested for This Photo")
+                                .font(ty::group_label(k))
                                 .color(theme.accent),
                         ),
                 )
@@ -303,7 +316,9 @@ fn suggestions_strip(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                         .size(18.0, 18.0)
                         .center()
                         .radius(theme.thumb_radius)
+                        .continuous_corners()
                         .hover(theme.recessed_hover)
+                        .mark(MARK_CONTROL)
                         .child(
                             icon(&icons::CLOSE, size::ICON_XS)
                                 .color(theme.ink_faint)
@@ -350,7 +365,7 @@ fn suggestions_strip(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                 )
                 .child(
                     text(sug.rationale.clone())
-                        .font(ty::mono_micro(k))
+                        .font(ty::caption(k))
                         .color(theme.ink_muted)
                         .wrap(),
                 ),
@@ -398,10 +413,11 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                         .w_full()
                         .padding(space::MD)
                         .gap(2.0)
-                        .radius(theme.pill_radius)
+                        .radius(theme.control_radius)
                         .continuous_corners()
                         .fill(theme.recessed_bg)
-                        .border(border::HAIRLINE, theme.border)
+                        .border(border::HAIRLINE, theme.divider)
+                        .mark(MARK_FLAT)
                         .child(
                             row()
                                 .w_full()
@@ -421,7 +437,7 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                         )
                         .child(
                             text(stock.palette_signature.clone())
-                                .font(ty::mono_micro(k))
+                                .font(ty::caption(k))
                                 .color(theme.ink_muted)
                                 .wrap(),
                         ),
@@ -445,10 +461,11 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                         .w_full()
                         .padding(space::MD)
                         .gap(space::XS)
-                        .radius(theme.pill_radius)
+                        .radius(theme.control_radius)
                         .continuous_corners()
                         .fill(theme.recessed_bg)
-                        .border(border::HAIRLINE, theme.border)
+                        .border(border::HAIRLINE, theme.divider)
+                        .mark(MARK_FLAT)
                         .child(
                             row()
                                 .w_full()
@@ -495,7 +512,7 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                         )
                         .child(
                             text(sub.description.clone())
-                                .font(ty::mono_micro(k))
+                                .font(ty::caption(k))
                                 .color(theme.ink_muted)
                                 .wrap(),
                         ),
@@ -510,10 +527,11 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                         .w_full()
                         .padding(space::MD)
                         .gap(2.0)
-                        .radius(theme.pill_radius)
+                        .radius(theme.control_radius)
                         .continuous_corners()
                         .fill(theme.recessed_bg)
-                        .border(border::HAIRLINE, theme.border)
+                        .border(border::HAIRLINE, theme.divider)
+                        .mark(MARK_FLAT)
                         .child(
                             text(rule.title.clone())
                                 .font(ty::control_label_medium(k))
@@ -522,7 +540,7 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                         )
                         .child(
                             text(rule.summary.clone())
-                                .font(ty::mono_micro(k))
+                                .font(ty::caption(k))
                                 .color(theme.ink_muted)
                                 .wrap(),
                         ),
@@ -609,6 +627,7 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
                 theme.accent.alpha(0.28)
             },
         )
+        .mark(MARK_PILL)
         .child(
             icon(&ICON_STUDIO_SPARK, size::ICON_XS)
                 .color(theme.accent)
@@ -616,7 +635,11 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
         )
         .child(
             text("Suggest")
-                .font(ty::mono_compact(k))
+                .font(if has_suggestions {
+                    ty::button_compact(k)
+                } else {
+                    ty::button_compact_rest(k)
+                })
                 .color(theme.accent),
         )
         .on_press_tx(|s: &mut AppState, tx| {
@@ -639,7 +662,7 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
         }
     }
 
-    let mut grid = col().key("studio-look-grid").w_full().gap(space::SM);
+    let mut grid = col().key("studio-look-grid").w_full().gap(space::LG);
     if filtered.is_empty() {
         grid = grid.child(
             text(if s.studio.look_filter == LookGalleryFilter::Saved {
@@ -653,7 +676,7 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
         );
     } else {
         for chunk in filtered.chunks(2) {
-            let mut r = row().w_full().gap(space::SM);
+            let mut r = row().w_full().gap(space::LG);
             for &(look, is_saved) in chunk {
                 r = r.child(look_card_tile(s, k, theme, look, is_saved));
             }
@@ -704,7 +727,7 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
     collapsible_studio_card(
         theme,
         "card-look-gallery",
-        "LOOKS",
+        "Looks",
         s.studio.look_gallery_open,
         s.recipe.active_look.is_some(),
         |s: &mut AppState| {

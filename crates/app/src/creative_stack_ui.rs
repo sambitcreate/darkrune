@@ -29,9 +29,10 @@ use crate::studio_panel::{
     tiny_swatch_dot,
 };
 use crate::tokens::{self, border, color, radius, size, space, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
-    ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_PLUS, StudioBadge, StudioBadgeTone, StudioSegment,
-    StudioSegmented, StudioSlider, StudioTheme, collapsible_studio_card,
+    CardSurface, ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_PLUS, StudioBadge, StudioBadgeTone,
+    StudioSegment, StudioSegmented, StudioSlider, StudioTheme, collapsible_studio_card,
 };
 use crate::widgets::{active_card_inner_w, info_badge};
 
@@ -270,7 +271,7 @@ fn default_border_frame_layer() -> CreativeLayer {
 
 const LAYER_CATEGORIES: &[(&str, &[AddLayerTemplate])] = &[
     (
-        "OPTICS & GLOW",
+        "Optics & Glow",
         &[
             AddLayerTemplate {
                 slug: "halation",
@@ -295,7 +296,7 @@ const LAYER_CATEGORIES: &[(&str, &[AddLayerTemplate])] = &[
         ],
     ),
     (
-        "PAPER & GRAIN",
+        "Paper & Grain",
         &[
             AddLayerTemplate {
                 slug: "tonal_headroom",
@@ -320,7 +321,7 @@ const LAYER_CATEGORIES: &[(&str, &[AddLayerTemplate])] = &[
         ],
     ),
     (
-        "ARTIFACTS",
+        "Artifacts",
         &[
             AddLayerTemplate {
                 slug: "dust_scratches",
@@ -335,7 +336,7 @@ const LAYER_CATEGORIES: &[(&str, &[AddLayerTemplate])] = &[
         ],
     ),
     (
-        "COLOR & PRINT",
+        "Color & Print",
         &[
             AddLayerTemplate {
                 slug: "film_lut",
@@ -355,7 +356,7 @@ const LAYER_CATEGORIES: &[(&str, &[AddLayerTemplate])] = &[
         ],
     ),
     (
-        "FRAMES",
+        "Frames",
         &[AddLayerTemplate {
             slug: "border_frame",
             label: "Border Frame",
@@ -373,7 +374,8 @@ fn add_layer_picker_panel(k: &Kit, theme: &StudioTheme) -> El {
         .radius(theme.control_radius)
         .continuous_corners()
         .fill(theme.recessed_bg)
-        .border(border::HAIRLINE, theme.border_strong);
+        .border(border::HAIRLINE, theme.border)
+        .mark(MARK_FLAT);
 
     for &(cat_name, templates) in LAYER_CATEGORIES {
         let mut pills = row().w_full().gap(space::XS).flex_wrap();
@@ -414,7 +416,7 @@ fn add_layer_picker_panel(k: &Kit, theme: &StudioTheme) -> El {
                 .gap(space::XS)
                 .child(
                     text(cat_name)
-                        .font(ty::mono_micro(k))
+                        .font(ty::group_label(k))
                         .color(theme.ink_faint),
                 )
                 .child(pills),
@@ -430,10 +432,11 @@ fn blend_mode_picker_panel(k: &Kit, theme: &StudioTheme, layer_id: &str, active:
         .w_full()
         .padding(space::SM)
         .gap(space::SM)
-        .radius(theme.pill_radius)
+        .radius(theme.control_radius)
         .continuous_corners()
         .fill(theme.recessed_bg)
-        .border(border::HAIRLINE, theme.border_strong);
+        .border(border::HAIRLINE, theme.border)
+        .mark(MARK_FLAT);
 
     let standard_modes: Vec<BlendMode> = BlendMode::ALL
         .iter()
@@ -449,7 +452,7 @@ fn blend_mode_picker_panel(k: &Kit, theme: &StudioTheme, layer_id: &str, active:
     let build_group = |title: &'static str, group_help: &'static str, modes: &[BlendMode]| -> El {
         let mut grid = col().w_full().gap(space::XS).child(
             text(title)
-                .font(ty::mono_micro(k))
+                .font(ty::group_label(k))
                 .color(theme.ink_faint)
                 .help(group_help),
         );
@@ -494,9 +497,14 @@ fn blend_mode_picker_panel(k: &Kit, theme: &StudioTheme, layer_id: &str, active:
                                 theme.border
                             },
                         )
+                        .mark(if is_sel { MARK_PILL } else { MARK_CONTROL })
                         .child(
                             text(label)
-                                .font(ty::mono_probe(k))
+                                .font(if is_sel {
+                                    ty::button_compact(k)
+                                } else {
+                                    ty::button_compact_rest(k)
+                                })
                                 .color(if is_sel { theme.accent } else { theme.ink })
                                 .truncate_fade(),
                         )
@@ -526,12 +534,12 @@ fn blend_mode_picker_panel(k: &Kit, theme: &StudioTheme, layer_id: &str, active:
 
     wrap = wrap
         .child(build_group(
-            "STANDARD",
+            "Standard",
             "Standard layer compositing modes",
             &standard_modes,
         ))
         .child(build_group(
-            "FILL-SENSITIVE",
+            "Fill-Sensitive",
             "Fill % shapes color saturation and contrast separately from Opacity",
             &fill_sensitive_modes,
         ));
@@ -587,22 +595,61 @@ fn render_layer_row(
         }
     };
 
-    let eye_btn = layer_row_icon_btn(
-        theme,
-        format!("cl-eye-{}", layer.id),
-        &icons::EYE,
-        if layer.enabled {
+    let eye_chip = row()
+        .key(format!("cl-eye-{}", layer.id))
+        .role("button")
+        .label(if layer.enabled {
             "Hide layer"
         } else {
             "Show layer"
-        },
-        if layer.enabled {
-            theme.ink
+        })
+        .help(if layer.enabled {
+            "Hide layer"
         } else {
-            theme.ink_faint
-        },
-        false,
-        move |s: &mut AppState, tx| {
+            "Show layer"
+        })
+        .cursor(Cursor::Default)
+        .focusable(true)
+        .press_scale(0.94)
+        .size(24.0, 24.0)
+        .center()
+        .radius(theme.thumb_radius)
+        .continuous_corners()
+        .fill(if selected {
+            theme.card_bg
+        } else {
+            theme.elevated_bg
+        })
+        .hover(theme.recessed_hover)
+        .border(
+            border::HAIRLINE,
+            if selected {
+                theme.accent.alpha(0.32)
+            } else {
+                theme.divider
+            },
+        )
+        .mark(MARK_PILL)
+        .child(
+            icon(
+                if layer.enabled {
+                    &icons::EYE
+                } else {
+                    &icons::OUTLINE_EYE_SLASH
+                },
+                size::ICON_SM,
+            )
+            .color(if layer.enabled {
+                if selected { theme.accent } else { theme.ink }
+            } else {
+                theme.ink_faint.alpha(0.6)
+            })
+            .a11y_hidden(),
+        )
+        .on_press_tx(move |s: &mut AppState, tx| {
+            if s.appearance.haptics {
+                tx.haptic(Haptic::Selection);
+            }
             s.apply_creative_layer_ops_tx(
                 &[CreativeLayerOp::Toggle {
                     id: lid_eye.clone(),
@@ -611,14 +658,13 @@ fn render_layer_row(
                 "Toggled Effect Layer",
                 tx,
             );
-        },
-    );
+        });
 
-    // Compact single-row representation (~30pt) for unselected layers so stacks stay scannable.
+    // Airy single-row representation (36pt, reference Scene list cadence) for unselected layers.
     if !selected {
-        let mut right_meta = row().items_center().gap(space::XS);
+        let mut right_meta = row().items_center().gap(space::SM);
         if let Some(tag) = short_blend_tag(layer.blend_mode) {
-            right_meta = right_meta.child(text(tag).font(ty::mono_micro(k)).color(
+            right_meta = right_meta.child(text(tag).font(ty::badge_label(k)).color(
                 if layer.blend_mode.is_special_eight() {
                     theme.accent
                 } else {
@@ -636,67 +682,93 @@ fn render_layer_row(
                 }),
         );
 
-        return row()
-            .key(format!("cl-row-{}", layer.id))
-            .w_full()
-            .h(30.0)
-            .px(space::SM)
+        let lid_sel_row = lid_sel.clone();
+        let select_btn = row()
+            .key(format!("cl-select-{}", layer.id))
+            .role("button")
+            .label(format!("Select layer {}", layer.name))
+            .focusable(true)
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(36.0)
+            .pl(space::SM)
+            .pr(space::MD)
+            .py(space::XS)
             .items_center()
             .justify_between()
-            .gap(space::XS)
-            .radius(theme.pill_radius)
-            .continuous_corners()
-            .fill(theme.recessed_bg.alpha(0.65))
-            .hover(theme.recessed_hover)
-            .border(border::HAIRLINE, theme.border)
+            .gap(space::SM)
+            .cursor(Cursor::Default)
             .child(
                 row()
                     .grow(1.0)
                     .min_w(0.0)
                     .items_center()
-                    .gap(space::XS)
+                    .gap(space::SM)
                     .child(
                         el().size(6.0, 6.0)
-                            .radius(3.0)
+                            .radius(radius::circle(6.0))
                             .fill(if layer.enabled {
                                 stage_dot_col
                             } else {
                                 theme.ink_faint.alpha(0.3)
                             })
+                            .mark(MARK_FLAT)
                             .a11y_hidden(),
                     )
-                    .child(eye_btn)
                     .child(
-                        row()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .h_full()
-                            .items_center()
-                            .cursor(Cursor::Default)
-                            .child(
-                                text(layer.name.clone())
-                                    .font(ty::control_label(k))
-                                    .color(if layer.enabled {
-                                        theme.ink_muted
-                                    } else {
-                                        theme.ink_faint
-                                    })
-                                    .truncate_fade(),
-                            )
-                            .on_press_tx(move |s: &mut AppState, tx| {
-                                if s.appearance.haptics {
-                                    tx.haptic(Haptic::Selection);
-                                }
-                                s.studio.selected_creative_layer_id = Some(lid_sel.clone());
-                                s.studio.layer_blend_open = false;
-                                s.studio.layer_advanced_open = false;
-                                s.studio.blend_mode_picker_layer_id = None;
-                                s.studio.texture_picker_open = false;
-                                s.bump_inspector_rev();
-                            }),
+                        text(layer.name.clone())
+                            .font(ty::control_label(k))
+                            .color(if layer.enabled {
+                                theme.ink
+                            } else {
+                                theme.ink_faint
+                            })
+                            .truncate_fade(),
                     ),
             )
-            .child(right_meta);
+            .child(right_meta)
+            .on_press_tx(move |s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(Haptic::Selection);
+                }
+                s.studio.selected_creative_layer_id = Some(lid_sel.clone());
+                s.studio.layer_blend_open = false;
+                s.studio.layer_advanced_open = false;
+                s.studio.blend_mode_picker_layer_id = None;
+                s.studio.texture_picker_open = false;
+                s.bump_inspector_rev();
+            });
+
+        let mut unselected_row = row()
+            .key(format!("cl-row-{}", layer.id))
+            .w_full()
+            .min_h(36.0)
+            .pl(space::MD)
+            .items_center()
+            .radius(theme.control_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg)
+            .hover(theme.recessed_hover);
+        unselected_row = match theme.cfg.card_surface {
+            CardSurface::Shadow => unselected_row,
+            CardSurface::Filled => unselected_row.border(border::HAIRLINE, theme.border),
+            CardSurface::Outline => unselected_row.border(border::REGULAR, theme.border_strong),
+        };
+        return unselected_row
+            .mark(MARK_CONTROL)
+            .child(eye_chip)
+            .child(select_btn)
+            .on_press_tx(move |s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(Haptic::Selection);
+                }
+                s.studio.selected_creative_layer_id = Some(lid_sel_row.clone());
+                s.studio.layer_blend_open = false;
+                s.studio.layer_advanced_open = false;
+                s.studio.blend_mode_picker_layer_id = None;
+                s.studio.texture_picker_open = false;
+                s.bump_inspector_rev();
+            });
     }
 
     // Selected layer: calm 2-tier accordion card — header + Opacity + 1–2 primary controls upfront,
@@ -753,18 +825,19 @@ fn render_layer_row(
                 .grow(1.0)
                 .min_w(0.0)
                 .items_center()
-                .gap(space::XS)
+                .gap(space::SM)
+                .child(eye_chip)
                 .child(
                     el().size(6.0, 6.0)
-                        .radius(3.0)
+                        .radius(radius::circle(6.0))
                         .fill(if layer.enabled {
                             stage_dot_col
                         } else {
                             theme.ink_faint.alpha(0.3)
                         })
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
-                .child(eye_btn)
                 .child(title_row),
         )
         .child(
@@ -847,18 +920,22 @@ fn render_layer_row(
     })
     .build(theme);
 
-    col()
-        .key(format!("cl-row-{}", layer.id))
-        .w_full()
-        .padding(space::MD)
-        .gap(space::ROW_GAP)
-        .radius(theme.control_radius)
-        .continuous_corners()
-        .fill(theme.elevated_bg)
-        .border(border::REGULAR, theme.accent.alpha(0.48))
-        .child(top_row)
-        .child(op_capsule)
-        .child(selected_layer_inspector(s, k, theme, layer, row_inner_w))
+    StudioTheme::apply_shadows(
+        col()
+            .key(format!("cl-row-{}", layer.id))
+            .w_full()
+            .padding(space::MD)
+            .gap(space::ROW_GAP)
+            .radius(theme.control_radius)
+            .continuous_corners()
+            .fill(theme.elevated_bg)
+            .border(border::HAIRLINE, theme.accent.alpha(0.42))
+            .mark(MARK_FLAT),
+        &theme.pill_shadows,
+    )
+    .child(top_row)
+    .child(op_capsule)
+    .child(selected_layer_inspector(s, k, theme, layer, row_inner_w))
 }
 
 fn texture_display_name(id: &str) -> String {
@@ -883,10 +960,11 @@ fn texture_picker_list(
         .w_full()
         .padding(space::SM)
         .gap(space::SM)
-        .radius(theme.pill_radius)
+        .radius(theme.control_radius)
         .continuous_corners()
         .fill(theme.recessed_bg)
-        .border(border::HAIRLINE, theme.border_strong);
+        .border(border::HAIRLINE, theme.border)
+        .mark(MARK_FLAT);
 
     let build_group = |title: &'static str, items: Vec<(String, String)>| -> Option<El> {
         if items.is_empty() {
@@ -895,7 +973,7 @@ fn texture_picker_list(
         let mut grid = col()
             .w_full()
             .gap(space::XS)
-            .child(text(title).font(ty::mono_micro(k)).color(theme.ink_faint));
+            .child(text(title).font(ty::group_label(k)).color(theme.ink_faint));
         for chunk in items.chunks(2) {
             let mut r = row().w_full().gap(space::XS);
             for (tid, name) in chunk {
@@ -932,9 +1010,14 @@ fn texture_picker_list(
                                 theme.border
                             },
                         )
+                        .mark(if is_sel { MARK_PILL } else { MARK_CONTROL })
                         .child(
                             text(name.clone())
-                                .font(ty::mono_probe(k))
+                                .font(if is_sel {
+                                    ty::button_compact(k)
+                                } else {
+                                    ty::button_compact_rest(k)
+                                })
                                 .color(if is_sel { theme.accent } else { theme.ink })
                                 .truncate_fade(),
                         )
@@ -1016,16 +1099,18 @@ fn layer_disclosure_row(
                 .h(18.0)
                 .radius(radius::circle(18.0))
                 .fill(theme.accent_soft)
-                .border(border::HAIRLINE, theme.accent.alpha(0.35))
+                .border(border::HAIRLINE, theme.accent.alpha(0.32))
+                .mark(MARK_FLAT)
                 .child(
                     el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                         .radius(radius::circle(size::MODIFIED_DOT))
                         .fill(theme.accent)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
                 .child(
                     text(badge_text)
-                        .font(ty::mono_probe(k))
+                        .font(ty::badge_label(k))
                         .color(theme.accent)
                         .truncate_fade(),
                 ),
@@ -1033,12 +1118,13 @@ fn layer_disclosure_row(
     } else if let Some(hint) = neutral_hint {
         right = right.child(
             text(hint)
-                .font(ty::mono_micro(k))
+                .font(ty::caption(k))
                 .color(theme.ink_faint)
                 .truncate_fade(),
         );
     }
 
+    let emphasized = is_open || is_active;
     let base = row()
         .key(key)
         .role("button")
@@ -1047,8 +1133,8 @@ fn layer_disclosure_row(
         .focusable(true)
         .press_scale(0.99)
         .w_full()
-        .h(size::PILL_H)
-        .px(space::MD)
+        .h(30.0)
+        .px(space::LG)
         .items_center()
         .justify_between()
         .gap(space::SM)
@@ -1056,8 +1142,12 @@ fn layer_disclosure_row(
         .child(
             row().items_center().gap(space::SM).child(chev).child(
                 text(label)
-                    .font(ty::control_label(k))
-                    .color(if is_open || is_active {
+                    .font(if emphasized {
+                        ty::control_label_medium(k)
+                    } else {
+                        ty::control_label(k)
+                    })
+                    .color(if emphasized {
                         theme.ink
                     } else {
                         theme.ink_muted
@@ -1072,7 +1162,7 @@ fn layer_disclosure_row(
             on_toggle(s);
         });
 
-    theme.apply_recessed_field(base)
+    theme.apply_recessed_field(base).mark(MARK_CONTROL)
 }
 
 /// Counts how many expert `Advanced ▸` controls differ from neutral defaults so the
@@ -1211,6 +1301,7 @@ fn layer_primary_controls(
                         theme.border
                     },
                 )
+                .mark(MARK_CONTROL)
                 .child(
                     text("Texture")
                         .font(ty::control_label(k))
@@ -1218,7 +1309,7 @@ fn layer_primary_controls(
                 )
                 .child(
                     text(format!("{} ▾", texture_display_name(texture_id)))
-                        .font(ty::mono_compact(k))
+                        .font(ty::button_compact(k))
                         .color(theme.ink)
                         .truncate_fade(),
                 )
@@ -1289,6 +1380,7 @@ fn layer_primary_controls(
                 .fill(theme.capsule_bg)
                 .hover(theme.capsule_hover)
                 .border(border::HAIRLINE, theme.border)
+                .mark(MARK_CONTROL)
                 .child(
                     text("Paper Tooth")
                         .font(ty::control_label(k))
@@ -1296,7 +1388,7 @@ fn layer_primary_controls(
                 )
                 .child(
                     text(format!("{} ▾", texture_display_name(paper_texture_id)))
-                        .font(ty::mono_compact(k))
+                        .font(ty::button_compact(k))
                         .color(theme.ink)
                         .truncate_fade(),
                 )
@@ -2160,10 +2252,15 @@ fn layer_advanced_controls(k: &Kit, theme: &StudioTheme, layer: &CreativeLayer, 
                                 theme.border
                             },
                         )
+                        .mark(if is_sel { MARK_PILL } else { MARK_CONTROL })
                         .child(tiny_swatch_dot(theme, rgb, 8.0))
                         .child(
                             text(name)
-                                .font(ty::mono_micro(k))
+                                .font(if is_sel {
+                                    ty::button_compact(k)
+                                } else {
+                                    ty::button_compact_rest(k)
+                                })
                                 .color(if is_sel {
                                     theme.accent
                                 } else {
@@ -2954,6 +3051,7 @@ fn selected_layer_inspector(
                     theme.border
                 },
             )
+            .mark(MARK_CONTROL)
             .child(
                 text("Blend Mode")
                     .font(ty::control_label(k))
@@ -2961,7 +3059,7 @@ fn selected_layer_inspector(
             )
             .child(
                 text(format!("{} ▾", layer.blend_mode.label()))
-                    .font(ty::mono_compact(k))
+                    .font(ty::button_compact(k))
                     .color(if picker_open { theme.accent } else { theme.ink }),
             )
             .on_press_tx(move |s: &mut AppState, _tx| {
@@ -3022,8 +3120,8 @@ fn selected_layer_inspector(
                     .items_center()
                     .justify_between()
                     .child(
-                        text("TONE RANGE BLEND")
-                            .font(ty::mono_micro(k))
+                        text("Tone Range Blend")
+                            .font(ty::group_label(k))
                             .color(theme.ink_faint),
                     )
                     .child(studio_chip(
@@ -3155,6 +3253,7 @@ fn selected_layer_inspector(
             .fill(theme.recessed_bg)
             .hover(theme.recessed_hover)
             .border(border::HAIRLINE, theme.border)
+            .mark(MARK_CONTROL)
             .child(
                 icon(&ICON_REROLL_SEED, size::ICON_XS)
                     .color(theme.ink_muted)
@@ -3162,7 +3261,7 @@ fn selected_layer_inspector(
             )
             .child(
                 text("Reroll Pattern")
-                    .font(ty::mono_compact(k))
+                    .font(ty::button_compact_rest(k))
                     .color(theme.ink_muted),
             )
             .on_press_tx(move |s: &mut AppState, tx| {
@@ -3184,7 +3283,7 @@ fn selected_layer_inspector(
                 .gap(space::XS)
                 .child(
                     text(stage_caption)
-                        .font(ty::mono_micro(k))
+                        .font(ty::caption(k))
                         .color(theme.ink_faint),
                 )
                 .child(reroll_btn),
@@ -3247,11 +3346,12 @@ pub fn creative_stack_card(s: &AppState, k: &Kit) -> El {
                     })
                     .focusable(!at_cap)
                     .press_scale(0.97)
-                    .h(22.0)
+                    .h(24.0)
                     .px(space::SM)
                     .center()
                     .gap(space::XS)
-                    .radius(radius::circle(22.0))
+                    .radius(theme.pill_radius)
+                    .continuous_corners()
                     .fill(if add_open {
                         theme.accent_soft
                     } else {
@@ -3261,21 +3361,22 @@ pub fn creative_stack_card(s: &AppState, k: &Kit) -> El {
                     .border(
                         border::HAIRLINE,
                         if add_open {
-                            theme.accent.alpha(0.48)
+                            theme.accent.alpha(0.45)
                         } else {
                             theme.border
                         },
                     )
+                    .mark(MARK_PILL)
                     .child(
                         icon(&ICON_PLUS, size::ICON_XS)
                             .color(if add_open { theme.accent } else { theme.ink })
                             .a11y_hidden(),
                     )
-                    .child(text("Add ▾").font(ty::mono_probe(k)).color(if add_open {
-                        theme.accent
-                    } else {
-                        theme.ink
-                    }))
+                    .child(
+                        text("Add ▾")
+                            .font(ty::button_compact(k))
+                            .color(if add_open { theme.accent } else { theme.ink }),
+                    )
                     .on_press_tx(move |s: &mut AppState, tx| {
                         if at_cap {
                             return;
@@ -3401,7 +3502,7 @@ pub fn creative_stack_card(s: &AppState, k: &Kit) -> El {
     collapsible_studio_card(
         theme,
         "card-creative-stack",
-        "EFFECT LAYERS",
+        "Effect Layers",
         s.studio.creative_stack_open,
         modified,
         |s: &mut AppState| {

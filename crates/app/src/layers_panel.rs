@@ -6,12 +6,16 @@ use darkrune_core::{
     MaskCombineOp, MaskShape,
 };
 use rune::{Cursor, El, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, CanvasTool, InfoTip};
 use crate::tokens::{self, border, color, radius, size, space, ty};
-use crate::ui::{EyeOpacitySlider, HoverActionRow, StudioSlider};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
+use crate::ui::{
+    CardSurface, EyeOpacitySlider, HoverActionRow, ICON_ARROW_DOWN, ICON_ARROW_UP, StudioButton,
+    StudioButtonVariant, StudioIconButton, StudioSlider, StudioTheme,
+};
 use crate::widgets::{
     active_card_inner_w, advanced_disclosure_row, collapsible_section_card, crop_pill_btn,
     develop_slider_inner, develop_slider_sized, info_badge, mini_reset_btn,
@@ -41,10 +45,11 @@ pub(crate) fn tool_param_capsule(
 /// LAYERS Stack Card: quick layer creation, stack rows + Background base row,
 /// Opacity, Invert/Clear Mask, and Mask Display (`Off | Red (M) | Gray (⌥M)`).
 pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let layer_count = s.recipe.layers.len();
     let at_cap = layer_count >= MAX_ADJUSTMENT_LAYERS;
 
-    let add_layer_menu_btn = row()
+    let mut add_layer_menu_btn = row()
         .key("layer-add-menu")
         .role("button")
         .label("Add adjustment layer")
@@ -54,26 +59,34 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             "Add adjustment layer (Empty, Filled, Linear, Radial, Luma, AI)"
         })
         .focusable(true)
+        .press_scale(0.97)
         .cursor(Cursor::Default)
         .grow(1.25)
         .min_w(0.0)
-        .h(size::PILL_COMPACT_H)
-        .px(space::SM)
+        .h(28.0)
+        .px(space::MD)
         .center()
         .gap(space::XS)
-        .radius(k.radius.sm)
-        .fill(k.c.layer_02)
-        .hover(k.c.layer_03)
-        .border(border::HAIRLINE, k.c.border_strong)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(theme.elevated_bg)
+        .hover(theme.recessed_hover);
+    add_layer_menu_btn = match theme.cfg.card_surface {
+        CardSurface::Shadow => StudioTheme::apply_shadows(add_layer_menu_btn, &theme.pill_shadows),
+        CardSurface::Filled => add_layer_menu_btn.border(border::HAIRLINE, theme.border),
+        CardSurface::Outline => add_layer_menu_btn.border(border::REGULAR, theme.border_strong),
+    };
+    let add_layer_menu_btn = add_layer_menu_btn
+        .mark(MARK_PILL)
         .child(
             text("+ Add Layer")
-                .font(ty::control_label_medium(k))
-                .color(k.c.text_base)
+                .font(ty::button_compact(k))
+                .color(theme.ink)
                 .truncate_fade(),
         )
         .child(
             icon(&icons::CHEVRON_DOWN, size::ICON_XS)
-                .color(k.c.icon_muted)
+                .color(theme.ink_muted)
                 .a11y_hidden(),
         )
         .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
@@ -95,6 +108,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                 help
             })
             .focusable(!at_cap)
+            .press_scale(if at_cap { 1.0 } else { 0.97 })
             .cursor(if at_cap {
                 Cursor::NotAllowed
             } else {
@@ -102,21 +116,23 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             })
             .grow(grow_weight)
             .min_w(0.0)
-            .h(size::PILL_COMPACT_H)
-            .px(space::XS)
+            .h(28.0)
+            .px(space::SM)
             .center()
-            .radius(k.radius.sm)
-            .fill(k.c.bg_base)
-            .hover(if at_cap { k.c.bg_base } else { k.c.hover })
-            .border(border::HAIRLINE, k.c.border_base)
+            .radius(theme.pill_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg)
+            .hover(if at_cap {
+                theme.recessed_bg
+            } else {
+                theme.recessed_hover
+            })
+            .border(border::HAIRLINE, theme.border)
+            .mark(MARK_CONTROL)
             .child(
                 text(label)
-                    .font(ty::control_label(k))
-                    .color(if at_cap {
-                        k.c.text_faint
-                    } else {
-                        k.c.text_base
-                    })
+                    .font(ty::button_compact_rest(k))
+                    .color(if at_cap { theme.ink_faint } else { theme.ink })
                     .truncate_fade(),
             )
             .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
@@ -164,9 +180,9 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                 .items_center()
                 .gap(space::SM)
                 .child(
-                    text("MASK TOOLS")
-                        .font(ty::section_header(k))
-                        .color(k.c.text_faint),
+                    text("Mask Tools")
+                        .font(ty::group_label(k))
+                        .color(theme.ink_faint),
                 )
                 .child(info_badge(
                     k,
@@ -183,12 +199,14 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                 .help("Configure Apple Vision, SAM 2.1, and SAM 3 models in Settings")
                 .px(space::SM)
                 .py(space::MICRO)
-                .radius(k.radius.xs)
-                .hover(k.c.hover)
+                .radius(theme.thumb_radius)
+                .continuous_corners()
+                .hover(theme.recessed_hover)
+                .mark(MARK_CONTROL)
                 .child(
                     text(s.ai_segmenting_label.as_deref().unwrap_or("AI Models…"))
-                        .font(ty::mono_micro(k))
-                        .color(k.c.text_accent),
+                        .font(ty::caption(k))
+                        .color(theme.accent),
                 )
                 .on_press_tx(|s: &mut AppState, tx| s.open_ai_models_settings_tx(tx)),
         );
@@ -288,32 +306,57 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
         } else {
             layer.primary_mask_badge().to_owned()
         };
-        let vis_dot_color = if layer.enabled {
-            k.c.text_accent
-        } else {
-            k.c.border_strong
-        };
 
         let vis_btn = row()
             .key(format!("layer-vis-{idx}"))
             .role("checkbox")
             .label(format!("Toggle visibility for {}", layer.name))
             .checked(layer.enabled)
-            .size(16.0, 16.0)
+            .focusable(true)
+            .press_scale(0.94)
+            .size(24.0, 24.0)
             .center()
-            .radius(k.radius.xs)
-            .fill(k.c.bg_base)
-            .hover(k.c.hover)
-            .border(border::HAIRLINE, k.c.border_base)
+            .radius(theme.thumb_radius)
+            .continuous_corners()
+            .fill(if selected {
+                theme.elevated_bg
+            } else {
+                theme.recessed_bg
+            })
+            .hover(theme.recessed_hover)
+            .border(
+                border::HAIRLINE,
+                if selected {
+                    theme.accent.alpha(0.32)
+                } else {
+                    theme.divider
+                },
+            )
+            .mark(MARK_PILL)
             .child(
-                el().size(6.0, 6.0)
-                    .radius(radius::circle(6.0))
-                    .fill(vis_dot_color)
-                    .a11y_hidden(),
+                icon(
+                    if layer.enabled {
+                        &icons::EYE
+                    } else {
+                        &icons::OUTLINE_EYE_SLASH
+                    },
+                    size::ICON_SM,
+                )
+                .color(if !layer.enabled {
+                    theme.ink_faint.alpha(0.55)
+                } else if selected {
+                    theme.accent
+                } else {
+                    theme.ink_muted
+                })
+                .a11y_hidden(),
             )
             .on_press_tx(move |s: &mut AppState, tx| s.toggle_layer_enabled_tx(idx, tx));
 
         let name_btn = row()
+            .role("button")
+            .label(format!("Select layer {}", layer.name))
+            .focusable(true)
             .grow(1.0)
             .min_w(0.0)
             .items_center()
@@ -326,94 +369,60 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                         ty::control_label(k)
                     })
                     .color(if !layer.enabled {
-                        k.c.text_faint
+                        theme.ink_faint
                     } else if selected {
-                        k.c.text_base
+                        theme.ink
                     } else {
-                        k.c.text_muted
+                        theme.ink_muted
                     })
                     .truncate_fade(),
             )
             .child(
-                el().px(space::XS)
+                el().px(space::SM)
                     .py(space::MICRO)
-                    .radius(k.radius.xs)
-                    .fill(k.c.bg_deep)
-                    .border(border::HAIRLINE, k.c.border_muted)
+                    .radius(theme.thumb_radius)
+                    .continuous_corners()
+                    .fill(theme.recessed_bg)
+                    .border(border::HAIRLINE, theme.divider)
+                    .mark(MARK_FLAT)
                     .child(
                         text(badge_label)
-                            .font(ty::mono_micro(k))
-                            .color(k.c.text_muted),
+                            .font(ty::badge_label(k))
+                            .color(theme.ink_muted),
                     ),
             )
             .on_press_tx(move |s: &mut AppState, tx| s.select_layer_tx(Some(idx), tx));
 
         let can_up = idx + 1 < layer_count;
-        let up_btn = {
-            let mut b = row()
-                .key(format!("layer-up-{idx}"))
-                .role("button")
-                .label("Move layer up")
-                .cursor(if can_up {
-                    Cursor::Default
-                } else {
-                    Cursor::NotAllowed
-                })
-                .size(16.0, 16.0)
-                .center()
-                .radius(k.radius.xs)
-                .child(text("↑").font(ty::mono_micro(k)).color(if can_up {
-                    k.c.text_muted
-                } else {
-                    k.c.border_strong
-                }))
-                .on_press_tx(move |s: &mut AppState, tx| s.move_layer_tx(idx, 1, tx));
-            if can_up {
-                b = b.hover(k.c.hover);
-            }
-            b
-        };
+        let up_btn = StudioIconButton::new(&ICON_ARROW_UP, "Move layer up")
+            .key(format!("layer-up-{idx}"))
+            .variant(StudioButtonVariant::Ghost)
+            .size_pt(22.0, 11.0)
+            .disabled(!can_up)
+            .on_press_tx(move |s: &mut AppState, tx| s.move_layer_tx(idx, 1, tx))
+            .build(theme);
 
         let can_dn = idx > 0;
-        let dn_btn = {
-            let mut b = row()
-                .key(format!("layer-dn-{idx}"))
-                .role("button")
-                .label("Move layer down")
-                .cursor(if can_dn {
-                    Cursor::Default
-                } else {
-                    Cursor::NotAllowed
-                })
-                .size(16.0, 16.0)
-                .center()
-                .radius(k.radius.xs)
-                .child(text("↓").font(ty::mono_micro(k)).color(if can_dn {
-                    k.c.text_muted
-                } else {
-                    k.c.border_strong
-                }))
-                .on_press_tx(move |s: &mut AppState, tx| s.move_layer_tx(idx, -1, tx));
-            if can_dn {
-                b = b.hover(k.c.hover);
-            }
-            b
-        };
+        let dn_btn = StudioIconButton::new(&ICON_ARROW_DOWN, "Move layer down")
+            .key(format!("layer-dn-{idx}"))
+            .variant(StudioButtonVariant::Ghost)
+            .size_pt(22.0, 11.0)
+            .disabled(!can_dn)
+            .on_press_tx(move |s: &mut AppState, tx| s.move_layer_tx(idx, -1, tx))
+            .build(theme);
 
-        let dup_btn = IconButton::new(&icons::COPY)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Mini)
-            .label("Duplicate layer")
+        let dup_btn = StudioIconButton::new(&icons::COPY, "Duplicate layer")
+            .variant(StudioButtonVariant::Ghost)
+            .size_pt(22.0, 11.0)
             .disabled(at_cap)
             .on_press_tx(move |s: &mut AppState, tx| s.duplicate_layer_tx(idx, tx))
-            .build(k);
+            .build(theme);
 
-        let del_btn = IconButton::new(&icons::CLOSE)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Mini)
-            .label("Delete layer")
+        let del_btn = StudioIconButton::new(&icons::CLOSE, "Delete layer")
+            .variant(StudioButtonVariant::Ghost)
+            .size_pt(22.0, 11.0)
             .on_press_tx(move |s: &mut AppState, tx| s.remove_layer_tx(idx, tx))
-            .build(k);
+            .build(theme);
 
         let actions = row()
             .items_center()
@@ -431,7 +440,6 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             .child(vis_btn)
             .child(name_btn);
 
-        let theme = tokens::active_theme();
         stack_list = stack_list.child(
             HoverActionRow::new(format!("layer-row-{idx}"), leading, actions)
                 .active(selected)
@@ -444,41 +452,94 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
 
     // Background (Base Image) fixed bottom row
     let bg_selected = s.active_layer_index.is_none();
-    stack_list = stack_list.child(
-        row()
-            .key("layer-row-background")
-            .role("button")
-            .label("Select Background base image")
-            .w_full()
-            .px(space::SM)
-            .py(space::XS)
-            .items_center()
-            .justify_between()
-            .radius(k.radius.sm)
-            .fill(color::pill_fill(k, bg_selected))
-            .hover(k.c.hover)
-            .border(
-                if bg_selected {
-                    border::REGULAR
+    let bg_icon_chip = row()
+        .size(24.0, 24.0)
+        .center()
+        .radius(theme.thumb_radius)
+        .continuous_corners()
+        .fill(if bg_selected {
+            theme.elevated_bg
+        } else {
+            theme.card_bg
+        })
+        .border(
+            border::HAIRLINE,
+            if bg_selected {
+                theme.accent.alpha(0.32)
+            } else {
+                theme.divider
+            },
+        )
+        .mark(MARK_FLAT)
+        .child(
+            icon(&icons::PHOTO, size::ICON_SM)
+                .color(if bg_selected {
+                    theme.accent
                 } else {
-                    border::HAIRLINE
-                },
-                color::pill_border(k, bg_selected),
-            )
+                    theme.ink_muted
+                })
+                .a11y_hidden(),
+        );
+    let mut bg_row = row()
+        .key("layer-row-background")
+        .role("button")
+        .label("Select Background base image")
+        .focusable(true)
+        .press_scale(0.99)
+        .w_full()
+        .min_h(36.0)
+        .px(space::LG)
+        .py(space::XS)
+        .items_center()
+        .justify_between()
+        .gap(space::SM)
+        .radius(theme.control_radius)
+        .continuous_corners()
+        .fill(if bg_selected {
+            theme.accent_soft
+        } else {
+            theme.recessed_bg
+        })
+        .hover(if bg_selected {
+            theme.accent_soft
+        } else {
+            theme.recessed_hover
+        });
+    if bg_selected {
+        bg_row = bg_row.border(border::HAIRLINE, theme.accent.alpha(0.32));
+    } else {
+        bg_row = match theme.cfg.card_surface {
+            CardSurface::Shadow => bg_row,
+            CardSurface::Filled => bg_row.border(border::HAIRLINE, theme.border),
+            CardSurface::Outline => bg_row.border(border::REGULAR, theme.border_strong),
+        };
+    }
+    stack_list = stack_list.child(
+        bg_row
+            .mark(if bg_selected { MARK_PILL } else { MARK_CONTROL })
             .child(
-                text("Background (Base Image)")
-                    .font(if bg_selected {
-                        ty::control_label_medium(k)
-                    } else {
-                        ty::control_label(k)
-                    })
-                    .color(if bg_selected {
-                        k.c.text_base
-                    } else {
-                        k.c.text_muted
-                    }),
+                row()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(space::SM)
+                    .child(bg_icon_chip)
+                    .child(
+                        text("Background (Base Image)")
+                            .font(if bg_selected {
+                                ty::control_label_medium(k)
+                            } else {
+                                ty::control_label(k)
+                            })
+                            .color(if bg_selected {
+                                theme.ink
+                            } else {
+                                theme.ink_muted
+                            })
+                            .truncate_fade(),
+                    ),
             )
-            .child(text("Base").font(ty::mono_micro(k)).color(k.c.text_faint))
+            .child(text("Base").font(ty::badge_label(k)).color(theme.ink_faint))
             .on_press_tx(|s: &mut AppState, tx| s.select_layer_tx(None, tx)),
     );
 
@@ -590,9 +651,11 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             .w_full()
             .gap(space::SM)
             .padding(space::MD)
-            .radius(k.radius.md)
-            .fill(k.c.bg_deep)
-            .border(border::HAIRLINE, k.c.border_base)
+            .radius(theme.control_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg)
+            .border(border::HAIRLINE, theme.border)
+            .mark(MARK_FLAT)
             .child(
                 row()
                     .w_full()
@@ -601,14 +664,14 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                     .gap(space::SM)
                     .child(
                         text(engine_badge_text)
-                            .font(ty::mono_micro(k))
-                            .color(k.c.text_accent)
+                            .font(ty::badge_label(k))
+                            .color(theme.accent)
                             .truncate_fade(),
                     )
                     .child(
                         text(prompt_count_label)
                             .font(ty::mono_micro(k))
-                            .color(k.c.text_faint),
+                            .color(theme.ink_faint),
                     ),
             )
             .child(mode_row)
@@ -621,7 +684,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
         {
             ai_box = ai_box.child(
                 text(format!("Fallback: {note}"))
-                    .font(ty::mono_micro(k))
+                    .font(ty::caption(k))
                     .color(color::ai_badge_warning())
                     .wrap(),
             );
@@ -635,19 +698,21 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             .gap(space::XXS)
             .px(space::MD)
             .py(space::SM)
-            .radius(k.radius.sm)
-            .fill(k.c.bg_deep)
-            .border(border::HAIRLINE, k.c.border_muted)
+            .radius(theme.control_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg)
+            .border(border::HAIRLINE, theme.divider)
+            .mark(MARK_FLAT)
             .child(
                 text(ai_status.compact_badge())
-                    .font(ty::mono_micro(k))
-                    .color(k.c.text_muted)
+                    .font(ty::caption(k))
+                    .color(theme.ink_muted)
                     .truncate_fade(),
             );
         if let Some(note) = ai_status.fallback_note.as_deref() {
             status_col = status_col.child(
                 text(format!("Fallback: {note}"))
-                    .font(ty::mono_micro(k))
+                    .font(ty::caption(k))
                     .color(color::ai_badge_warning())
                     .wrap(),
             );
@@ -661,7 +726,6 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
     if let Some(layer_idx) = s.active_layer_index
         && let Some(layer) = s.recipe.layers.get(layer_idx)
     {
-        let theme = tokens::active_theme();
         let opacity_slider = EyeOpacitySlider::new(
             format!("sl-layer-opacity-{layer_idx}"),
             "Opacity",
@@ -801,7 +865,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-layers",
-        "LAYERS",
+        "Layers",
         s.layers_open,
         layer_count > 0,
         |s| s.layers_open = !s.layers_open,
@@ -820,6 +884,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
 
 /// 2. COMBINE MASKS Card for the active layer (`Add | Sub | Int` ops + shape-specific sliders).
 pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El {
+    let theme = tokens::active_theme();
     let layer = &s.recipe.layers[layer_idx];
     let can_add = layer.masks.len() < MAX_MASKS_PER_LAYER;
 
@@ -923,17 +988,32 @@ pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El 
                     .role("radio")
                     .label(format!("Combine mode {}", op.label()))
                     .checked(active)
+                    .focusable(true)
+                    .press_scale(0.96)
                     .h(22.0)
                     .px(space::SM)
                     .center()
-                    .radius(k.radius.xs)
-                    .fill(color::pill_fill(k, active))
-                    .hover(k.c.hover)
-                    .border(border::HAIRLINE, color::pill_border(k, active))
-                    .child(text(op.label()).font(ty::mono_micro(k)).color(if active {
-                        k.c.text_accent
+                    .radius(theme.thumb_radius)
+                    .continuous_corners()
+                    .fill(if active {
+                        theme.accent_soft
                     } else {
-                        k.c.text_muted
+                        theme.card_bg
+                    })
+                    .hover(theme.recessed_hover)
+                    .border(
+                        border::HAIRLINE,
+                        if active {
+                            theme.accent.alpha(0.42)
+                        } else {
+                            theme.border
+                        },
+                    )
+                    .mark(if active { MARK_PILL } else { MARK_CONTROL })
+                    .child(text(op.label()).font(ty::badge_label(k)).color(if active {
+                        theme.accent
+                    } else {
+                        theme.ink_muted
                     }))
                     .on_press_tx(move |s: &mut AppState, tx| {
                         s.set_layer_mask_op_tx(layer_idx, mask_idx, op, tx);
@@ -945,30 +1025,52 @@ pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El 
             .key(format!("mask-inv-{layer_idx}-{mask_idx}"))
             .role("button")
             .label("Invert this mask item")
+            .focusable(true)
+            .press_scale(0.96)
             .h(22.0)
             .px(space::SM)
             .center()
-            .radius(k.radius.xs)
-            .fill(color::pill_fill(k, item.inverted))
-            .hover(k.c.hover)
-            .border(border::HAIRLINE, color::pill_border(k, item.inverted))
-            .child(text("Inv").font(ty::mono_micro(k)).color(if item.inverted {
-                k.c.text_accent
+            .radius(theme.thumb_radius)
+            .continuous_corners()
+            .fill(if item.inverted {
+                theme.accent_soft
             } else {
-                k.c.text_muted
-            }))
+                theme.card_bg
+            })
+            .hover(theme.recessed_hover)
+            .border(
+                border::HAIRLINE,
+                if item.inverted {
+                    theme.accent.alpha(0.42)
+                } else {
+                    theme.border
+                },
+            )
+            .mark(if item.inverted {
+                MARK_PILL
+            } else {
+                MARK_CONTROL
+            })
+            .child(
+                text("Inv")
+                    .font(ty::badge_label(k))
+                    .color(if item.inverted {
+                        theme.accent
+                    } else {
+                        theme.ink_muted
+                    }),
+            )
             .on_press_tx(move |s: &mut AppState, tx| {
                 s.toggle_layer_mask_invert_tx(layer_idx, mask_idx, tx);
             });
 
-        let rm_btn = IconButton::new(&icons::CLOSE)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Mini)
-            .label("Remove mask")
+        let rm_btn = StudioIconButton::new(&icons::CLOSE, "Remove mask")
+            .variant(StudioButtonVariant::Ghost)
+            .size_pt(22.0, 11.0)
             .on_press_tx(move |s: &mut AppState, tx| {
                 s.remove_layer_mask_tx(layer_idx, mask_idx, tx);
             })
-            .build(k);
+            .build(theme);
 
         let header = row()
             .w_full()
@@ -978,7 +1080,7 @@ pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El 
             .child(
                 text(format!("{}. {}", mask_idx + 1, item.shape.kind_label()))
                     .font(ty::control_label_medium(k))
-                    .color(k.c.text_base),
+                    .color(theme.ink),
             )
             .child(
                 row()
@@ -994,9 +1096,11 @@ pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El 
             .w_full()
             .gap(space::XS)
             .padding(space::SM)
-            .radius(k.radius.sm)
-            .fill(k.c.bg_deep)
-            .border(border::HAIRLINE, k.c.border_muted)
+            .radius(theme.control_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg)
+            .border(border::HAIRLINE, theme.divider)
+            .mark(MARK_FLAT)
             .child(header);
 
         let nested_w = size::CARD_INNER_W - space::SM * 2.0 - 2.0;
@@ -1234,7 +1338,7 @@ pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El 
     collapsible_section_card(
         k,
         "sec-combine-masks",
-        "COMBINE MASKS",
+        "Combine Masks",
         s.masks_open,
         !layer.masks.is_empty(),
         |s| s.masks_open = !s.masks_open,
@@ -1462,7 +1566,7 @@ pub(crate) fn local_adjustments_card(s: &AppState, k: &Kit, layer_idx: usize) ->
     collapsible_section_card(
         k,
         "sec-local-adj",
-        "LOCAL ADJUSTMENTS",
+        "Local Adjustments",
         s.local_adj_open,
         !neutral,
         |s| s.local_adj_open = !s.local_adj_open,
@@ -1482,6 +1586,7 @@ pub(crate) fn local_adjustments_card(s: &AppState, k: &Kit, layer_idx: usize) ->
 /// HEAL & CLONE Card: mode selector (`Heal (Q)` | `Clone (S)`), Radius/Feather at Tier 0,
 /// Opacity + Clear Spots in Tier 1, and active spot list.
 pub(crate) fn heal_clone_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let spot_count = s.recipe.heal_spots.len();
     let heal_active = s.active_tool == CanvasTool::Heal;
     let clone_active = s.active_tool == CanvasTool::Clone;
@@ -1567,13 +1672,16 @@ pub(crate) fn heal_clone_card(s: &AppState, k: &Kit) -> El {
                 row()
                     .key(format!("heal-spot-row-{idx}"))
                     .w_full()
-                    .px(space::SM)
+                    .min_h(32.0)
+                    .px(space::MD)
                     .py(space::XS)
                     .items_center()
                     .justify_between()
-                    .radius(k.radius.sm)
-                    .fill(k.c.bg_deep)
-                    .border(border::HAIRLINE, k.c.border_muted)
+                    .radius(theme.control_radius)
+                    .continuous_corners()
+                    .fill(theme.recessed_bg)
+                    .border(border::HAIRLINE, theme.divider)
+                    .mark(MARK_FLAT)
                     .child(
                         row()
                             .items_center()
@@ -1582,6 +1690,7 @@ pub(crate) fn heal_clone_card(s: &AppState, k: &Kit) -> El {
                                 el().size(size::CHANNEL_DOT, size::CHANNEL_DOT)
                                     .radius(radius::circle(size::CHANNEL_DOT))
                                     .fill(dot_col)
+                                    .mark(MARK_FLAT)
                                     .a11y_hidden(),
                             )
                             .child(
@@ -1593,18 +1702,17 @@ pub(crate) fn heal_clone_card(s: &AppState, k: &Kit) -> El {
                                     spot.target[1] * 100.0
                                 ))
                                 .font(ty::mono_micro(k))
-                                .color(k.c.text_muted),
+                                .color(theme.ink_muted),
                             ),
                     )
                     .child(
-                        IconButton::new(&icons::CLOSE)
-                            .variant(IconButtonVariant::GhostMuted)
-                            .control_size(ControlSize::Mini)
-                            .label(format!("Remove spot #{}", idx + 1))
+                        StudioIconButton::new(&icons::CLOSE, format!("Remove spot #{}", idx + 1))
+                            .variant(StudioButtonVariant::Ghost)
+                            .size_pt(22.0, 11.0)
                             .on_press_tx(move |s: &mut AppState, tx| {
                                 s.remove_heal_spot_tx(idx, tx);
                             })
-                            .build(k),
+                            .build(theme),
                     ),
             );
         }
@@ -1635,24 +1743,24 @@ pub(crate) fn heal_clone_card(s: &AppState, k: &Kit) -> El {
             ))
             .child(
                 row().w_full().justify_end().child(
-                    Button::new("Clear Spots")
-                        .variant(ButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Small)
+                    StudioButton::new("Clear Spots")
+                        .variant(StudioButtonVariant::Ghost)
+                        .compact(true)
                         .disabled(spot_count == 0)
                         .on_press_tx(|s: &mut AppState, tx| s.clear_heal_spots_tx(tx))
-                        .build(k),
+                        .build(theme),
                 ),
             );
     }
 
     let badge = text(format!("{spot_count}/{MAX_HEAL_SPOTS}"))
         .font(ty::mono_compact(k))
-        .color(k.c.text_faint);
+        .color(theme.ink_faint);
 
     collapsible_section_card(
         k,
         "sec-heal-clone",
-        "HEAL & CLONE",
+        "Heal & Clone",
         s.heal_open,
         spot_count > 0,
         |s| s.heal_open = !s.heal_open,
