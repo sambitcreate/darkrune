@@ -8,7 +8,7 @@ use rune_theme_opencode::icons;
 
 use crate::state::AppState;
 use crate::tokens::{border, radius, size, space, ty};
-use crate::ui::lighting::{MARK_CARD, MARK_FLAT};
+use crate::ui::lighting::{MARK_CARD, MARK_CONTROL, MARK_FLAT};
 use crate::ui::theme::StudioTheme;
 use crate::workspace_state::{
     ActiveInspectorPanel, JigglePose, WorkspaceDragTarget, jiggle_pose, jiggle_seed,
@@ -93,9 +93,38 @@ pub fn studio_v_divider(theme: &StudioTheme, height: f32) -> El {
         .a11y_hidden()
 }
 
+/// Recessed search/text input shell (`32pt` height, continuous `control_radius`, `MARK_CONTROL`).
+#[allow(dead_code)]
+pub fn studio_text_field(theme: &StudioTheme, key: impl Into<String>) -> El {
+    studio_text_field_sized(theme, key, 32.0)
+}
+
+/// Compact recessed text/search input shell (`28pt` height) for dense inspector cards.
+#[allow(dead_code)]
+pub fn studio_text_field_compact(theme: &StudioTheme, key: impl Into<String>) -> El {
+    studio_text_field_sized(theme, key, 28.0)
+}
+
+#[allow(dead_code)]
+fn studio_text_field_sized(theme: &StudioTheme, key: impl Into<String>, height: f32) -> El {
+    theme
+        .apply_recessed_field(
+            row()
+                .key(key)
+                .role("textbox")
+                .w_full()
+                .h(height)
+                .px(space::LG)
+                .gap(space::SM)
+                .items_center()
+                .hover(theme.recessed_hover.alpha(0.7)),
+        )
+        .mark(MARK_CONTROL)
+}
+
 /// Collapsible Studio card with spring-rotating disclosure chevron (`.icon_rotation`),
-/// uppercase section title, subtle accent modified indicator dot, optional `ⓘ` info badge,
-/// and optional right-aligned header actions.
+/// refined Title-Case SemiBold header in primary ink, subtle accent modified indicator dot,
+/// optional `ⓘ` info badge, and optional right-aligned header actions.
 #[allow(clippy::too_many_arguments)]
 pub fn collapsible_studio_card(
     theme: &StudioTheme,
@@ -110,7 +139,7 @@ pub fn collapsible_studio_card(
 ) -> El {
     let k = &theme.kit;
     let chev = icon(&icons::CHEVRON_RIGHT, size::ICON_SM)
-        .color(theme.ink_muted)
+        .color(theme.ink_faint)
         .icon_rotation(if open { FRAC_PI_2 } else { 0.0 })
         .motion(Spring::new(0.20, 0.06))
         .a11y_hidden();
@@ -121,22 +150,20 @@ pub fn collapsible_studio_card(
         .expanded(open)
         .focusable(true)
         .press_scale(0.98)
+        .min_h(22.0)
         .radius(theme.thumb_radius)
         .continuous_corners()
         .items_center()
         .gap(space::SM)
         .child(chev)
-        .child(text(title).font(ty::section_header(k)).color(if modified {
-            theme.ink
-        } else {
-            theme.ink_muted
-        }));
+        .child(text(title).font(ty::section_header(k)).color(theme.ink));
 
     if modified {
         toggle = toggle.child(
             el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                 .radius(radius::circle(size::MODIFIED_DOT))
                 .fill(theme.accent)
+                .mark(MARK_FLAT)
                 .a11y_hidden(),
         );
     }
@@ -155,6 +182,7 @@ pub fn collapsible_studio_card(
 
     let mut header = row()
         .w_full()
+        .min_h(22.0)
         .justify_between()
         .items_center()
         .child(title_cluster);
@@ -193,33 +221,36 @@ pub fn studio_disclosure_row(
                 .h(18.0)
                 .radius(radius::circle(18.0))
                 .fill(theme.accent_soft)
-                .border(border::HAIRLINE, theme.accent.alpha(0.35))
+                .border(border::HAIRLINE, theme.accent.alpha(0.32))
+                .mark(MARK_FLAT)
                 .child(
                     el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                         .radius(radius::circle(size::MODIFIED_DOT))
                         .fill(theme.accent)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
                 .child(
                     text(format!("{modified_count} active"))
-                        .font(ty::mono_probe(k))
+                        .font(ty::badge_label(k))
                         .color(theme.accent),
                 ),
         );
     } else if total_count > 0 {
         right_el = right_el.child(
             text(format!("{total_count}"))
-                .font(ty::mono_probe(k))
+                .font(ty::badge_label(k))
                 .color(theme.ink_faint),
         );
     }
 
     let chev = icon(&icons::CHEVRON_RIGHT, size::ICON_XS)
-        .color(theme.ink_muted)
+        .color(theme.ink_faint)
         .icon_rotation(if is_open { FRAC_PI_2 } else { 0.0 })
         .motion(Spring::new(0.20, 0.06))
         .a11y_hidden();
 
+    let emphasized = is_open || modified_count > 0;
     let base = row()
         .key(key)
         .role("button")
@@ -228,16 +259,20 @@ pub fn studio_disclosure_row(
         .focusable(true)
         .press_scale(0.99)
         .w_full()
-        .h(size::PILL_H)
-        .px(space::MD)
+        .h(30.0)
+        .px(space::LG)
         .items_center()
         .justify_between()
         .hover(theme.recessed_hover)
         .child(
             row().items_center().gap(space::SM).child(chev).child(
                 text(label)
-                    .font(ty::control_label(k))
-                    .color(if is_open || modified_count > 0 {
+                    .font(if emphasized {
+                        ty::control_label_medium(k)
+                    } else {
+                        ty::control_label(k)
+                    })
+                    .color(if emphasized {
                         theme.ink
                     } else {
                         theme.ink_muted
@@ -252,7 +287,7 @@ pub fn studio_disclosure_row(
             on_toggle(s);
         });
 
-    theme.apply_recessed_field(base).mark(MARK_FLAT)
+    theme.apply_recessed_field(base).mark(MARK_CONTROL)
 }
 
 /// Wraps an inspector tool card or custom action card with Edit Mode drag-to-reorder chrome,
@@ -375,6 +410,7 @@ pub fn editable_tool_card(
                 .shrink()
                 .truncate_fade(),
         )
+        .mark(MARK_CONTROL)
         .on_drag(make_drag_handler());
 
     let can_up = index > 0;
@@ -397,6 +433,7 @@ pub fn editable_tool_card(
             .continuous_corners()
             .fill(theme.recessed_bg)
             .border(border::HAIRLINE, theme.border)
+            .mark(MARK_CONTROL)
             .child(
                 icon(ic, 11.0)
                     .color(if enabled {
@@ -437,6 +474,7 @@ pub fn editable_tool_card(
         .fill(theme.danger_bg)
         .hover(theme.danger.alpha(0.24))
         .border(border::HAIRLINE, theme.danger.alpha(0.42))
+        .mark(MARK_CONTROL)
         .child(minus_ic)
         .on_press_tx(move |s: &mut AppState, tx| {
             s.remove_active_panel_item_tx(index, tx);

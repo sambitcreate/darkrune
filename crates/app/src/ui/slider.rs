@@ -26,6 +26,7 @@ use crate::state::AppState;
 use crate::tokens::{border, radius, size, space, ty};
 use crate::ui::appearance::{CardSurface, SliderStyle};
 use crate::ui::button::ICON_SCRUB_LR;
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::theme::StudioTheme;
 
 thread_local! {
@@ -348,12 +349,17 @@ impl StudioSlider {
                 el().size(size::CHANNEL_DOT, size::CHANNEL_DOT)
                     .radius(radius::circle(size::CHANNEL_DOT))
                     .fill(c)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
         r.child(
             text(self.label.clone())
-                .font(ty::control_label(k))
+                .font(if modified {
+                    ty::control_label_medium(k)
+                } else {
+                    ty::control_label(k)
+                })
                 .color(if modified { theme.ink } else { theme.ink_muted }),
         )
     }
@@ -393,9 +399,10 @@ impl StudioSlider {
                 .h((height - 6.0).max(14.0))
                 .px(5.0)
                 .items_center()
-                .radius(4.0)
+                .radius(theme.thumb_radius.min(5.0))
                 .continuous_corners()
                 .fill(theme.capsule_bg.alpha(0.88))
+                .mark(MARK_FLAT)
                 .child(value_text)
         } else {
             value_text
@@ -428,51 +435,62 @@ impl StudioSlider {
             .continuous_corners()
             .fill(theme.capsule_bg)
             .hover(theme.capsule_hover)
-            .border(
-                border::HAIRLINE,
-                match theme.cfg.card_surface {
-                    CardSurface::Outline => theme.border_strong,
-                    _ => theme.border,
-                },
-            )
-            .clip_rounded(r);
+            .mark(MARK_CONTROL);
 
-        if theme.cfg.card_surface == CardSurface::Shadow {
-            capsule = StudioTheme::apply_shadows(capsule, &theme.inset_shadows);
-        }
+        capsule = match theme.cfg.card_surface {
+            CardSurface::Outline => capsule.border(border::REGULAR, theme.border_strong),
+            CardSurface::Filled => capsule.border(border::HAIRLINE, theme.border),
+            CardSurface::Shadow => StudioTheme::apply_shadows(capsule, &theme.inset_shadows),
+        };
+
+        // Keep `.clip_rounded(r)` strictly on an inner fill+tick layer behind `content_row`
+        // so label and numeric value glyphs stay outside `Kind::Layer` and route through
+        // `text_ui` -> `TextPolicy` + `TextLinearizePipeline`.
+        let mut fill_layer = el()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .clip_rounded(r)
+            .mark(MARK_FLAT)
+            .a11y_hidden();
+        let mut has_fill_children = false;
 
         if has_default_tick {
             let center_x = (reset_norm * width - size::CAPSULE_ZERO_TICK_W * 0.5).max(0.0);
+            has_fill_children = true;
             if width < 120.0 {
                 let notch_h = 3.5_f32.min((height * 0.22).max(2.0));
-                capsule = capsule
+                fill_layer = fill_layer
                     .child(
                         el().absolute(center_x, 0.0)
                             .size(size::CAPSULE_ZERO_TICK_W, notch_h)
                             .fill(theme.capsule_zero_tick)
+                            .mark(MARK_FLAT)
                             .a11y_hidden(),
                     )
                     .child(
                         el().absolute(center_x, (height - notch_h).max(0.0))
                             .size(size::CAPSULE_ZERO_TICK_W, notch_h)
                             .fill(theme.capsule_zero_tick)
+                            .mark(MARK_FLAT)
                             .a11y_hidden(),
                     );
             } else {
-                capsule = capsule.child(
+                fill_layer = fill_layer.child(
                     el().absolute(center_x, space::XS)
                         .size(size::CAPSULE_ZERO_TICK_W, (height - space::MD).max(2.0))
                         .fill(theme.capsule_zero_tick)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 );
             }
         }
 
         if fill_w >= 0.75 && (self.unipolar || bipolar || modified) {
-            capsule = capsule.child(
+            has_fill_children = true;
+            fill_layer = fill_layer.child(
                 el().absolute(fill_left, 0.0)
                     .size(fill_w, height)
                     .fill(theme.capsule_fill)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
             // Draw the leading-edge handle cleanly, avoiding visual collision with the
@@ -485,21 +503,27 @@ impl StudioSlider {
             if show_edge {
                 let in_value_zone = self.unipolar && edge_x > (width - 62.0).max(40.0);
                 if in_value_zone {
-                    capsule = capsule.child(
+                    fill_layer = fill_layer.child(
                         el().absolute(edge_x, (height - 3.5).max(0.0))
                             .size(size::CAPSULE_EDGE_W, 3.5)
                             .fill(theme.capsule_edge)
+                            .mark(MARK_FLAT)
                             .a11y_hidden(),
                     );
                 } else {
-                    capsule = capsule.child(
+                    fill_layer = fill_layer.child(
                         el().absolute(edge_x, 0.0)
                             .size(size::CAPSULE_EDGE_W, height)
                             .fill(theme.capsule_edge)
+                            .mark(MARK_FLAT)
                             .a11y_hidden(),
                     );
                 }
             }
+        }
+
+        if has_fill_children {
+            capsule = capsule.child(fill_layer);
         }
 
         attach_slider_handlers(
@@ -526,13 +550,14 @@ impl StudioSlider {
         let modified = (self.value - self.reset_val).abs() > (span * 0.0025);
         let kbd_step = (f64::from(span) / 40.0).max(1e-4);
 
-        let pill_w = 84.0;
-        let track_h = 26.0;
+        let pill_w = 86.0;
+        let track_h = 30.0;
         let track_w = (self.width - pill_w - space::SM).max(80.0);
-        let thumb_w = 15.0;
-        let thumb_h = 24.0;
-        let travel = (track_w - thumb_w - 2.0).max(1.0);
-        let thumb_x = 1.0 + norm * travel;
+        let thumb_w = 18.0;
+        let thumb_h = 26.0;
+        let thumb_r = (theme.pill_radius - 1.5).max(3.0);
+        let travel = (track_w - thumb_w - 4.0).max(1.0);
+        let thumb_x = 2.0 + norm * travel;
         let fill_w = (thumb_x + thumb_w * 0.5).clamp(0.0, track_w);
 
         let mut track = theme.apply_recessed_field(
@@ -547,7 +572,8 @@ impl StudioSlider {
                 .cursor(Cursor::ResizeEw)
                 .w(track_w)
                 .h(track_h)
-                .clip_rounded(theme.pill_radius),
+                .clip_rounded(theme.control_radius)
+                .mark(MARK_CONTROL),
         );
 
         // Filled progress behind the paddle thumb
@@ -556,29 +582,32 @@ impl StudioSlider {
                 el().absolute(0.0, 0.0)
                     .size(fill_w, track_h)
                     .fill(theme.track_fill)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
 
         // Bipolar center detent mark
         if bipolar {
-            let cx = 1.0 + reset_norm * travel + thumb_w * 0.5;
+            let cx = 2.0 + reset_norm * travel + thumb_w * 0.5;
             track = track.child(
-                el().absolute(cx, 5.0)
-                    .size(1.0, track_h - 10.0)
+                el().absolute(cx, 6.0)
+                    .size(1.0, track_h - 12.0)
                     .fill(theme.capsule_zero_tick)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
 
-        // Tactile elevated paddle block thumb
+        // Tactile elevated paddle block thumb (matches reference Distortion paddle)
         let paddle = StudioTheme::apply_shadows(
-            el().absolute(thumb_x, 1.0)
+            el().absolute(thumb_x, 2.0)
                 .size(thumb_w, thumb_h)
-                .radius(theme.thumb_radius)
+                .radius(thumb_r)
                 .continuous_corners()
                 .fill(theme.elevated_bg)
-                .border(border::REGULAR, theme.border_strong)
+                .border(border::HAIRLINE, theme.border_strong)
+                .mark(MARK_PILL)
                 .a11y_hidden(),
             &theme.thumb_shadows,
         );
@@ -597,29 +626,31 @@ impl StudioSlider {
 
         // Adjacent `<->` scrubbable numeric pill
         let scrub_key = format!("{}-scrub", self.key);
-        let scrub_pill = theme.apply_recessed_field(
-            row()
-                .key(scrub_key.clone())
-                .w(pill_w)
-                .h(track_h)
-                .px(space::SM)
-                .items_center()
-                .justify_between()
-                .gap(space::XXS)
-                .cursor(Cursor::ResizeEw)
-                .hover(theme.recessed_hover)
-                .help("Drag left/right to scrub • Double-click to reset")
-                .child(
-                    icon(&ICON_SCRUB_LR, 10.0)
-                        .color(theme.ink_faint)
-                        .a11y_hidden(),
-                )
-                .child(
-                    text(self.value_fmt.clone())
-                        .font(ty::mono_compact(k))
-                        .color(if modified { theme.ink } else { theme.ink_muted }),
-                ),
-        );
+        let scrub_pill = theme
+            .apply_recessed_field(
+                row()
+                    .key(scrub_key.clone())
+                    .w(pill_w)
+                    .h(track_h)
+                    .px(space::MD)
+                    .items_center()
+                    .justify_between()
+                    .gap(space::XS)
+                    .cursor(Cursor::ResizeEw)
+                    .hover(theme.recessed_hover)
+                    .help("Drag left/right to scrub • Double-click to reset")
+                    .child(
+                        icon(&ICON_SCRUB_LR, 11.0)
+                            .color(theme.ink_faint)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        text(self.value_fmt.clone())
+                            .font(ty::mono_value(k))
+                            .color(if modified { theme.ink } else { theme.ink_muted }),
+                    ),
+            )
+            .mark(MARK_CONTROL);
         let scrub_pill = attach_slider_handlers(
             scrub_pill,
             scrub_key,
@@ -664,9 +695,9 @@ impl StudioSlider {
         let modified = (self.value - self.reset_val).abs() > (span * 0.0025);
         let kbd_step = (f64::from(span) / 40.0).max(1e-4);
 
-        let track_h = 5.0;
-        let hit_h = 20.0;
-        let thumb_d = 15.0;
+        let track_h = 4.5;
+        let hit_h = 22.0;
+        let thumb_d = 16.0;
         let travel = (self.width - thumb_d).max(1.0);
         let thumb_x = norm * travel;
         let thumb_cx = thumb_x + thumb_d * 0.5;
@@ -700,6 +731,7 @@ impl StudioSlider {
                     .size(self.width, track_h)
                     .radius(radius::circle(track_h))
                     .fill(theme.track_bg)
+                    .mark(MARK_CONTROL)
                     .a11y_hidden(),
             );
 
@@ -709,6 +741,7 @@ impl StudioSlider {
                     .size(fill_w, track_h)
                     .radius(radius::circle(track_h))
                     .fill(theme.accent)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
@@ -719,6 +752,7 @@ impl StudioSlider {
                 el().absolute(zero_x, track_y - 2.0)
                     .size(1.0, track_h + 4.0)
                     .fill(theme.capsule_zero_tick)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
@@ -729,6 +763,7 @@ impl StudioSlider {
                 .radius(radius::circle(thumb_d))
                 .fill(Color::WHITE)
                 .border(2.5, theme.accent)
+                .mark(MARK_PILL)
                 .a11y_hidden(),
             &theme.thumb_shadows,
         );

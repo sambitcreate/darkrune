@@ -7,7 +7,8 @@ use rune::{El, Haptic, Icon, Tx, icon, row, text};
 
 use crate::state::AppState;
 use crate::tokens::{border, radius, size, space, ty};
-use crate::ui::lighting::{MARK_FLAT, MARK_PILL};
+use crate::ui::appearance::CardSurface;
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::theme::StudioTheme;
 
 /// Sun icon for Light Mode quick toggle.
@@ -97,11 +98,13 @@ impl StudioButton {
         self
     }
 
+    #[allow(dead_code)]
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
     }
 
+    #[allow(dead_code)]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -129,11 +132,11 @@ impl StudioButton {
 
     pub fn build(self, theme: &StudioTheme) -> El {
         let k = &theme.kit;
-        let h = if self.compact { 26.0 } else { 30.0 };
-        let px = if self.compact { 9.0 } else { 12.0 };
+        let h = if self.compact { 28.0 } else { 32.0 };
+        let px = if self.compact { 10.0 } else { 14.0 };
         let r = theme.pill_radius;
 
-        let (bg, fg, hover_bg, border_col, use_pill_shadow) = match self.variant {
+        let (bg, fg, hover_bg, border_spec, use_pill_shadow) = match self.variant {
             StudioButtonVariant::PrimaryCta => {
                 (theme.cta_bg, theme.cta_fg, theme.cta_hover, None, true)
             }
@@ -143,17 +146,20 @@ impl StudioButton {
                         theme.accent_soft,
                         theme.accent,
                         theme.accent_soft,
-                        Some(theme.accent.alpha(0.42)),
+                        Some((border::HAIRLINE, theme.accent.alpha(0.38))),
                         false,
                     )
                 } else {
-                    (
-                        theme.elevated_bg,
-                        theme.ink,
-                        theme.recessed_hover,
-                        Some(theme.border),
-                        true,
-                    )
+                    // In Shadow mode `pill_shadows` already supplies a crisp 0.5pt outer ring,
+                    // avoiding double-outline border noise around secondary buttons.
+                    let (b, sh) = match theme.cfg.card_surface {
+                        CardSurface::Shadow => (None, true),
+                        CardSurface::Filled => (Some((border::HAIRLINE, theme.border)), false),
+                        CardSurface::Outline => {
+                            (Some((border::REGULAR, theme.border_strong)), false)
+                        }
+                    };
+                    (theme.elevated_bg, theme.ink, theme.recessed_hover, b, sh)
                 }
             }
             StudioButtonVariant::Ghost => {
@@ -179,18 +185,13 @@ impl StudioButton {
                 theme.danger_bg,
                 theme.danger,
                 theme.danger.alpha(0.20),
-                Some(theme.danger.alpha(0.35)),
+                Some((border::HAIRLINE, theme.danger.alpha(0.32))),
                 false,
             ),
         };
 
         let font = if self.compact {
-            rune::TextStyle {
-                size: 11.5,
-                line_height: 16.0,
-                weight: 530.0,
-                ..k.ty.small_medium
-            }
+            ty::button_compact(k)
         } else {
             ty::control_label_medium(k)
         };
@@ -213,17 +214,13 @@ impl StudioButton {
         if self.full_width {
             btn = btn.w_full();
         }
-        if let Some(b) = border_col {
-            btn = btn.border(border::HAIRLINE, b);
+        if let Some((bw, bc)) = border_spec {
+            btn = btn.border(bw, bc);
         }
         if use_pill_shadow {
-            btn = StudioTheme::apply_shadows(btn, &theme.pill_shadows);
+            btn = StudioTheme::apply_shadows(btn, theme.active_pill_shadows());
         }
-        btn = btn.mark(if use_pill_shadow || self.active {
-            MARK_PILL
-        } else {
-            MARK_FLAT
-        });
+        btn = btn.mark(MARK_PILL);
         if let Some(help) = self.help {
             btn = btn.help(help);
         }
@@ -266,6 +263,8 @@ pub struct StudioIconButton {
     variant: StudioButtonVariant,
     size_pt: f32,
     icon_pt: f32,
+    active: bool,
+    disabled: bool,
     help: Option<String>,
     on_press: Option<PressCallback>,
 }
@@ -277,8 +276,10 @@ impl StudioIconButton {
             ic,
             label: label.into(),
             variant: StudioButtonVariant::Ghost,
-            size_pt: 28.0,
+            size_pt: 30.0,
             icon_pt: size::ICON_MD,
+            active: false,
+            disabled: false,
             help: None,
             on_press: None,
         }
@@ -291,6 +292,18 @@ impl StudioIconButton {
 
     pub fn variant(mut self, variant: StudioButtonVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -322,29 +335,54 @@ impl StudioIconButton {
     }
 
     pub fn build(self, theme: &StudioTheme) -> El {
-        let (bg, fg, hover_bg, border_col, shadow) = match self.variant {
+        let (bg, fg, hover_bg, border_spec, shadow) = match self.variant {
             StudioButtonVariant::PrimaryCta => {
                 (theme.cta_bg, theme.cta_fg, theme.cta_hover, None, true)
             }
-            StudioButtonVariant::Secondary => (
-                theme.elevated_bg,
-                theme.ink,
-                theme.recessed_hover,
-                Some(theme.border),
-                true,
-            ),
-            StudioButtonVariant::Ghost => (
-                rune::Color::TRANSPARENT,
-                theme.ink_muted,
-                theme.recessed_hover,
-                None,
-                false,
-            ),
+            StudioButtonVariant::Secondary => {
+                if self.active {
+                    (
+                        theme.accent_soft,
+                        theme.accent,
+                        theme.accent_soft,
+                        Some((border::HAIRLINE, theme.accent.alpha(0.38))),
+                        false,
+                    )
+                } else {
+                    let (b, sh) = match theme.cfg.card_surface {
+                        CardSurface::Shadow => (None, true),
+                        CardSurface::Filled => (Some((border::HAIRLINE, theme.border)), false),
+                        CardSurface::Outline => {
+                            (Some((border::REGULAR, theme.border_strong)), false)
+                        }
+                    };
+                    (theme.elevated_bg, theme.ink, theme.recessed_hover, b, sh)
+                }
+            }
+            StudioButtonVariant::Ghost => {
+                if self.active {
+                    (
+                        theme.accent_soft,
+                        theme.accent,
+                        theme.accent_soft,
+                        None,
+                        false,
+                    )
+                } else {
+                    (
+                        rune::Color::TRANSPARENT,
+                        theme.ink_muted,
+                        theme.recessed_hover,
+                        None,
+                        false,
+                    )
+                }
+            }
             StudioButtonVariant::Danger => (
                 theme.danger_bg,
                 theme.danger,
                 theme.danger.alpha(0.20),
-                Some(theme.danger.alpha(0.35)),
+                Some((border::HAIRLINE, theme.danger.alpha(0.32))),
                 false,
             ),
         };
@@ -352,7 +390,7 @@ impl StudioIconButton {
         let mut btn = row()
             .role("button")
             .label(self.label)
-            .focusable(true)
+            .focusable(!self.disabled)
             .size(self.size_pt, self.size_pt)
             .center()
             .radius(theme.pill_radius)
@@ -363,24 +401,28 @@ impl StudioIconButton {
         if let Some(key) = self.key {
             btn = btn.key(key);
         }
-        if let Some(b) = border_col {
-            btn = btn.border(border::HAIRLINE, b);
+        if let Some((bw, bc)) = border_spec {
+            btn = btn.border(bw, bc);
         }
         if shadow {
-            btn = StudioTheme::apply_shadows(btn, &theme.pill_shadows);
+            btn = StudioTheme::apply_shadows(btn, theme.active_pill_shadows());
         }
-        btn = btn.mark(if shadow { MARK_PILL } else { MARK_FLAT });
+        btn = btn.mark(MARK_PILL);
         if let Some(h) = self.help {
             btn = btn.help(h);
         }
-        btn = btn.press_scale(0.95).hover(hover_bg);
-        if let Some(cb) = self.on_press {
-            btn = btn.on_press_tx(move |s: &mut AppState, tx| {
-                if s.appearance.haptics {
-                    tx.haptic(Haptic::Selection);
-                }
-                cb(s, tx);
-            });
+        if self.disabled {
+            btn = btn.opacity(0.42);
+        } else {
+            btn = btn.press_scale(0.95).hover(hover_bg);
+            if let Some(cb) = self.on_press {
+                btn = btn.on_press_tx(move |s: &mut AppState, tx| {
+                    if s.appearance.haptics {
+                        tx.haptic(Haptic::Selection);
+                    }
+                    cb(s, tx);
+                });
+            }
         }
         btn
     }
@@ -443,22 +485,18 @@ impl StudioBadge {
         let font = if self.mono {
             ty::mono_micro(k)
         } else {
-            rune::TextStyle {
-                size: 10.5,
-                line_height: 15.0,
-                weight: 560.0,
-                ..k.ty.small_medium
-            }
+            ty::badge_label(k)
         };
 
         let mut badge = row()
             .h(20.0)
-            .px(7.0)
+            .px(8.0)
             .items_center()
             .gap(space::XS)
             .radius(radius::circle(20.0))
             .fill(bg)
-            .border(border::HAIRLINE, border_c);
+            .border(border::HAIRLINE, border_c)
+            .mark(MARK_CONTROL);
 
         if self.dot {
             badge = badge.child(
@@ -466,6 +504,7 @@ impl StudioBadge {
                     .size(5.5, 5.5)
                     .radius(radius::circle(5.5))
                     .fill(fg)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
@@ -510,18 +549,31 @@ impl StudioKeycap {
     pub fn build(self, theme: &StudioTheme) -> El {
         let k = &theme.kit;
         let h = if self.compact { 19.0 } else { 22.0 };
-        let px = if self.compact { 5.5 } else { 7.5 };
-        let r = theme.thumb_radius.clamp(4.0, 6.5);
+        let px = if self.compact { 6.0 } else { 8.0 };
+        let r = theme.thumb_radius.clamp(5.0, 7.0);
 
         let (bg, fg, border_col) = if self.danger {
-            (theme.danger_bg, theme.danger, theme.danger.alpha(0.5))
+            (
+                theme.danger_bg,
+                theme.danger,
+                Some(theme.danger.alpha(0.45)),
+            )
         } else if self.accent {
-            (theme.accent_soft, theme.accent, theme.accent.alpha(0.5))
+            (
+                theme.accent_soft,
+                theme.accent,
+                Some(theme.accent.alpha(0.45)),
+            )
         } else {
-            (theme.elevated_bg, theme.ink, theme.border)
+            let b = match theme.cfg.card_surface {
+                CardSurface::Shadow => None,
+                CardSurface::Filled => Some(theme.border),
+                CardSurface::Outline => Some(theme.border_strong),
+            };
+            (theme.elevated_bg, theme.ink, b)
         };
 
-        let base = row()
+        let mut base = row()
             .h(h)
             .min_w(if self.compact { 20.0 } else { 24.0 })
             .px(px)
@@ -529,9 +581,15 @@ impl StudioKeycap {
             .radius(r)
             .continuous_corners()
             .fill(bg)
-            .border(border::HAIRLINE, border_col)
-            .child(text(self.label).font(ty::mono_micro(k)).color(fg));
+            .child(text(self.label).font(ty::badge_label(k)).color(fg));
 
-        StudioTheme::apply_shadows(base, &theme.pill_shadows)
+        if let Some(bc) = border_col {
+            base = base.border(border::HAIRLINE, bc);
+        }
+        if theme.cfg.card_surface != CardSurface::Outline {
+            base = StudioTheme::apply_shadows(base, theme.active_pill_shadows());
+        }
+
+        base.mark(MARK_PILL)
     }
 }

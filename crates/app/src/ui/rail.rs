@@ -9,9 +9,9 @@ use darkrune_core::InspectorSide;
 use rune::{Anim, Cursor, El, Haptic, Icon, Spring, Tx, col, el, icon, row, text};
 
 use crate::state::AppState;
-use crate::tokens::{border, radius, size, space};
+use crate::tokens::{border, radius, size, space, ty};
 use crate::ui::card::{ICON_EDIT_PENCIL, ICON_MINUS, ICON_PLUS, studio_hairline};
-use crate::ui::lighting::{MARK_FLAT, MARK_RAIL_TILE};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_RAIL_TILE};
 use crate::ui::theme::StudioTheme;
 use crate::workspace_state::{jiggle_pose, jiggle_seed};
 
@@ -112,15 +112,10 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
 
     pub fn build(self, theme: &StudioTheme) -> El {
         let k = &theme.kit;
-        let tile_r = (theme.card_radius - 4.0).clamp(4.0, 12.0);
+        let tile_r = theme.control_radius.clamp(6.0, 11.0);
         let pill_match_id = format!("{}-rail-pill", self.group_key);
 
-        let label_font = rune::TextStyle {
-            size: 9.5,
-            line_height: 12.0,
-            weight: 520.0,
-            ..k.ty.small_medium
-        };
+        let label_font = ty::rail_label(k);
 
         let divider_sides = match self.dock_side {
             InspectorSide::Left => [border::NONE, border::HAIRLINE, border::NONE, border::NONE],
@@ -165,7 +160,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                 .px(2.0)
                 .center()
                 .gap(3.0)
-                .child(icon(item.icon, 14.0).color(ic_col).a11y_hidden())
+                .child(icon(item.icon, 15.0).color(ic_col).a11y_hidden())
                 .child(
                     text(label_str.clone())
                         .font(label_font)
@@ -177,7 +172,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
             let tile_h = if self.edit_mode && item.editable_custom_id.is_some() {
                 44.0
             } else {
-                50.0
+                48.0
             };
 
             let mut tile = el()
@@ -195,7 +190,9 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                 .continuous_corners();
 
             if !is_active {
-                tile = tile.hover(theme.recessed_hover.alpha(0.7));
+                tile = tile
+                    .hover(theme.recessed_hover.alpha(0.7))
+                    .mark(MARK_RAIL_TILE);
             }
 
             if is_active {
@@ -221,6 +218,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                         .size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                         .radius(radius::circle(size::MODIFIED_DOT))
                         .fill(theme.accent)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 );
             }
@@ -256,6 +254,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                     .fill(theme.recessed_bg)
                     .hover(theme.recessed_hover)
                     .border(border::HAIRLINE, theme.border)
+                    .mark(MARK_CONTROL)
                     .child(
                         icon(&ICON_EDIT_PENCIL, 9.5)
                             .color(theme.ink_muted)
@@ -280,6 +279,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                     .fill(theme.danger_bg)
                     .hover(theme.danger.alpha(0.24))
                     .border(border::HAIRLINE, theme.danger.alpha(0.42))
+                    .mark(MARK_CONTROL)
                     .child(icon(&ICON_MINUS, 9.5).color(theme.danger).a11y_hidden())
                     .on_press_tx(move |s: &mut AppState, tx| {
                         s.delete_custom_panel_tx(&del_id, tx);
@@ -334,6 +334,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                 .fill(theme.accent_soft)
                 .hover(theme.accent.alpha(0.24))
                 .border(border::HAIRLINE, theme.accent.alpha(0.45))
+                .mark(MARK_CONTROL)
                 .child(icon(&ICON_PLUS, 13.0).color(theme.accent).a11y_hidden())
                 .child(text("New").font(label_font).color(theme.accent))
                 .on_press_tx(|s: &mut AppState, tx| {
@@ -399,6 +400,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                         rune::Color::TRANSPARENT
                     },
                 )
+                .mark(MARK_CONTROL)
                 .child(
                     icon(&ICON_EDIT_PENCIL, 13.0)
                         .color(if edit_active {
@@ -465,13 +467,13 @@ impl HoverActionRow {
         let mut r = row()
             .key(self.key)
             .w_full()
-            .min_h(34.0)
-            .px(space::MD)
+            .min_h(36.0)
+            .px(space::LG)
             .py(space::XS)
             .items_center()
             .justify_between()
             .gap(space::SM)
-            .radius(theme.pill_radius)
+            .radius(theme.control_radius)
             .continuous_corners()
             .hover_group()
             .fill(if self.active {
@@ -484,6 +486,7 @@ impl HoverActionRow {
             } else {
                 theme.recessed_hover
             })
+            .mark(MARK_CONTROL)
             .child(self.leading)
             .child(actions_wrap);
 

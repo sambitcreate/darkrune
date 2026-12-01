@@ -18,6 +18,9 @@ use rune_kit::Kit;
 
 use crate::state::AppState;
 use crate::tokens::{self, border, size};
+use crate::ui::appearance::CardSurface;
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT};
+use crate::ui::theme::StudioTheme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct CapsuleDragState {
@@ -332,25 +335,43 @@ pub(crate) fn capsule_slider_core(
         .continuous_corners()
         .fill(theme.capsule_bg)
         .hover(theme.capsule_hover)
-        .border(border::HAIRLINE, theme.border)
-        .clip_rounded(theme.pill_radius);
+        .mark(MARK_CONTROL);
+
+    capsule = match theme.cfg.card_surface {
+        CardSurface::Outline => capsule.border(border::REGULAR, theme.border_strong),
+        CardSurface::Filled => capsule.border(border::HAIRLINE, theme.border),
+        CardSurface::Shadow => StudioTheme::apply_shadows(capsule, &theme.inset_shadows),
+    };
+
+    // Keep `.clip_rounded(r)` strictly on an inner fill+tick layer behind `content_row`
+    // so label and numeric value glyphs stay outside `Kind::Layer` and route through
+    // `text_ui` -> `TextPolicy` + `TextLinearizePipeline`.
+    let mut fill_layer = el()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .clip_rounded(theme.pill_radius)
+        .mark(MARK_FLAT)
+        .a11y_hidden();
+    let mut has_fill_children = false;
 
     // Subtle top & bottom edge detent notches for bipolar sliders so the center text band
     // (e.g. color wheel `Y -0.04` capsules) is never bisected by a full-height vertical tick.
     let notch_h = 3.5_f32.min((height * 0.22).max(2.0));
     if bipolar {
         let center_x = (reset_norm * width - size::CAPSULE_ZERO_TICK_W * 0.5).max(0.0);
-        capsule = capsule
+        has_fill_children = true;
+        fill_layer = fill_layer
             .child(
                 el().absolute(center_x, 0.0)
                     .size(size::CAPSULE_ZERO_TICK_W, notch_h)
                     .fill(theme.capsule_zero_tick)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             )
             .child(
                 el().absolute(center_x, (height - notch_h).max(0.0))
                     .size(size::CAPSULE_ZERO_TICK_W, notch_h)
                     .fill(theme.capsule_zero_tick)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
     }
@@ -359,34 +380,43 @@ pub(crate) fn capsule_slider_core(
     // On compact centered capsules (e.g. color-wheel luma `Y ±0.0x`), use top/bottom edge
     // notches for the leading edge too so small adjustments near zero never slice digits.
     if fill_w >= 0.75 && (bipolar || modified) {
-        capsule = capsule.child(
+        has_fill_children = true;
+        fill_layer = fill_layer.child(
             el().absolute(fill_left, 0.0)
                 .size(fill_w, height)
                 .fill(theme.capsule_fill)
+                .mark(MARK_FLAT)
                 .a11y_hidden(),
         );
         if height <= 24.0 {
-            capsule = capsule
+            fill_layer = fill_layer
                 .child(
                     el().absolute(edge_x, 0.0)
                         .size(size::CAPSULE_EDGE_W, notch_h)
                         .fill(theme.capsule_edge)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
                 .child(
                     el().absolute(edge_x, (height - notch_h).max(0.0))
                         .size(size::CAPSULE_EDGE_W, notch_h)
                         .fill(theme.capsule_edge)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 );
         } else {
-            capsule = capsule.child(
+            fill_layer = fill_layer.child(
                 el().absolute(edge_x, 0.0)
                     .size(size::CAPSULE_EDGE_W, height)
                     .fill(theme.capsule_edge)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
+    }
+
+    if has_fill_children {
+        capsule = capsule.child(fill_layer);
     }
 
     capsule
