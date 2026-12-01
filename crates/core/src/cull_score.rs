@@ -1,5 +1,5 @@
 //! AI-assisted culling scores (Capture One "AI Assisted Review" style), shared by the GUI
-//! browser badges, `rd cull --score`, and MCP `rune_cull_assist`.
+//! browser badges, `dr cull --score`, and MCP `darkrune_cull_assist`.
 //!
 //! Everything here is pure, deterministic CPU math on a fixed-size display-referred (sRGB
 //! encoded) preview so scores are comparable across photos regardless of source resolution:

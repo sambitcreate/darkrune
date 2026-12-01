@@ -1,18 +1,18 @@
-# Rune Darkroom
+# Darkrune
 
-[![CI](https://github.com/sambitcreate/rune-editor/actions/workflows/ci.yml/badge.svg)](https://github.com/sambitcreate/rune-editor/actions/workflows/ci.yml)
+[![CI](https://github.com/sambitcreate/darkrune/actions/workflows/ci.yml/badge.svg)](https://github.com/sambitcreate/darkrune/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 **A Mac-first, cross-platform-ready, GPU-accelerated RAW photo editor built in Rust on [Anomaly's Rune](https://github.com/anomalyco/rune).**
 
-Inspired by **Capture One** and **Lightroom**, Rune Darkroom runs a single-pass scene-referred linear `Rgba16Float` WGSL develop pipeline directly on Rune's native `objc2-metal` backend (with portable `wgpu` for DX12/Vulkan) inside an Anomaly OpenCode-styled, Apple macOS HIG-compliant darkroom interface.
+Inspired by **Capture One** and **Lightroom**, Darkrune runs a single-pass scene-referred linear `Rgba16Float` WGSL develop pipeline directly on Rune's native `objc2-metal` backend (with portable `wgpu` for DX12/Vulkan) inside an Anomaly OpenCode-styled, Apple macOS HIG-compliant darkroom interface.
 
 <p align="center">
-  <img src="docs/assets/darkroom-default.png" alt="Rune Darkroom — Dark Mode workspace with real-time image-emitting ambient lighting, Spectral White Balance, Vertical Icon Rail, and Filmstrip" width="100%" />
+  <img src="docs/assets/darkroom-default.png" alt="Darkrune — Dark Mode workspace with real-time image-emitting ambient lighting, Spectral White Balance, Vertical Icon Rail, and Filmstrip" width="100%" />
 </p>
 <p align="center">
-  <img src="docs/assets/darkroom-light.png" alt="Rune Darkroom — Light Mode Studio UI with neutral dark proofing canvas mat" width="49%" />
+  <img src="docs/assets/darkroom-light.png" alt="Darkrune — Light Mode Studio UI with neutral dark proofing canvas mat" width="49%" />
   <img src="docs/assets/darkroom-color.png" alt="3-Way Color Balance Wheels, Normalize, and Presence" width="49%" />
 </p>
 <p align="center">
@@ -41,7 +41,7 @@ Inspired by **Capture One** and **Lightroom**, Rune Darkroom runs a single-pass 
   - **Cross-Platform Tier 2:** Pure-Rust **`rawler`** linear RAW + bilinear Bayer demosaic fallback, plus JPEG, PNG, TIFF, and WebP.
   - **`rayon`-parallel Full-Res Export** to 8-bit JPEG/PNG and 16-bit PNG/TIFF with verified GPU-to-CPU color-science parity.
 - **Folder Session Culling & Non-Destructive Sidecars**
-  - Open any folder directly (`⌘⇧O`) with zero import ceremony, collapsible Filmstrip (`F`), star ratings (`1`–`5`), Pick (`P`) / Reject (`X`) flags, `All | Picks | ★3+` filters, background neighbor prefetching on `←`/`→`, Copy/Paste Look (`⌘⇧C`/`⌘⇧V`), and `.rune-edit.json` sidecar persistence (`⌘S`).
+  - Open any folder directly (`⌘⇧O`) with zero import ceremony, collapsible Filmstrip (`F`), star ratings (`1`–`5`), Pick (`P`) / Reject (`X`) flags, `All | Picks | ★3+` filters, background neighbor prefetching on `←`/`→`, Copy/Paste Look (`⌘⇧C`/`⌘⇧V`), and `.darkrune-edit.json` sidecar persistence (`⌘S`).
 - **Dual Light/Dark Studio UI & Real-Time Image-Emitting Ambient Lighting**
   - Switch seamlessly between **System**, **Light**, and **Dark** appearance (`⌘⇧L`) with a live **Settings → Appearance & Style Lab** (`Accent`, `Corners`, `Cards`, `Sliders` — `Capsule | Paddle | Thin Ring`, `Photo Canvas Mat`, and `Vertical Icon Rail | Top Tabs`).
   - **Ambient Image Lighting (`rune-light`)**: the live graded 16-bit photograph emits real-time 2D Global Illumination and specular bevel reflections onto surrounding darkroom cards, toolbar pills, and filmstrip frames — adapting automatically as you flip, edit, or switch photos (`Off | Subtle | Balanced | Studio`).
@@ -57,9 +57,9 @@ Inspired by **Capture One** and **Lightroom**, Rune Darkroom runs a single-pass 
 
 ### Build & Run
 ```bash
-git clone https://github.com/sambitcreate/rune-editor.git
-cd rune-editor
-cargo run -p rune-editor --release
+git clone https://github.com/sambitcreate/darkrune.git
+cd darkrune
+cargo run -p darkrune --release
 ```
 
 > The app launches with a bundled sample photograph ([`assets/samples/editorial_portrait.jpg`](assets/samples/editorial_portrait.jpg)) so you can test every color wheel, tone curve, and filmstrip control immediately. Drag & drop any RAW/JPEG/PNG/TIFF/HEIC photo onto the canvas or press `⌘O` / `⌘⇧O` to open your own photos!
@@ -71,7 +71,7 @@ cargo test --workspace --release
 cargo clippy --workspace --all-targets --release -- -D warnings
 
 # Render a full-window GPU snapshot headlessly (no window required)
-cargo run -p rune-editor --release -- --chrome --snap preview.png --scene ambient-studio
+cargo run -p darkrune --release -- --chrome --snap preview.png --scene ambient-studio
 ```
 Key headless scenes: `editorial`, `editorial-light`, `ambient-studio`, `ambient-light-mode`, `color`, `tone-curve`, `split`, `filmstrip`, `settings-appearance-dark`, `settings-appearance-light`, `settings-shortcuts`, `layers`.
 
@@ -85,7 +85,7 @@ Key headless scenes: `editorial`, `editorial-light`, `ambient-studio`, `ambient-
 | `⌘⇧L` | Toggle Light / Dark Studio Appearance |
 | `⌘O` / `⌘⇧O` | Open Photo / Open Folder |
 | `⌘⇧E` | Export Full-Resolution Image (JPEG / PNG-16 / TIFF-16) |
-| `⌘S` | Save `.rune-edit.json` Sidecar |
+| `⌘S` | Save `.darkrune-edit.json` Sidecar |
 | `⌘Z` / `⌘⇧Z` | Undo / Redo |
 | `⌘⇧C` / `⌘⇧V` | Copy Look / Paste Look |
 | `⌘R` | Reset All Adjustments |
@@ -101,7 +101,7 @@ Key headless scenes: `editorial`, `editorial-light`, `ambient-studio`, `ambient-
 ## Architecture
 
 ```text
-rune-editor/
+darkrune/
 ├── crates/
 │   ├── core/      # UI/GPU-agnostic DevelopRecipe, Fritsch-Carlson ToneCurves, 3-Way Color Balance,
 │   │              # 8-Band HSL, SessionCatalog, sidecar serialization, and CPU reference color math
@@ -116,7 +116,7 @@ rune-editor/
 
 ## Roadmap
 
-See the full, continuously updated **[Capture One (16.9.1) vs. Rune Darkroom Feature Parity Matrix](docs/CAPTURE_ONE_PARITY.md)** for a complete tool-by-tool breakdown of what's shipped vs. planned.
+See the full, continuously updated **[Capture One (16.9.1) vs. Darkrune Feature Parity Matrix](docs/CAPTURE_ONE_PARITY.md)** for a complete tool-by-tool breakdown of what's shipped vs. planned.
 
 - [x] **Phase 0 & 1:** Rune `Compositor` + `El::effect` 120Hz viewport, linear `Rgba16Float` WGSL develop pipeline, native RAW decoding (`CIRAWFilter` + `rawler`), full-res export, sidecar persistence.
 - [x] **Phase 2:** Capture One-style 3-Way Color Balance wheels, Fritsch-Carlson RGB/Luma Tone Curves LUT, 8-Band HSL, Clarity/Sharpening/Denoise, Folder Filmstrip culling, Anomaly OpenCode UI + Apple macOS HIG polish.

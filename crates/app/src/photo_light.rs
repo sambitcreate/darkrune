@@ -9,11 +9,9 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use rune_editor_core::{
-    CompiledRecipe, DevelopRecipe, InspectorSide, ViewportCamera, filmic_tonemap,
-};
-use rune_editor_decode::LinearImage;
-use rune_editor_engine::DevelopUniforms;
+use darkrune_core::{CompiledRecipe, DevelopRecipe, InspectorSide, ViewportCamera, filmic_tonemap};
+use darkrune_decode::LinearImage;
+use darkrune_engine::DevelopUniforms;
 use rune_light::Light;
 
 use crate::ui::appearance::AmbientLightingMode;

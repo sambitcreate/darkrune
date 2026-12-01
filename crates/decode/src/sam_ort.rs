@@ -13,16 +13,16 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+use darkrune_core::{
+    LAYER_MASK_TILE_SIZE, MaskShape, ModelId, ModelSpec, PromptBox, PromptPoint, SmartMaskPrompt,
+    inspect_model_install, linear_to_srgb, model_decoder_path, model_encoder_path,
+    rgb_to_hsl_and_lab,
+};
 use half::f16;
 use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionInputValue};
 use ort::value::{Tensor, TensorElementType, ValueType};
-use rune_editor_core::{
-    LAYER_MASK_TILE_SIZE, MaskShape, ModelId, ModelSpec, PromptBox, PromptPoint, SmartMaskPrompt,
-    inspect_model_install, linear_to_srgb, model_decoder_path, model_encoder_path,
-    rgb_to_hsl_and_lab,
-};
 
 use crate::LinearImage;
 
@@ -70,7 +70,7 @@ static SESSION_CACHE: Mutex<Option<SamSessionCache>> = Mutex::new(None);
 fn ort_environment() -> Result<&'static Environment, String> {
     match ORT_ENV.get_or_init(|| {
         ort::init()
-            .with_name("rune-darkroom-sam")
+            .with_name("darkrune-sam")
             .build()
             .map_err(|e| format!("Failed to initialize ONNX Runtime environment: {e}"))
     }) {
@@ -131,8 +131,8 @@ pub fn segment(
     // Note: Apple CoreML EP in ORT 2.0-rc.15 crashes (`SIGABRT` in MPSGraphExecutable.mm:4419
     // with ComputeUnits::All) or fails shape inference (`model.mm:79 GetStaticOutputShape`) after
     // ~20s of graph compilation on dynamic-shape SAM 2.1 / SAM 3 Hiera graphs. Default to the
-    // multi-threaded CPU EP (opt-in CoreML via `RUNE_SAM_COREML=1` for experimentation).
-    let try_coreml = std::env::var("RUNE_SAM_COREML").is_ok_and(|v| v == "1" || v == "true");
+    // multi-threaded CPU EP (opt-in CoreML via `DARKRUNE_SAM_COREML=1` for experimentation).
+    let try_coreml = std::env::var("DARKRUNE_SAM_COREML").is_ok_and(|v| v == "1" || v == "true");
     let needs_load = guard
         .as_ref()
         .is_none_or(|cache| cache.model_id != model_id);

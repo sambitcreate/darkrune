@@ -1,14 +1,14 @@
 //! MCP `2025-11-25` Creative Knowledge Base, Creative Layer Stack, and Repeatable Looks tools
-//! (`rune_creative_kb`, `rune_creative_stack`, `rune_looks`) plus MCP resources
-//! (`rune://creative/knowledge`, `rune://creative/textures`, `rune://creative/looks`,
-//! `rune://creative/schema`).
+//! (`darkrune_creative_kb`, `darkrune_creative_stack`, `darkrune_looks`) plus MCP resources
+//! (`darkrune://creative/knowledge`, `darkrune://creative/textures`, `darkrune://creative/looks`,
+//! `darkrune://creative/schema`).
 //!
 //! Child module of `tools` so it shares live GUI canvas target resolution, atomic sidecar
 //! persistence preserving prior `revision`/`history`, `⌘Z` live undo, and strict security guards.
 
 use std::path::{Path, PathBuf};
 
-use rune_editor_core::{
+use darkrune_core::{
     BlendIfRange, BlendMode, CreativeLayer, CreativeLayerKind, CreativeLayerOp, CreativeLook,
     EditActor, KnowledgeCategory, LOOK_FILE_EXTENSION, LayerMaskItem, LookMacroTarget,
     MAX_CREATIVE_LAYERS, MAX_LOOK_BYTES, MAX_MASKS_PER_LAYER, MaskCombineOp, MaskShape,
@@ -23,7 +23,7 @@ use rune_editor_core::{
     save_user_look_in_dir, search_knowledge, splitmix64_step, suggest_looks_for_analysis,
     unique_user_look_id_in_dir,
 };
-use rune_editor_decode::{guard_not_source, is_raw_extension};
+use darkrune_decode::{guard_not_source, is_raw_extension};
 use serde_json::{Value, json};
 
 use super::*;
@@ -32,9 +32,9 @@ pub(crate) fn creative_tool_definitions() -> Vec<ToolDef> {
     let blend_modes: Vec<&str> = BlendMode::ALL.iter().map(|m| m.cli_slug()).collect();
     vec![
         ToolDef {
-            name: "rune_creative_kb",
+            name: "darkrune_creative_kb",
             title: "Query Analog Creative Knowledge Base & Textures",
-            description: "Read-only lookup across Rune Darkroom's Analog Creative Knowledge Base (20 film stocks, 12 paper substrates, 12 darkroom/optical analog processes, 15 coupled analog recipe rules such as Blend-If headroom, Special-8 fill opacity, and post-texture LUT ordering) plus the 14 built-in seamless analog textures, 6 procedural tiles, and user textures. Use `action: \"suggest_for_photo\"` to analyze a photo (or live GUI canvas) and get tailored Look, stock, substrate, and safety guardrail recommendations.",
+            description: "Read-only lookup across Darkrune's Analog Creative Knowledge Base (20 film stocks, 12 paper substrates, 12 darkroom/optical analog processes, 15 coupled analog recipe rules such as Blend-If headroom, Special-8 fill opacity, and post-texture LUT ordering) plus the 14 built-in seamless analog textures, 6 procedural tiles, and user textures. Use `action: \"suggest_for_photo\"` to analyze a photo (or live GUI canvas) and get tailored Look, stock, substrate, and safety guardrail recommendations.",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
@@ -70,9 +70,9 @@ pub(crate) fn creative_tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_creative_stack",
+            name: "darkrune_creative_stack",
             title: "Edit Non-Destructive Creative Layer Stack",
-            description: "Compose and edit the ordered non-destructive Creative Layer Stack (up to 12 layers: pre-tonemap HDR `halation`, `bloom`, `lens_blur`, `chromatic_dispersion`; post-tonemap `tonal_headroom`, `base_substrate`, `texture_stack`, `analog_grain`, `dust_and_scratches`, `light_leak`, `film_lut`, `gradient_map`, `halftone`, `border_frame`) with Adobe Special-8 `fill_opacity`, underlying-luminance `blend_if_underlying`, composable masks, and deterministic per-layer/global seed rerolling. Syncs live with the open Rune Darkroom viewport (`Cmd+Z` undo) and preserves prior `.rune-edit.json` revision/history.",
+            description: "Compose and edit the ordered non-destructive Creative Layer Stack (up to 12 layers: pre-tonemap HDR `halation`, `bloom`, `lens_blur`, `chromatic_dispersion`; post-tonemap `tonal_headroom`, `base_substrate`, `texture_stack`, `analog_grain`, `dust_and_scratches`, `light_leak`, `film_lut`, `gradient_map`, `halftone`, `border_frame`) with Adobe Special-8 `fill_opacity`, underlying-luminance `blend_if_underlying`, composable masks, and deterministic per-layer/global seed rerolling. Syncs live with the open Darkrune viewport (`Cmd+Z` undo) and preserves prior `.darkrune-edit.json` revision/history.",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
@@ -126,9 +126,9 @@ pub(crate) fn creative_tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_looks",
-            title: "Manage & Apply Repeatable Creative Looks (.rlook.json)",
-            description: "List, inspect, save, apply, adjust macros (`macro`), remix, randomize (`seed`/`subtle`/`wild`), delete, export, and import first-class repeatable `.rlook.json` Creative Looks combining pre-grade conditioning, ordered Creative Layer stacks, and canonical per-photo deterministic seeding. Always preserves crop/geometry, rejects built-in ID collisions, pins user looks to `~/.config/rune-darkroom/looks`, enforces `.rlook.json` extensions + `1 MiB` size cap + `overwrite: false` default, and syncs live with the Rune Darkroom GUI (`Cmd+Z` undo).",
+            name: "darkrune_looks",
+            title: "Manage & Apply Repeatable Creative Looks (.drlook.json)",
+            description: "List, inspect, save, apply, adjust macros (`macro`), remix, randomize (`seed`/`subtle`/`wild`), delete, export, and import first-class repeatable `.drlook.json` Creative Looks combining pre-grade conditioning, ordered Creative Layer stacks, and canonical per-photo deterministic seeding. Always preserves crop/geometry, rejects built-in ID collisions, pins user looks to `~/.config/darkrune/looks`, enforces `.drlook.json` extensions + `1 MiB` size cap + `overwrite: false` default, and syncs live with the Darkrune GUI (`Cmd+Z` undo).",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
@@ -176,9 +176,9 @@ pub(crate) fn creative_tool_definitions() -> Vec<ToolDef> {
                     "save_as": { "type": "string", "description": "Optional Look name to persist a `remix` result into user looks." },
                     "auto_suffix": { "type": "boolean", "default": false, "description": "When true on `save`/`remix`/`import_look`, allocate a unique suffix on built-in or existing ID collision." },
                     "scope": { "type": "string", "enum": ["seed", "subtle", "wild"], "default": "seed", "description": "Variation intensity for `randomize`." },
-                    "out": { "type": "string", "description": "Destination `.rlook.json` path for `export_look`." },
-                    "file": { "type": "string", "description": "Source `.rlook.json` path for `import_look`." },
-                    "overwrite": { "type": "boolean", "default": false, "description": "Must be `true` to replace an existing `.rlook.json` file or saved user Look." },
+                    "out": { "type": "string", "description": "Destination `.drlook.json` path for `export_look`." },
+                    "file": { "type": "string", "description": "Source `.drlook.json` path for `import_look`." },
+                    "overwrite": { "type": "boolean", "default": false, "description": "Must be `true` to replace an existing `.drlook.json` file or saved user Look." },
                     "dry_run": { "type": "boolean", "default": false },
                     "agent": { "type": "string" }
                 }
@@ -226,7 +226,7 @@ fn parse_texture_category_mcp(raw: &str) -> Result<TextureCategory, Value> {
     }
 }
 
-fn validate_rlook_path_mcp(path: &Path) -> Result<(), Value> {
+fn validate_drlook_path_mcp(path: &Path) -> Result<(), Value> {
     if is_raw_extension(path) {
         return Err(tool_err(
             "VALIDATION_ERROR",
@@ -262,7 +262,7 @@ fn validate_creative_layer_kind_strict(kind: &CreativeLayerKind) -> Result<(), V
                 "VALIDATION_ERROR",
                 format!("Invalid texture ID '{id}' in `{field}`."),
                 Some(
-                    "Call `rune_creative_kb` with `action: \"list_textures\"` to inspect valid texture IDs.",
+                    "Call `darkrune_creative_kb` with `action: \"list_textures\"` to inspect valid texture IDs.",
                 ),
             ));
         }
@@ -388,13 +388,13 @@ fn validate_creative_layer_kind_strict(kind: &CreativeLayerKind) -> Result<(), V
             if let Some(sec) = secondary_texture_id {
                 check_tex(sec, "secondary_texture_id")?;
             }
-            if let rune_editor_core::TextureStackMode::Custom { passes } = mode {
-                if passes.len() > rune_editor_core::MAX_TEXTURE_PASSES {
+            if let darkrune_core::TextureStackMode::Custom { passes } = mode {
+                if passes.len() > darkrune_core::MAX_TEXTURE_PASSES {
                     return Err(tool_err(
                         "VALIDATION_ERROR",
                         format!(
                             "Custom texture stack exceeds maximum {} passes.",
-                            rune_editor_core::MAX_TEXTURE_PASSES
+                            darkrune_core::MAX_TEXTURE_PASSES
                         ),
                         None,
                     ));
@@ -411,12 +411,12 @@ fn validate_creative_layer_kind_strict(kind: &CreativeLayerKind) -> Result<(), V
                     check_f32(p.scale, &format!("mode.passes[{i}].scale"), 0.25, 8.0)?;
                 }
             }
-            if *pass_count == 0 || *pass_count as usize > rune_editor_core::MAX_TEXTURE_PASSES {
+            if *pass_count == 0 || *pass_count as usize > darkrune_core::MAX_TEXTURE_PASSES {
                 return Err(tool_err(
                     "VALIDATION_ERROR",
                     format!(
                         "`pass_count` must be 1..={}.",
-                        rune_editor_core::MAX_TEXTURE_PASSES
+                        darkrune_core::MAX_TEXTURE_PASSES
                     ),
                     None,
                 ));
@@ -496,12 +496,12 @@ fn validate_creative_layer_kind_strict(kind: &CreativeLayerKind) -> Result<(), V
             stops,
             preserve_luma,
         } => {
-            if stops.len() < 2 || stops.len() > rune_editor_core::MAX_GRADIENT_MAP_STOPS {
+            if stops.len() < 2 || stops.len() > darkrune_core::MAX_GRADIENT_MAP_STOPS {
                 return Err(tool_err(
                     "VALIDATION_ERROR",
                     format!(
                         "`gradient_map.stops` requires 2..={} stops.",
-                        rune_editor_core::MAX_GRADIENT_MAP_STOPS
+                        darkrune_core::MAX_GRADIENT_MAP_STOPS
                     ),
                     None,
                 ));
@@ -1283,12 +1283,12 @@ impl McpService {
         recipe.creative_layers.clone()
     }
 
-    /// Serializes `rune://creative/knowledge` MCP resource.
+    /// Serializes `darkrune://creative/knowledge` MCP resource.
     pub(crate) fn resource_creative_knowledge(&self) -> Value {
         json!(creative_knowledge_base())
     }
 
-    /// Serializes `rune://creative/textures` MCP resource.
+    /// Serializes `darkrune://creative/textures` MCP resource.
     pub(crate) fn resource_creative_textures(&self) -> Value {
         let dir = self.textures_dir();
         let mut textures = list_builtin_textures();
@@ -1302,7 +1302,7 @@ impl McpService {
         })
     }
 
-    /// Serializes `rune://creative/looks` MCP resource.
+    /// Serializes `darkrune://creative/looks` MCP resource.
     pub(crate) fn resource_creative_looks(&self) -> Value {
         let dir = self.looks_dir();
         let builtins = builtin_looks();
@@ -1316,13 +1316,13 @@ impl McpService {
         })
     }
 
-    /// Serializes `rune://creative/schema` MCP resource (single-source per-kind params & 17 blend modes).
+    /// Serializes `darkrune://creative/schema` MCP resource (single-source per-kind params & 17 blend modes).
     pub(crate) fn resource_creative_schema(&self) -> Value {
         creative_kind_param_schema()
     }
 
     /// Applies optional `look: { id, intensity?, seed?, per_photo_seed?, salt?, preserve_wb? }`
-    /// inside `rune_edit_photo` using canonical `photo_seed_key` + `apply_look_with_seed`.
+    /// inside `darkrune_edit_photo` using canonical `photo_seed_key` + `apply_look_with_seed`.
     pub(crate) fn apply_edit_photo_look_arg(
         &self,
         val: &Value,
@@ -1376,7 +1376,7 @@ impl McpService {
                 "UNKNOWN_LOOK",
                 format!("Look '{id}' not found."),
                 Some(
-                    "Call `rune_looks` with `action: \"list\"` to inspect built-in and saved looks.",
+                    "Call `darkrune_looks` with `action: \"list\"` to inspect built-in and saved looks.",
                 ),
             )
         })?;
@@ -1403,7 +1403,7 @@ impl McpService {
             "path",
             "proxy_edge",
         ];
-        if let Err(e) = check_allowed_keys(args, "rune_creative_kb", ALLOWED) {
+        if let Err(e) = check_allowed_keys(args, "darkrune_creative_kb", ALLOWED) {
             return e;
         }
         let Some(action) = args.get("action").and_then(Value::as_str) else {
@@ -1634,7 +1634,7 @@ impl McpService {
             }
             other => tool_err(
                 "VALIDATION_ERROR",
-                format!("Unknown `rune_creative_kb` action '{other}'."),
+                format!("Unknown `darkrune_creative_kb` action '{other}'."),
                 None,
             ),
         }
@@ -1665,7 +1665,7 @@ impl McpService {
             "dry_run",
             "agent",
         ];
-        if let Err(e) = check_allowed_keys(args, "rune_creative_stack", ALLOWED) {
+        if let Err(e) = check_allowed_keys(args, "darkrune_creative_stack", ALLOWED) {
             return e;
         }
         let Some(action) = args.get("action").and_then(Value::as_str) else {
@@ -1723,7 +1723,7 @@ impl McpService {
                 if is_active && !self.host.allows_live_edits() {
                     return tool_err(
                         "LIVE_CANVAS_DISABLED",
-                        "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                        "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                         None,
                     );
                 }
@@ -2277,7 +2277,7 @@ impl McpService {
             }
             other => tool_err(
                 "VALIDATION_ERROR",
-                format!("Unknown `rune_creative_stack` action '{other}'."),
+                format!("Unknown `darkrune_creative_stack` action '{other}'."),
                 None,
             ),
         }
@@ -2316,7 +2316,7 @@ impl McpService {
             "dry_run",
             "agent",
         ];
-        if let Err(e) = check_allowed_keys(args, "rune_looks", ALLOWED) {
+        if let Err(e) = check_allowed_keys(args, "darkrune_looks", ALLOWED) {
             return e;
         }
         let Some(action) = args.get("action").and_then(Value::as_str) else {
@@ -2862,7 +2862,7 @@ impl McpService {
                     if is_active && !self.host.allows_live_edits() {
                         return tool_err(
                             "LIVE_CANVAS_DISABLED",
-                            "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                            "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                             None,
                         );
                     }
@@ -3087,7 +3087,7 @@ impl McpService {
                     if is_active && !self.host.allows_live_edits() {
                         return tool_err(
                             "LIVE_CANVAS_DISABLED",
-                            "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                            "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                             None,
                         );
                     }
@@ -3203,7 +3203,7 @@ impl McpService {
                 else {
                     return tool_err(
                         "VALIDATION_ERROR",
-                        "`export_look` requires `out` ending with `.rlook.json`.",
+                        "`export_look` requires `out` ending with `.drlook.json`.",
                         None,
                     );
                 };
@@ -3211,7 +3211,7 @@ impl McpService {
                     return tool_err("VALIDATION_ERROR", e.to_string(), None);
                 }
                 let out_path = PathBuf::from(out_str);
-                if let Err(e) = validate_rlook_path_mcp(&out_path) {
+                if let Err(e) = validate_drlook_path_mcp(&out_path) {
                     return e;
                 }
                 if let Some(active_src) = self.host.active_canvas().and_then(|s| s.source_path)
@@ -3262,12 +3262,12 @@ impl McpService {
                 else {
                     return tool_err(
                         "VALIDATION_ERROR",
-                        "`import_look` requires `file` ending with `.rlook.json`.",
+                        "`import_look` requires `file` ending with `.drlook.json`.",
                         None,
                     );
                 };
                 let file_path = PathBuf::from(file_str);
-                if let Err(e) = validate_rlook_path_mcp(&file_path) {
+                if let Err(e) = validate_drlook_path_mcp(&file_path) {
                     return e;
                 }
                 if !file_path.exists() {
@@ -3355,7 +3355,7 @@ impl McpService {
             }
             other => tool_err(
                 "VALIDATION_ERROR",
-                format!("Unknown `rune_looks` action '{other}'."),
+                format!("Unknown `darkrune_looks` action '{other}'."),
                 None,
             ),
         }
@@ -3397,7 +3397,7 @@ impl McpService {
             if is_active && !self.host.allows_live_edits() {
                 return tool_err(
                     "LIVE_CANVAS_DISABLED",
-                    "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                    "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                     None,
                 );
             }

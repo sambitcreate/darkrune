@@ -1,13 +1,13 @@
-//! Decode glue for AI-assisted culling & Auto Dust Removal, shared by the GUI, `rd`, and MCP:
-//! fixed-size previews → [`rune_editor_core::cull_score`] scores (+ Apple Vision faces) and
-//! linear luminance planes → [`rune_editor_core::dust`] spot detection.
+//! Decode glue for AI-assisted culling & Auto Dust Removal, shared by the GUI, `dr`, and MCP:
+//! fixed-size previews → [`darkrune_core::cull_score`] scores (+ Apple Vision faces) and
+//! linear luminance planes → [`darkrune_core::dust`] spot detection.
 
 use std::path::{Path, PathBuf};
 
+use darkrune_core::cull_score::{CullScore, SCORE_EDGE, score_preview};
+use darkrune_core::dust::{DUST_EDGE, DustOptions, DustSpot, detect_dust};
+use darkrune_core::linear_to_srgb;
 use rayon::prelude::*;
-use rune_editor_core::cull_score::{CullScore, SCORE_EDGE, score_preview};
-use rune_editor_core::dust::{DUST_EDGE, DustOptions, DustSpot, detect_dust};
-use rune_editor_core::linear_to_srgb;
 use serde::Serialize;
 
 use crate::raw::fit_dimensions;

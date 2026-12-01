@@ -1,13 +1,13 @@
-//! `rd curve pick` — Capture One "Pick Curve Point" eyedropper (2026-11 parity wave 3).
+//! `dr curve pick` — Capture One "Pick Curve Point" eyedropper (2026-11 parity wave 3).
 
 use std::path::PathBuf;
 
 use clap::Subcommand;
-use rune_editor_core::{
+use darkrune_core::{
     PhotoMeta,
     curve_pick::{CurvePickChannel, pick_curve_point_for_recipe},
 };
-use rune_editor_decode::{load_file_proxy, sample_raw_linear_rgb_at_uv};
+use darkrune_decode::{load_file_proxy, sample_raw_linear_rgb_at_uv};
 use serde_json::json;
 
 use crate::cmd_smart::{PersistCtx, parse_xy, persist_change};
@@ -32,7 +32,7 @@ pub enum CurveCmd {
         #[arg(long)]
         force: bool,
         /// Agent name recorded in sidecar history.
-        #[arg(long, default_value = "rd-curve")]
+        #[arg(long, default_value = "dr-curve")]
         agent: String,
     },
 }
@@ -78,7 +78,7 @@ pub fn cmd_curve(cmd: CurveCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
         &photo,
         &mut meta,
         before,
-        format!("rd curve pick ({})", channel.slug()),
+        format!("dr curve pick ({})", channel.slug()),
         &ctx,
     )?;
     emit_ok(
@@ -125,8 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn rd_curve_pick_adds_then_selects() {
-        let dir = std::env::temp_dir().join(format!("rune_cli_curve_pick_{}", std::process::id()));
+    fn dr_curve_pick_adds_then_selects() {
+        let dir =
+            std::env::temp_dir().join(format!("darkrune_cli_curve_pick_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let photo = dir.join("grad.png");
         write_gradient(&photo);

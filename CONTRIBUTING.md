@@ -1,6 +1,6 @@
-# Contributing to Rune Darkroom
+# Contributing to Darkrune
 
-Thank you for your interest in contributing to **Rune Darkroom**! Pull requests, bug reports, design polish, camera RAW compatibility improvements, and cross-platform fixes are all welcome.
+Thank you for your interest in contributing to **Darkrune**! Pull requests, bug reports, design polish, camera RAW compatibility improvements, and cross-platform fixes are all welcome.
 
 Please read [docs/ENGINEERING_GUIDELINES.md](docs/ENGINEERING_GUIDELINES.md) for the full architecture, parity, sidecar integrity, and local MCP security standards.
 
@@ -8,8 +8,8 @@ Please read [docs/ENGINEERING_GUIDELINES.md](docs/ENGINEERING_GUIDELINES.md) for
 
 1. Fork the repository and clone your fork:
    ```bash
-   git clone https://github.com/<your-username>/rune-editor.git
-   cd rune-editor
+   git clone https://github.com/<your-username>/darkrune.git
+   cd darkrune
    ```
 2. Ensure you have a recent Rust toolchain supporting **Edition 2024** (`rustc --version`). On macOS, make sure Xcode Command Line Tools are installed (`xcode-select --install`).
 3. Verify everything builds and passes locally (prefer `--release` to keep a single Cargo build profile on disk):
@@ -22,7 +22,7 @@ Please read [docs/ENGINEERING_GUIDELINES.md](docs/ENGINEERING_GUIDELINES.md) for
 ## Workspace & Design Principles
 
 - **`crates/core` stays UI- and GPU-agnostic:** All recipe data structures, spline math, parameter registry, analysis, and reference pixel evaluation live here with zero `wgpu` or `rune` dependencies.
-- **GUI ↔ CLI ↔ MCP 1:1 parity:** Register every new develop parameter, preset, or geometry option in `crates/core/src/registry.rs` (`SCALAR_PARAMS`, enforced by `registry_covers_all_recipe_fields`) and `RecipePatch` so it works identically in the GUI, `rd` CLI, and MCP tools, and update `skills/rune-darkroom/SKILL.md` for new workflow capabilities.
+- **GUI ↔ CLI ↔ MCP 1:1 parity:** Register every new develop parameter, preset, or geometry option in `crates/core/src/registry.rs` (`SCALAR_PARAMS`, enforced by `registry_covers_all_recipe_fields`) and `RecipePatch` so it works identically in the GUI, `dr` CLI, and MCP tools, and update `skills/darkrune/SKILL.md` for new workflow capabilities.
 - **GPU ↔ CPU color & spatial parity (`< 2e-3`):** Any adjustment in `shaders/develop.wgsl` (including spatial detail, vignette, grain, and geometry) must match `crates/core` + `crates/decode/src/export.rs`, guarded by `gpu_shader_compiles_and_matches_cpu_color_science` and export parity tests. Route all CPU renders and MCP previews through `crates/decode/src/export.rs`.
 - **Non-destructive data & MCP (`2025-11-25`) security:** Never overwrite originals (`guard_not_source` + RAW extension blocklist), use atomic writes with monotonic in-place `PhotoMeta.revision` and preserved `history`, and follow the local MCP loopback, `Host`/`Origin`, framing, session, and `out`/`overwrite` security checklist in [docs/ENGINEERING_GUIDELINES.md](docs/ENGINEERING_GUIDELINES.md).
 - **Keep `crates/decode` cross-platform friendly:** Put Apple-only accelerations (`CIRAWFilter`, `ImageIO`) behind `#[cfg(target_os = "macos")]` and keep portable Rust fallbacks (`rawler`, `image`) working on all targets.
@@ -34,7 +34,7 @@ Rune supports headless GPU rendering without opening a window. For any UI or sha
 
 ```bash
 for scene in default color tone-curve split filmstrip; do
-  cargo run --release -p rune-editor -- --chrome --snap "/tmp/rune-${scene}.png" --scene "$scene"
+  cargo run --release -p darkrune -- --chrome --snap "/tmp/darkrune-${scene}.png" --scene "$scene"
 done
 ```
 

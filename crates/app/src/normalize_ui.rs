@@ -2,12 +2,12 @@
 //!
 //! Two one-shot eyedroppers: **Pick Target** stores the developed display colour under the
 //! cursor as the saved target, **Normalize** samples a source colour and solves White Balance
-//! temperature/tint through `rune_editor_core::normalize` so it becomes neutral grey (or the
+//! temperature/tint through `darkrune_core::normalize` so it becomes neutral grey (or the
 //! saved target). Edits go through `commit_recipe_change` (undo history, dirty tracking, MCP
-//! sync) exactly like `rd normalize` and MCP `rune_edit_photo` `normalize`.
+//! sync) exactly like `dr normalize` and MCP `darkrune_edit_photo` `normalize`.
 
+use darkrune_core::normalize::{develop_display_linear, normalize_white_balance};
 use rune::{El, Tx, col, el, row, text};
-use rune_editor_core::normalize::{develop_display_linear, normalize_white_balance};
 use rune_kit::Kit;
 
 use crate::state::{AppState, InfoTip};
@@ -77,7 +77,7 @@ impl AppState {
         match pick {
             NormalizePick::Target => {
                 let t =
-                    develop_display_linear(raw, &self.recipe).map(rune_editor_core::linear_to_srgb);
+                    develop_display_linear(raw, &self.recipe).map(darkrune_core::linear_to_srgb);
                 if t.iter().all(|v| *v < 1e-3) {
                     self.status_message = Some("Normalize target must not be black".to_owned());
                     return false;
@@ -256,13 +256,13 @@ pub fn normalize_section(s: &AppState, k: &Kit) -> El {
         "NORMALIZE",
         s.normalize.open,
         s.normalize.target.is_some(),
-        |s| s.toggle_tool_card_open(rune_editor_core::ToolCardId::Normalize),
+        |s| s.toggle_tool_card_open(darkrune_core::ToolCardId::Normalize),
         s.hovered_info,
         InfoTip {
             title: "Normalize",
             shortcut: None,
-            description: "Click a colour that should be neutral (or match the saved target) and Rune solves White Balance temperature/tint through the full develop pipeline.",
-            cli_key: "rd normalize --at x,y [--target r,g,b]",
+            description: "Click a colour that should be neutral (or match the saved target) and Darkrune solves White Balance temperature/tint through the full develop pipeline.",
+            cli_key: "dr normalize --at x,y [--target r,g,b]",
             tier: "Tier 0 · Color",
         },
         None,

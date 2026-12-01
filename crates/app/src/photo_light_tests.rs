@@ -1,6 +1,6 @@
 use super::*;
+use darkrune_core::InspectorSide;
 use half::f16;
-use rune_editor_core::InspectorSide;
 
 /// Builds a synthetic 4-quadrant test linear image:
 /// - Top-left: warm amber-orange

@@ -1,11 +1,11 @@
 //! MCP end-to-end coverage for the 2026-11 Develop Tools parity wave: every new develop
-//! parameter is discoverable via `rune_get_schema` and editable via `rune_edit_photo`
+//! parameter is discoverable via `darkrune_get_schema` and editable via `darkrune_edit_photo`
 //! (`patch` + `set`) against a live GUI host bridge, with out-of-range input rejected.
 
 use std::sync::{Arc, Mutex};
 
-use rune_editor_core::{CropAspect, CullFlag, DevelopRecipe};
-use rune_editor_decode::generate_demo_hdr_scene;
+use darkrune_core::{CropAspect, CullFlag, DevelopRecipe};
+use darkrune_decode::generate_demo_hdr_scene;
 use serde_json::{Value, json};
 
 use crate::{ActiveCanvasSnapshot, McpHostBridge, McpService, protocol};
@@ -41,7 +41,7 @@ fn mcp_develop_tools_wave_schema_patch_and_set_end_to_end() {
             recipe: DevelopRecipe::default(),
             rating: 0,
             flag: CullFlag::None,
-            color_tag: rune_editor_core::ColorTag::None,
+            color_tag: darkrune_core::ColorTag::None,
             demo_mode: true,
             folder: None,
             catalog_len: 1,
@@ -58,7 +58,7 @@ fn mcp_develop_tools_wave_schema_patch_and_set_end_to_end() {
         .unwrap()
     };
 
-    let schema = call(1, "rune_get_schema", json!({}));
+    let schema = call(1, "darkrune_get_schema", json!({}));
     let params = schema["result"]["structuredContent"]["schema"]["parameters"]
         .as_array()
         .expect("schema parameters");
@@ -77,13 +77,13 @@ fn mcp_develop_tools_wave_schema_patch_and_set_end_to_end() {
     ] {
         assert!(
             params.iter().any(|p| p["id"] == id),
-            "rune_get_schema missing '{id}'"
+            "darkrune_get_schema missing '{id}'"
         );
     }
 
     let resp = call(
         2,
-        "rune_edit_photo",
+        "darkrune_edit_photo",
         json!({
             "patch": {
                 "nr_details": 0.4,
@@ -122,14 +122,14 @@ fn mcp_develop_tools_wave_schema_patch_and_set_end_to_end() {
         json!({ "set": { "geometry.custom_ratio": "abc" } }),
         json!({ "patch": { "moire_bogus": 0.2 } }),
     ] {
-        let r = call(3, "rune_edit_photo", bad.clone());
+        let r = call(3, "darkrune_edit_photo", bad.clone());
         assert_eq!(r["result"]["isError"], true, "should reject {bad}: {r}");
     }
 
     // Preview renders the full new stack without error.
     let prev = call(
         4,
-        "rune_preview_photo",
+        "darkrune_preview_photo",
         json!({ "max_edge": 256, "quality": 80 }),
     );
     assert_eq!(prev["result"]["isError"], false, "preview failed: {prev}");

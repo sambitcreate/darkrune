@@ -1,25 +1,25 @@
-//! `rd creative` — Shared Analog Creative Knowledge Base & Seamless Texture Bank CLI.
+//! `dr creative` — Shared Analog Creative Knowledge Base & Seamless Texture Bank CLI.
 //!
 //! Subcommands:
-//! - `rd creative kb list [--category film|paper|process|rule] [--mood <tag>]`
-//! - `rd creative kb search <query> [--category ...] [--mood ...]`
-//! - `rd creative kb show <id>`
-//! - `rd creative kb suggest <photo>`
-//! - `rd creative textures list [--category paper|fiber|grain|grit|base|procedural|user]`
-//! - `rd creative textures show <id>`
-//! - `rd creative textures import <file> [--name <slug>]`
+//! - `dr creative kb list [--category film|paper|process|rule] [--mood <tag>]`
+//! - `dr creative kb search <query> [--category ...] [--mood ...]`
+//! - `dr creative kb show <id>`
+//! - `dr creative kb suggest <photo>`
+//! - `dr creative textures list [--category paper|fiber|grain|grit|base|procedural|user]`
+//! - `dr creative textures show <id>`
+//! - `dr creative textures import <file> [--name <slug>]`
 
 use std::path::PathBuf;
 
 use clap::Subcommand;
-use rune_editor_core::{
+use darkrune_core::{
     KnowledgeCategory, MAX_TEXTURE_DIM, MAX_USER_TEXTURE_BYTES, PhotoMeta, TextureBank,
     TextureCategory, TextureDescriptor, USER_TEXTURE_PREFIX, analyze_linear_proxy,
     creative_knowledge_base, decode_png_to_r8, default_textures_dir, find_builtin_texture_spec,
     import_user_texture_in_dir, list_builtin_textures, list_user_textures_in_dir,
     sanitize_texture_slug, search_knowledge, suggest_looks_for_analysis,
 };
-use rune_editor_decode::load_file_proxy;
+use darkrune_decode::load_file_proxy;
 use serde_json::{Value, json};
 
 use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
@@ -88,7 +88,7 @@ pub enum CreativeTexturesCmd {
         /// Texture ID (e.g. `paper_cotton_rag`, `proc:organic_grain`, `user:my_paper`).
         id: String,
     },
-    /// Import a PNG texture into `~/.config/rune-darkroom/textures/` as `user:<slug>`.
+    /// Import a PNG texture into `~/.config/darkrune/textures/` as `user:<slug>`.
     Import {
         /// Source PNG texture file (max 8 MiB, max 2048×2048).
         file: PathBuf,
@@ -263,7 +263,7 @@ fn cmd_creative_kb(sub: CreativeKbCmd, opts: &RuntimeOpts) -> Result<u8, CliErro
                 return Ok(exit_code::OK);
             }
             Err(CliError::not_found(format!(
-                "Creative Knowledge Base entry '{id}' not found. Run `rd creative kb list` to view available IDs."
+                "Creative Knowledge Base entry '{id}' not found. Run `dr creative kb list` to view available IDs."
             )))
         }
         CreativeKbCmd::Suggest { photo, proxy_edge } => {
@@ -318,7 +318,7 @@ fn cmd_creative_kb(sub: CreativeKbCmd, opts: &RuntimeOpts) -> Result<u8, CliErro
     }
 }
 
-fn format_kb_search_human(res: &rune_editor_core::KnowledgeSearchResult, heading: &str) -> String {
+fn format_kb_search_human(res: &darkrune_core::KnowledgeSearchResult, heading: &str) -> String {
     let mut lines = vec![format!(
         "{heading}: {} hit(s) ({} stocks, {} papers, {} processes, {} rules)",
         res.total_hits(),
@@ -425,7 +425,7 @@ fn cmd_creative_textures(sub: CreativeTexturesCmd, opts: &RuntimeOpts) -> Result
                 };
             let Some(desc) = descriptor else {
                 return Err(CliError::not_found(format!(
-                    "Texture '{id}' not found. Run `rd creative textures list` to view available textures."
+                    "Texture '{id}' not found. Run `dr creative textures list` to view available textures."
                 )));
             };
             let tile = TextureBank::global().resolve_with_user_dir(&desc.id, Some(&user_dir));

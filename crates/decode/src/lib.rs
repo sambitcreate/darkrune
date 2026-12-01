@@ -31,8 +31,8 @@ pub mod xmp;
 
 use std::path::{Path, PathBuf};
 
+use darkrune_core::CameraCalibration;
 use half::f16;
-use rune_editor_core::CameraCalibration;
 use thiserror::Error;
 
 pub use exif::{PhotoExif, extract_exif_from_bytes, extract_exif_from_path, format_shutter_speed};
@@ -164,9 +164,9 @@ pub fn load_from_memory(
 
     let mut rgba16f = Vec::with_capacity((width as usize) * (height as usize) * 4);
     for px in rgba32f.pixels() {
-        rgba16f.push(f16::from_f32(rune_editor_core::srgb_to_linear(px[0])));
-        rgba16f.push(f16::from_f32(rune_editor_core::srgb_to_linear(px[1])));
-        rgba16f.push(f16::from_f32(rune_editor_core::srgb_to_linear(px[2])));
+        rgba16f.push(f16::from_f32(darkrune_core::srgb_to_linear(px[0])));
+        rgba16f.push(f16::from_f32(darkrune_core::srgb_to_linear(px[1])));
+        rgba16f.push(f16::from_f32(darkrune_core::srgb_to_linear(px[2])));
         rgba16f.push(f16::from_f32(px[3].clamp(0.0, 1.0)));
     }
     let histogram_proxy = build_histogram_proxy(&rgba16f, width, height);
@@ -328,8 +328,8 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use darkrune_core::DevelopRecipe;
     use image::{ImageBuffer, Rgb};
-    use rune_editor_core::DevelopRecipe;
 
     use super::*;
 
@@ -396,7 +396,12 @@ mod tests {
             assert!(is_supported_photo(&p));
         }
 
-        for unsupported in ["notes.txt", "edit.rune-edit.json", "movie.mov", "no_ext"] {
+        for unsupported in [
+            "notes.txt",
+            "edit.darkrune-edit.json",
+            "movie.mov",
+            "no_ext",
+        ] {
             let p = PathBuf::from(unsupported);
             assert!(
                 !is_supported_photo(&p),
@@ -948,7 +953,7 @@ mod tests {
 
     #[test]
     fn export_respects_geometry_crop_rotate_flip_and_straighten_parity() {
-        use rune_editor_core::GeometryParams;
+        use darkrune_core::GeometryParams;
 
         let dir = unique_temp_dir("export_geo");
         // 80x40 4-quadrant test chart:
@@ -1200,7 +1205,7 @@ mod tests {
 
     #[test]
     fn export_image_to_jpeg_vec_applies_geometry_detail_and_max_edge() {
-        use rune_editor_core::GeometryParams;
+        use darkrune_core::GeometryParams;
 
         let img = generate_demo_hdr_scene(160, 120);
         let recipe = DevelopRecipe {
@@ -1474,7 +1479,7 @@ mod tests {
 
     #[test]
     fn phase1_export_clarity_methods_nr_color_sharpen_controls_grain_types_and_film_curves() {
-        use rune_editor_core::{ClarityMethod, FilmCurve, GrainType};
+        use darkrune_core::{ClarityMethod, FilmCurve, GrainType};
 
         let img = generate_demo_hdr_scene(64, 48);
 
@@ -1598,7 +1603,7 @@ mod tests {
 
     #[test]
     fn phase2_export_vignette_methods_lens_keystone_and_sample_picker() {
-        use rune_editor_core::{GeometryParams, LensParams, VignetteMethod};
+        use darkrune_core::{GeometryParams, LensParams, VignetteMethod};
 
         // 80x40 wide image cropped to right half so EllipticOnCrop, CircularOnCrop, and Circular all differ!
         let mut rgba = Vec::with_capacity(80 * 40 * 4);
@@ -1787,7 +1792,7 @@ mod tests {
         let wm_opts = ExportOptions {
             watermark: TextWatermark {
                 enabled: true,
-                text: "© RUNE STUDIO".to_owned(),
+                text: "© DARKRUNE STUDIO".to_owned(),
                 opacity: 0.75,
                 scale: 1.5,
                 position: WatermarkPosition::Center,
@@ -1913,7 +1918,7 @@ mod tests {
             format: ExportFormat::Png8,
             watermark: TextWatermark {
                 enabled: true,
-                text: "RUNE".to_owned(),
+                text: "DARKRUNE".to_owned(),
                 opacity: 0.6,
                 scale: 1.0,
                 position: WatermarkPosition::BottomRight,
@@ -1973,7 +1978,7 @@ mod tests {
 
     #[test]
     fn phase4_ai_subject_mask_layers_and_heal_clone_export() {
-        use rune_editor_core::{
+        use darkrune_core::{
             AdjustmentLayer, BrushDab, HealMode, HealSpot, LayerMaskItem, LocalAdjustments,
             MaskCombineOp, MaskShape,
         };
@@ -2014,7 +2019,7 @@ mod tests {
         let bg_mask = generate_subject_mask(&img, true);
         let (sw, sh, subj_bytes) = subj_mask.decode_raster_u8().expect("decode subject mask");
         let (bw, bh, bg_bytes) = bg_mask.decode_raster_u8().expect("decode bg mask");
-        let tile = rune_editor_core::LAYER_MASK_TILE_SIZE as u32;
+        let tile = darkrune_core::LAYER_MASK_TILE_SIZE as u32;
         assert_eq!((sw, sh), (tile, tile));
         assert_eq!((bw, bh), (tile, tile));
 
@@ -2022,7 +2027,7 @@ mod tests {
         for (&s, &b) in subj_bytes.iter().zip(bg_bytes.iter()) {
             assert_eq!(s as u16 + b as u16, 255);
         }
-        let tile_usize = rune_editor_core::LAYER_MASK_TILE_SIZE;
+        let tile_usize = darkrune_core::LAYER_MASK_TILE_SIZE;
         let center_val = subj_bytes[(tile_usize / 2) * tile_usize + (tile_usize / 2)];
         let corner_val = subj_bytes[16 * tile_usize + 16];
         assert!(

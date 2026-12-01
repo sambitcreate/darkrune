@@ -1,20 +1,20 @@
-//! `rd fx` — Non-destructive Creative Layer Stack CLI (`CreativeLayer` & `Blend-If` & Special-8 Fill).
+//! `dr fx` — Non-destructive Creative Layer Stack CLI (`CreativeLayer` & `Blend-If` & Special-8 Fill).
 //!
 //! Subcommands:
-//! - `rd fx schema`
-//! - `rd fx list <photo>`
-//! - `rd fx add <photo> --type <kind> [--name ...] [--blend <mode>] [--opacity <0..1>] [--fill <0..1>] [--blend-if <b0,b1,w0,w1>] [--texture <id>] [--seed <u64>] [--param key=val]...`
-//! - `rd fx update <photo> --index <i> [--blend ...] [--opacity ...] [--fill ...] [--blend-if <b0,b1,w0,w1>|none|clear] [--enabled true|false] [--param key=val]...`
-//! - `rd fx reorder <photo> --from <i> --to <j>`
-//! - `rd fx mask-add <photo> --index <i> --kind filled|linear|radial|luma [--op add|subtract|intersect]`
-//! - `rd fx reroll <photo> [--index <i>] [--seed <u64>]`
-//! - `rd fx remove <photo> --index <i>`
-//! - `rd fx clear <photo>`
+//! - `dr fx schema`
+//! - `dr fx list <photo>`
+//! - `dr fx add <photo> --type <kind> [--name ...] [--blend <mode>] [--opacity <0..1>] [--fill <0..1>] [--blend-if <b0,b1,w0,w1>] [--texture <id>] [--seed <u64>] [--param key=val]...`
+//! - `dr fx update <photo> --index <i> [--blend ...] [--opacity ...] [--fill ...] [--blend-if <b0,b1,w0,w1>|none|clear] [--enabled true|false] [--param key=val]...`
+//! - `dr fx reorder <photo> --from <i> --to <j>`
+//! - `dr fx mask-add <photo> --index <i> --kind filled|linear|radial|luma [--op add|subtract|intersect]`
+//! - `dr fx reroll <photo> [--index <i>] [--seed <u64>]`
+//! - `dr fx remove <photo> --index <i>`
+//! - `dr fx clear <photo>`
 
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use rune_editor_core::{
+use darkrune_core::{
     BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind, CreativeLayerOp,
     EditActor, GradientStop, HalftonePattern, LayerMaskItem, LightLeakStyle, MAX_CREATIVE_LAYERS,
     MAX_GRADIENT_MAP_STOPS, MAX_MASKS_PER_LAYER, MaskCombineOp, MaskShape, PhotoMeta,
@@ -343,7 +343,7 @@ fn validate_texture_param(key: &str, val: &str) -> Result<String, CliError> {
     let trimmed = val.trim();
     if !is_valid_texture_id(trimmed) {
         return Err(CliError::validation(format!(
-            "Invalid texture ID '{trimmed}' for '{key}'. Run `rd creative textures list` to see valid IDs."
+            "Invalid texture ID '{trimmed}' for '{key}'. Run `dr creative textures list` to see valid IDs."
         )));
     }
     Ok(trimmed.to_owned())
@@ -644,7 +644,7 @@ fn apply_single_param(kind: &mut CreativeLayerKind, key: &str, val: &str) -> Res
                         "Unknown camera profile '{val}' for film_lut.profile_id"
                     )));
                 }
-                *profile_id = rune_editor_core::canonical_profile_id(val);
+                *profile_id = darkrune_core::canonical_profile_id(val);
             }
             "strength" => *strength = parse_f32_param(key, val, 0.0, 1.0)?,
             "shadow_toe_crush" => *shadow_toe_crush = parse_f32_param(key, val, 0.0, 0.25)?,
@@ -766,7 +766,7 @@ fn apply_single_param(kind: &mut CreativeLayerKind, key: &str, val: &str) -> Res
 fn save_fx_mutation(
     photo: &Path,
     meta: &mut PhotoMeta,
-    before: rune_editor_core::DevelopRecipe,
+    before: darkrune_core::DevelopRecipe,
     summary: String,
     opts: &RuntimeOpts,
 ) -> Result<usize, CliError> {
@@ -931,7 +931,7 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 &photo,
                 &mut meta,
                 before,
-                format!("rd fx add '{}' ({})", added.name, added.kind.type_slug()),
+                format!("dr fx add '{}' ({})", added.name, added.kind.type_slug()),
                 opts,
             )?;
             let human = format!(
@@ -1028,7 +1028,7 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 &photo,
                 &mut meta,
                 before,
-                format!("rd fx update #{index} '{}'", updated.name),
+                format!("dr fx update #{index} '{}'", updated.name),
                 opts,
             )?;
             emit_ok(
@@ -1071,7 +1071,7 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 &photo,
                 &mut meta,
                 before,
-                format!("rd fx reorder {from} -> {to}"),
+                format!("dr fx reorder {from} -> {to}"),
                 opts,
             )?;
             emit_ok(
@@ -1216,7 +1216,7 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 &mut meta,
                 before,
                 format!(
-                    "rd fx mask-add #{index} ({kind}, {})",
+                    "dr fx mask-add #{index} ({kind}, {})",
                     combine_op.cli_slug()
                 ),
                 opts,
@@ -1270,7 +1270,7 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 &photo,
                 &mut meta,
                 before,
-                format!("rd fx reroll -> seed={new_seed}"),
+                format!("dr fx reroll -> seed={new_seed}"),
                 opts,
             )?;
             emit_ok(
@@ -1306,7 +1306,7 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 &photo,
                 &mut meta,
                 before,
-                format!("rd fx remove #{index} '{}'", removed.name),
+                format!("dr fx remove #{index} '{}'", removed.name),
                 opts,
             )?;
             emit_ok(
@@ -1339,7 +1339,7 @@ pub fn cmd_fx(sub: FxCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 &photo,
                 &mut meta,
                 before,
-                format!("rd fx clear ({cleared} layer(s))"),
+                format!("dr fx clear ({cleared} layer(s))"),
                 opts,
             )?;
             emit_ok(

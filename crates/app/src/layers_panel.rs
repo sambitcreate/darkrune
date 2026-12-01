@@ -1,11 +1,11 @@
 //! Phase 4 Capture One Pro 16.9 Layers, Composable Masks (`Add | Sub | Int`),
 //! Local Adjustments, AI Subject/Background & Spot Heal/Clone inspector panel.
 
-use rune::{Cursor, El, Tx, col, el, icon, row, text};
-use rune_editor_core::{
+use darkrune_core::{
     DevelopRecipe, HealMode, MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, MAX_MASKS_PER_LAYER,
     MaskCombineOp, MaskShape,
 };
+use rune::{Cursor, El, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons;
 
@@ -151,7 +151,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
         title: "Interactive AI Select (W)",
         shortcut: Some("W"),
         description: "Click photo to include an object, Option+Click (or − Exclude) to subtract regions, and Shift+Drag to draw a bounding box. Uses SAM 3, SAM 2.1, or Apple Vision ANE.",
-        cli_key: "rd layer add --kind ai-select --point x,y,+  ·  MCP: rune_edit_layers",
+        cli_key: "dr layer add --kind ai-select --point x,y,+  ·  MCP: darkrune_edit_layers",
         tier: "Tier 0 · Smart Selection",
     };
 
@@ -810,7 +810,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
             title: "Adjustment Layers & Masks",
             shortcut: Some("W / B / L / T / M"),
             description: "Non-destructive masked adjustment layers supporting Interactive AI Select (W), Linear, Radial, Luma Range, Brush/Eraser, and AI Subject/Background masks.",
-            cli_key: "layers[]  ·  MCP: rune_edit_layers",
+            cli_key: "layers[]  ·  MCP: darkrune_edit_layers",
             tier: "Tier 0 · Layers",
         },
         Some(count_badge),
@@ -1243,7 +1243,7 @@ pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El 
             title: "Composable Boolean Masks",
             shortcut: Some("M / ⌥M"),
             description: "Combines up to 4 mask shapes per layer using Add, Subtract, and Intersect operators with per-mask inversion and feathering.",
-            cli_key: "layers[].masks[]  ·  MCP: rune_edit_layers",
+            cli_key: "layers[].masks[]  ·  MCP: darkrune_edit_layers",
             tier: "Tier 1 · Masking",
         },
         Some(badge),
@@ -1471,7 +1471,7 @@ pub(crate) fn local_adjustments_card(s: &AppState, k: &Kit, layer_idx: usize) ->
             title: "Per-Layer Local Adjustments",
             shortcut: None,
             description: "Blends Exposure, Contrast, Highlights, Shadows, Temperature, and Color/Detail selectively through the active layer's combined mask.",
-            cli_key: "layers[].adjustments.*  ·  MCP: rune_edit_layers",
+            cli_key: "layers[].adjustments.*  ·  MCP: darkrune_edit_layers",
             tier: "Tier 0 · Local Grade",
         },
         Some(reset),
@@ -1661,7 +1661,7 @@ pub(crate) fn heal_clone_card(s: &AppState, k: &Kit) -> El {
             title: "Spot Heal & Clone Stamp",
             shortcut: Some("Q / S"),
             description: "Non-destructive blemish removal and patch cloning. Click photo to place a spot, drag to aim the source patch, press Esc for Hand.",
-            cli_key: "heal_spots[]  ·  MCP: rune_edit_layers",
+            cli_key: "heal_spots[]  ·  MCP: darkrune_edit_layers",
             tier: "Tier 1 · Retouch",
         },
         Some(badge),

@@ -1,10 +1,10 @@
 //! 33-card inspector dispatcher, custom action button cards, and active panel
 //! stack renderer for built-in tabs and user Custom Tool Panels.
 
-use rune::{Cursor, El, Haptic, col, icon, row, text};
-use rune_editor_core::{
+use darkrune_core::{
     CustomButtonAction, CustomButtonSpec, CustomPanelItem, ProcessingMode, ToolCardId,
 };
+use rune::{Cursor, El, Haptic, col, icon, row, text};
 use rune_kit::Kit;
 
 use crate::state::AppState;
@@ -306,7 +306,7 @@ pub fn active_panel_body(s: &AppState, k: &Kit) -> El {
                 );
             } else {
                 let pin_look_dna = !edit_mode
-                    && tab_id == rune_editor_core::BuiltInTabId::Studio
+                    && tab_id == darkrune_core::BuiltInTabId::Studio
                     && cards.contains(&ToolCardId::LookDna);
                 for (idx, card) in cards.into_iter().enumerate() {
                     if pin_look_dna && card == ToolCardId::LookDna {

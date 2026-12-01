@@ -1,7 +1,7 @@
 // Single-pass fused scene-referred linear photo develop shader.
 // Runs directly on Rune's native objc2-metal backend (macOS) as well as DX12/Vulkan (wgpu).
 //
-// Color science parity: matches `rune_editor_core::evaluate_pixel_linear` / `CompiledRecipe`
+// Color science parity: matches `darkrune_core::evaluate_pixel_linear` / `CompiledRecipe`
 // across WB, Exposure, Brightness, Tones, Contrast, Levels, Dehaze, Tone Curves,
 // 3-Way Color Balance, 8-Band HSL, Vibrance/Saturation, 6-Channel B&W, and Filmic tone mapping.
 
@@ -1834,7 +1834,7 @@ fn segment_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 }
 
 // Orientation bits (flip_h=1, flip_v=2, transpose=4); mirrors
-// `rune_editor_core::geometry::grid_orientation_map`.
+// `darkrune_core::geometry::grid_orientation_map`.
 fn grid_orient_map(o: u32, uv: vec2<f32>) -> vec2<f32> {
     var p = uv;
     if (o & 2u) != 0u {
@@ -2194,7 +2194,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
 // =====================================================================================
 // Soft proofing (Capture One View → Proof Profile) — viewer-only final stage.
-// CPU twin: `rune_editor_core::soft_proof::apply_soft_proof` (parity < 2e-3).
+// CPU twin: `darkrune_core::soft_proof::apply_soft_proof` (parity < 2e-3).
 // =====================================================================================
 
 fn proof_srgb_decode(v: f32) -> f32 {

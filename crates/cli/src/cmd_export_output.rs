@@ -1,20 +1,20 @@
-//! `rd export` Process Recipe output flags (ICC embedding, output scaling, output sharpening,
+//! `dr export` Process Recipe output flags (ICC embedding, output scaling, output sharpening,
 //! image/logo watermark), flattened into `ExportArgs` and applied onto [`ExportOptions`], plus
-//! the matching `rd batch run` export-target mapping.
+//! the matching `dr batch run` export-target mapping.
 
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use rune_editor_core::export_output::{
+use darkrune_core::export_output::{
     ImageWatermark, OutputScale, OutputSharpenMode, PRINT_DISTANCE_RANGE_CM, PRINT_PPI_RANGE,
     WatermarkPosition,
 };
-use rune_editor_core::patch::ExportTargetSpec;
-use rune_editor_decode::export_output::validate_logo_path;
-use rune_editor_decode::{ExportColorSpace, ExportOptions};
+use darkrune_core::patch::ExportTargetSpec;
+use darkrune_decode::export_output::validate_logo_path;
+use darkrune_decode::{ExportColorSpace, ExportOptions};
 
-use rune_editor_core::PhotoMeta;
-use rune_editor_decode::contact_sheet::{
+use darkrune_core::PhotoMeta;
+use darkrune_decode::contact_sheet::{
     ContactSheetEntry, ContactSheetOptions, MAX_CONTACT_SHEET_ITEMS, SheetCaption,
     export_contact_sheet,
 };
@@ -178,7 +178,7 @@ impl OutputArgs {
     }
 }
 
-/// `rd export --contact-sheet`: renders `files` as one labelled grid into `out`.
+/// `dr export --contact-sheet`: renders `files` as one labelled grid into `out`.
 pub fn run_contact_sheet(
     files: &[PathBuf],
     out: &Path,
@@ -266,7 +266,7 @@ pub fn run_contact_sheet(
     })
 }
 
-/// Maps the Process Recipe fields of a `rd batch run` export target onto `base`.
+/// Maps the Process Recipe fields of a `dr batch run` export target onto `base`.
 pub fn batch_target_options(
     target: &ExportTargetSpec,
     mut base: ExportOptions,
@@ -301,7 +301,7 @@ pub fn batch_target_options(
         base.embed_icc = embed;
     }
     if let Some(logo) = &target.logo_watermark {
-        // Reject out-of-range values like `rd export --logo-*` and MCP do, instead of clamping.
+        // Reject out-of-range values like `dr export --logo-*` and MCP do, instead of clamping.
         let in_range = |v: f32, lo: f32, hi: f32| v.is_finite() && (lo..=hi).contains(&v);
         if !in_range(logo.opacity, 0.0, 1.0)
             || !in_range(logo.scale, 1.0, 100.0)
@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn logo_equal_to_an_input_photo_is_rejected_up_front() {
-        let dir = std::env::temp_dir().join(format!("rd-logo-src-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dr-logo-src-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let photo = dir.join("photo.png");
         let other = dir.join("other.png");

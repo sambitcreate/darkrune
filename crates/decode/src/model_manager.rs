@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rune_editor_core::{
+use darkrune_core::{
     AiModelConfig, CoreError, ModelId, ModelStatus, SegmentationEngine, inspect_all_model_statuses,
     inspect_model_install, inspect_model_status, load_ai_model_config, model_dir_in,
     models_root_dir, try_acquire_path_lock, update_ai_model_config,

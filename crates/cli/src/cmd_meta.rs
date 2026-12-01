@@ -1,12 +1,12 @@
-//! `rd meta` — IPTC / descriptive metadata, hierarchical keywords, Copy Metadata, and XMP sync.
+//! `dr meta` — IPTC / descriptive metadata, hierarchical keywords, Copy Metadata, and XMP sync.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use rune_editor_core::xmp::{load_xmp_sidecar, write_xmp_sidecar, xmp_sidecar_path_for};
-use rune_editor_core::{
+use darkrune_core::xmp::{load_xmp_sidecar, write_xmp_sidecar, xmp_sidecar_path_for};
+use darkrune_core::{
     EditActor, IPTC_FIELDS, MetaCopyOptions, MetaPatch, MetaWriteOptions, PhotoMeta,
     apply_meta_patch_to_file, copy_patch_from, find_iptc_field, iptc_schema_json,
 };
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::commands::expand_input_paths;
 use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
 
-/// Shared photo-target arguments for every `rd meta` subcommand.
+/// Shared photo-target arguments for every `dr meta` subcommand.
 #[derive(Args, Debug, Clone)]
 pub struct MetaTargets {
     /// Photo paths or folders (optional when `--from-stdin` is set).
@@ -53,7 +53,7 @@ pub enum MetaCmd {
     Set {
         #[command(flatten)]
         targets: MetaTargets,
-        /// `field=value` assignments (fields: `rd meta fields`).
+        /// `field=value` assignments (fields: `dr meta fields`).
         #[arg(long = "set", value_name = "FIELD=VALUE")]
         sets: Vec<String>,
         /// JSON `MetaPatch` (`{"set":{…},"add_keywords":[…],"remove_keywords":[…],"keywords":[…],"clear_keywords":bool}`) or `@file.json`.
@@ -62,7 +62,7 @@ pub enum MetaCmd {
         #[command(flatten)]
         xmp: XmpFlags,
         /// Agent name recorded in provenance history.
-        #[arg(long, default_value = "rd")]
+        #[arg(long, default_value = "dr")]
         agent: String,
     },
     /// Manage hierarchical keywords (`Places|Europe|Paris`).
@@ -132,7 +132,7 @@ pub enum KeywordCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum XmpCmd {
-    /// Write `<stem>.xmp` sidecars from the current `.rune-edit.json` metadata.
+    /// Write `<stem>.xmp` sidecars from the current `.darkrune-edit.json` metadata.
     Write {
         #[command(flatten)]
         targets: MetaTargets,
@@ -140,11 +140,11 @@ pub enum XmpCmd {
         #[arg(long)]
         overwrite: bool,
     },
-    /// Import rating / label / keywords / IPTC from existing `.xmp` sidecars into `.rune-edit.json`.
+    /// Import rating / label / keywords / IPTC from existing `.xmp` sidecars into `.darkrune-edit.json`.
     Import {
         #[command(flatten)]
         targets: MetaTargets,
-        /// Overwrite existing non-empty Rune metadata (default only fills empty fields).
+        /// Overwrite existing non-empty Darkrune metadata (default only fills empty fields).
         #[arg(long)]
         force: bool,
     },
@@ -164,7 +164,7 @@ fn collect(targets: &MetaTargets) -> Result<Vec<PathBuf>, CliError> {
     let files = expand_input_paths(&inputs, targets.recursive, &[])?;
     if files.is_empty() {
         return Err(CliError::not_found(
-            "No photo targets supplied to `rd meta`.",
+            "No photo targets supplied to `dr meta`.",
         ));
     }
     Ok(files)
@@ -252,7 +252,7 @@ fn load_meta_lenient(path: &std::path::Path) -> Result<PhotoMeta, CliError> {
         None => load_xmp_sidecar(path)
             .ok()
             .flatten()
-            .map(rune_editor_core::xmp::photo_meta_from_xmp)
+            .map(darkrune_core::xmp::photo_meta_from_xmp)
             .unwrap_or_default(),
     })
 }
@@ -341,7 +341,7 @@ pub fn cmd_meta(sub: MetaCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 })?;
                 let f = find_iptc_field(k).ok_or_else(|| {
                     CliError::validation(format!(
-                        "Unknown metadata field '{k}' (run `rd meta fields`)"
+                        "Unknown metadata field '{k}' (run `dr meta fields`)"
                     ))
                 })?;
                 p.set.insert(f.id.to_owned(), v.to_owned());
@@ -365,7 +365,7 @@ pub fn cmd_meta(sub: MetaCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                     add_keywords: keywords,
                     ..MetaPatch::default()
                 };
-                run_patch("meta.keyword.add", &files, &p, xmp, "rd", opts)
+                run_patch("meta.keyword.add", &files, &p, xmp, "dr", opts)
             }
             KeywordCmd::Remove {
                 targets,
@@ -377,7 +377,7 @@ pub fn cmd_meta(sub: MetaCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                     remove_keywords: keywords,
                     ..MetaPatch::default()
                 };
-                run_patch("meta.keyword.remove", &files, &p, xmp, "rd", opts)
+                run_patch("meta.keyword.remove", &files, &p, xmp, "dr", opts)
             }
             KeywordCmd::List { targets, flat } => {
                 let files = collect(&targets)?;
@@ -448,7 +448,7 @@ pub fn cmd_meta(sub: MetaCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 .into_iter()
                 .filter(|p| p != &source)
                 .collect();
-            run_patch("meta.copy", &files, &patch, xmp, "rd", opts)
+            run_patch("meta.copy", &files, &patch, xmp, "dr", opts)
         }
         MetaCmd::Xmp { sub } => match sub {
             XmpCmd::Write { targets, overwrite } => {
@@ -500,13 +500,13 @@ pub fn cmd_meta(sub: MetaCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                     if force || meta.rating == 0 {
                         meta.rating = data.rating;
                     }
-                    if force || meta.color_tag == rune_editor_core::ColorTag::None {
+                    if force || meta.color_tag == darkrune_core::ColorTag::None {
                         meta.color_tag = data.color_tag;
                     }
-                    if force || meta.flag == rune_editor_core::CullFlag::None {
+                    if force || meta.flag == darkrune_core::CullFlag::None {
                         meta.flag = data.flag;
                     }
-                    rune_editor_core::apply_meta_patch(&mut meta, &patch, actor("rd xmp import"))?;
+                    darkrune_core::apply_meta_patch(&mut meta, &patch, actor("dr xmp import"))?;
                     if !opts.dry_run {
                         meta.save_sidecar_in_place(path)?;
                     }
@@ -534,7 +534,7 @@ pub fn cmd_meta(sub: MetaCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
     }
 }
 
-/// `rd rename` arguments (Capture One Batch Rename).
+/// `dr rename` arguments (Capture One Batch Rename).
 #[derive(Args, Debug)]
 pub struct RenameArgs {
     #[command(flatten)]
@@ -553,7 +553,7 @@ pub struct RenameArgs {
 }
 
 pub fn cmd_rename(args: RenameArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
-    use rune_editor_decode::rename::{RenameError, apply_batch_rename, plan_batch_rename};
+    use darkrune_decode::rename::{RenameError, apply_batch_rename, plan_batch_rename};
     let files = collect(&args.targets)?;
     let map_err = |e: RenameError| match e {
         RenameError::DestinationExists(_) | RenameError::DuplicateDestination(_) => CliError {

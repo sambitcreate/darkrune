@@ -1,6 +1,6 @@
-//! Shared eyedropper sampling for colour tools (Normalize) across `rd` and MCP.
+//! Shared eyedropper sampling for colour tools (Normalize) across `dr` and MCP.
 
-use rune_editor_core::DevelopRecipe;
+use darkrune_core::DevelopRecipe;
 
 use crate::LinearImage;
 use crate::export::sample_raw_linear_rgb_at_uv;

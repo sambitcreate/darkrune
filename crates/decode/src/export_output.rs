@@ -7,10 +7,10 @@
 
 use std::path::Path;
 
-use rayon::prelude::*;
-use rune_editor_core::export_output::{
+use darkrune_core::export_output::{
     ImageWatermark, OutputScale, OutputSharpenMode, WatermarkPosition, print_sharpen_sigma_px,
 };
+use rayon::prelude::*;
 
 use crate::DecodeError;
 use crate::export::{ExportColorSpace, ExportOptions};
@@ -556,7 +556,7 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use rune_editor_core::DevelopRecipe;
+    use darkrune_core::DevelopRecipe;
 
     use super::test_support::{gradient_image, temp_dir};
     use crate::container;
@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn scaling_modes_drive_exported_dimensions_and_keep_legacy_max_edge() {
-        use rune_editor_core::export_output::OutputScale;
+        use darkrune_core::export_output::OutputScale;
         let img = gradient_image(120, 80);
         let dims = |opts: ExportOptions| {
             let (w, h, _) =
@@ -700,7 +700,7 @@ mod tests {
     #[test]
     fn print_sharpening_raises_edge_contrast_and_respects_off() {
         use super::{OutputSharpen, effective_sharpen, print_sharpen_buffer};
-        use rune_editor_core::export_output::OutputSharpenMode;
+        use darkrune_core::export_output::OutputSharpenMode;
         // Vertical step edge.
         let (w, h) = (16usize, 4usize);
         let src: Vec<[f32; 3]> = (0..w * h)
@@ -792,7 +792,7 @@ mod tests {
 
     #[test]
     fn logo_watermark_composites_premultiplied_in_linear_light() {
-        use rune_editor_core::export_output::{ImageWatermark, WatermarkPosition};
+        use darkrune_core::export_output::{ImageWatermark, WatermarkPosition};
         let dir = temp_dir("logo");
         let logo_path = write_logo(&dir, "logo.png");
         let img = solid_gray(200, 100);
@@ -839,7 +839,7 @@ mod tests {
             ExportColorSpace::Srgb,
         );
         let g = plain.get_pixel(12, 14)[0] as f32 / 65535.0;
-        let expect = rune_editor_core::linear_to_srgb(0.5 + 0.5 * crate::icc_embed::srgb_decode(g));
+        let expect = darkrune_core::linear_to_srgb(0.5 + 0.5 * crate::icc_embed::srgb_decode(g));
         let got = half.get_pixel(12, 14)[0] as f32 / 65535.0;
         assert!((got - expect).abs() < 2e-3, "{got} vs {expect}");
         // X/Y offsets move the logo.
@@ -863,7 +863,7 @@ mod tests {
     #[test]
     fn logo_watermark_validation_rejects_unsafe_inputs() {
         use super::{load_logo_with_limits, validate_logo_path};
-        use rune_editor_core::export_output::ImageWatermark;
+        use darkrune_core::export_output::ImageWatermark;
         let dir = temp_dir("logo_bad");
         let logo = write_logo(&dir, "logo.png");
         assert!(validate_logo_path(&logo, None).is_ok());
@@ -921,7 +921,7 @@ mod tests {
         assert_eq!(opts.print_ppi, 300);
         assert_eq!(
             opts.sharpen_mode,
-            rune_editor_core::export_output::OutputSharpenMode::Screen
+            darkrune_core::export_output::OutputSharpenMode::Screen
         );
     }
 

@@ -1,4 +1,4 @@
-//! First-class repeatable Creative Looks (`.rlook.json`) combining pre-grade
+//! First-class repeatable Creative Looks (`.drlook.json`) combining pre-grade
 //! `RecipePatch` conditioning, ordered `CreativeLayer` analog stacks, deterministic
 //! per-photo seed policies, macro controls, remixing, variation, and atomic persistence.
 
@@ -21,21 +21,21 @@ use crate::session::atomic_write_bytes;
 use crate::textures::{TextureCategory, USER_TEXTURE_PREFIX, find_builtin_texture_spec};
 use crate::{CoreError, DevelopRecipe, FilmCurve, WbPreset};
 
-/// Schema version tag embedded in `.rlook.json` files.
+/// Schema version tag embedded in `.drlook.json` files.
 pub const LOOK_SCHEMA_VERSION: u32 = 1;
 
-/// Maximum serialized `.rlook.json` size accepted when loading or importing (`1 MiB`).
+/// Maximum serialized `.drlook.json` size accepted when loading or importing (`1 MiB`).
 pub const MAX_LOOK_BYTES: usize = 1024 * 1024;
 
 /// File extension for persisted repeatable Creative Looks.
-pub const LOOK_FILE_EXTENSION: &str = ".rlook.json";
+pub const LOOK_FILE_EXTENSION: &str = ".drlook.json";
 
 const fn default_look_schema_version() -> u32 {
     LOOK_SCHEMA_VERSION
 }
 
 fn default_author() -> String {
-    "Rune Darkroom".to_owned()
+    "Darkrune".to_owned()
 }
 
 /// Controls how `DevelopRecipe.look_seed` is computed when applying a [`CreativeLook`].
@@ -197,7 +197,7 @@ impl LookMacro {
     }
 }
 
-/// Repeat-pliable Creative Look persisted as `.rlook.json`.
+/// Repeat-pliable Creative Look persisted as `.drlook.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreativeLook {
     #[serde(default = "default_look_schema_version")]
@@ -436,22 +436,22 @@ pub fn sanitize_look_slug(name: &str) -> Result<String, CoreError> {
     Ok(slug)
 }
 
-/// Returns the default user Looks directory (`~/.config/rune-darkroom/looks`).
+/// Returns the default user Looks directory (`~/.config/darkrune/looks`).
 pub fn default_looks_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
-        return PathBuf::from(xdg).join("rune-darkroom").join("looks");
+        return PathBuf::from(xdg).join("darkrune").join("looks");
     }
     if let Some(home) = std::env::var_os("HOME")
         && !home.is_empty()
     {
         return PathBuf::from(home)
             .join(".config")
-            .join("rune-darkroom")
+            .join("darkrune")
             .join("looks");
     }
-    PathBuf::from(".rune-darkroom-looks")
+    PathBuf::from(".darkrune-looks")
 }
 
 fn look_path_in_dir(dir: &Path, id_or_name: &str) -> Result<PathBuf, CoreError> {
@@ -478,7 +478,7 @@ pub fn is_builtin_look_id(id: &str) -> bool {
 }
 
 /// Computes a non-colliding user look slug inside `dir` (avoiding both built-in IDs and
-/// existing `.rlook.json` files in `dir`).
+/// existing `.drlook.json` files in `dir`).
 pub fn unique_user_look_id_in_dir(dir: &Path, base_id: &str) -> Result<String, CoreError> {
     let base = sanitize_look_slug(base_id)?;
     let exists_or_reserved = |cand: &str| -> bool {
@@ -508,12 +508,12 @@ pub fn unique_user_look_id_in_dir(dir: &Path, base_id: &str) -> Result<String, C
     )))
 }
 
-/// Atomically saves `look` under `~/.config/rune-darkroom/looks/<slug>.rlook.json`.
+/// Atomically saves `look` under `~/.config/darkrune/looks/<slug>.drlook.json`.
 pub fn save_user_look(look: &CreativeLook) -> Result<PathBuf, CoreError> {
     save_user_look_in_dir(&default_looks_dir(), look)
 }
 
-/// Atomically saves `look` under `dir/<slug>.rlook.json` via temp-dotfile + `sync_all` + `rename`.
+/// Atomically saves `look` under `dir/<slug>.drlook.json` via temp-dotfile + `sync_all` + `rename`.
 ///
 /// Rejects saving under a reserved built-in look ID so user looks are never shadowed by
 /// [`resolve_look`].
@@ -537,7 +537,7 @@ pub fn save_user_look_in_dir(dir: &Path, look: &CreativeLook) -> Result<PathBuf,
     Ok(path)
 }
 
-/// Loads a user look by ID or name from `~/.config/rune-darkroom/looks`.
+/// Loads a user look by ID or name from `~/.config/darkrune/looks`.
 pub fn load_user_look(id_or_name: &str) -> Result<CreativeLook, CoreError> {
     load_user_look_in_dir(&default_looks_dir(), id_or_name)
 }
@@ -551,12 +551,12 @@ pub fn load_user_look_in_dir(dir: &Path, id_or_name: &str) -> Result<CreativeLoo
     import_look_from_path(&path)
 }
 
-/// Lists all valid user `.rlook.json` files saved in `~/.config/rune-darkroom/looks`.
+/// Lists all valid user `.drlook.json` files saved in `~/.config/darkrune/looks`.
 pub fn list_user_looks() -> Result<Vec<CreativeLook>, CoreError> {
     list_user_looks_in_dir(&default_looks_dir())
 }
 
-/// Lists all valid user `.rlook.json` files saved in `dir`, sorted by name.
+/// Lists all valid user `.drlook.json` files saved in `dir`, sorted by name.
 pub fn list_user_looks_in_dir(dir: &Path) -> Result<Vec<CreativeLook>, CoreError> {
     if !dir.exists() {
         return Ok(Vec::new());
@@ -587,7 +587,7 @@ pub fn list_user_looks_in_dir(dir: &Path) -> Result<Vec<CreativeLook>, CoreError
     Ok(out)
 }
 
-/// Deletes a user look from `~/.config/rune-darkroom/looks`.
+/// Deletes a user look from `~/.config/darkrune/looks`.
 pub fn delete_user_look(id_or_name: &str) -> Result<bool, CoreError> {
     delete_user_look_in_dir(&default_looks_dir(), id_or_name)
 }
@@ -602,7 +602,7 @@ pub fn delete_user_look_in_dir(dir: &Path, id_or_name: &str) -> Result<bool, Cor
     Ok(true)
 }
 
-/// Atomically exports `look` to an arbitrary `.rlook.json` / `.json` file path.
+/// Atomically exports `look` to an arbitrary `.drlook.json` / `.json` file path.
 pub fn export_look_to_path(look: &CreativeLook, path: &Path) -> Result<(), CoreError> {
     let clean = look.sanitized();
     let json = serde_json::to_string_pretty(&clean)?;
@@ -804,7 +804,7 @@ fn find_baseline_layer<'a>(
 }
 
 /// Evaluates a semantic [`LookMacroTarget`] on `recipe.creative_layers` relative to
-/// `baseline_layers`, shared 1:1 across GUI Studio, `rd look macro`, and MCP `rune_looks`.
+/// `baseline_layers`, shared 1:1 across GUI Studio, `dr look macro`, and MCP `darkrune_looks`.
 ///
 /// Semantics:
 /// - `TextureStrength`: scales paper/fiber/grit `TextureStack` opacity, `BaseSubstrate`
@@ -1121,7 +1121,7 @@ pub fn compute_macro_value_from_layers(
 }
 
 /// Lists all unique, sorted `user:*` custom texture IDs referenced by `look` so exported
-/// `.rlook.json` bundles can surface or package external user texture dependencies cleanly.
+/// `.drlook.json` bundles can surface or package external user texture dependencies cleanly.
 pub fn look_user_texture_dependencies(look: &CreativeLook) -> Vec<String> {
     let mut deps = std::collections::BTreeSet::new();
     let mut maybe_push = |id: &str| {
@@ -1858,7 +1858,7 @@ pub fn randomize_look_variation(
 
 /// Captures the creative grading delta (stripping photo-specific corrections like crop/geometry,
 /// exposure, detail, lens, heal spots, local layers, film-negative, and camera profile) and
-/// creative layer stack from `recipe` into a repeatable `.rlook.json` [`CreativeLook`].
+/// creative layer stack from `recipe` into a repeatable `.drlook.json` [`CreativeLook`].
 pub fn extract_look_from_recipe(
     id: &str,
     name: &str,
@@ -3595,7 +3595,7 @@ mod tests {
         assert!(sanitize_look_slug(".hidden").is_err());
         assert!(sanitize_look_slug("a/b").is_err());
 
-        let tmp = std::env::temp_dir().join(format!("rune_looks_test_{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("darkrune_looks_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
 
         let look = resolve_look("polaroid_sx70_instant", None).unwrap();
@@ -3604,7 +3604,7 @@ mod tests {
         custom.name = "Studio Instant v1".to_owned();
 
         let saved_path = save_user_look_in_dir(&tmp, &custom).expect("save look");
-        assert!(saved_path.ends_with("studio_instant_v1.rlook.json"));
+        assert!(saved_path.ends_with("studio_instant_v1.drlook.json"));
         let loaded = load_user_look_in_dir(&tmp, "studio_instant_v1").expect("load look");
         assert_eq!(loaded.id, "studio_instant_v1");
         assert_eq!(loaded.creative_layers.len(), custom.creative_layers.len());

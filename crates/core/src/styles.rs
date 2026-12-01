@@ -1,4 +1,4 @@
-//! User Styles persistence (`~/.config/rune-darkroom/styles/<slug>.json`) and Capture One-style
+//! User Styles persistence (`~/.config/darkrune/styles/<slug>.json`) and Capture One-style
 //! additive Style Stacking.
 
 use std::path::{Path, PathBuf};
@@ -130,22 +130,22 @@ pub fn sanitize_style_slug(name: &str) -> Result<String, CoreError> {
     Ok(slug)
 }
 
-/// Returns the default user styles directory (`~/.config/rune-darkroom/styles`).
+/// Returns the default user styles directory (`~/.config/darkrune/styles`).
 pub fn default_styles_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
-        return PathBuf::from(xdg).join("rune-darkroom").join("styles");
+        return PathBuf::from(xdg).join("darkrune").join("styles");
     }
     if let Some(home) = std::env::var_os("HOME")
         && !home.is_empty()
     {
         return PathBuf::from(home)
             .join(".config")
-            .join("rune-darkroom")
+            .join("darkrune")
             .join("styles");
     }
-    PathBuf::from(".rune-darkroom-styles")
+    PathBuf::from(".darkrune-styles")
 }
 
 fn style_path_in_dir(dir: &Path, name_or_slug: &str) -> Result<PathBuf, CoreError> {
@@ -160,7 +160,7 @@ fn style_path_in_dir(dir: &Path, name_or_slug: &str) -> Result<PathBuf, CoreErro
     Ok(path)
 }
 
-/// Atomically saves `style` under `~/.config/rune-darkroom/styles/<slug>.json`.
+/// Atomically saves `style` under `~/.config/darkrune/styles/<slug>.json`.
 pub fn save_user_style(style: &UserStyle) -> Result<PathBuf, CoreError> {
     save_user_style_in_dir(&default_styles_dir(), style)
 }
@@ -174,7 +174,7 @@ pub fn save_user_style_in_dir(dir: &Path, style: &UserStyle) -> Result<PathBuf, 
     Ok(path)
 }
 
-/// Lists all valid user styles saved in `~/.config/rune-darkroom/styles`.
+/// Lists all valid user styles saved in `~/.config/darkrune/styles`.
 pub fn list_user_styles() -> Result<Vec<UserStyle>, CoreError> {
     list_user_styles_in_dir(&default_styles_dir())
 }
@@ -213,7 +213,7 @@ pub fn list_user_styles_in_dir(dir: &Path) -> Result<Vec<UserStyle>, CoreError> 
     Ok(styles)
 }
 
-/// Loads a user style by display name or slug from `~/.config/rune-darkroom/styles`.
+/// Loads a user style by display name or slug from `~/.config/darkrune/styles`.
 pub fn load_user_style(name_or_slug: &str) -> Result<UserStyle, CoreError> {
     load_user_style_in_dir(&default_styles_dir(), name_or_slug)
 }
@@ -229,7 +229,7 @@ pub fn load_user_style_in_dir(dir: &Path, name_or_slug: &str) -> Result<UserStyl
     Ok(style)
 }
 
-/// Deletes a user style by display name or slug from `~/.config/rune-darkroom/styles`.
+/// Deletes a user style by display name or slug from `~/.config/darkrune/styles`.
 pub fn delete_user_style(name_or_slug: &str) -> Result<bool, CoreError> {
     delete_user_style_in_dir(&default_styles_dir(), name_or_slug)
 }
@@ -598,7 +598,7 @@ mod tests {
             .expect("clock")
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "rune_core_styles_test_{}_{nanos}",
+            "darkrune_core_styles_test_{}_{nanos}",
             std::process::id()
         ));
 

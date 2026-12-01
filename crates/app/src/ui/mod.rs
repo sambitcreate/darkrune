@@ -1,4 +1,4 @@
-//! Reusable Custom Studio UI Elements library for Rune Darkroom.
+//! Reusable Custom Studio UI Elements library for Darkrune.
 //!
 //! Provides persistent dual Light/Dark appearance config, cached `StudioTheme`,
 //! and tactile 120 Hz Rune components used uniformly across Settings and Darkroom.

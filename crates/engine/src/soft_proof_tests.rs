@@ -1,10 +1,10 @@
 //! GPU ↔ CPU parity for the viewer soft-proof stage (`apply_soft_proof` in `develop.wgsl` vs
-//! `rune_editor_core::soft_proof::apply_soft_proof`).
+//! `darkrune_core::soft_proof::apply_soft_proof`).
 
 use crate::tests::{block_on_simple, render_offscreen_rgba32f};
 use crate::*;
-use rune_editor_core::DevelopRecipe;
-use rune_editor_core::soft_proof::{
+use darkrune_core::DevelopRecipe;
+use darkrune_core::soft_proof::{
     ProofProfile, SoftProofSettings, apply_soft_proof, decode_srgb_exact, encode_srgb_exact,
 };
 
@@ -71,10 +71,10 @@ fn soft_proof_gpu_matches_cpu_reference() {
         saturation: 0.35,
         ..DevelopRecipe::default()
     };
-    let (cw, ch, cpu_srgb) = rune_editor_decode::export::render_developed_srgb_f32(
+    let (cw, ch, cpu_srgb) = darkrune_decode::export::render_developed_srgb_f32(
         &img,
         &recipe,
-        &rune_editor_decode::ExportOptions::default(),
+        &darkrune_decode::ExportOptions::default(),
     )
     .expect("cpu render");
     assert_eq!((cw, ch), (40, 40));

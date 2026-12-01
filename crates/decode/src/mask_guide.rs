@@ -1,8 +1,8 @@
 //! Builds the deterministic `512×512` CIE Lab [`MaskGuide`] used by Magic Brush and Refine Mask
-//! from a decoded [`LinearImage`] (scene-linear, pre-develop), shared by GUI, `rd` CLI and MCP.
+//! from a decoded [`LinearImage`] (scene-linear, pre-develop), shared by GUI, `dr` CLI and MCP.
 
-use rune_editor_core::layers::LAYER_MASK_TILE_SIZE;
-use rune_editor_core::magic_mask::MaskGuide;
+use darkrune_core::layers::LAYER_MASK_TILE_SIZE;
+use darkrune_core::magic_mask::MaskGuide;
 
 use crate::LinearImage;
 

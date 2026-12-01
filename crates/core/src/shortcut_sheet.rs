@@ -1,9 +1,9 @@
 //! Keyboard-shortcut cheat sheet shared by the GUI (Settings → Export Shortcuts…), the CLI
-//! (`rd shortcuts [--html out.html]`) and MCP (`rune_interop` `shortcuts`).
+//! (`dr shortcuts [--html out.html]`) and MCP (`darkrune_interop` `shortcuts`).
 //!
 //! The customizable single-key bindings mirror `crates/app` `ShortcutAction` (a parity test in
 //! the app keeps ids / labels / default keys in lockstep); user overrides are read from the
-//! `"shortcuts"` object in `~/.config/rune-darkroom/settings.json`. The output is a
+//! `"shortcuts"` object in `~/.config/darkrune/settings.json`. The output is a
 //! self-contained, print-friendly HTML page (no scripts, no external resources).
 
 use std::collections::BTreeMap;
@@ -127,7 +127,7 @@ pub const FIXED_SHORTCUTS: &[FixedShortcut] = &[
     fx(SLIDESHOW, "Esc", "Exit Slideshow"),
 ];
 
-/// One cheat-sheet row (JSON output of `rd shortcuts` / MCP).
+/// One cheat-sheet row (JSON output of `dr shortcuts` / MCP).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ShortcutRow {
     pub section: String,
@@ -188,13 +188,13 @@ pub fn shortcut_rows(overrides: &BTreeMap<String, String>) -> Vec<ShortcutRow> {
     rows
 }
 
-/// `~/.config/rune-darkroom/settings.json` (same location the app and MCP settings use).
+/// `~/.config/darkrune/settings.json` (same location the app and MCP settings use).
 pub fn default_settings_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(
         PathBuf::from(home)
             .join(".config")
-            .join("rune-darkroom")
+            .join("darkrune")
             .join("settings.json"),
     )
 }
@@ -259,9 +259,9 @@ pub fn render_shortcuts_html(rows: &[ShortcutRow]) -> String {
     let mut html = String::with_capacity(16 * 1024);
     html.push_str("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">");
     html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
-    html.push_str("<title>Rune Darkroom Shortcuts</title><style>");
+    html.push_str("<title>Darkrune Shortcuts</title><style>");
     html.push_str(SHEET_CSS);
-    html.push_str("</style></head><body><main><h1>Rune Darkroom — Keyboard Shortcuts</h1>");
+    html.push_str("</style></head><body><main><h1>Darkrune — Keyboard Shortcuts</h1>");
     html.push_str(&format!(
         "<p class=\"sub\">{} shortcuts · {} customized · ⌘ = Command (Ctrl on Windows/Linux), ⌥ = Option/Alt, ⇧ = Shift</p><div class=\"grid\">",
         rows.len(),

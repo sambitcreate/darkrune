@@ -3,8 +3,8 @@
 //! Soft proofing is a **viewer-only simulation**: it never changes the develop recipe or any
 //! export. The GPU viewport applies the exact same math as a final stage in
 //! `shaders/develop.wgsl` (`apply_soft_proof`, gated by `DevelopUniforms::soft_proof`), and
-//! `rd preview --proof` / MCP `rune_preview_photo` `proof` render it through the shared CPU
-//! export path (`rune_editor_decode::soft_proof_export`). GPU ↔ CPU parity is pinned by
+//! `dr preview --proof` / MCP `darkrune_preview_photo` `proof` render it through the shared CPU
+//! export path (`darkrune_decode::soft_proof_export`). GPU ↔ CPU parity is pinned by
 //! `soft_proof_gpu_matches_cpu_reference` in `crates/engine`.
 //!
 //! Input is the **display-referred linear sRGB** viewer colour (post film-curve tonemap).
@@ -132,7 +132,7 @@ pub const GAMUT_WARNING_MIX: f32 = 0.85;
 /// Out-of-gamut tolerance for RGB proofs (linear, per channel).
 pub const RGB_GAMUT_EPS: f32 = 1e-3;
 
-/// Linear sRGB → linear Display P3 (same matrix as `rune_editor_decode::linear_srgb_to_display_p3`).
+/// Linear sRGB → linear Display P3 (same matrix as `darkrune_decode::linear_srgb_to_display_p3`).
 pub const SRGB_TO_P3: [[f32; 3]; 3] = [
     [0.822_462, 0.177_538, 0.0],
     [0.033_194_2, 0.966_805_8, 0.0],
@@ -144,7 +144,7 @@ pub const P3_TO_SRGB: [[f32; 3]; 3] = [
     [-0.042_056_95, 1.042_056_9, 0.0],
     [-0.019_637_51, -0.078_636, 1.098_273_5],
 ];
-/// Linear sRGB → linear Adobe RGB (same matrix as `rune_editor_decode::linear_srgb_to_adobe_rgb`).
+/// Linear sRGB → linear Adobe RGB (same matrix as `darkrune_decode::linear_srgb_to_adobe_rgb`).
 pub const SRGB_TO_ADOBE: [[f32; 3]; 3] = [
     [0.715_125_6, 0.284_874_4, 0.0],
     [0.0, 1.0, 0.0],
@@ -458,8 +458,8 @@ mod tests {
         ] {
             let out = proof_pixel(c, &s(p));
             assert!(!out.out_of_gamut, "{p:?}");
-            for ch in 0..3 {
-                assert!((out.rgb[ch] - c[ch]).abs() < 1e-5, "{p:?} {out:?}");
+            for (&got, &want) in out.rgb.iter().zip(c.iter()) {
+                assert!((got - want).abs() < 1e-5, "{p:?} {out:?}");
             }
         }
     }

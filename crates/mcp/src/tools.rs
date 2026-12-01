@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rune_editor_core::{
+use darkrune_core::{
     ADVANCED_COLOR_SLICE_COUNT, AdjustmentLayer, BUILTIN_CAMERA_PROFILES, BrushDab, ColorTag,
     CullFlag, DevelopRecipe, EditActor, FilmCurve, HealMode, HealSpot, LayerMaskItem,
     LocalAdjustments, MAX_ADJUSTMENT_LAYERS, MAX_BRUSH_DABS_PER_MASK, MAX_HEAL_SPOTS,
@@ -22,7 +22,7 @@ use rune_editor_core::{
     reset_recipe_group, resolve_builtin_preset, sanitize_style_slug, save_user_style_in_dir,
     set_param_by_str, stack_style_onto_recipe, temperature_to_kelvin, update_ai_model_config,
 };
-use rune_editor_decode::{
+use darkrune_decode::{
     ExportColorSpace, ExportFormat, ExportOptions, ExportRecipeSpec, LinearImage, ModelError,
     NamingContext, SmartMaskResult, TextWatermark, VisionError, WatermarkPosition,
     active_engine_summary, builtin_export_recipes, download_model, expand_naming_template,
@@ -51,11 +51,11 @@ mod mask_tools;
 #[path = "tools_creative.rs"]
 mod creative_tools;
 
-/// Image extensions permitted for MCP file outputs (`out` on `rune_preview_photo` and `rune_cull_or_export`).
+/// Image extensions permitted for MCP file outputs (`out` on `darkrune_preview_photo` and `darkrune_cull_or_export`).
 const ALLOWED_MCP_OUTPUT_EXTENSIONS: &[&str] =
     &["jpg", "jpeg", "png", "tif", "tiff", "webp", "psd"];
 
-/// Snapshot of the currently open photograph inside the Rune Darkroom desktop GUI.
+/// Snapshot of the currently open photograph inside the Darkrune desktop GUI.
 #[derive(Clone, Debug)]
 pub struct ActiveCanvasSnapshot {
     pub display_name: String,
@@ -74,10 +74,10 @@ pub struct ActiveCanvasSnapshot {
     pub catalog_len: usize,
 }
 
-/// Bridge allowing the MCP server to inspect and mutate the live Rune Darkroom GUI
-/// session on the user's behalf (or operate headlessly in `rd mcp` stdio mode).
+/// Bridge allowing the MCP server to inspect and mutate the live Darkrune GUI
+/// session on the user's behalf (or operate headlessly in `dr mcp` stdio mode).
 pub trait McpHostBridge: Send + Sync {
-    /// Returns the currently active GUI photo/recipe if running inside Rune Darkroom.
+    /// Returns the currently active GUI photo/recipe if running inside Darkrune.
     fn active_canvas(&self) -> Option<ActiveCanvasSnapshot> {
         None
     }
@@ -111,7 +111,7 @@ pub trait McpHostBridge: Send + Sync {
     }
 
     /// Reloads IPTC metadata / revision / history for `target_path` from its freshly written
-    /// `.rune-edit.json` into the live GUI catalog (so later GUI saves never clobber it).
+    /// `.darkrune-edit.json` into the live GUI catalog (so later GUI saves never clobber it).
     fn apply_live_metadata(&self, _target_path: &Path) -> Result<bool, String> {
         Ok(false)
     }
@@ -132,7 +132,7 @@ pub trait McpHostBridge: Send + Sync {
     fn on_activity(&self, _tool_name: &str, _ok: bool) {}
 }
 
-/// Default headless bridge used by `rd mcp` CLI (operates strictly on photo paths on disk).
+/// Default headless bridge used by `dr mcp` CLI (operates strictly on photo paths on disk).
 pub struct HeadlessHostBridge;
 impl McpHostBridge for HeadlessHostBridge {}
 
@@ -232,13 +232,13 @@ impl McpService {
     pub(crate) fn looks_dir(&self) -> PathBuf {
         self.looks_dir_override
             .clone()
-            .unwrap_or_else(rune_editor_core::default_looks_dir)
+            .unwrap_or_else(darkrune_core::default_looks_dir)
     }
 
     pub(crate) fn textures_dir(&self) -> PathBuf {
         self.textures_dir_override
             .clone()
-            .unwrap_or_else(rune_editor_core::default_textures_dir)
+            .unwrap_or_else(darkrune_core::default_textures_dir)
     }
 
     pub fn request_count(&self) -> u64 {
@@ -277,40 +277,40 @@ impl McpService {
                 json!({
                     "resources": [
                         {
-                            "uri": "rune://schema/recipe",
+                            "uri": "darkrune://schema/recipe",
                             "name": "Develop Recipe Schema",
                             "description": format!(
-                                "Live single-source registry of all {} Rune Darkroom parameters, bounds, tool groups, and built-in presets.",
+                                "Live single-source registry of all {} Darkrune parameters, bounds, tool groups, and built-in presets.",
                                 all_param_descriptors().len()
                             ),
                             "mimeType": "application/json"
                         },
                         {
-                            "uri": "rune://session/active",
-                            "name": "Active Rune Darkroom Session",
+                            "uri": "darkrune://session/active",
+                            "name": "Active Darkrune Session",
                             "description": "Current open photograph, develop recipe overrides, rating, and folder session state when connected to the desktop app.",
                             "mimeType": "application/json"
                         },
                         {
-                            "uri": "rune://creative/knowledge",
+                            "uri": "darkrune://creative/knowledge",
                             "name": "Analog Creative Knowledge Base",
                             "description": "Curated 20 film stocks, 12 paper substrates, 12 darkroom/optical analog processes, and 15 coupled analog recipe rules (Blend-If headroom, Special-8 fill opacity, post-texture LUT ordering).",
                             "mimeType": "application/json"
                         },
                         {
-                            "uri": "rune://creative/textures",
+                            "uri": "darkrune://creative/textures",
                             "name": "Seamless Analog Texture Bank",
                             "description": "All 14 built-in 512x512 seamless R8Unorm analog texture tiles, 6 pure-procedural tiles, and imported user textures.",
                             "mimeType": "application/json"
                         },
                         {
-                            "uri": "rune://creative/looks",
+                            "uri": "darkrune://creative/looks",
                             "name": "Repeatable Creative Looks Catalog",
-                            "description": "All curated built-in Looks and saved user .rlook.json repeatable Creative Looks with DNA, layers, and macro controls.",
+                            "description": "All curated built-in Looks and saved user .drlook.json repeatable Creative Looks with DNA, layers, and macro controls.",
                             "mimeType": "application/json"
                         },
                         {
-                            "uri": "rune://creative/schema",
+                            "uri": "darkrune://creative/schema",
                             "name": "Creative Layer Stack Parameter Schema",
                             "description": "Single-source schema for all 14 CreativeLayerKind variants, exact parameter bounds/defaults, Blend-If semantics, and all 17 blend modes (including all 8 Adobe Special-8 fill-opacity modes).",
                             "mimeType": "application/json"
@@ -340,11 +340,11 @@ impl McpService {
                     "resources": { "subscribe": false, "listChanged": false }
                 },
                 "serverInfo": {
-                    "name": "rune-darkroom",
-                    "title": "Rune Darkroom Local MCP",
+                    "name": "darkrune",
+                    "title": "Darkrune Local MCP",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": "Non-destructive RAW & photo editing MCP server for Rune Darkroom. Call `rune_get_schema` for exact parameter bounds, `rune_analyze_photo` for tonal/color/skin/sharpness metrics, `rune_edit_photo` to update edits non-destructively (updates the live GUI canvas with Cmd+Z undo when connected), and `rune_preview_photo` to visually inspect edits via inline JPEG."
+                "instructions": "Non-destructive RAW & photo editing MCP server for Darkrune. Call `darkrune_get_schema` for exact parameter bounds, `darkrune_analyze_photo` for tonal/color/skin/sharpness metrics, `darkrune_edit_photo` to update edits non-destructively (updates the live GUI canvas with Cmd+Z undo when connected), and `darkrune_preview_photo` to visually inspect edits via inline JPEG."
             }),
         )
     }
@@ -354,7 +354,7 @@ impl McpService {
             return jsonrpc_error(Some(id), rpc_err::INVALID_PARAMS, "Missing resource `uri`");
         };
         match uri {
-            "rune://schema/recipe" => {
+            "darkrune://schema/recipe" => {
                 let text = serde_json::to_string_pretty(&recipe_schema_json()).unwrap_or_default();
                 jsonrpc_ok(
                     id,
@@ -367,7 +367,7 @@ impl McpService {
                     }),
                 )
             }
-            "rune://session/active" => {
+            "darkrune://session/active" => {
                 let payload = self.active_session_json();
                 let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
                 jsonrpc_ok(
@@ -381,7 +381,7 @@ impl McpService {
                     }),
                 )
             }
-            "rune://creative/knowledge" => {
+            "darkrune://creative/knowledge" => {
                 let payload = self.resource_creative_knowledge();
                 let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
                 jsonrpc_ok(
@@ -395,7 +395,7 @@ impl McpService {
                     }),
                 )
             }
-            "rune://creative/textures" => {
+            "darkrune://creative/textures" => {
                 let payload = self.resource_creative_textures();
                 let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
                 jsonrpc_ok(
@@ -409,7 +409,7 @@ impl McpService {
                     }),
                 )
             }
-            "rune://creative/looks" => {
+            "darkrune://creative/looks" => {
                 let payload = self.resource_creative_looks();
                 let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
                 jsonrpc_ok(
@@ -423,7 +423,7 @@ impl McpService {
                     }),
                 )
             }
-            "rune://creative/schema" => {
+            "darkrune://creative/schema" => {
                 let payload = self.resource_creative_schema();
                 let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
                 jsonrpc_ok(
@@ -460,25 +460,27 @@ impl McpService {
         }
 
         let result = match name {
-            "rune_get_schema" => self.tool_get_schema(),
-            "rune_inspect_photo" => self.tool_inspect_photo(&args),
-            "rune_analyze_photo" => self.tool_analyze_photo(&args),
-            "rune_edit_photo" => self.tool_edit_photo(&args),
-            "rune_preview_photo" => self.tool_preview_photo(&args),
-            "rune_diff_photo" => self.tool_diff_photo(&args),
-            "rune_cull_or_export" => self.tool_cull_or_export(&args),
-            "rune_manage_workflow" => self.tool_manage_workflow(&args),
-            "rune_edit_layers" => self.tool_edit_layers(&args),
-            "rune_models" => self.tool_models(&args),
-            "rune_metadata" => crate::tools_meta::tool_metadata(self.host.as_ref(), &args),
-            "rune_batch_rename" => crate::tools_meta::tool_batch_rename(self.host.as_ref(), &args),
-            "rune_albums" => crate::tools_meta::tool_albums(self.host.as_ref(), &args),
-            "rune_smart_adjust" => self.tool_smart_adjust(&args),
-            "rune_interop" => self.tool_interop(&args),
-            "rune_cull_assist" => self.tool_cull_assist(&args),
-            "rune_creative_kb" => self.tool_creative_kb(&args),
-            "rune_creative_stack" => self.tool_creative_stack(&args),
-            "rune_looks" => self.tool_looks(&args),
+            "darkrune_get_schema" => self.tool_get_schema(),
+            "darkrune_inspect_photo" => self.tool_inspect_photo(&args),
+            "darkrune_analyze_photo" => self.tool_analyze_photo(&args),
+            "darkrune_edit_photo" => self.tool_edit_photo(&args),
+            "darkrune_preview_photo" => self.tool_preview_photo(&args),
+            "darkrune_diff_photo" => self.tool_diff_photo(&args),
+            "darkrune_cull_or_export" => self.tool_cull_or_export(&args),
+            "darkrune_manage_workflow" => self.tool_manage_workflow(&args),
+            "darkrune_edit_layers" => self.tool_edit_layers(&args),
+            "darkrune_models" => self.tool_models(&args),
+            "darkrune_metadata" => crate::tools_meta::tool_metadata(self.host.as_ref(), &args),
+            "darkrune_batch_rename" => {
+                crate::tools_meta::tool_batch_rename(self.host.as_ref(), &args)
+            }
+            "darkrune_albums" => crate::tools_meta::tool_albums(self.host.as_ref(), &args),
+            "darkrune_smart_adjust" => self.tool_smart_adjust(&args),
+            "darkrune_interop" => self.tool_interop(&args),
+            "darkrune_cull_assist" => self.tool_cull_assist(&args),
+            "darkrune_creative_kb" => self.tool_creative_kb(&args),
+            "darkrune_creative_stack" => self.tool_creative_stack(&args),
+            "darkrune_looks" => self.tool_looks(&args),
             _ => {
                 self.host.on_activity(name, false);
                 return jsonrpc_error(
@@ -730,7 +732,7 @@ impl McpService {
         } else {
             tool_err(
                 "MISSING_PATH",
-                "Provide `path` or connect to an open Rune Darkroom window.",
+                "Provide `path` or connect to an open Darkrune window.",
                 None,
             )
         }
@@ -812,7 +814,7 @@ impl McpService {
                 if !ALLOWED.contains(&key.as_str()) {
                     return tool_err(
                         "UNKNOWN_ARGUMENT",
-                        format!("Unknown top-level argument '{key}' on rune_edit_photo."),
+                        format!("Unknown top-level argument '{key}' on darkrune_edit_photo."),
                         Some(
                             "Place develop parameters inside `patch` (e.g. `{\"patch\":{\"lens\":{\"distortion\":-0.15}}}`) or `set` (e.g. `{\"set\":{\"lens.distortion\":-0.15}}`). Top-level shortcuts: `preset`, `camera_profile`, `profile_strength`, `wb_preset`, `film_curve`, `processing_mode`, `film_base_pick`, `vignette_method`, `wb_pick`, `skin_pick`, `color_slice_pick`, `auto`, `reset`.",
                         ),
@@ -835,7 +837,7 @@ impl McpService {
                             "VALIDATION_ERROR",
                             format!("Invalid `camera_profile` '{s}'."),
                             Some(&format!(
-                                "Pass a bundled profile ID ({valid}) or `user:<slug>`. Call `rune_manage_workflow` with `action: \"profile_list\"` to inspect installed profiles."
+                                "Pass a bundled profile ID ({valid}) or `user:<slug>`. Call `darkrune_manage_workflow` with `action: \"profile_list\"` to inspect installed profiles."
                             )),
                         );
                     }
@@ -846,7 +848,7 @@ impl McpService {
                         "VALIDATION_ERROR",
                         "`camera_profile` must be a string.",
                         Some(
-                            "Call `rune_manage_workflow` with `action: \"profile_list\"` to inspect available profile IDs.",
+                            "Call `darkrune_manage_workflow` with `action: \"profile_list\"` to inspect available profile IDs.",
                         ),
                     );
                 }
@@ -1128,7 +1130,7 @@ impl McpService {
                     return tool_err(
                         "VALIDATION_ERROR",
                         format!("Invalid `patch` object: {e}"),
-                        Some("Call `rune_get_schema` to inspect exact parameter names."),
+                        Some("Call `darkrune_get_schema` to inspect exact parameter names."),
                     );
                 }
             };
@@ -1154,7 +1156,7 @@ impl McpService {
             if is_active && !self.host.allows_live_edits() {
                 return tool_err(
                     "LIVE_CANVAS_DISABLED",
-                    "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                    "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                     None,
                 );
             }
@@ -1252,7 +1254,7 @@ impl McpService {
                 "VALIDATION_ERROR",
                 "Preview `out` cannot be a .psd file (previews are JPEG).",
                 Some(
-                    "Use rune_cull_or_export with action \"export\" and format psd8/psd16 for Photoshop output.",
+                    "Use darkrune_cull_or_export with action \"export\" and format psd8/psd16 for Photoshop output.",
                 ),
             );
         }
@@ -1291,7 +1293,7 @@ impl McpService {
             {
                 return tool_err("IO_ERROR", e.to_string(), None);
             }
-            if let Err(e) = rune_editor_core::session::atomic_write_bytes(&dest, &jpeg_bytes) {
+            if let Err(e) = darkrune_core::session::atomic_write_bytes(&dest, &jpeg_bytes) {
                 return tool_err("IO_ERROR", e.to_string(), None);
             }
             saved_path = Some(dest);
@@ -1400,7 +1402,7 @@ impl McpService {
                 {
                     return tool_err(
                         "UNKNOWN_ARGUMENT",
-                        format!("Unknown argument '{key}' on rune_cull_or_export."),
+                        format!("Unknown argument '{key}' on darkrune_cull_or_export."),
                         None,
                     );
                 }
@@ -1495,7 +1497,7 @@ impl McpService {
                                     p.display()
                                 ),
                                 Some(
-                                    "Repair or back up the malformed `.rune-edit.json` sidecar before culling.",
+                                    "Repair or back up the malformed `.darkrune-edit.json` sidecar before culling.",
                                 ),
                             );
                         }
@@ -1749,9 +1751,7 @@ impl McpService {
                         Ok(p) => p,
                         Err(e) => {
                             let code = match e {
-                                rune_editor_decode::DecodeError::DestinationExists(_) => {
-                                    "FILE_EXISTS"
-                                }
+                                darkrune_decode::DecodeError::DestinationExists(_) => "FILE_EXISTS",
                                 _ => "VALIDATION_ERROR",
                             };
                             return tool_err(code, e.to_string(), None);
@@ -1837,7 +1837,7 @@ impl McpService {
         // Session Templates (`session_template_*`, `session_init` + `template`) live in their own module.
         if let Some(result) = crate::tools_session_template::maybe_handle(
             args,
-            &rune_editor_core::session_template::default_session_templates_dir(),
+            &darkrune_core::session_template::default_session_templates_dir(),
         ) {
             return result;
         }
@@ -1863,7 +1863,7 @@ impl McpService {
                 if !ALLOWED.contains(&key.as_str()) {
                     return tool_err(
                         "UNKNOWN_ARGUMENT",
-                        format!("Unknown argument '{key}' on rune_manage_workflow."),
+                        format!("Unknown argument '{key}' on darkrune_manage_workflow."),
                         None,
                     );
                 }
@@ -1873,7 +1873,7 @@ impl McpService {
         let Some(action) = args.get("action").and_then(Value::as_str) else {
             return tool_err(
                 "VALIDATION_ERROR",
-                "Missing required `action` on rune_manage_workflow.",
+                "Missing required `action` on darkrune_manage_workflow.",
                 Some(
                     "Valid: variant_list, variant_new, variant_clone, variant_select, variant_delete, style_list, style_save, style_apply, style_delete, copy_selective_groups, session_init, profile_list",
                 ),
@@ -2225,7 +2225,7 @@ impl McpService {
                     if is_active && !self.host.allows_live_edits() {
                         return tool_err(
                             "LIVE_CANVAS_DISABLED",
-                            "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                            "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                             None,
                         );
                     }
@@ -2358,7 +2358,7 @@ impl McpService {
                     if is_active && !self.host.allows_live_edits() {
                         return tool_err(
                             "LIVE_CANVAS_DISABLED",
-                            "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                            "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                             None,
                         );
                     }
@@ -2628,7 +2628,7 @@ impl McpService {
                 if !ALLOWED.contains(&key.as_str()) {
                     return tool_err(
                         "UNKNOWN_ARGUMENT",
-                        format!("Unknown argument '{key}' on rune_edit_layers."),
+                        format!("Unknown argument '{key}' on darkrune_edit_layers."),
                         None,
                     );
                 }
@@ -2638,7 +2638,7 @@ impl McpService {
         let Some(action) = args.get("action").and_then(Value::as_str) else {
             return tool_err(
                 "VALIDATION_ERROR",
-                "Missing required `action` on rune_edit_layers.",
+                "Missing required `action` on darkrune_edit_layers.",
                 Some(
                     "Valid: layer_list, layer_add, layer_update, layer_remove, mask_add, mask_clear, ai_subject, ai_background, ai_select, heal_list, heal_add, heal_remove, heal_clear, magic_brush, refine_mask, copy_mask, mask_feather, auto_brush",
                 ),
@@ -2721,7 +2721,7 @@ impl McpService {
                 if is_active && !self.host.allows_live_edits() {
                     return tool_err(
                         "LIVE_CANVAS_DISABLED",
-                        "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                        "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                         None,
                     );
                 }
@@ -2777,8 +2777,8 @@ impl McpService {
                 };
                 let guide = op
                     .needs_guide()
-                    .then(|| rune_editor_decode::mask_guide_from_image(&img));
-                match rune_editor_core::mask_ops::apply_mask_op(
+                    .then(|| darkrune_decode::mask_guide_from_image(&img));
+                match darkrune_core::mask_ops::apply_mask_op(
                     &mut meta.recipe.layers,
                     &op,
                     guide.as_ref(),
@@ -3216,7 +3216,7 @@ impl McpService {
             }
             other => tool_err(
                 "VALIDATION_ERROR",
-                format!("Unknown `rune_edit_layers` action '{other}'."),
+                format!("Unknown `darkrune_edit_layers` action '{other}'."),
                 Some(
                     "Valid: layer_list, layer_add, layer_update, layer_remove, mask_add, mask_clear, ai_subject, ai_background, ai_select, heal_list, heal_add, heal_remove, heal_clear",
                 ),
@@ -3231,7 +3231,7 @@ impl McpService {
                 if !ALLOWED.contains(&key.as_str()) {
                     return tool_err(
                         "UNKNOWN_ARGUMENT",
-                        format!("Unknown argument '{key}' on rune_models."),
+                        format!("Unknown argument '{key}' on darkrune_models."),
                         Some(
                             "Allowed arguments: action, engine, model, accept_license, source_dir",
                         ),
@@ -3243,7 +3243,7 @@ impl McpService {
         let Some(action) = args.get("action").and_then(Value::as_str) else {
             return tool_err(
                 "VALIDATION_ERROR",
-                "Missing required `action` on rune_models.",
+                "Missing required `action` on darkrune_models.",
                 Some("Valid: list, status, use, download, setup_local, remove"),
             );
         };
@@ -3414,7 +3414,7 @@ impl McpService {
                             spec.license_url
                         ),
                         Some(
-                            "Review the license URL and re-call `rune_models` with `accept_license: true`.",
+                            "Review the license URL and re-call `darkrune_models` with `accept_license: true`.",
                         ),
                     );
                 }
@@ -3457,7 +3457,7 @@ impl McpService {
                             spec.license_url
                         ),
                         Some(
-                            "Review the license URL and re-call `rune_models` with `accept_license: true`.",
+                            "Review the license URL and re-call `darkrune_models` with `accept_license: true`.",
                         ),
                     );
                 }
@@ -3504,7 +3504,7 @@ impl McpService {
             }
             other => tool_err(
                 "VALIDATION_ERROR",
-                format!("Unknown `rune_models` action '{other}'."),
+                format!("Unknown `darkrune_models` action '{other}'."),
                 Some("Valid: list, status, use, download, setup_local, remove"),
             ),
         }
@@ -3948,14 +3948,14 @@ fn run_mcp_smart_mask(
             "MODEL_NOT_INSTALLED",
             format!("Segmentation model '{}' is not installed.", id.id()),
             Some(&format!(
-                "Call `rune_models` with action `download` or `setup_local` for '{}', or use `engine: \"auto\"`.",
+                "Call `darkrune_models` with action `download` or `setup_local` for '{}', or use `engine: \"auto\"`.",
                 id.id()
             )),
         ),
         VisionError::BackendUnavailable(msg) => tool_err(
             "BACKEND_UNAVAILABLE",
             format!("Segmentation backend unavailable: {msg}"),
-            Some("Call `rune_models` with `action: \"status\"` or use `engine: \"auto\"`."),
+            Some("Call `darkrune_models` with `action: \"status\"` or use `engine: \"auto\"`."),
         ),
         VisionError::EmptyImage | VisionError::InferenceFailed(_) => {
             tool_err("SEGMENTATION_FAILED", err.to_string(), None)
@@ -4074,7 +4074,7 @@ fn validate_mcp_source_dir(val: Option<&Value>) -> Result<PathBuf, Value> {
     Ok(canon)
 }
 
-fn mcp_model_status_json(status: &rune_editor_core::ModelStatus) -> Value {
+fn mcp_model_status_json(status: &darkrune_core::ModelStatus) -> Value {
     let state_str = match status.state {
         ModelInstallState::NotInstalled => "not_installed",
         ModelInstallState::Partial { .. } => "partial",
@@ -4110,7 +4110,9 @@ fn map_model_error_to_mcp(err: ModelError) -> Value {
                 "Model '{}' requires accepting the {license} ({license_url}) before downloading or installing.",
                 model_id.id()
             ),
-            Some("Review the license URL and re-call `rune_models` with `accept_license: true`."),
+            Some(
+                "Review the license URL and re-call `darkrune_models` with `accept_license: true`.",
+            ),
         ),
         ModelError::MissingLocalFile { .. } => tool_err("INPUT_NOT_FOUND", err.to_string(), None),
         ModelError::InvalidPath(_)
@@ -4490,14 +4492,14 @@ fn parse_mcp_export_recipes(
         {
             r.options.color_space = base_opts.color_space;
         }
-        rune_editor_decode::export_output::inherit_output_options(base_opts, &mut r.options);
+        darkrune_decode::export_output::inherit_output_options(base_opts, &mut r.options);
     }
     Ok(specs)
 }
 
 /// Validates an MCP output path (`out`) against prompt-injection file clobbering:
 /// - Rejects directories, dotfiles without image extensions, RAW extensions, and non-image extensions.
-/// - Delegates source-overwrite checks to shared `rune_editor_decode::guard_not_source`
+/// - Delegates source-overwrite checks to shared `darkrune_decode::guard_not_source`
 ///   (canonicalizing ancestors, symlinks, and lexical `..` traversal through non-existent dirs).
 /// - Rejects overwriting any existing file/symlink unless `overwrite: true` is explicitly provided.
 pub(crate) fn validate_mcp_output_path(
@@ -4568,14 +4570,14 @@ pub(crate) fn validate_mcp_output_path(
     }
 
     // Even with `overwrite: true`, refuse to overwrite any existing photo that has an associated
-    // `.rune-edit.json` sidecar (protecting other original camera photos in a shoot folder).
+    // `.darkrune-edit.json` sidecar (protecting other original camera photos in a shoot folder).
     if (dest.exists() || dest.symlink_metadata().is_ok())
         && DevelopRecipe::sidecar_path_for(dest).exists()
     {
         return Err(tool_err(
             "VALIDATION_ERROR",
             format!(
-                "Refusing to overwrite '{}': a `.rune-edit.json` sidecar exists for this file, indicating it is an edited original.",
+                "Refusing to overwrite '{}': a `.darkrune-edit.json` sidecar exists for this file, indicating it is an edited original.",
                 dest.display()
             ),
             Some("Export to a separate output directory or filename."),
@@ -4798,7 +4800,7 @@ fn apply_set_map(
         } else {
             format!("{prefix}.{k}")
         };
-        let canonical = rune_editor_core::canonical_param_key(&full_key);
+        let canonical = darkrune_core::canonical_param_key(&full_key);
         let is_curve_leaf = matches!(
             canonical.as_str(),
             "curves.luma"
@@ -4858,9 +4860,9 @@ pub fn tool_definitions() -> Vec<ToolDef> {
     let vignette_methods: Vec<&str> = VignetteMethod::ALL.iter().map(|m| m.cli_slug()).collect();
     let mut defs = vec![
         ToolDef {
-            name: "rune_get_schema",
+            name: "darkrune_get_schema",
             title: "Get Develop Schema & Active Session",
-            description: "Returns all registered Rune Darkroom develop parameters with exact min/max bounds, defaults, built-in presets, and the currently open GUI session state.",
+            description: "Returns all registered Darkrune develop parameters with exact min/max bounds, defaults, built-in presets, and the currently open GUI session state.",
             input_schema: json!({
                 "type": "object",
                 "properties": {},
@@ -4881,9 +4883,9 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_inspect_photo",
+            name: "darkrune_inspect_photo",
             title: "Inspect Photo Metadata & Sidecar",
-            description: "Fast read-only inspection of camera EXIF metadata, `camera_profile` & `profile_strength`, Kelvin white balance readout (`wb_kelvin`, `wb_preset`), `film_curve`, `processing_mode` (plus `film_negative` when active), rating, cull flag, `color_tag`, virtual variant summary, layer/heal counts, and non-default recipe overrides. Omit `path` to inspect the photo currently open in Rune Darkroom.",
+            description: "Fast read-only inspection of camera EXIF metadata, `camera_profile` & `profile_strength`, Kelvin white balance readout (`wb_kelvin`, `wb_preset`), `film_curve`, `processing_mode` (plus `film_negative` when active), rating, cull flag, `color_tag`, virtual variant summary, layer/heal counts, and non-default recipe overrides. Omit `path` to inspect the photo currently open in Darkrune.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -4899,7 +4901,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_analyze_photo",
+            name: "darkrune_analyze_photo",
             title: "Analyze Photo Tone, Color & Focus",
             description: "Computes quantitative perceptual metrics: dynamic range, highlight/shadow clipping %, Zone 0-X distribution, neutral & tonal CIE Lab color cast, skin-tone guard, 5-color palette, sharpness score, and auto WB/tone/levels suggestions.",
             input_schema: json!({
@@ -4919,9 +4921,9 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_edit_photo",
+            name: "darkrune_edit_photo",
             title: "Edit Photo Non-Destructively",
-            description: "Non-destructively edits a photo's `.rune-edit.json` sidecar (and live-updates the open Rune Darkroom viewport with Cmd+Z undo support). Supports built-in presets with blend `mix`, `auto` (`wb`/`tone`/`levels`/`all`), `camera_profile` & `profile_strength` (applied before `patch`/`set`), `wb_pick` (`[x, y]` eyedropper), `wb_preset`, `film_curve`, `processing_mode` (`photography`/`film_negative`), `film_base_pick` (`[x, y]` raw film border eyedropper), `vignette_method`, `skin_pick` (`[x, y]`), `color_slice_pick` (`{index, x, y}`), typed sparse `patch`, dot-path `set` map, and `reset`.",
+            description: "Non-destructively edits a photo's `.darkrune-edit.json` sidecar (and live-updates the open Darkrune viewport with Cmd+Z undo support). Supports built-in presets with blend `mix`, `auto` (`wb`/`tone`/`levels`/`all`), `camera_profile` & `profile_strength` (applied before `patch`/`set`), `wb_pick` (`[x, y]` eyedropper), `wb_preset`, `film_curve`, `processing_mode` (`photography`/`film_negative`), `film_base_pick` (`[x, y]` raw film border eyedropper), `vignette_method`, `skin_pick` (`[x, y]`), `color_slice_pick` (`{index, x, y}`), typed sparse `patch`, dot-path `set` map, and `reset`.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -5043,7 +5045,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_preview_photo",
+            name: "darkrune_preview_photo",
             title: "Render Inline Visual Preview",
             description: "Develops the photo with full spatial detail, vignette, grain, and geometry parity and returns an inline base64 JPEG plus clipping telemetry. Optional `out` writes only to image extensions (.jpg/.jpeg/.png/.tif/.tiff/.webp), refuses to overwrite the source photo, and requires `overwrite: true` to replace an existing file.",
             input_schema: crate::tools_proof::with_proof_properties(json!({
@@ -5065,7 +5067,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_diff_photo",
+            name: "darkrune_diff_photo",
             title: "Compute CIEDE2000 Perceptual Diff",
             description: "Computes exact CIEDE2000 color difference (mean, p95, max, shadows, midtones, highlights, skin_tones), EV luma shift, clipping deltas, and field changes against neutral or a preset, with optional quantitative guardrail `assertions`.",
             input_schema: json!({
@@ -5095,7 +5097,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_cull_or_export",
+            name: "darkrune_cull_or_export",
             title: "Cull Metadata or Export Developed Photo",
             description: "Updates star ratings, Pick/Reject flags, and 7 Color Tags (`action: \"cull\"`) or exports a developed photo (`action: \"export\"`) with optional dynamic `naming_template`, text `watermark`, `strip_metadata`, `color_space` (`srgb`/`display_p3`), or simultaneous Multi-Recipe `recipes` without ever overwriting originals (requires `overwrite: true` to replace existing files).",
             input_schema: json!({
@@ -5141,7 +5143,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_manage_workflow",
+            name: "darkrune_manage_workflow",
             title: "Manage Virtual Variants, User Styles, Camera Profiles & Selective Clipboard",
             description: "Capture One Pro workflow operations: create/clone/select/delete non-destructive Virtual Variants (`variant_*`), save/list/apply/stack/delete reusable User Styles (`style_*`), copy selective or auto-detected adjusted tool groups across photos (`copy_selective_groups`), initialize 4-folder sessions (`session_init`, optionally from a Session Template via `template`), save/list/show/delete Session Templates (`session_template_*`), and list bundled + imported Camera Profiles (`profile_list` with optional EXIF `camera_make`/`camera_model` matching).",
             input_schema: json!({
@@ -5202,7 +5204,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_edit_layers",
+            name: "darkrune_edit_layers",
             title: "Edit Adjustment Layers, Combine Masks, AI Select & Heal/Clone",
             description: "Non-destructively manages up to 16 Capture One-style Adjustment Layers, Composable Masks (`add`/`subtract`/`intersect` for Filled, Linear, Radial, Luma Range, Brush, AI Subject, AI Background, and interactive AI Select), Local Adjustments, and up to 16 Spot Heal & Clone stamps (live-updates the open GUI canvas with Cmd+Z undo and returns segmentation telemetry).",
             input_schema: mask_tools::with_mask_op_props(json!({
@@ -5294,7 +5296,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             },
         },
         ToolDef {
-            name: "rune_models",
+            name: "darkrune_models",
             title: "Manage AI Segmentation Engines & ONNX Models",
             description: "Inspect and manage AI segmentation backends (built-in Apple Vision ANE plus on-demand SAM 2.1 Hiera Tiny and SAM 3 Tracker ONNX models): list installed/available models, check active & effective Subject/Interactive engine status, switch active engine, download or import weights from a safe local directory (enforcing explicit `accept_license: true` for SAM 3), or remove installed weights.",
             input_schema: json!({

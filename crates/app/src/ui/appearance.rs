@@ -1,11 +1,11 @@
-//! Persistent UI Appearance & Style Lab configuration for Rune Darkroom.
+//! Persistent UI Appearance & Style Lab configuration for Darkrune.
 //!
-//! Stored exclusively inside `~/.config/rune-darkroom/settings.json` under the top-level
+//! Stored exclusively inside `~/.config/darkrune/settings.json` under the top-level
 //! `"appearance"` key via atomic read-merge-write (`temp dotfile -> sync_all -> rename`),
 //! preserving all sibling keys (`enabled`, `port`, `allow_live_canvas_edits`, `mcp`,
 //! `proof_margin`, `hot_folder_style`, `auto_adjust`, `ai_models`, `shortcuts`).
 //!
-//! Strictly app-level UI preferences — never touches `DevelopRecipe` or `.rune-edit.json`.
+//! Strictly app-level UI preferences — never touches `DevelopRecipe` or `.darkrune-edit.json`.
 
 use std::path::{Path, PathBuf};
 
@@ -380,12 +380,12 @@ impl Default for UiAppearanceConfig {
 }
 
 impl UiAppearanceConfig {
-    /// Top-level JSON key inside `~/.config/rune-darkroom/settings.json`.
+    /// Top-level JSON key inside `~/.config/darkrune/settings.json`.
     pub const SETTINGS_KEY: &'static str = "appearance";
 
-    /// Resolves `~/.config/rune-darkroom/settings.json`.
+    /// Resolves `~/.config/darkrune/settings.json`.
     pub fn config_path() -> Option<PathBuf> {
-        rune_editor_mcp::McpSettings::config_path()
+        darkrune_mcp::McpSettings::config_path()
     }
 
     /// Resolves whether the UI renders in dark mode given the OS appearance.
@@ -516,7 +516,7 @@ impl UiAppearanceConfig {
         Self::from_settings_json(&text)
     }
 
-    /// Atomically merges ONLY the `"appearance"` key into `~/.config/rune-darkroom/settings.json`,
+    /// Atomically merges ONLY the `"appearance"` key into `~/.config/darkrune/settings.json`,
     /// preserving all sibling keys untouched.
     pub fn save(self) -> Result<PathBuf, String> {
         let path = Self::config_path()
@@ -533,7 +533,7 @@ impl UiAppearanceConfig {
         }
         let existing = std::fs::read_to_string(path).unwrap_or_default();
         let merged = merge_appearance_into_json(&existing, self);
-        rune_editor_core::session::atomic_write_bytes(path, merged.as_bytes())
+        darkrune_core::session::atomic_write_bytes(path, merged.as_bytes())
             .map_err(|e| e.to_string())
     }
 }

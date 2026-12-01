@@ -1,23 +1,23 @@
-//! `rd layer magic|refine|copy-mask|feather` — Capture One-style Magic Brush, Refine Mask,
+//! `dr layer magic|refine|copy-mask|feather` — Capture One-style Magic Brush, Refine Mask,
 //! Copy Mask From and per-mask Feather (2026-11 parity wave 2). All four route through
-//! [`rune_editor_core::mask_ops::apply_mask_op`], shared with the GUI and MCP.
+//! [`darkrune_core::mask_ops::apply_mask_op`], shared with the GUI and MCP.
 
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use rune_editor_core::{
+use darkrune_core::{
     AdjustmentLayer, BrushDab, EditActor, PhotoMeta,
     magic_mask::{MAGIC_DEFAULT_TOLERANCE, MagicMaskParams},
     mask_ops::{MaskOp, apply_mask_op},
     mask_refine::{MAX_MASK_FEATHER, RefineParams},
     recipe_field_diffs,
 };
-use rune_editor_decode::{load_file_proxy, mask_guide_from_image};
+use darkrune_decode::{load_file_proxy, mask_guide_from_image};
 use serde_json::json;
 
 use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
 
-/// `rd layer magic` — Magic Brush colour selection from a seed point.
+/// `dr layer magic` — Magic Brush colour selection from a seed point.
 #[derive(Args, Debug, Clone)]
 pub struct MagicArgs {
     pub photo: PathBuf,
@@ -45,7 +45,7 @@ pub struct MagicArgs {
     pub feather: f32,
 }
 
-/// `rd layer refine` — edge-aware guided-filter refinement of a layer's mask(s).
+/// `dr layer refine` — edge-aware guided-filter refinement of a layer's mask(s).
 #[derive(Args, Debug, Clone)]
 pub struct RefineArgs {
     pub photo: PathBuf,
@@ -63,7 +63,7 @@ pub struct RefineArgs {
     pub epsilon: f32,
 }
 
-/// `rd layer copy-mask` — Copy Mask From another layer (optionally inverted).
+/// `dr layer copy-mask` — Copy Mask From another layer (optionally inverted).
 #[derive(Args, Debug, Clone)]
 pub struct CopyMaskArgs {
     pub photo: PathBuf,
@@ -78,7 +78,7 @@ pub struct CopyMaskArgs {
     pub invert: bool,
 }
 
-/// `rd layer feather` — set the Gaussian feather of one or all masks on a layer.
+/// `dr layer feather` — set the Gaussian feather of one or all masks on a layer.
 #[derive(Args, Debug, Clone)]
 pub struct FeatherArgs {
     pub photo: PathBuf,
@@ -131,7 +131,7 @@ fn check_range(name: &str, v: f32, lo: f32, hi: f32) -> Result<(), CliError> {
     Ok(())
 }
 
-/// `rd layer auto-brush` — edge-aware Auto Mask brush dabs (similar colour to each dab centre).
+/// `dr layer auto-brush` — edge-aware Auto Mask brush dabs (similar colour to each dab centre).
 #[derive(Args, Debug, Clone)]
 pub struct AutoBrushArgs {
     pub photo: PathBuf,
@@ -202,7 +202,7 @@ fn build_op(meta: &PhotoMeta, cmd: &MaskCmd) -> Result<MaskOp, CliError> {
             check_range("radius", a.radius, 0.002, 0.5)?;
             check_range("hardness", a.hardness, 0.0, 1.0)?;
             check_range("opacity", a.opacity, 0.0, 1.0)?;
-            if a.dabs.len() > rune_editor_core::MAX_BRUSH_DABS_PER_MASK {
+            if a.dabs.len() > darkrune_core::MAX_BRUSH_DABS_PER_MASK {
                 return Err(CliError::validation("Too many --dab values"));
             }
             let dabs = a
@@ -220,7 +220,7 @@ fn build_op(meta: &PhotoMeta, cmd: &MaskCmd) -> Result<MaskOp, CliError> {
                     })
                 })
                 .collect::<Result<Vec<_>, CliError>>()?;
-            rune_editor_core::magic_mask::validate_auto_brush_budget(&dabs)
+            darkrune_core::magic_mask::validate_auto_brush_budget(&dabs)
                 .map_err(|e| CliError::validation(e.to_string()))?;
             MaskOp::AutoBrush {
                 layer: resolve_layer(layers, &a.layer)?,
@@ -271,7 +271,7 @@ impl MaskCmd {
     }
 }
 
-/// Runs `rd layer magic|refine|copy-mask|feather`.
+/// Runs `dr layer magic|refine|copy-mask|feather`.
 pub fn cmd_layer_mask_op(cmd: MaskCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
     let photo = cmd.photo().to_path_buf();
     if !photo.exists() {
@@ -298,7 +298,7 @@ pub fn cmd_layer_mask_op(cmd: MaskCmd, opts: &RuntimeOpts) -> Result<u8, CliErro
                 name: "layer".to_owned(),
                 job_id: None,
             },
-            format!("rd layer {}: {}", cmd.slug(), outcome.summary),
+            format!("dr layer {}: {}", cmd.slug(), outcome.summary),
             diffs,
             Some(before),
         );
@@ -334,8 +334,8 @@ pub fn cmd_layer_mask_op(cmd: MaskCmd, opts: &RuntimeOpts) -> Result<u8, CliErro
 mod tests {
     use super::*;
     use crate::{BackendMode, ResolvedFormat};
-    use rune_editor_core::{DevelopRecipe, MaskCombineOp, MaskShape};
-    use rune_editor_decode::{ExportFormat, ExportOptions, export_image_with_options};
+    use darkrune_core::{DevelopRecipe, MaskCombineOp, MaskShape};
+    use darkrune_decode::{ExportFormat, ExportOptions, export_image_with_options};
 
     fn opts(dry_run: bool) -> RuntimeOpts {
         RuntimeOpts {
@@ -348,11 +348,11 @@ mod tests {
     }
 
     #[test]
-    fn rd_layer_magic_refine_copy_feather_end_to_end() {
-        let dir = std::env::temp_dir().join(format!("rune_cli_masks_{}", std::process::id()));
+    fn dr_layer_magic_refine_copy_feather_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("darkrune_cli_masks_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let photo = dir.join("scene.png");
-        let img = rune_editor_decode::generate_demo_hdr_scene(160, 96);
+        let img = darkrune_decode::generate_demo_hdr_scene(160, 96);
         export_image_with_options(
             &img,
             &DevelopRecipe::default(),

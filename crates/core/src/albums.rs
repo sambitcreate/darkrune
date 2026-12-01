@@ -1,7 +1,7 @@
 //! Faceted browsing counts and persisted **Smart Albums** (named boolean filter rules).
 //!
 //! `PhotoFacts` is a UI-agnostic per-photo summary (EXIF + sidecar metadata) built by
-//! `rune_editor_decode::facets`. Smart Albums are stored in `<session folder>/.rune-session.json`
+//! `darkrune_decode::facets`. Smart Albums are stored in `<session folder>/.darkrune-session.json`
 //! with atomic writes and hard caps on album / rule counts and string sizes.
 
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use crate::metadata::sanitize_meta_text;
 use crate::session::{ColorTag, CullFlag, atomic_write_bytes};
 
 /// Session-level settings file holding Smart Albums.
-pub const SESSION_FILE_NAME: &str = ".rune-session.json";
+pub const SESSION_FILE_NAME: &str = ".darkrune-session.json";
 pub const MAX_ALBUMS: usize = 128;
 pub const MAX_RULES_PER_ALBUM: usize = 32;
 pub const MAX_ALBUM_NAME_LEN: usize = 64;
@@ -271,7 +271,7 @@ impl SmartAlbum {
     }
 }
 
-/// Contents of `.rune-session.json`.
+/// Contents of `.darkrune-session.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionSettings {
@@ -284,7 +284,7 @@ pub fn session_file_path(folder: &Path) -> PathBuf {
 }
 
 impl SessionSettings {
-    /// Loads `.rune-session.json` from `folder` (missing file → empty settings).
+    /// Loads `.darkrune-session.json` from `folder` (missing file → empty settings).
     pub fn load(folder: &Path) -> Result<Self, CoreError> {
         let path = session_file_path(folder);
         let Ok(md) = std::fs::symlink_metadata(&path) else {
@@ -307,7 +307,7 @@ impl SessionSettings {
         Ok(s)
     }
 
-    /// Atomically writes `.rune-session.json` into `folder`.
+    /// Atomically writes `.darkrune-session.json` into `folder`.
     pub fn save(&self, folder: &Path) -> Result<PathBuf, CoreError> {
         if !folder.is_dir() {
             return Err(CoreError::Validation(format!(
@@ -403,7 +403,7 @@ pub fn parse_rule_expr(expr: &str) -> Result<AlbumRule, CoreError> {
     Ok(rule.sanitized())
 }
 
-/// JSON description of rule syntax for `rd album` / MCP docs.
+/// JSON description of rule syntax for `dr album` / MCP docs.
 pub fn album_rule_schema_json() -> Value {
     json!({
         "match_mode": ["all", "any"],
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn session_file_roundtrip_and_limits() {
-        let d = std::env::temp_dir().join(format!("rune_albums_{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("darkrune_albums_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let mut s = SessionSettings::load(&d).unwrap();

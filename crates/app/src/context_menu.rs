@@ -8,8 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use darkrune_core::{ColorTag, CullFlag, MaskShape};
 use rune::{LiveRegion, PointerPress, PopupAnchor, PopupItem, PopupMenu, Shortcut, Tx};
-use rune_editor_core::{ColorTag, CullFlag, MaskShape};
 
 use crate::state::{AppState, CanvasTool};
 
@@ -363,7 +363,7 @@ pub fn build_layer_row_menu(s: &AppState, idx: usize) -> PopupMenu {
     let inverted = layer.is_some_and(|l| l.inverted);
     let has_masks = layer.is_some_and(|l| !l.masks.is_empty());
     let can_duplicate =
-        layer.is_some() && s.recipe.layers.len() < rune_editor_core::MAX_ADJUSTMENT_LAYERS;
+        layer.is_some() && s.recipe.layers.len() < darkrune_core::MAX_ADJUSTMENT_LAYERS;
 
     PopupMenu::new()
         .item(
@@ -423,7 +423,7 @@ pub fn show_layer_row_menu(s: &AppState, idx: usize, anchor: impl Into<PopupAnch
 
 /// Builds the native `+ Add Layer ▾` dropdown menu for the Layers inspector card.
 pub fn build_add_layer_menu(s: &AppState) -> PopupMenu {
-    let can_add = s.recipe.layers.len() < rune_editor_core::MAX_ADJUSTMENT_LAYERS;
+    let can_add = s.recipe.layers.len() < darkrune_core::MAX_ADJUSTMENT_LAYERS;
 
     PopupMenu::new()
         .item(PopupItem::new("add_empty", "New Empty Adjustment Layer").enabled(can_add))
@@ -524,13 +524,13 @@ mod tests {
             "duplicate must be enabled below MAX_ADJUSTMENT_LAYERS"
         );
 
-        while state.recipe.layers.len() < rune_editor_core::MAX_ADJUSTMENT_LAYERS {
+        while state.recipe.layers.len() < darkrune_core::MAX_ADJUSTMENT_LAYERS {
             let n = state.recipe.layers.len() + 1;
             state.add_layer_with_shape(format!("Layer {n}"), None);
         }
         assert_eq!(
             state.recipe.layers.len(),
-            rune_editor_core::MAX_ADJUSTMENT_LAYERS
+            darkrune_core::MAX_ADJUSTMENT_LAYERS
         );
 
         let menu_at_cap = build_layer_row_menu(&state, 0);

@@ -968,7 +968,7 @@ pub(crate) fn apply_bw_mixer(rgb: [f32; 3], channels: [f32; 6], split_tones: [f3
 }
 
 /// Computes `(temperature, tint)` in `-1.0..=1.0` that neutralizes a clicked scene-linear pixel
-/// under Rune's white balance gain model.
+/// under Darkrune's white balance gain model.
 pub fn pick_white_balance(linear_rgb: [f32; 3]) -> (f32, f32) {
     if !linear_rgb.iter().all(|v| v.is_finite()) {
         return (0.0, 0.0);

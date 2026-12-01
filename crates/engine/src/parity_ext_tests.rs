@@ -5,12 +5,12 @@
 
 use crate::tests::{block_on_simple, render_offscreen_rgba32f};
 use crate::*;
-use rune_editor_core::DevelopRecipe;
+use darkrune_core::DevelopRecipe;
 
 /// Acquires a headless wgpu device for GPU/CPU parity tests.
-/// Fails loudly if no GPU adapter/device is available unless `RUNE_ALLOW_NO_GPU=1` is explicitly set.
+/// Fails loudly if no GPU adapter/device is available unless `DARKRUNE_ALLOW_NO_GPU=1` is explicitly set.
 fn require_gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let allow_no_gpu = std::env::var("RUNE_ALLOW_NO_GPU")
+    let allow_no_gpu = std::env::var("DARKRUNE_ALLOW_NO_GPU")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     let instance = wgpu::Instance::default();
@@ -22,21 +22,21 @@ fn require_gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     })) {
         Ok(a) => a,
         Err(err) if allow_no_gpu => {
-            eprintln!("RUNE_ALLOW_NO_GPU=1: skipping GPU parity test ({err})");
+            eprintln!("DARKRUNE_ALLOW_NO_GPU=1: skipping GPU parity test ({err})");
             return None;
         }
         Err(err) => panic!(
-            "GPU adapter unavailable for parity test ({err}); set RUNE_ALLOW_NO_GPU=1 to skip explicitly"
+            "GPU adapter unavailable for parity test ({err}); set DARKRUNE_ALLOW_NO_GPU=1 to skip explicitly"
         ),
     };
     match block_on_simple(adapter.request_device(&wgpu::DeviceDescriptor::default())) {
         Ok(dq) => Some(dq),
         Err(err) if allow_no_gpu => {
-            eprintln!("RUNE_ALLOW_NO_GPU=1: skipping GPU parity test ({err})");
+            eprintln!("DARKRUNE_ALLOW_NO_GPU=1: skipping GPU parity test ({err})");
             None
         }
         Err(err) => panic!(
-            "GPU device creation failed for parity test ({err}); set RUNE_ALLOW_NO_GPU=1 to skip explicitly"
+            "GPU device creation failed for parity test ({err}); set DARKRUNE_ALLOW_NO_GPU=1 to skip explicitly"
         ),
     }
 }
@@ -52,10 +52,10 @@ fn max_spatial_parity_diff(
 ) -> (f32, String) {
     let cam = ViewportCamera::default();
     let gpu_px = render_offscreen_rgba32f(device, queue, gpu, &cam, recipe, 96, 96);
-    let (cw, ch, cpu_srgb) = rune_editor_decode::export::render_developed_srgb_f32(
+    let (cw, ch, cpu_srgb) = darkrune_decode::export::render_developed_srgb_f32(
         img,
         recipe,
-        &rune_editor_decode::ExportOptions::default(),
+        &darkrune_decode::ExportOptions::default(),
     )
     .expect("render cpu parity");
     assert_eq!((cw, ch), (40, 40));
@@ -66,7 +66,7 @@ fn max_spatial_parity_diff(
             let gp = gpu_px[((28 + y) * 96 + (28 + x)) as usize];
             let cp = cpu_srgb[(y * cw + x) as usize];
             for c in 0..3 {
-                let g = rune_editor_core::linear_to_srgb(gp[c]);
+                let g = darkrune_core::linear_to_srgb(gp[c]);
                 let d = (g - cp[c]).abs();
                 if d > max_diff {
                     max_diff = d;
@@ -174,9 +174,9 @@ fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
         (
             "lens_sharpness_falloff",
             DevelopRecipe {
-                lens: rune_editor_core::LensParams {
+                lens: darkrune_core::LensParams {
                     sharpness_falloff: 0.9,
-                    ..rune_editor_core::LensParams::default()
+                    ..darkrune_core::LensParams::default()
                 },
                 ..DevelopRecipe::default()
             },
@@ -184,9 +184,9 @@ fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
         (
             "lens_diffraction",
             DevelopRecipe {
-                lens: rune_editor_core::LensParams {
+                lens: darkrune_core::LensParams {
                     diffraction: 0.8,
-                    ..rune_editor_core::LensParams::default()
+                    ..darkrune_core::LensParams::default()
                 },
                 ..DevelopRecipe::default()
             },
@@ -194,10 +194,10 @@ fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
         (
             "lens_hide_distorted",
             DevelopRecipe {
-                lens: rune_editor_core::LensParams {
+                lens: darkrune_core::LensParams {
                     distortion: 0.8,
                     hide_distorted: true,
-                    ..rune_editor_core::LensParams::default()
+                    ..darkrune_core::LensParams::default()
                 },
                 ..DevelopRecipe::default()
             },
@@ -205,11 +205,11 @@ fn develop_tools_cases() -> Vec<(&'static str, DevelopRecipe)> {
         (
             "keystone_skew",
             DevelopRecipe {
-                geometry: rune_editor_core::GeometryParams {
+                geometry: darkrune_core::GeometryParams {
                     keystone_skew: 0.6,
                     keystone_vertical: 0.2,
                     keystone_amount: 0.8,
-                    ..rune_editor_core::GeometryParams::default()
+                    ..darkrune_core::GeometryParams::default()
                 },
                 ..DevelopRecipe::default()
             },
@@ -268,14 +268,11 @@ fn gpu_cpu_parity_develop_tools_wave() {
 #[test]
 fn cpu_single_pixel_removes_seeded_hot_pixel() {
     let img = develop_tools_test_image();
-    let opts = rune_editor_decode::ExportOptions::default();
-    let base = rune_editor_decode::export::render_developed_srgb_f32(
-        &img,
-        &DevelopRecipe::default(),
-        &opts,
-    )
-    .expect("base render");
-    let fixed = rune_editor_decode::export::render_developed_srgb_f32(
+    let opts = darkrune_decode::ExportOptions::default();
+    let base =
+        darkrune_decode::export::render_developed_srgb_f32(&img, &DevelopRecipe::default(), &opts)
+            .expect("base render");
+    let fixed = darkrune_decode::export::render_developed_srgb_f32(
         &img,
         &DevelopRecipe {
             nr_single_pixel: 0.5,
@@ -306,9 +303,9 @@ fn cpu_single_pixel_removes_seeded_hot_pixel() {
 #[test]
 fn cpu_moire_suppresses_chroma_checker_and_keeps_luma() {
     let img = develop_tools_test_image();
-    let opts = rune_editor_decode::ExportOptions::default();
+    let opts = darkrune_decode::ExportOptions::default();
     let render = |recipe: &DevelopRecipe| {
-        rune_editor_decode::export::render_developed_srgb_f32(&img, recipe, &opts)
+        darkrune_decode::export::render_developed_srgb_f32(&img, recipe, &opts)
             .expect("render")
             .2
     };
@@ -345,7 +342,7 @@ fn cpu_moire_suppresses_chroma_checker_and_keeps_luma() {
 #[test]
 fn cpu_hide_distorted_areas_fills_empty_corners() {
     let img = develop_tools_image(false);
-    let opts = rune_editor_decode::ExportOptions::default();
+    let opts = darkrune_decode::ExportOptions::default();
     // Non-square frame: a square's corner radius already fits the pincushion `s_fit`.
     let mut wide = img.clone();
     wide.width = 40;
@@ -353,14 +350,14 @@ fn cpu_hide_distorted_areas_fills_empty_corners() {
     wide.rgba16f.truncate(40 * 20 * 4);
     let render_wide = |hide: bool| {
         let recipe = DevelopRecipe {
-            lens: rune_editor_core::LensParams {
+            lens: darkrune_core::LensParams {
                 distortion: 0.9,
                 hide_distorted: hide,
-                ..rune_editor_core::LensParams::default()
+                ..darkrune_core::LensParams::default()
             },
             ..DevelopRecipe::default()
         };
-        rune_editor_decode::export::render_developed_srgb_f32(&wide, &recipe, &opts)
+        darkrune_decode::export::render_developed_srgb_f32(&wide, &recipe, &opts)
             .expect("render")
             .2
     };
@@ -382,24 +379,24 @@ fn cpu_hide_distorted_areas_fills_empty_corners() {
 #[test]
 fn cpu_lens_sharpening_is_radial_and_diffraction_global() {
     let img = develop_tools_image(false);
-    let opts = rune_editor_decode::ExportOptions::default();
-    let render = |lens: rune_editor_core::LensParams| {
+    let opts = darkrune_decode::ExportOptions::default();
+    let render = |lens: darkrune_core::LensParams| {
         let recipe = DevelopRecipe {
             lens,
             ..DevelopRecipe::default()
         };
-        rune_editor_decode::export::render_developed_srgb_f32(&img, &recipe, &opts)
+        darkrune_decode::export::render_developed_srgb_f32(&img, &recipe, &opts)
             .expect("render")
             .2
     };
-    let base = render(rune_editor_core::LensParams::default());
-    let falloff = render(rune_editor_core::LensParams {
+    let base = render(darkrune_core::LensParams::default());
+    let falloff = render(darkrune_core::LensParams {
         sharpness_falloff: 1.0,
-        ..rune_editor_core::LensParams::default()
+        ..darkrune_core::LensParams::default()
     });
-    let diffraction = render(rune_editor_core::LensParams {
+    let diffraction = render(darkrune_core::LensParams {
         diffraction: 1.0,
-        ..rune_editor_core::LensParams::default()
+        ..darkrune_core::LensParams::default()
     });
     let region_delta = |a: &[[f32; 3]], b: &[[f32; 3]], x0: usize, y0: usize| {
         let mut d = 0.0f32;
@@ -431,13 +428,13 @@ fn cpu_lens_sharpening_is_radial_and_diffraction_global() {
 #[test]
 fn cpu_highlight_recovery_rebuilds_clipped_red_ramp() {
     let img = develop_tools_test_image();
-    let opts = rune_editor_decode::ExportOptions::default();
+    let opts = darkrune_decode::ExportOptions::default();
     let render = |amount: f32| {
         let recipe = DevelopRecipe {
             highlight_recovery: amount,
             ..DevelopRecipe::default()
         };
-        rune_editor_decode::export::render_developed_srgb_f32(&img, &recipe, &opts)
+        darkrune_decode::export::render_developed_srgb_f32(&img, &recipe, &opts)
             .expect("render")
             .2
     };
@@ -513,10 +510,10 @@ fn max_creative_parity_diff_full(
 ) -> (f32, String) {
     let cam = ViewportCamera::default();
     let gpu_px = render_offscreen_rgba32f(device, queue, gpu, &cam, recipe, 96, 96);
-    let (cw, ch, cpu_srgb) = rune_editor_decode::export::render_developed_srgb_f32(
+    let (cw, ch, cpu_srgb) = darkrune_decode::export::render_developed_srgb_f32(
         img,
         recipe,
-        &rune_editor_decode::ExportOptions::default(),
+        &darkrune_decode::ExportOptions::default(),
     )
     .expect("render cpu creative parity");
     assert_eq!((cw, ch), (40, 40));
@@ -528,7 +525,7 @@ fn max_creative_parity_diff_full(
             let gp = gpu_px[((28 + y) * 96 + (28 + x)) as usize];
             let cp = cpu_srgb[(y * cw + x) as usize];
             for c in 0..3 {
-                let g = rune_editor_core::linear_to_srgb(gp[c]);
+                let g = darkrune_core::linear_to_srgb(gp[c]);
                 let d = (g - cp[c]).abs();
                 if d > max_diff {
                     max_diff = d;
@@ -542,7 +539,7 @@ fn max_creative_parity_diff_full(
 
 #[test]
 fn gpu_cpu_parity_creative_all_14_blend_modes_special8_and_blend_if() {
-    use rune_editor_core::creative::{
+    use darkrune_core::creative::{
         BlendIfRange, BlendMode, CreativeLayer, CreativeLayerKind, LightLeakStyle,
     };
 
@@ -592,11 +589,11 @@ fn gpu_cpu_parity_creative_all_14_blend_modes_special8_and_blend_if() {
 
 #[test]
 fn gpu_cpu_parity_creative_all_layer_kinds_masks_and_seeds() {
-    use rune_editor_core::creative::{
+    use darkrune_core::creative::{
         BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind, GradientStop,
         HalftonePattern, LightLeakStyle, TexturePassSpec, TextureStackMode,
     };
-    use rune_editor_core::{LayerMaskItem, MaskCombineOp, MaskShape};
+    use darkrune_core::{LayerMaskItem, MaskCombineOp, MaskShape};
 
     let Some((device, queue)) = require_gpu_device() else {
         return;
@@ -1247,16 +1244,16 @@ fn gpu_cpu_parity_creative_all_layer_kinds_masks_and_seeds() {
         diff_a < 2e-3 && diff_b < 2e-3,
         "Seeded parity failed: a={diff_a:.6} ({worst_a}), b={diff_b:.6} ({worst_b})"
     );
-    let (_, _, cpu_a) = rune_editor_decode::export::render_developed_srgb_f32(
+    let (_, _, cpu_a) = darkrune_decode::export::render_developed_srgb_f32(
         &img,
         &seed_a,
-        &rune_editor_decode::ExportOptions::default(),
+        &darkrune_decode::ExportOptions::default(),
     )
     .unwrap();
-    let (_, _, cpu_b) = rune_editor_decode::export::render_developed_srgb_f32(
+    let (_, _, cpu_b) = darkrune_decode::export::render_developed_srgb_f32(
         &img,
         &seed_b,
-        &rune_editor_decode::ExportOptions::default(),
+        &darkrune_decode::ExportOptions::default(),
     )
     .unwrap();
     let seed_delta = cpu_a
@@ -1349,10 +1346,10 @@ fn render_rect_creative_parity(
     let th = img.height + pad * 2;
     let cam = ViewportCamera::default();
     let gpu_px = render_offscreen_rgba32f(device, queue, gpu, &cam, recipe, tw, th);
-    let (cw, ch, cpu_srgb) = rune_editor_decode::export::render_developed_srgb_f32(
+    let (cw, ch, cpu_srgb) = darkrune_decode::export::render_developed_srgb_f32(
         img,
         recipe,
-        &rune_editor_decode::ExportOptions::default(),
+        &darkrune_decode::ExportOptions::default(),
     )
     .expect("render cpu rect parity");
     assert_eq!((cw, ch), (img.width, img.height));
@@ -1364,9 +1361,9 @@ fn render_rect_creative_parity(
         for x in 0..cw {
             let gp = gpu_px[((pad + y) * tw + (pad + x)) as usize];
             let gs = [
-                rune_editor_core::linear_to_srgb(gp[0]),
-                rune_editor_core::linear_to_srgb(gp[1]),
-                rune_editor_core::linear_to_srgb(gp[2]),
+                darkrune_core::linear_to_srgb(gp[0]),
+                darkrune_core::linear_to_srgb(gp[1]),
+                darkrune_core::linear_to_srgb(gp[2]),
             ];
             gpu_srgb.push(gs);
             let cp = cpu_srgb[(y * cw + x) as usize];
@@ -1384,7 +1381,7 @@ fn render_rect_creative_parity(
 
 #[test]
 fn gpu_cpu_parity_two_resolution_spatial_optics() {
-    use rune_editor_core::creative::{CreativeLayer, CreativeLayerKind};
+    use darkrune_core::creative::{CreativeLayer, CreativeLayerKind};
 
     let Some((device, queue)) = require_gpu_device() else {
         return;
@@ -1527,7 +1524,7 @@ fn gpu_cpu_parity_two_resolution_spatial_optics() {
 
 #[test]
 fn gpu_cpu_parity_nonsquare_border_special8_and_pre_blend_if() {
-    use rune_editor_core::creative::{
+    use darkrune_core::creative::{
         BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind, LightLeakStyle,
     };
 
@@ -1730,8 +1727,8 @@ fn gpu_cpu_parity_nonsquare_border_special8_and_pre_blend_if() {
 
 #[test]
 fn gpu_cpu_parity_layer_reorder_mask_cache_3item_masks_and_vram_hygiene() {
-    use rune_editor_core::creative::{CreativeLayer, CreativeLayerKind, GradientStop};
-    use rune_editor_core::{LayerMaskItem, MaskCombineOp, MaskShape};
+    use darkrune_core::creative::{CreativeLayer, CreativeLayerKind, GradientStop};
+    use darkrune_core::{LayerMaskItem, MaskCombineOp, MaskShape};
 
     let Some((device, queue)) = require_gpu_device() else {
         return;
@@ -2094,7 +2091,7 @@ fn viewport_adaptive_hdr_sizing_and_zoom_shrink() {
 #[test]
 fn proxy_with_native_dims_matches_fullres_detail_and_grain() {
     use crate::tests::render_offscreen_rgba32f_with_native_dims;
-    use rune_editor_core::{GrainType, LensParams};
+    use darkrune_core::{GrainType, LensParams};
 
     // Unit-check uniform packing & defensive guards first.
     let base_u = DevelopUniforms::build(
@@ -2165,8 +2162,8 @@ fn proxy_with_native_dims_matches_fullres_detail_and_grain() {
             for x in 12..116u32 {
                 let idx = ((28 + y) * tw + (28 + x)) as usize;
                 for c in 0..3 {
-                    let ga = rune_editor_core::linear_to_srgb(a[idx][c]);
-                    let gb = rune_editor_core::linear_to_srgb(b[idx][c]);
+                    let ga = darkrune_core::linear_to_srgb(a[idx][c]);
+                    let gb = darkrune_core::linear_to_srgb(b[idx][c]);
                     max_d = max_d.max((ga - gb).abs());
                 }
             }
@@ -2281,8 +2278,8 @@ fn proxy_with_native_dims_matches_fullres_detail_and_grain() {
 
 #[test]
 fn lazy_layer_mask_atlas_and_two_target_pingpong_parity() {
-    use rune_editor_core::creative::{CreativeLayer, CreativeLayerKind};
-    use rune_editor_core::{AdjustmentLayer, MaskShape};
+    use darkrune_core::creative::{CreativeLayer, CreativeLayerKind};
+    use darkrune_core::{AdjustmentLayer, MaskShape};
 
     let Some((device, queue)) = require_gpu_device() else {
         return;

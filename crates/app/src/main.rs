@@ -1,15 +1,15 @@
-//! Rune Darkroom — Anomaly OpenCode-styled, Apple macOS HIG-compliant GPU-accelerated
+//! Darkrune — Anomaly OpenCode-styled, Apple macOS HIG-compliant GPU-accelerated
 //! Capture One / Lightroom darkroom built on Rune.
 //!
 //! Run interactively:
-//!   cargo run -p rune-editor --release
+//!   cargo run -p darkrune --release
 //!
 //! Render headless verification snapshots:
-//!   ./target/release/rune-editor --chrome --snap darkroom.png --scene editorial
-//!   ./target/release/rune-editor --chrome --snap crop.png --scene crop
-//!   ./target/release/rune-editor --chrome --snap levels.png --scene levels
-//!   ./target/release/rune-editor --chrome --snap bw.png --scene bw
-//!   ./target/release/rune-editor --chrome --snap warnings.png --scene warnings
+//!   ./target/release/darkrune --chrome --snap darkroom.png --scene editorial
+//!   ./target/release/darkrune --chrome --snap crop.png --scene crop
+//!   ./target/release/darkrune --chrome --snap levels.png --scene levels
+//!   ./target/release/darkrune --chrome --snap bw.png --scene bw
+//!   ./target/release/darkrune --chrome --snap warnings.png --scene warnings
 
 mod albums_view;
 mod assist_ui;
@@ -60,20 +60,20 @@ mod workspace_edit_ui;
 mod workspace_state;
 mod workspace_toolbar_ui;
 
-use rune::{
-    Anim, App, AppSpec, CloseResponse, Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap,
-    MacColorSpace, MacWindowOptions, MagnifyEvent, Mods, Phase, PointerEvent, PrewarmEffects,
-    RotateEvent, Shape, Spring, SurfaceFit, Titlebar, Transition, Tx, WheelEvent, col, effect, el,
-    row, text,
-};
-use rune_editor_core::{
+use darkrune_core::{
     AdjustmentLayer, ClarityMethod, ColorTag, ColorWheel, CompositionGrid, CropAspect, CullFlag,
     CustomButtonAction, CustomButtonSpec, CustomPanelItem, CustomPanelSpec, FilmCurve,
     FilmNegativeParams, GrainType, HealMode, HealSpot, HslBand, InspectorSide, LayerMaskItem,
     LocalAdjustments, MaskCombineOp, MaskShape, ProcessingMode, PromptBox, PromptPoint, ToneCurves,
     ToolCardId, UserStyle, VignetteMethod, WbPreset, WorkspaceIconId, auto_levels,
 };
-use rune_editor_decode::{ExportColorSpace, WatermarkPosition};
+use darkrune_decode::{ExportColorSpace, WatermarkPosition};
+use rune::{
+    Anim, App, AppSpec, CloseResponse, Color, Cursor, Cx, Drag, El, Key, KeyEvent, LineCap,
+    MacColorSpace, MacWindowOptions, MagnifyEvent, Mods, Phase, PointerEvent, PrewarmEffects,
+    RotateEvent, Shape, Spring, SurfaceFit, Titlebar, Transition, Tx, WheelEvent, col, effect, el,
+    row, text,
+};
 use rune_kit::{Kit, TooltipAppearance, TooltipStyle};
 
 use crate::browser::grid_browser_view;
@@ -1265,7 +1265,7 @@ fn about_dialog_overlay(k: &Kit, win_size: (f32, f32)) -> El {
         col()
             .key("about-card")
             .role("dialog")
-            .label("About Rune Darkroom")
+            .label("About Darkrune")
             .w(dialog_w)
             .gap(space::XL)
             .padding(space::MODAL_PAD)
@@ -1278,7 +1278,7 @@ fn about_dialog_overlay(k: &Kit, win_size: (f32, f32)) -> El {
             .modal(true, |s: &mut AppState| s.show_about = false)
             .on_press(|_: &mut AppState| {})
             .child(
-                text("Rune Darkroom")
+                text("Darkrune")
                     .font(ty::dialog_title(k))
                     .color(theme.ink),
             )
@@ -1334,7 +1334,7 @@ fn close_confirm_overlay(k: &Kit, win_size: (f32, f32)) -> El {
                     .color(theme.ink),
             )
             .child(
-                text("Your develop adjustments have not been saved to a .rune-edit.json sidecar yet.")
+                text("Your develop adjustments have not been saved to a .darkrune-edit.json sidecar yet.")
                     .font(ty::dialog_body(k))
                     .color(theme.ink_muted)
                     .wrap(),
@@ -2351,7 +2351,7 @@ fn scene_crop_spiral(s: &mut AppState) {
     scene_crop(s);
     s.recipe.geometry.straighten_deg = 0.0;
     s.recipe.geometry.grid = CompositionGrid::GoldenSpiral;
-    s.recipe.geometry.grid_orientation = rune_editor_core::geometry::GRID_ORIENT_FLIP_H;
+    s.recipe.geometry.grid_orientation = darkrune_core::geometry::GRID_ORIENT_FLIP_H;
     s.grid_open = true;
     s.crop_open = false;
     s.rotate_open = false;
@@ -2543,7 +2543,7 @@ fn scene_settings(s: &mut AppState) {
     s.settings_section = SettingsSection::AgentMcp;
     s.settings_mcp_tools_open = false;
     s.mcp_request_count = 14;
-    s.mcp_last_activity = Some("rune_edit_photo • ok".to_owned());
+    s.mcp_last_activity = Some("darkrune_edit_photo • ok".to_owned());
     s.status_message = Some("Settings — Local MCP Server (2025-11-25)".to_owned());
 }
 
@@ -2698,7 +2698,7 @@ fn scene_layers_mask(s: &mut AppState) {
     let mut ai_layer = AdjustmentLayer::new_with_mask(
         "layer-2".to_owned(),
         "AI Subject Pop".to_owned(),
-        rune_editor_decode::generate_subject_mask(&s.image, false),
+        darkrune_decode::generate_subject_mask(&s.image, false),
     );
     ai_layer.adjustments = LocalAdjustments {
         exposure: 0.22,
@@ -3016,15 +3016,15 @@ fn scene_workspace_edit(s: &mut AppState) {
 fn scene_studio(s: &mut AppState) {
     s.set_workspace_mode(WorkspaceMode::Studio);
     let base = s.recipe.clone();
-    if let Ok(look) = rune_editor_core::resolve_look("portra_400_cotton", None) {
+    if let Ok(look) = darkrune_core::resolve_look("portra_400_cotton", None) {
         let mut next = base.clone();
-        if rune_editor_core::apply_look_with_seed(
+        if darkrune_core::apply_look_with_seed(
             &mut next,
             &look,
             1.0,
             Some("studio_scene"),
             true,
-            rune_editor_core::SeedOverride::UsePolicy,
+            darkrune_core::SeedOverride::UsePolicy,
         )
         .is_ok()
         {
@@ -3044,15 +3044,15 @@ fn scene_studio(s: &mut AppState) {
 fn scene_creative_stack(s: &mut AppState) {
     s.set_workspace_mode(WorkspaceMode::Studio);
     let base = s.recipe.clone();
-    if let Ok(look) = rune_editor_core::resolve_look("cinestill_800t_halation", None) {
+    if let Ok(look) = darkrune_core::resolve_look("cinestill_800t_halation", None) {
         let mut next = base.clone();
-        if rune_editor_core::apply_look_with_seed(
+        if darkrune_core::apply_look_with_seed(
             &mut next,
             &look,
             1.0,
             Some("creative_stack_scene"),
             true,
-            rune_editor_core::SeedOverride::UsePolicy,
+            darkrune_core::SeedOverride::UsePolicy,
         )
         .is_ok()
         {
@@ -3060,11 +3060,11 @@ fn scene_creative_stack(s: &mut AppState) {
             if let Some(tex) = next.creative_layers.iter_mut().find(|l| {
                 matches!(
                     l.kind,
-                    rune_editor_core::CreativeLayerKind::TextureStack { .. }
+                    darkrune_core::CreativeLayerKind::TextureStack { .. }
                 )
             }) {
                 tex.blend_if_underlying =
-                    Some(rune_editor_core::BlendIfRange::new(0.06, 0.22, 0.78, 0.94));
+                    Some(darkrune_core::BlendIfRange::new(0.06, 0.22, 0.78, 0.94));
                 selected_tex_id = Some(tex.id.clone());
             }
             if let Some(ref mut meta) = next.active_look {
@@ -3093,18 +3093,18 @@ fn scene_look_remix(s: &mut AppState) {
     s.set_workspace_mode(WorkspaceMode::Studio);
     let base = s.recipe.clone();
     if let (Ok(a), Ok(b)) = (
-        rune_editor_core::resolve_look("portra_400_cotton", None),
-        rune_editor_core::resolve_look("cyanotype_sunprint", None),
+        darkrune_core::resolve_look("portra_400_cotton", None),
+        darkrune_core::resolve_look("cyanotype_sunprint", None),
     ) {
-        let remixed = rune_editor_core::remix_looks(&a, &b, 0.5, None, None);
+        let remixed = darkrune_core::remix_looks(&a, &b, 0.5, None, None);
         let mut next = base.clone();
-        if rune_editor_core::apply_look_with_seed(
+        if darkrune_core::apply_look_with_seed(
             &mut next,
             &remixed,
             0.9,
             Some("remix_scene"),
             true,
-            rune_editor_core::SeedOverride::UsePolicy,
+            darkrune_core::SeedOverride::UsePolicy,
         )
         .is_ok()
         {
@@ -3117,9 +3117,8 @@ fn scene_look_remix(s: &mut AppState) {
             s.status_message = Some(format!("Look Remix • {remix_caption} + Creative Knowledge"));
         }
     }
-    let analysis =
-        rune_editor_core::analyze_linear_proxy(&s.image.histogram_proxy, &s.recipe, None);
-    s.studio.suggestions = rune_editor_core::suggest_looks_for_analysis(&analysis);
+    let analysis = darkrune_core::analyze_linear_proxy(&s.image.histogram_proxy, &s.recipe, None);
+    s.studio.suggestions = darkrune_core::suggest_looks_for_analysis(&analysis);
     s.studio.creative_stack_open = false;
     s.studio.look_gallery_open = true;
     s.studio.knowledge_open = true;
@@ -3254,12 +3253,7 @@ fn main() {
                 s.start_slideshow(4.0);
             }),
         ],
-        ..AppSpec::new(
-            "Rune Darkroom",
-            size::WINDOW_DEFAULT,
-            AppState::default,
-            view,
-        )
+        ..AppSpec::new("Darkrune", size::WINDOW_DEFAULT, AppState::default, view)
     };
 
     let headless_snap = std::env::args().any(|a| a == "--snap" || a.starts_with("--snap="));
@@ -3350,7 +3344,7 @@ fn main() {
             && !has_scene
             && let Some(interval) = slideshow_interval
         {
-            // `rd open --slideshow` without a path: run the slideshow over the current catalog.
+            // `dr open --slideshow` without a path: run the slideshow over the current catalog.
             handle.update_if(move |s, tx| {
                 s.start_slideshow_tx(interval, tx);
                 true

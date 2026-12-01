@@ -1,14 +1,14 @@
 //! Per-tool presets in the Tone Curve and Levels panels (Capture One "tool presets"):
-//! a collapsible "Presets" disclosure listing the shared `rune_editor_core::tool_presets`
+//! a collapsible "Presets" disclosure listing the shared `darkrune_core::tool_presets`
 //! tables (+ user curve presets) and a "Save current curve" row. CLI/MCP use the same tables.
 
-use rune::{El, TextEdit, Tx, col, row, text};
-use rune_editor_core::ToneCurves;
-use rune_editor_core::tool_presets::{
+use darkrune_core::ToneCurves;
+use darkrune_core::tool_presets::{
     BUILTIN_CURVE_PRESETS, BUILTIN_LEVELS_PRESETS, USER_CURVE_PRESET_PREFIX, UserCurvePreset,
     curve_preset_patch, default_curve_presets_dir, levels_preset_patch,
     list_user_curve_presets_in_dir, save_user_curve_preset_in_dir,
 };
+use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::state::AppState;
@@ -97,7 +97,7 @@ fn curves_match(a: &ToneCurves, b: &ToneCurves) -> bool {
 }
 
 fn resolved_builtin_curves(id: &str) -> Option<ToneCurves> {
-    let mut r = rune_editor_core::DevelopRecipe::default();
+    let mut r = darkrune_core::DevelopRecipe::default();
     curve_preset_patch(id, &default_curve_presets_dir())
         .ok()?
         .apply_to(&mut r, None)

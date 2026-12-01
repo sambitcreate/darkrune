@@ -10,7 +10,7 @@
 
 use std::time::Instant;
 
-use rune_editor_core::{
+use darkrune_core::{
     AiModelConfig, LAYER_MASK_TILE_SIZE, MaskShape, ModelId, PromptBox, PromptPoint,
     SegmentationEngine, SmartMaskPrompt, inspect_model_install, load_ai_model_config,
     rgb_to_hsl_and_lab,
@@ -891,9 +891,9 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use rune_editor_core::{
-        LAYER_MASK_TILE_SIZE, ModelId, ModelInstallState, PromptBox, PromptPoint,
-        RUNE_MODELS_DIR_ENV, SegmentationEngine, SmartMaskPrompt, inspect_model_install,
+    use darkrune_core::{
+        DARKRUNE_MODELS_DIR_ENV, LAYER_MASK_TILE_SIZE, ModelId, ModelInstallState, PromptBox,
+        PromptPoint, SegmentationEngine, SmartMaskPrompt, inspect_model_install,
     };
 
     use super::*;
@@ -917,14 +917,14 @@ mod tests {
                 .expect("clock")
                 .as_nanos();
             let dir = std::env::temp_dir().join(format!(
-                "rune_models_test_{label}_{}_{nanos}",
+                "darkrune_models_test_{label}_{}_{nanos}",
                 std::process::id()
             ));
             fs::create_dir_all(&dir).expect("create temp models dir");
-            let prev = std::env::var_os(RUNE_MODELS_DIR_ENV);
+            let prev = std::env::var_os(DARKRUNE_MODELS_DIR_ENV);
             // SAFETY: serialized via ENV_LOCK across tests in this crate.
             unsafe {
-                std::env::set_var(RUNE_MODELS_DIR_ENV, &dir);
+                std::env::set_var(DARKRUNE_MODELS_DIR_ENV, &dir);
             }
             Self { dir, prev }
         }
@@ -934,9 +934,9 @@ mod tests {
         fn drop(&mut self) {
             unsafe {
                 if let Some(ref prev) = self.prev {
-                    std::env::set_var(RUNE_MODELS_DIR_ENV, prev);
+                    std::env::set_var(DARKRUNE_MODELS_DIR_ENV, prev);
                 } else {
-                    std::env::remove_var(RUNE_MODELS_DIR_ENV);
+                    std::env::remove_var(DARKRUNE_MODELS_DIR_ENV);
                 }
             }
             let _ = fs::remove_dir_all(&self.dir);
@@ -1293,7 +1293,7 @@ mod tests {
         // 2. Broken symlink at model_dir(id) must be rejected by remove_model & setup_model_from_local_dir.
         #[cfg(unix)]
         {
-            let target_dir = rune_editor_core::model_dir(ModelId::Sam21HieraTinyFp16);
+            let target_dir = darkrune_core::model_dir(ModelId::Sam21HieraTinyFp16);
             std::os::unix::fs::symlink(scoped.dir.join("nonexistent_target"), &target_dir)
                 .expect("create broken symlink");
             let err = remove_model(ModelId::Sam21HieraTinyFp16)

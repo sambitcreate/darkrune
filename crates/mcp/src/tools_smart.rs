@@ -1,20 +1,20 @@
-//! MCP `rune_smart_adjust` — Capture One-style Smart Adjustments (match exposure / WB of
+//! MCP `darkrune_smart_adjust` — Capture One-style Smart Adjustments (match exposure / WB of
 //! target photos to a reference photo). Child module of `tools` so it shares the proxy cache,
 //! target resolution (live GUI canvas aware), and sidecar provenance rules.
 
-use rune_editor_core::smart::{SmartAdjustOptions, smart_match, smart_reference};
+use darkrune_core::smart::{SmartAdjustOptions, smart_match, smart_reference};
 use serde_json::{Value, json};
 
 use super::*;
 
-/// Maximum number of targets per `rune_smart_adjust` call (untrusted-input bound).
+/// Maximum number of targets per `darkrune_smart_adjust` call (untrusted-input bound).
 pub(crate) const MAX_SMART_TARGETS: usize = 64;
 
 pub(crate) fn smart_tool_definition() -> ToolDef {
     ToolDef {
-        name: "rune_smart_adjust",
+        name: "darkrune_smart_adjust",
         title: "Smart Adjustments (Match Exposure & White Balance to Reference)",
-        description: "Capture One-style Smart Adjustments: measures the developed perceptual brightness (trimmed-mean log luminance on midtones) and neutral balance (grey-world/white-patch hybrid) of a `reference` photo and solves `exposure` (and with `wb: true` also `temperature`/`tint`) for each target so it matches. Omit `reference` to use the active GUI photo; omit `targets` to adjust the active GUI photo. Writes `.rune-edit.json` sidecars with history (or updates the live canvas with Cmd+Z undo); `dry_run: true` only reports.",
+        description: "Capture One-style Smart Adjustments: measures the developed perceptual brightness (trimmed-mean log luminance on midtones) and neutral balance (grey-world/white-patch hybrid) of a `reference` photo and solves `exposure` (and with `wb: true` also `temperature`/`tint`) for each target so it matches. Omit `reference` to use the active GUI photo; omit `targets` to adjust the active GUI photo. Writes `.darkrune-edit.json` sidecars with history (or updates the live canvas with Cmd+Z undo); `dry_run: true` only reports.",
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -50,8 +50,8 @@ pub(crate) fn apply_mcp_auto(
     img: &LinearImage,
     recipe: &mut DevelopRecipe,
     src_dims: Option<[u32; 2]>,
-) -> Result<Option<rune_editor_core::auto_adjust::AutoAdjustOutcome>, Value> {
-    use rune_editor_core::auto_adjust::{
+) -> Result<Option<darkrune_core::auto_adjust::AutoAdjustOutcome>, Value> {
+    use darkrune_core::auto_adjust::{
         AUTO_MODE_HELP, AnalysisImage, AutoAdjustSettings, parse_auto_tools, resolve_auto_modes,
         run_auto_tools,
     };
@@ -117,7 +117,7 @@ pub(crate) fn apply_mcp_levels_pick(
     img: &LinearImage,
     recipe: &mut DevelopRecipe,
 ) -> Result<(), Value> {
-    use rune_editor_core::auto_adjust::{LevelsPickChannel, LevelsPickRequest, levels_from_picks};
+    use darkrune_core::auto_adjust::{LevelsPickChannel, LevelsPickRequest, levels_from_picks};
     let Some(lp) = args.get("levels_pick") else {
         return Ok(());
     };
@@ -199,7 +199,7 @@ impl McpService {
         if let Some(bad) = obj.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
             return tool_err(
                 "UNKNOWN_ARGUMENT",
-                format!("Unknown argument '{bad}' on rune_smart_adjust."),
+                format!("Unknown argument '{bad}' on darkrune_smart_adjust."),
                 None,
             );
         }
@@ -435,11 +435,11 @@ mod tests {
     use super::MAX_SMART_TARGETS;
     use crate::protocol::JsonRpcRequest;
     use crate::{HeadlessHostBridge, McpService};
-    use rune_editor_core::{DevelopRecipe, PhotoMeta};
-    use rune_editor_decode::{ExportFormat, ExportOptions, export_image_with_options};
+    use darkrune_core::{DevelopRecipe, PhotoMeta};
+    use darkrune_decode::{ExportFormat, ExportOptions, export_image_with_options};
 
     fn write_png(path: &std::path::Path, exposure: f32) {
-        let img = rune_editor_decode::generate_demo_hdr_scene(192, 128);
+        let img = darkrune_decode::generate_demo_hdr_scene(192, 128);
         let recipe = DevelopRecipe {
             exposure,
             ..DevelopRecipe::default()
@@ -459,7 +459,7 @@ mod tests {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(1)),
             method: "tools/call".to_owned(),
-            params: Some(json!({ "name": "rune_smart_adjust", "arguments": args })),
+            params: Some(json!({ "name": "darkrune_smart_adjust", "arguments": args })),
         })
         .expect("response")["result"]
             .clone()
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn smart_adjust_tool_matches_and_validates() {
-        let dir = std::env::temp_dir().join(format!("rune_mcp_smart_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("darkrune_mcp_smart_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let reference = dir.join("ref.png");
         let bright = dir.join("bright.png");
@@ -519,7 +519,7 @@ mod tests {
             call(&svc, json!({ "reference": r, "targets": [b], "bogus": 1 }))["isError"],
             true
         );
-        let before = std::fs::read(bright.with_file_name("bright.png.rune-edit.json")).ok();
+        let before = std::fs::read(bright.with_file_name("bright.png.darkrune-edit.json")).ok();
         assert_eq!(
             call(
                 &svc,
@@ -528,7 +528,7 @@ mod tests {
             true
         );
         assert_eq!(
-            std::fs::read(bright.with_file_name("bright.png.rune-edit.json")).ok(),
+            std::fs::read(bright.with_file_name("bright.png.darkrune-edit.json")).ok(),
             before
         );
         assert_eq!(
@@ -563,7 +563,7 @@ mod tests {
                 px[i + 3] = f16::from_f32(1.0);
             }
         }
-        let img = rune_editor_decode::LinearImage {
+        let img = darkrune_decode::LinearImage {
             width: w,
             height: h,
             rgba16f: px,
@@ -589,7 +589,7 @@ mod tests {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(2)),
             method: "tools/call".to_owned(),
-            params: Some(json!({ "name": "rune_edit_photo", "arguments": args })),
+            params: Some(json!({ "name": "darkrune_edit_photo", "arguments": args })),
         })
         .expect("response")["result"]
             .clone()
@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn edit_photo_auto_rotate_and_configurable_all() {
-        let dir = std::env::temp_dir().join(format!("rune_mcp_auto_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("darkrune_mcp_auto_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let photo = dir.join("tilted.png");
         write_rotated_grid(&photo, 480, 320, -3.0);
@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn edit_photo_levels_pick_validates_and_applies() {
-        let dir = std::env::temp_dir().join(format!("rune_mcp_levels_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("darkrune_mcp_levels_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let photo = dir.join("grid.png");
         write_rotated_grid(&photo, 480, 320, 0.0);

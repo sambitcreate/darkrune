@@ -370,8 +370,8 @@ fn darkroom_inspector_rail_and_tabs_light_dark_plus_secondary_views() {
 fn audit_perf_and_dead_ui_regressions() {
     use crate::state::{CursorColorReadout, InspectorTab, PersistedAppSettings};
     use crate::ui::AmbientLightingMode;
+    use darkrune_core::{CompositionGrid, CropAspect};
     use rune::ChromeInsets;
-    use rune_editor_core::{CompositionGrid, CropAspect};
 
     // 1. Live slider drag moves isolate inspector rebuilds from toolbar, filmstrip & status bar.
     let mut s = AppState::default();

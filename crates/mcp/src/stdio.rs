@@ -1,4 +1,4 @@
-//! Stdio MCP `2025-11-25` transport (`rd mcp`) — newline-delimited JSON-RPC 2.0
+//! Stdio MCP `2025-11-25` transport (`dr mcp`) — newline-delimited JSON-RPC 2.0
 //! over `stdin` / `stdout` (zero non-JSON output on stdout).
 
 use std::io::{self, BufRead, Read, Write};

@@ -1,22 +1,22 @@
 [package]
-name = "rune-editor-cli"
+name = "darkrune-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Agent-first, non-destructive RAW & photo editing CLI (`rd`) for Rune Darkroom."
+description = "Agent-first, non-destructive RAW & photo editing CLI (`dr`) for Darkrune."
 
 [[bin]]
-name = "rd"
+name = "dr"
 path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 rayon = "1"
-rune-editor-core.workspace = true
-rune-editor-decode.workspace = true
-rune-editor-mcp.workspace = true
+darkrune-core.workspace = true
+darkrune-decode.workspace = true
+darkrune-mcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

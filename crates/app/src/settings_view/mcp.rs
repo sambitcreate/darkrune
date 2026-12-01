@@ -1,7 +1,7 @@
 //! Settings Section 5 (`Local MCP Server`).
 
+use darkrune_mcp::{MCP_PROTOCOL_LATEST, McpSettings};
 use rune::{El, Haptic, col, el, icon, row, text};
-use rune_editor_mcp::{MCP_PROTOCOL_LATEST, McpSettings};
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, McpClientGuide};
@@ -13,7 +13,7 @@ use crate::ui::{
 };
 use crate::widgets::info_badge;
 
-use super::{recessed_code_block, resolve_rd_binary_display, section_header};
+use super::{recessed_code_block, resolve_dr_binary_display, section_header};
 
 const PORT_PRESETS: [u16; 3] = [37420, 37421, 38080];
 
@@ -21,7 +21,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
     let k = &theme.kit;
     let running = s.is_mcp_running();
     let endpoint = s.mcp_settings.endpoint_url();
-    let param_count = rune_editor_core::all_param_descriptors().len();
+    let param_count = darkrune_core::all_param_descriptors().len();
 
     let status_pill = StudioBadge::new(if running {
         format!("Running · 127.0.0.1:{}", s.mcp_settings.port)
@@ -47,8 +47,8 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
     let mcp_tip = InfoTip {
         title: "Local MCP Server (2025-11-25)",
         shortcut: Some("⌘,"),
-        description: "Exposes Rune Darkroom over Streamable HTTP on 127.0.0.1 so AI agents can inspect, analyze, preview, and non-destructively edit photos on your behalf.",
-        cli_key: "rd mcp --http --port 37420  ·  127.0.0.1 loopback only",
+        description: "Exposes Darkrune over Streamable HTTP on 127.0.0.1 so AI agents can inspect, analyze, preview, and non-destructively edit photos on your behalf.",
+        cli_key: "dr mcp --http --port 37420  ·  127.0.0.1 loopback only",
         tier: "Settings · MCP",
     };
 
@@ -154,7 +154,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
         None => format!(
             "{} tool call(s) · {MCP_PROTOCOL_LATEST} · {} tools · {param_count} synced params",
             s.mcp_request_count,
-            rune_editor_mcp::tool_definitions().len()
+            darkrune_mcp::tool_definitions().len()
         ),
     };
 
@@ -328,7 +328,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
         s.mcp_client_guide,
         vec![
             StudioSegment::new(McpClientGuide::StreamableHttp, "Streamable HTTP"),
-            StudioSegment::new(McpClientGuide::StdioCli, "Stdio (rd mcp)"),
+            StudioSegment::new(McpClientGuide::StdioCli, "Stdio (dr mcp)"),
             StudioSegment::new(McpClientGuide::SkillMd, "SKILL.md"),
         ],
     )
@@ -341,7 +341,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
     })
     .build(theme);
 
-    let rd_path = resolve_rd_binary_display();
+    let dr_path = resolve_dr_binary_display();
     let (guide_title, snippet, copy_tag) = match s.mcp_client_guide {
         McpClientGuide::StreamableHttp => (
             "Antigravity, Claude Code, Cursor & Windsurf (Live GUI)",
@@ -350,13 +350,13 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
         ),
         McpClientGuide::StdioCli => (
             "Claude Desktop, Codex & Headless Agents (Stdio)",
-            McpSettings::stdio_client_snippet(&rd_path),
+            McpSettings::stdio_client_snippet(&dr_path),
             "stdio_cfg",
         ),
         McpClientGuide::SkillMd => (
             "Official Agent Skill Path (SKILL.md)",
             format!(
-                "# Agent Skill Path\nskills/rune-darkroom/SKILL.md\n\n# Verify CLI schema discovery:\n{rd_path} schema recipe"
+                "# Agent Skill Path\nskills/darkrune/SKILL.md\n\n# Verify CLI schema discovery:\n{dr_path} schema recipe"
             ),
             "skill_cfg",
         ),
@@ -383,8 +383,8 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
     let connect_tip = InfoTip {
         title: "Quick Connect AI Agents",
         shortcut: None,
-        description: "Choose Streamable HTTP for live GUI editing with ⌘Z undo, Stdio (`rd mcp`) for headless automation, or point agents to `skills/rune-darkroom/SKILL.md`.",
-        cli_key: "skills/rune-darkroom/SKILL.md  ·  rd mcp",
+        description: "Choose Streamable HTTP for live GUI editing with ⌘Z undo, Stdio (`dr mcp`) for headless automation, or point agents to `skills/darkrune/SKILL.md`.",
+        cli_key: "skills/darkrune/SKILL.md  ·  dr mcp",
         tier: "Settings · Agents",
     };
 
@@ -448,34 +448,46 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
 
 fn tool_grid_summary(theme: &StudioTheme) -> El {
     let k = &theme.kit;
-    let param_count = rune_editor_core::all_param_descriptors().len();
+    let param_count = darkrune_core::all_param_descriptors().len();
     let schema_desc = format!("Read-only · {param_count} synced develop params");
     let items: [(&str, &str); 10] = [
-        ("rune_get_schema", schema_desc.as_str()),
+        ("darkrune_get_schema", schema_desc.as_str()),
         (
-            "rune_inspect_photo",
+            "darkrune_inspect_photo",
             "EXIF metadata, rating, flag, recipe diff",
         ),
-        ("rune_analyze_photo", "DR, clipping %, Lab cast, skin guard"),
-        ("rune_edit_photo", "Non-destructive patch, preset blend, ⌘Z"),
         (
-            "rune_preview_photo",
+            "darkrune_analyze_photo",
+            "DR, clipping %, Lab cast, skin guard",
+        ),
+        (
+            "darkrune_edit_photo",
+            "Non-destructive patch, preset blend, ⌘Z",
+        ),
+        (
+            "darkrune_preview_photo",
             "Inline base64 JPEG preview + clip stats",
         ),
-        ("rune_diff_photo", "Exact CIEDE2000 perceptual & clip delta"),
         (
-            "rune_cull_or_export",
+            "darkrune_diff_photo",
+            "Exact CIEDE2000 perceptual & clip delta",
+        ),
+        (
+            "darkrune_cull_or_export",
             "Stars, flags, tags, watermark & export",
         ),
         (
-            "rune_manage_workflow",
+            "darkrune_manage_workflow",
             "Variants, styles, profiles & clipboard",
         ),
         (
-            "rune_edit_layers",
+            "darkrune_edit_layers",
             "AI masks, heal, clone & gradient layers",
         ),
-        ("rune_models", "Manage AI engines & SAM 2.1 / SAM 3 ONNX"),
+        (
+            "darkrune_models",
+            "Manage AI engines & SAM 2.1 / SAM 3 ONNX",
+        ),
     ];
 
     let tool_tile = |name: &str, desc: &str| {

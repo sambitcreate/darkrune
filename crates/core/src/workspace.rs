@@ -1,7 +1,7 @@
 //! Customizable workspace layout schema and atomic `settings.json` persistence.
 //!
-//! Strictly app-level UI layout preferences (`~/.config/rune-darkroom/settings.json`
-//! under the top-level `"workspace"` key). Never touches `DevelopRecipe` or `.rune-edit.json`.
+//! Strictly app-level UI layout preferences (`~/.config/darkrune/settings.json`
+//! under the top-level `"workspace"` key). Never touches `DevelopRecipe` or `.darkrune-edit.json`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -615,7 +615,7 @@ impl WorkspaceLayoutConfig {
         Some(
             PathBuf::from(home)
                 .join(".config")
-                .join("rune-darkroom")
+                .join("darkrune")
                 .join("settings.json"),
         )
     }

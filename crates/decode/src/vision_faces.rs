@@ -2,7 +2,7 @@
 //! sharpness). On macOS this uses Apple Vision `VNDetectFaceLandmarksRequest` (on-device, no
 //! download); elsewhere it reports [`FaceDetection::Unavailable`] so callers degrade cleanly.
 
-use rune_editor_core::cull_score::{FaceDetection, FaceEyes};
+use darkrune_core::cull_score::{FaceDetection, FaceEyes};
 
 use crate::LinearImage;
 
@@ -44,6 +44,7 @@ pub fn detect_faces(image: &LinearImage) -> (FaceDetection, Vec<FaceEyes>) {
 
 #[cfg(target_os = "macos")]
 mod apple {
+    use darkrune_core::cull_score::{FaceEyes, NormRect};
     use objc2::AllocAnyThread;
     use objc2::rc::autoreleasepool;
     use objc2::runtime::{AnyClass, AnyObject};
@@ -52,7 +53,6 @@ mod apple {
         VNDetectFaceLandmarksRequest, VNFaceLandmarkRegion2D, VNImageOption, VNImageRequestHandler,
         VNRequest,
     };
-    use rune_editor_core::cull_score::{FaceEyes, NormRect};
 
     use super::{FACE_DETECT_EDGE, MAX_FACES};
     use crate::LinearImage;

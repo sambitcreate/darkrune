@@ -1,8 +1,8 @@
 //! Auto Dust Removal (Capture One 16.2+ "Remove Dust"): finds sensor-dust shadows — small,
 //! low-contrast, roughly circular darkened blobs on smooth regions — and turns them into the
 //! existing Spot Heal stamps ([`HealSpot`]), so GPU ↔ CPU parity comes for free from the heal
-//! pipeline. Shared by the GUI "Remove Dust" button (⌥O), `rd heal auto-dust`, and MCP
-//! `rune_cull_assist` `detect_dust` / `copy_dust`.
+//! pipeline. Shared by the GUI "Remove Dust" button (⌥O), `dr heal auto-dust`, and MCP
+//! `darkrune_cull_assist` `detect_dust` / `copy_dust`.
 //!
 //! Detection runs on a linear luminance plane (dust attenuates light multiplicatively, so the
 //! relative darkening `(background − pixel) / background` is exposure independent):

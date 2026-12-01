@@ -26,7 +26,7 @@ fn srgba_u8(r: u8, g: u8, b: u8, a: f32) -> Color {
     srgb_u8(r, g, b).alpha(a)
 }
 
-/// Complete resolved dual Light/Dark theme for Rune Darkroom's Custom Studio UI.
+/// Complete resolved dual Light/Dark theme for Darkrune's Custom Studio UI.
 #[derive(Clone, Debug)]
 pub struct StudioTheme {
     /// Customized `rune_kit::Kit` matching the active Light/Dark palette, accent, radii, and elevation.

@@ -1,12 +1,12 @@
-//! Hermetic integration tests for `rd creative`, `rd fx`, `rd look`, and `rd batch run`
+//! Hermetic integration tests for `dr creative`, `dr fx`, `dr look`, and `dr batch run`
 //! (`EditOp::ApplyLook` / `EditOp::RemixLook`), running in isolated temp dirs via `XDG_CONFIG_HOME`
-//! so the user's real `~/.config/rune-darkroom` is never touched.
+//! so the user's real `~/.config/darkrune` is never touched.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rune_editor_core::PhotoMeta;
+use darkrune_core::PhotoMeta;
 use serde_json::{Value, json};
 
 fn unique_temp_dir(tag: &str) -> PathBuf {
@@ -15,7 +15,7 @@ fn unique_temp_dir(tag: &str) -> PathBuf {
         .unwrap_or_default()
         .as_nanos();
     let dir = std::env::temp_dir().join(format!(
-        "rune-cli-creative-{tag}-{}-{nanos}",
+        "darkrune-cli-creative-{tag}-{}-{nanos}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).expect("create temp dir");
@@ -24,7 +24,7 @@ fn unique_temp_dir(tag: &str) -> PathBuf {
 
 fn write_tiny_png(path: &Path) {
     // Valid 4x4 8-bit RGB PNG generated with miniz_oxide-free standard image crate or minimal valid PNG bytes.
-    // Using image crate via rune_editor_decode? No extra dev-dep needed: construct a valid 2x2 grayscale PNG!
+    // Using image crate via darkrune_decode? No extra dev-dep needed: construct a valid 2x2 grayscale PNG!
     // IHDR: 2x2, bit depth 8, color type 0 (grayscale)
     let mut png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     fn push_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
@@ -73,16 +73,16 @@ fn write_tiny_png(path: &Path) {
     std::fs::write(path, png).expect("write tiny png");
 }
 
-fn rd_cmd(xdg: &Path, args: &[&str]) -> (bool, Value) {
-    let out = Command::new(env!("CARGO_BIN_EXE_rd"))
+fn dr_cmd(xdg: &Path, args: &[&str]) -> (bool, Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_dr"))
         .env("XDG_CONFIG_HOME", xdg)
         .args(["--format", "json"])
         .args(args)
         .output()
-        .expect("run rd");
+        .expect("run dr");
     let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
-            "rd {args:?} invalid JSON ({e}): stdout={}, stderr={}",
+            "dr {args:?} invalid JSON ({e}): stdout={}, stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         )
@@ -99,11 +99,11 @@ fn cli_creative_kb_and_textures_hermetic() {
     write_tiny_png(&photo);
     write_tiny_png(&custom_tex);
 
-    let (ok, list) = rd_cmd(&xdg, &["creative", "kb", "list", "--category", "film"]);
+    let (ok, list) = dr_cmd(&xdg, &["creative", "kb", "list", "--category", "film"]);
     assert!(ok, "{list}");
     assert_eq!(list["data"]["film_stocks"].as_array().unwrap().len(), 20);
 
-    let (ok, search) = rd_cmd(
+    let (ok, search) = dr_cmd(
         &xdg,
         &[
             "creative",
@@ -122,14 +122,14 @@ fn cli_creative_kb_and_textures_hermetic() {
             .is_empty()
     );
 
-    let (ok, show) = rd_cmd(
+    let (ok, show) = dr_cmd(
         &xdg,
         &["creative", "kb", "show", "special_eight_fill_vs_opacity"],
     );
     assert!(ok, "{show}");
     assert_eq!(show["data"]["category"], "recipe_rule");
 
-    let (ok, suggest) = rd_cmd(
+    let (ok, suggest) = dr_cmd(
         &xdg,
         &["creative", "kb", "suggest", photo.to_str().unwrap()],
     );
@@ -141,19 +141,19 @@ fn cli_creative_kb_and_textures_hermetic() {
             .is_empty()
     );
 
-    let (ok, tex_list) = rd_cmd(
+    let (ok, tex_list) = dr_cmd(
         &xdg,
         &["creative", "textures", "list", "--category", "paper"],
     );
     assert!(ok, "{tex_list}");
     assert_eq!(tex_list["data"]["count"], 4);
 
-    let (ok, tex_show) = rd_cmd(&xdg, &["creative", "textures", "show", "paper_cotton_rag"]);
+    let (ok, tex_show) = dr_cmd(&xdg, &["creative", "textures", "show", "paper_cotton_rag"]);
     assert!(ok, "{tex_show}");
     assert_eq!(tex_show["data"]["tile_stats"]["width"], 512);
 
     // Import custom PNG texture hermetically into XDG_CONFIG_HOME
-    let (ok, tex_imp) = rd_cmd(
+    let (ok, tex_imp) = dr_cmd(
         &xdg,
         &[
             "creative",
@@ -166,10 +166,7 @@ fn cli_creative_kb_and_textures_hermetic() {
     );
     assert!(ok, "{tex_imp}");
     assert_eq!(tex_imp["data"]["id"], "user:studio_linen");
-    assert!(
-        xdg.join("rune-darkroom/textures/studio_linen.png")
-            .is_file()
-    );
+    assert!(xdg.join("darkrune/textures/studio_linen.png").is_file());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -183,13 +180,13 @@ fn cli_fx_stack_lifecycle_and_dry_run() {
     let p = photo.to_str().unwrap();
 
     // Dry-run add must not create a sidecar
-    let (ok, dry) = rd_cmd(&xdg, &["--dry-run", "fx", "add", p, "--type", "halation"]);
+    let (ok, dry) = dr_cmd(&xdg, &["--dry-run", "fx", "add", p, "--type", "halation"]);
     assert!(ok, "{dry}");
     assert_eq!(dry["dry_run"], true);
     assert!(PhotoMeta::load_sidecar(&photo).unwrap().is_none());
 
     // Real add: halation + texture_stack with blend-if and Special-8 fill
-    let (ok, a1) = rd_cmd(
+    let (ok, a1) = dr_cmd(
         &xdg,
         &[
             "fx",
@@ -208,7 +205,7 @@ fn cli_fx_stack_lifecycle_and_dry_run() {
     assert!(ok, "{a1}");
     assert_eq!(a1["data"]["layer_count"], 1);
 
-    let (ok, a2) = rd_cmd(
+    let (ok, a2) = dr_cmd(
         &xdg,
         &[
             "fx",
@@ -236,7 +233,7 @@ fn cli_fx_stack_lifecycle_and_dry_run() {
     assert_eq!(a2["data"]["layer_count"], 2);
 
     // Update, reorder, mask-add, reroll, list, remove, clear
-    let (ok, upd) = rd_cmd(
+    let (ok, upd) = dr_cmd(
         &xdg,
         &[
             "fx",
@@ -253,11 +250,11 @@ fn cli_fx_stack_lifecycle_and_dry_run() {
     assert!(ok, "{upd}");
     assert_eq!(upd["data"]["layer"]["enabled"], false);
 
-    let (ok, reord) = rd_cmd(&xdg, &["fx", "reorder", p, "--from", "1", "--to", "0"]);
+    let (ok, reord) = dr_cmd(&xdg, &["fx", "reorder", p, "--from", "1", "--to", "0"]);
     assert!(ok, "{reord}");
     assert_eq!(reord["data"]["layers"][0]["type"], "texture_stack");
 
-    let (ok, mask) = rd_cmd(
+    let (ok, mask) = dr_cmd(
         &xdg,
         &[
             "fx", "mask-add", p, "--index", "0", "--kind", "radial", "--op", "subtract",
@@ -266,19 +263,19 @@ fn cli_fx_stack_lifecycle_and_dry_run() {
     assert!(ok, "{mask}");
     assert_eq!(mask["data"]["mask_count"], 1);
 
-    let (ok, reroll) = rd_cmd(&xdg, &["fx", "reroll", p, "--seed", "999"]);
+    let (ok, reroll) = dr_cmd(&xdg, &["fx", "reroll", p, "--seed", "999"]);
     assert!(ok, "{reroll}");
     assert_eq!(reroll["data"]["look_seed"], 999);
 
-    let (ok, list) = rd_cmd(&xdg, &["fx", "list", p]);
+    let (ok, list) = dr_cmd(&xdg, &["fx", "list", p]);
     assert!(ok, "{list}");
     assert_eq!(list["data"]["layer_count"], 2);
 
-    let (ok, rem) = rd_cmd(&xdg, &["fx", "remove", p, "--index", "0"]);
+    let (ok, rem) = dr_cmd(&xdg, &["fx", "remove", p, "--index", "0"]);
     assert!(ok, "{rem}");
     assert_eq!(rem["data"]["layer_count"], 1);
 
-    let (ok, clr) = rd_cmd(&xdg, &["fx", "clear", p]);
+    let (ok, clr) = dr_cmd(&xdg, &["fx", "clear", p]);
     assert!(ok, "{clr}");
     assert_eq!(clr["data"]["cleared_count"], 1);
 
@@ -297,12 +294,12 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
     let s2 = p2.to_str().unwrap();
 
     // List built-in looks
-    let (ok, list) = rd_cmd(&xdg, &["look", "list"]);
+    let (ok, list) = dr_cmd(&xdg, &["look", "list"]);
     assert!(ok, "{list}");
     assert_eq!(list["data"]["count"], 14);
 
     // Apply built-in look across 2 photos with deterministic per-photo seeding
-    let (ok, app) = rd_cmd(
+    let (ok, app) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -323,8 +320,8 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
         "per-photo seeds must differ deterministically across frames"
     );
 
-    // Save photo 1 as a custom repeatable .rlook.json Look
-    let (ok, saved) = rd_cmd(
+    // Save photo 1 as a custom repeatable .drlook.json Look
+    let (ok, saved) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -345,9 +342,9 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
     assert!(ok, "{saved}");
     assert_eq!(saved["data"]["id"], "editorial_cotton_test");
 
-    // Export to .rlook.json (refuse non-.rlook.json)
+    // Export to .drlook.json (refuse non-.drlook.json)
     let bad_out = tmp.join("nope.json");
-    let (ok_bad, _) = rd_cmd(
+    let (ok_bad, _) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -357,10 +354,10 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
             bad_out.to_str().unwrap(),
         ],
     );
-    assert!(!ok_bad, "export must require .rlook.json extension");
+    assert!(!ok_bad, "export must require .drlook.json extension");
 
-    let good_out = tmp.join("shared.rlook.json");
-    let (ok, exp) = rd_cmd(
+    let good_out = tmp.join("shared.drlook.json");
+    let (ok, exp) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -374,7 +371,7 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
     assert!(good_out.is_file());
 
     // Import under a new name
-    let (ok, imp) = rd_cmd(
+    let (ok, imp) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -388,7 +385,7 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
     assert_eq!(imp["data"]["id"], "reimported_look");
 
     // Remix & Randomize
-    let (ok, remix) = rd_cmd(
+    let (ok, remix) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -403,22 +400,19 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
         ],
     );
     assert!(ok, "{remix}");
-    assert!(
-        xdg.join("rune-darkroom/looks/warm_neon.rlook.json")
-            .is_file()
-    );
+    assert!(xdg.join("darkrune/looks/warm_neon.drlook.json").is_file());
 
-    let (ok, rand) = rd_cmd(
+    let (ok, rand) = dr_cmd(
         &xdg,
         &["look", "randomize", s2, "--scope", "subtle", "--seed", "77"],
     );
     assert!(ok, "{rand}");
 
     // Delete user look
-    let (ok, del) = rd_cmd(&xdg, &["look", "delete", "reimported_look"]);
+    let (ok, del) = dr_cmd(&xdg, &["look", "delete", "reimported_look"]);
     assert!(ok, "{del}");
 
-    // Declarative `rd batch run` using EditOp::ApplyLook and EditOp::RemixLook
+    // Declarative `dr batch run` using EditOp::ApplyLook and EditOp::RemixLook
     let batch_dir = tmp.join("batch");
     std::fs::create_dir_all(&batch_dir).unwrap();
     let bp1 = batch_dir.join("b1.png");
@@ -444,7 +438,7 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
     });
     std::fs::write(&job_path, serde_json::to_string_pretty(&job).unwrap()).unwrap();
 
-    let batch_out = Command::new(env!("CARGO_BIN_EXE_rd"))
+    let batch_out = Command::new(env!("CARGO_BIN_EXE_dr"))
         .env("XDG_CONFIG_HOME", &xdg)
         .args([
             "--format",
@@ -454,7 +448,7 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
             job_path.to_str().unwrap(),
         ])
         .output()
-        .expect("run rd batch");
+        .expect("run dr batch");
     assert!(
         batch_out.status.success(),
         "batch failed: {}",
@@ -468,12 +462,12 @@ fn cli_look_save_apply_remix_export_import_and_batch() {
         "batch remix_look must assign distinct deterministic per-photo seeds"
     );
 
-    // Discovery checks: rd cli search, rd capabilities, rd schema commands
-    let (ok, cap) = rd_cmd(&xdg, &["capabilities"]);
+    // Discovery checks: dr cli search, dr capabilities, dr schema commands
+    let (ok, cap) = dr_cmd(&xdg, &["capabilities"]);
     assert!(ok, "{cap}");
     assert_eq!(cap["data"]["builtin_looks"].as_array().unwrap().len(), 14);
 
-    let (ok, srch) = rd_cmd(&xdg, &["cli", "search", "rlook"]);
+    let (ok, srch) = dr_cmd(&xdg, &["cli", "search", "drlook"]);
     assert!(ok, "{srch}");
     assert!(!srch["data"]["commands"].as_array().unwrap().is_empty());
 
@@ -495,8 +489,8 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
     write_tiny_png(&photo_b);
     write_tiny_png(&custom_tex);
 
-    // 1. `rd fx schema` returns 14 kinds and 17 blend modes (incl. Special-8 vivid_light/linear_light/hard_mix)
-    let (ok, schema) = rd_cmd(&xdg, &["fx", "schema"]);
+    // 1. `dr fx schema` returns 14 kinds and 17 blend modes (incl. Special-8 vivid_light/linear_light/hard_mix)
+    let (ok, schema) = dr_cmd(&xdg, &["fx", "schema"]);
     assert!(ok, "{schema}");
     assert_eq!(schema["data"]["kinds"].as_array().unwrap().len(), 14);
     let blend_slugs: Vec<&str> = schema["data"]["blend_modes"]
@@ -513,7 +507,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
     // 2. Canonical per-photo seed consistency across relative vs absolute paths and moved folders
     let abs_a = photo_a.to_str().unwrap();
     let abs_b = photo_b.to_str().unwrap();
-    let rel_out = Command::new(env!("CARGO_BIN_EXE_rd"))
+    let rel_out = Command::new(env!("CARGO_BIN_EXE_dr"))
         .current_dir(&dir_a)
         .env("XDG_CONFIG_HOME", &xdg)
         .args([
@@ -529,7 +523,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
             "--dry-run",
         ])
         .output()
-        .expect("run relative rd look apply");
+        .expect("run relative dr look apply");
     assert!(rel_out.status.success());
     let rel_json: Value = serde_json::from_slice(&rel_out.stdout).unwrap();
     assert_eq!(rel_json["dry_run"], true);
@@ -542,7 +536,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
     let rel_seed_str = rel_item["seed_str"].as_str().unwrap().to_owned();
     assert_eq!(rel_seed_str, rel_item["look_seed_str"].as_str().unwrap());
 
-    let (ok, abs_json) = rd_cmd(
+    let (ok, abs_json) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -562,15 +556,15 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
         "identical filenames in different dirs / relative vs absolute paths must resolve identical seeds"
     );
 
-    // 3. Apply look, run `rd look macro`, and inspect active macros with `rd look show <photo>`
-    let (ok, applied) = rd_cmd(
+    // 3. Apply look, run `dr look macro`, and inspect active macros with `dr look show <photo>`
+    let (ok, applied) = dr_cmd(
         &xdg,
         &["look", "apply", "portra_400_cotton", abs_a, "--seed", "777"],
     );
     assert!(ok, "{applied}");
     assert_eq!(applied["data"]["items"][0]["seed_str"], "777");
 
-    let (ok, macro_res) = rd_cmd(
+    let (ok, macro_res) = dr_cmd(
         &xdg,
         &[
             "look", "macro", abs_a, "--target", "grain", "--value", "1.4",
@@ -579,7 +573,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
     assert!(ok, "{macro_res}");
     assert_eq!(macro_res["data"]["target"], "grain_amount");
 
-    let (ok, int_res) = rd_cmd(
+    let (ok, int_res) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -604,16 +598,16 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
         0.6
     );
 
-    let (ok, show_photo) = rd_cmd(&xdg, &["look", "show", abs_a]);
+    let (ok, show_photo) = dr_cmd(&xdg, &["look", "show", abs_a]);
     assert!(ok, "{show_photo}");
     assert!(!show_photo["data"]["macros"].as_array().unwrap().is_empty());
 
-    let (ok, show_look) = rd_cmd(&xdg, &["look", "show", "cinestill_800t_halation"]);
+    let (ok, show_look) = dr_cmd(&xdg, &["look", "show", "cinestill_800t_halation"]);
     assert!(ok, "{show_look}");
     assert!(!show_look["data"]["macros"].as_array().unwrap().is_empty());
 
     // 4. Built-in ID collision rejection + `--auto-suffix` + `user_texture_dependencies` in export
-    let (ok_coll, _) = rd_cmd(
+    let (ok_coll, _) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -627,7 +621,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
     );
     assert!(!ok_coll, "saving under built-in ID must fail by default");
 
-    let (ok, tex_imp) = rd_cmd(
+    let (ok, tex_imp) = dr_cmd(
         &xdg,
         &[
             "creative",
@@ -641,7 +635,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
     assert!(ok, "{tex_imp}");
 
     // Add Special-8 layer (`hard-mix`) with Blend-If and user:* texture
-    let (ok, add_fx) = rd_cmd(
+    let (ok, add_fx) = dr_cmd(
         &xdg,
         &[
             "fx",
@@ -664,7 +658,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
     assert!(ok, "{add_fx}");
     assert_eq!(add_fx["data"]["layer"]["blend_mode"], "hard_mix");
 
-    let (ok, saved_suffix) = rd_cmd(
+    let (ok, saved_suffix) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -681,8 +675,8 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
     let saved_id = saved_suffix["data"]["id"].as_str().unwrap().to_owned();
     assert_ne!(saved_id, "portra_400_cotton");
 
-    let export_path = tmp.join("deps.rlook.json");
-    let (ok, exp) = rd_cmd(
+    let export_path = tmp.join("deps.drlook.json");
+    let (ok, exp) = dr_cmd(
         &xdg,
         &[
             "look",
@@ -698,7 +692,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
         json!(["user:custom_rag"])
     );
 
-    // 5. Clear Blend-If via `rd edit --patch` with `null` AND parse u64 string seed > 2^53
+    // 5. Clear Blend-If via `dr edit --patch` with `null` AND parse u64 string seed > 2^53
     let big_seed = "18446744073709551615";
     let patch_json = json!({
         "look_seed": big_seed,
@@ -707,7 +701,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
         ]
     })
     .to_string();
-    let (ok, ed) = rd_cmd(&xdg, &["edit", abs_a, "--patch", &patch_json]);
+    let (ok, ed) = dr_cmd(&xdg, &["edit", abs_a, "--patch", &patch_json]);
     assert!(ok, "{ed}");
     let after_meta = PhotoMeta::load_sidecar(&photo_a).unwrap().unwrap();
     assert_eq!(after_meta.recipe.look_seed, u64::MAX);
@@ -721,7 +715,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
         s8.blend_if_underlying.is_none(),
         "blend_if_underlying: null patch must clear Blend-If"
     );
-    assert_eq!(s8.blend_mode, rune_editor_core::BlendMode::VividLight);
+    assert_eq!(s8.blend_mode, darkrune_core::BlendMode::VividLight);
 
     // 6. Unknown key in creative_ops update patch must be rejected strictly
     let bad_patch = json!({
@@ -730,10 +724,10 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
         ]
     })
     .to_string();
-    let (ok_bad, _) = rd_cmd(&xdg, &["edit", abs_a, "--patch", &bad_patch]);
+    let (ok_bad, _) = dr_cmd(&xdg, &["edit", abs_a, "--patch", &bad_patch]);
     assert!(!ok_bad, "unknown key in creative_ops patch must fail");
 
-    // 7. Clear Blend-If via `rd fx update --blend-if clear`
+    // 7. Clear Blend-If via `dr fx update --blend-if clear`
     let idx = after_meta
         .recipe
         .creative_layers
@@ -741,7 +735,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
         .position(|l| l.id == "s8_layer")
         .unwrap()
         .to_string();
-    let (ok, _) = rd_cmd(
+    let (ok, _) = dr_cmd(
         &xdg,
         &[
             "fx",
@@ -756,7 +750,7 @@ fn cli_p1_p2_look_macro_canonical_seed_dry_run_and_blend_if() {
         ],
     );
     assert!(ok);
-    let (ok, cleared) = rd_cmd(
+    let (ok, cleared) = dr_cmd(
         &xdg,
         &[
             "fx",

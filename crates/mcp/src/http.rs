@@ -124,7 +124,7 @@ impl LocalMcpServer {
         let active_conns = Arc::new(AtomicUsize::new(0));
 
         let thread = thread::Builder::new()
-            .name(format!("rune-mcp-http-{}", actual_addr.port()))
+            .name(format!("darkrune-mcp-http-{}", actual_addr.port()))
             .spawn(move || {
                 while !stop_clone.load(Ordering::Relaxed) {
                     match listener.accept() {
@@ -156,7 +156,7 @@ impl LocalMcpServer {
                             let sess = sessions.clone();
                             let stop_conn = stop_clone.clone();
                             let _ = thread::Builder::new()
-                                .name("rune-mcp-conn".to_owned())
+                                .name("darkrune-mcp-conn".to_owned())
                                 .spawn(move || {
                                     let _permit = permit;
                                     let _ = handle_connection(stream, &svc, &sess, &stop_conn);
@@ -542,7 +542,7 @@ fn handle_connection(
             let err = jsonrpc_error(
                 None,
                 rpc_err::INVALID_REQUEST,
-                format!("Forbidden Host '{host}': Rune Darkroom MCP accepts localhost only."),
+                format!("Forbidden Host '{host}': Darkrune MCP accepts localhost only."),
             );
             let body = serde_json::to_vec(&err).unwrap_or_default();
             write_response(
@@ -564,9 +564,7 @@ fn handle_connection(
             let err = jsonrpc_error(
                 None,
                 rpc_err::INVALID_REQUEST,
-                format!(
-                    "Forbidden Origin '{orig}': Rune Darkroom MCP accepts localhost origins only."
-                ),
+                format!("Forbidden Origin '{orig}': Darkrune MCP accepts localhost origins only."),
             );
             let body = serde_json::to_vec(&err).unwrap_or_default();
             write_response(
@@ -599,7 +597,7 @@ fn handle_connection(
         if path == "/health" && method == "GET" {
             let body = serde_json::to_vec(&json!({
                 "ok": true,
-                "server": "rune-darkroom",
+                "server": "darkrune",
                 "protocolVersion": MCP_PROTOCOL_LATEST,
                 "requests": service.request_count(),
             }))
@@ -1058,7 +1056,7 @@ fn generate_session_id() -> String {
     let mut bytes = [0u8; 16];
     if read_os_random_bytes(&mut bytes) {
         let mut sid = String::with_capacity(3 + 32);
-        sid.push_str("rd-");
+        sid.push_str("dr-");
         for b in bytes {
             let _ = write!(&mut sid, "{b:02x}");
         }
@@ -1075,7 +1073,7 @@ fn generate_session_id() -> String {
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     let a = x ^ (x >> 31);
     let b = a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (nanos >> 64) as u64;
-    format!("rd-{a:016x}-{b:016x}")
+    format!("dr-{a:016x}-{b:016x}")
 }
 
 fn write_response(

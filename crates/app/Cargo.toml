@@ -1,5 +1,5 @@
 [package]
-name = "rune-editor"
+name = "darkrune"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,10 +13,10 @@ categories.workspace = true
 bytemuck.workspace = true
 half.workspace = true
 rune.workspace = true
-rune-editor-core.workspace = true
-rune-editor-decode.workspace = true
-rune-editor-engine.workspace = true
-rune-editor-mcp.workspace = true
+darkrune-core.workspace = true
+darkrune-decode.workspace = true
+darkrune-engine.workspace = true
+darkrune-mcp.workspace = true
 rune-kit.workspace = true
 rune-light.workspace = true
 rune-theme-opencode.workspace = true

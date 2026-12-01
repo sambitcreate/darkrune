@@ -2,8 +2,8 @@
 //! tonal-headroom + texture-interference stacks, post-texture film LUTs, and
 //! physical print/border artifacts.
 //!
-//! Strictly UI- and GPU-agnostic: all types serialize cleanly into `.rune-edit.json`
-//! sidecars and `.rlook.json` repeatable Looks, and evaluate identically on GPU
+//! Strictly UI- and GPU-agnostic: all types serialize cleanly into `.darkrune-edit.json`
+//! sidecars and `.drlook.json` repeatable Looks, and evaluate identically on GPU
 //! (WGSL) and CPU (`crates/core/src/creative_math.rs`).
 
 use serde::{Deserialize, Serialize};
@@ -1532,7 +1532,7 @@ impl ActiveLookMeta {
 /// variants, all 17 [`BlendMode`]s (including Special-8 classification and uniform discriminants),
 /// `blend_if_underlying`, and stack limits.
 ///
-/// Consumed by `rune://creative/schema` (MCP), `rd fx schema` (CLI), and Studio UI inspectors.
+/// Consumed by `darkrune://creative/schema` (MCP), `dr fx schema` (CLI), and Studio UI inspectors.
 pub fn creative_kind_param_schema() -> serde_json::Value {
     use serde_json::json;
 

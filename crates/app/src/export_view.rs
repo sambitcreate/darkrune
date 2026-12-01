@@ -2,9 +2,9 @@
 //! Process Recipes, Dynamic Naming Tokens + live filename preview, Text Watermarks,
 //! Display P3 / sRGB color space selection, and EXIF metadata stripping.
 
+use darkrune_decode::{ExportColorSpace, ExportFormat, WatermarkPosition};
 use rune::file_dialog::FileDialogOptions;
 use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_editor_decode::{ExportColorSpace, ExportFormat, WatermarkPosition};
 use rune_kit::{
     Button, ButtonVariant, Checkbox, ControlSize, Kit, ScrollBar as _, ScrollBarStyle, TextInput,
 };

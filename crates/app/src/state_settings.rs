@@ -6,9 +6,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
+use darkrune_core::{CullFilter, WorkspaceLayoutConfig};
+use darkrune_mcp::McpSettings;
 use rune::{Haptic, Tx};
-use rune_editor_core::{CullFilter, WorkspaceLayoutConfig};
-use rune_editor_mcp::McpSettings;
 
 use crate::state::{AppState, ProofMargin, ShortcutAction, ShortcutBindings};
 use crate::ui::{
@@ -16,7 +16,7 @@ use crate::ui::{
     SliderStyle, ThemeMode, UiAppearanceConfig,
 };
 
-/// Unified persisted settings written to `~/.config/rune-darkroom/settings.json`
+/// Unified persisted settings written to `~/.config/darkrune/settings.json`
 /// (100% backward-compatible with `McpSettings` JSON schema).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistedAppSettings {
@@ -25,7 +25,7 @@ pub struct PersistedAppSettings {
     pub hot_folder_style: Option<String>,
     pub shortcuts: ShortcutBindings,
     /// Configurable Auto Adjust (`⌘L`) checklist (`settings.json → auto_adjust`).
-    pub auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings,
+    pub auto_adjust: darkrune_core::auto_adjust::AutoAdjustSettings,
     /// Studio UI Appearance & Style Lab preferences (`settings.json → appearance`).
     pub appearance: UiAppearanceConfig,
     /// Customizable Left/Right darkroom workspace layout (`settings.json → workspace`).
@@ -212,9 +212,7 @@ impl PersistedAppSettings {
             proof_margin,
             hot_folder_style,
             shortcuts,
-            auto_adjust: rune_editor_core::auto_adjust::AutoAdjustSettings::from_settings_json(
-                text,
-            ),
+            auto_adjust: darkrune_core::auto_adjust::AutoAdjustSettings::from_settings_json(text),
             appearance: UiAppearanceConfig::from_settings_json(text),
             workspace: WorkspaceLayoutConfig::from_settings_json(text),
         }
@@ -242,8 +240,7 @@ impl PersistedAppSettings {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let json = self.to_json_pretty();
-        rune_editor_core::session::atomic_write_bytes(path, json.as_bytes())
-            .map_err(|e| e.to_string())
+        darkrune_core::session::atomic_write_bytes(path, json.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn save(&self) -> Result<PathBuf, String> {

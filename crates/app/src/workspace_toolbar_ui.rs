@@ -3,11 +3,11 @@
 
 use std::f32::consts::PI;
 
+use darkrune_core::{CustomButtonSpec, ToolbarItemId};
 use rune::{
     Align, Anim, Color, Cursor, Curve, Drag, Easing, El, Haptic, Phase, Side, Spring, Transition,
     Tx, Vec2, col, el, icon, row, text,
 };
-use rune_editor_core::{CustomButtonSpec, ToolbarItemId};
 use rune_kit::{Kit, scrim_tx};
 use rune_theme_opencode::icons;
 

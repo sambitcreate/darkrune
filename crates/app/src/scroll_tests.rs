@@ -304,8 +304,8 @@ fn studio_airy_overlays_and_info_popover_render_cleanly() {
     let mcp_tip = crate::state::InfoTip {
         title: "Local MCP Server (2025-11-25)",
         shortcut: Some("⌘,"),
-        description: "Exposes Rune Darkroom over Streamable HTTP on 127.0.0.1.",
-        cli_key: "rd mcp --http --port 37420  ·  127.0.0.1 loopback only",
+        description: "Exposes Darkrune over Streamable HTTP on 127.0.0.1.",
+        cli_key: "dr mcp --http --port 37420  ·  127.0.0.1 loopback only",
         tier: "Settings · MCP",
     };
     let mut s_set = AppState::default();
@@ -372,7 +372,7 @@ fn camera_profiles_scene_layout_and_tx_sync() {
         "Import Profile button ({import_btn:?}) must be visible inside viewport ({vp:?})"
     );
 
-    // Clicking `Rune ProStandard` invokes `set_camera_profile_tx`, pushes undo, and syncs MCP snapshot
+    // Clicking `Darkrune ProStandard` invokes `set_camera_profile_tx`, pushes undo, and syncs MCP snapshot
     let click_x = pro_std_btn[0] + pro_std_btn[2] * 0.5;
     let click_y = pro_std_btn[1] + pro_std_btn[3] * 0.5;
     rt.pointer_move(click_x, click_y);
@@ -393,7 +393,7 @@ fn camera_profiles_scene_layout_and_tx_sync() {
     );
     assert_eq!(
         rt.state.active_camera_profile_label(),
-        ("Rune ProStandard".to_owned(), false)
+        ("Darkrune ProStandard".to_owned(), false)
     );
 }
 

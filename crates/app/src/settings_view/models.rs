@@ -1,10 +1,8 @@
 //! Settings Section 4 (`AI Models`).
 
+use darkrune_core::{ModelId, ModelInstallState, ModelStatus, SegmentationEngine, models_root_dir};
 use rune::file_dialog::FileDialogOptions;
 use rune::{El, col, el, row, text};
-use rune_editor_core::{
-    ModelId, ModelInstallState, ModelStatus, SegmentationEngine, models_root_dir,
-};
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, ModelDownloadPhase};
@@ -36,7 +34,7 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
         title: "AI Segmentation Engine",
         shortcut: Some("W"),
         description: "Controls which neural backend powers AI Subject, AI Background, and Interactive AI Select (W). Auto picks Apple Vision ANE for instant Subject/Bg and installed SAM 3 / SAM 2.1 for interactive clicks and boxes.",
-        cli_key: "rd model status  ·  rd model use <engine>  ·  MCP: rune_models",
+        cli_key: "dr model status  ·  dr model use <engine>  ·  MCP: darkrune_models",
         tier: "Settings · AI Models",
     };
 
@@ -186,7 +184,7 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
             .iter()
             .find(|st| st.id == id)
             .cloned()
-            .unwrap_or_else(|| rune_editor_core::inspect_model_status(id, &s.ai_model_config));
+            .unwrap_or_else(|| darkrune_core::inspect_model_status(id, &s.ai_model_config));
         grouped_card = grouped_card
             .child(studio_hairline(theme))
             .child(downloadable_model_row(s, theme, id, &status));
@@ -274,7 +272,7 @@ fn downloadable_model_row(
                 title: "SAM 2.1 Hiera-Tiny (FP16)",
                 shortcut: None,
                 description: "Compact Meta SAM 2.1 ONNX model (~78 MB, Apache-2.0). Caches image embeddings per photo for responsive interactive point & bounding-box masks.",
-                cli_key: "rd model setup sam2.1-hiera-tiny",
+                cli_key: "dr model setup sam2.1-hiera-tiny",
                 tier: "AI Models · ONNX",
             },
         ),
@@ -286,7 +284,7 @@ fn downloadable_model_row(
                 title: "SAM 3 Tracker (Q4F16)",
                 shortcut: None,
                 description: "Quantized Meta SAM 3 Tracker ONNX (~302 MB). Balanced memory footprint with high-accuracy promptable masks. Requires Meta SAM License acceptance.",
-                cli_key: "rd model setup sam3-tracker-q4f16 --accept-license",
+                cli_key: "dr model setup sam3-tracker-q4f16 --accept-license",
                 tier: "AI Models · ONNX",
             },
         ),
@@ -298,7 +296,7 @@ fn downloadable_model_row(
                 title: "SAM 3 Tracker (FP16)",
                 shortcut: None,
                 description: "Full-precision FP16 Meta SAM 3 Tracker ONNX (~947 MB) for maximum boundary fidelity on complex subjects. Requires Meta SAM License acceptance.",
-                cli_key: "rd model setup sam3-tracker-fp16 --accept-license",
+                cli_key: "dr model setup sam3-tracker-fp16 --accept-license",
                 tier: "AI Models · ONNX",
             },
         ),

@@ -1,13 +1,12 @@
 //! GUI hooks for Smart Adjustments & Auto Analysis (2026-11 parity wave).
 //!
-//! All pixel statistics come from `rune_editor_core::smart` / `auto_adjust`; this module only
+//! All pixel statistics come from `darkrune_core::smart` / `auto_adjust`; this module only
 //! routes results through the normal `commit_recipe_change` mutation path (undo history,
 //! `preset_name` clearing, dirty tracking) and persists catalog sidecars for batch targets.
 
 use std::path::PathBuf;
 
-use rune::Tx;
-use rune_editor_core::{
+use darkrune_core::{
     DevelopRecipe, EditActor, RecipePatch,
     auto_adjust::{
         AnalysisImage, AutoAdjustSettings, AutoTool, LevelsPickChannel, LevelsPickRequest,
@@ -16,7 +15,8 @@ use rune_editor_core::{
     recipe_field_diffs,
     smart::{SmartAdjustOptions, SmartReference, smart_match, smart_reference},
 };
-use rune_editor_decode::load_file_proxy;
+use darkrune_decode::load_file_proxy;
+use rune::Tx;
 
 use crate::state::{AppState, LevelsChannel};
 
@@ -163,7 +163,7 @@ impl AppState {
             return;
         }
         let same_as_ref = |p: &PathBuf| reference.path.as_ref() == Some(p);
-        if !self.image.source_path.as_ref().is_some_and(&same_as_ref) {
+        if !self.image.source_path.as_ref().is_some_and(same_as_ref) {
             self.apply_smart_adjustments(wb);
         }
         let active = self.catalog.active_index;

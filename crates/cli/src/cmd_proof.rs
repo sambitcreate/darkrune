@@ -1,19 +1,19 @@
-//! `rd preview --proof …` — soft-proofed previews (Capture One View → Proof Profile parity) and
-//! `rd normalize` (Capture One Normalize tool).
+//! `dr preview --proof …` — soft-proofed previews (Capture One View → Proof Profile parity) and
+//! `dr normalize` (Capture One Normalize tool).
 
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use rune_editor_core::PhotoMeta;
-use rune_editor_core::normalize::{normalize_white_balance, parse_target_rgb};
-use rune_editor_decode::color_pick::sample_raw_patch_at_uv;
-use rune_editor_decode::load_file_proxy;
+use darkrune_core::PhotoMeta;
+use darkrune_core::normalize::{normalize_white_balance, parse_target_rgb};
+use darkrune_decode::color_pick::sample_raw_patch_at_uv;
+use darkrune_decode::load_file_proxy;
 
-use rune_editor_core::DevelopRecipe;
-use rune_editor_core::soft_proof::{INK_LIMIT_RANGE_PCT, ProofProfile, SoftProofSettings};
-use rune_editor_decode::ExportOptions;
-use rune_editor_decode::LinearImage;
-use rune_editor_decode::soft_proof_export::{ProofRenderStats, export_proofed_preview};
+use darkrune_core::DevelopRecipe;
+use darkrune_core::soft_proof::{INK_LIMIT_RANGE_PCT, ProofProfile, SoftProofSettings};
+use darkrune_decode::ExportOptions;
+use darkrune_decode::LinearImage;
+use darkrune_decode::soft_proof_export::{ProofRenderStats, export_proofed_preview};
 use serde_json::{Value, json};
 
 use crate::cmd_smart::{PersistCtx, parse_xy, persist_change};
@@ -39,7 +39,7 @@ pub fn parse_proof_flags(
             "Unknown --proof '{slug}'. Valid: off, srgb, display-p3, adobe-rgb, cmyk"
         ))
     })?;
-    let ink_limit_pct = ink_limit.unwrap_or(rune_editor_core::soft_proof::DEFAULT_INK_LIMIT_PCT);
+    let ink_limit_pct = ink_limit.unwrap_or(darkrune_core::soft_proof::DEFAULT_INK_LIMIT_PCT);
     if !ink_limit_pct.is_finite()
         || !(INK_LIMIT_RANGE_PCT.0..=INK_LIMIT_RANGE_PCT.1).contains(&ink_limit_pct)
     {
@@ -69,7 +69,7 @@ pub fn write_proofed_preview(
     Ok(export_proofed_preview(img, recipe, out, options, proof)?)
 }
 
-/// JSON block reported by `rd preview --proof`.
+/// JSON block reported by `dr preview --proof`.
 pub fn proof_json(proof: &SoftProofSettings, stats: &ProofRenderStats) -> Value {
     json!({
         "profile": proof.profile.slug(),
@@ -80,7 +80,7 @@ pub fn proof_json(proof: &SoftProofSettings, stats: &ProofRenderStats) -> Value 
     })
 }
 
-/// `rd normalize` — Capture One Normalize: neutralise (or match to `--target`) the colour at
+/// `dr normalize` — Capture One Normalize: neutralise (or match to `--target`) the colour at
 /// `--at x,y` by solving White Balance temperature/tint through the real CPU pipeline.
 #[derive(Args, Debug)]
 pub struct NormalizeArgs {
@@ -99,7 +99,7 @@ pub struct NormalizeArgs {
     #[arg(long)]
     pub force: bool,
     /// Agent name recorded in sidecar history.
-    #[arg(long, default_value = "rd-normalize")]
+    #[arg(long, default_value = "dr-normalize")]
     pub agent: String,
 }
 
@@ -141,7 +141,7 @@ pub fn cmd_normalize(args: NormalizeArgs, opts: &RuntimeOpts) -> Result<u8, CliE
         &args.photo,
         &mut meta,
         before,
-        "rd normalize".to_owned(),
+        "dr normalize".to_owned(),
         &ctx,
     )?;
     emit_ok(
@@ -206,7 +206,8 @@ mod tests {
 
     #[test]
     fn normalize_command_neutralises_a_warm_cast_and_persists() {
-        let dir = std::env::temp_dir().join(format!("rune_cli_normalize_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("darkrune_cli_normalize_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let photo = dir.join("cast.png");
         // Flat warm-cast grey card (encoded sRGB ≈ 0.50/0.46/0.42).
@@ -233,7 +234,7 @@ mod tests {
             "{}",
             meta.recipe.temperature
         );
-        assert_eq!(meta.recipe.wb_preset, rune_editor_core::WbPreset::Custom);
+        assert_eq!(meta.recipe.wb_preset, darkrune_core::WbPreset::Custom);
         assert!(meta.history.len() == 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

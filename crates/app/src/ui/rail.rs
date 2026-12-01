@@ -5,8 +5,8 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use darkrune_core::InspectorSide;
 use rune::{Anim, Cursor, El, Haptic, Icon, Spring, Tx, col, el, icon, row, text};
-use rune_editor_core::InspectorSide;
 
 use crate::state::AppState;
 use crate::tokens::{border, radius, size, space};

@@ -1,5 +1,5 @@
 //! External industry camera profile parsers (`.cube`, `.dcp`, `.icc`/`.icm`)
-//! and safe user profile store (`~/.config/rune-darkroom/profiles`).
+//! and safe user profile store (`~/.config/darkrune/profiles`).
 //!
 //! All binary and text parsers are pure Rust with zero external crates, strict file-size
 //! (`16 MiB`) and dimension caps, checked integer arithmetic, finite-float validation,
@@ -1930,22 +1930,22 @@ fn parse_and_bake_external_profile_lut(
     }
 }
 
-/// Returns the default user camera profiles directory (`~/.config/rune-darkroom/profiles`).
+/// Returns the default user camera profiles directory (`~/.config/darkrune/profiles`).
 pub fn default_profiles_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
-        return PathBuf::from(xdg).join("rune-darkroom").join("profiles");
+        return PathBuf::from(xdg).join("darkrune").join("profiles");
     }
     if let Some(home) = std::env::var_os("HOME")
         && !home.is_empty()
     {
         return PathBuf::from(home)
             .join(".config")
-            .join("rune-darkroom")
+            .join("darkrune")
             .join("profiles");
     }
-    PathBuf::from(".rune-darkroom-profiles")
+    PathBuf::from(".darkrune-profiles")
 }
 
 /// Validates and converts a user profile name into a safe `[a-z0-9_-]` filename slug.
@@ -2067,7 +2067,7 @@ fn find_user_profile_file(dir: &Path, slug: &str) -> Option<(PathBuf, String)> {
     None
 }
 
-/// Imports an external `.dcp`, `.cube`, `.icc`, or `.icm` profile into `~/.config/rune-darkroom/profiles`,
+/// Imports an external `.dcp`, `.cube`, `.icc`, or `.icm` profile into `~/.config/darkrune/profiles`,
 /// rejecting symlinks, oversized files, invalid payloads, and accidental overwrites.
 pub fn import_user_profile(
     src: &Path,
@@ -2177,7 +2177,7 @@ pub fn import_user_profile_in_dir_with_overwrite(
     })
 }
 
-/// Lists all valid user profiles stored in `~/.config/rune-darkroom/profiles`.
+/// Lists all valid user profiles stored in `~/.config/darkrune/profiles`.
 pub fn list_user_profiles() -> Result<Vec<CameraProfileDescriptor>, CoreError> {
     list_user_profiles_in_dir(&default_profiles_dir())
 }
@@ -2272,7 +2272,7 @@ pub fn list_user_profiles_in_dir(dir: &Path) -> Result<Vec<CameraProfileDescript
     Ok(out)
 }
 
-/// Deletes a user profile by slug (or `"user:<slug>"`) from `~/.config/rune-darkroom/profiles`.
+/// Deletes a user profile by slug (or `"user:<slug>"`) from `~/.config/darkrune/profiles`.
 pub fn delete_user_profile(slug: &str) -> Result<bool, CoreError> {
     delete_user_profile_in_dir(&default_profiles_dir(), slug)
 }
@@ -2738,7 +2738,7 @@ pub(crate) mod test_fixtures {
     /// comments, and a warm cinematic color grade.
     pub fn build_synthetic_cube_17(title: &str, warm_r: f32, cool_b: f32) -> Vec<u8> {
         let mut s = String::new();
-        s.push_str("# Synthetic Rune Darkroom test .cube LUT\n");
+        s.push_str("# Synthetic Darkrune test .cube LUT\n");
         s.push_str(&format!("TITLE \"{title}\"\n"));
         s.push_str("LUT_3D_SIZE 17\n");
         s.push_str("DOMAIN_MIN 0.02 0.02 0.02\n");

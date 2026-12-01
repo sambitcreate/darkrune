@@ -163,29 +163,29 @@ fn command_palette_navigation_and_enter_clamp_to_max_visible_results() {
     // Ensure catalog strictly exceeds MAX_VISIBLE_RESULTS (60)
     let mut extra = 0usize;
     while command_palette::all_commands(&s).len() <= command_palette::MAX_VISIBLE_RESULTS + 12 {
-        s.user_styles.push(rune_editor_core::UserStyle {
+        s.user_styles.push(darkrune_core::UserStyle {
             name: format!("Extra Look {extra:02}"),
             description: "Synthetic test style".to_owned(),
             groups: Vec::new(),
-            patch: rune_editor_core::RecipePatch::default(),
+            patch: darkrune_core::RecipePatch::default(),
         });
         extra += 1;
     }
-    s.user_styles.push(rune_editor_core::UserStyle {
+    s.user_styles.push(darkrune_core::UserStyle {
         name: "zzclamp First".to_owned(),
         description: "First clamp probe".to_owned(),
         groups: Vec::new(),
-        patch: rune_editor_core::RecipePatch {
-            exposure: Some(rune_editor_core::ScalarOp::Set(0.5)),
+        patch: darkrune_core::RecipePatch {
+            exposure: Some(darkrune_core::ScalarOp::Set(0.5)),
             ..Default::default()
         },
     });
-    s.user_styles.push(rune_editor_core::UserStyle {
+    s.user_styles.push(darkrune_core::UserStyle {
         name: "zzclamp Second".to_owned(),
         description: "Second clamp probe".to_owned(),
         groups: Vec::new(),
-        patch: rune_editor_core::RecipePatch {
-            exposure: Some(rune_editor_core::ScalarOp::Set(-0.5)),
+        patch: darkrune_core::RecipePatch {
+            exposure: Some(darkrune_core::ScalarOp::Set(-0.5)),
             ..Default::default()
         },
     });
@@ -502,7 +502,7 @@ fn on_rest_reclaim_keeps_only_active_plus_minus_one_neighbors() {
         s.catalog.entries.push(dup);
     }
     s.catalog.active_index = Some(3); // active ± 1 neighbors kept: 2, 4 (bounded by MAX_PREFETCH_CACHE_ENTRIES = 2)
-    let img = Arc::new(rune_editor_decode::generate_demo_hdr_scene(16, 16));
+    let img = Arc::new(darkrune_decode::generate_demo_hdr_scene(16, 16));
     {
         let mut cache = s.prefetch_cache.lock().unwrap();
         cache.clear();
@@ -622,14 +622,14 @@ fn region_keys_track_metadata_albums_masks_normalize_clipboard_curve_hover_and_p
 
     // 2. Smart Albums, facets & album_filter (both inspector and filmstrip)
     let a0 = s.inspector_controls_region_key();
-    s.albums.albums.push(rune_editor_core::albums::SmartAlbum {
+    s.albums.albums.push(darkrune_core::albums::SmartAlbum {
         name: "Selects".to_owned(),
-        match_mode: rune_editor_core::albums::MatchMode::All,
+        match_mode: darkrune_core::albums::MatchMode::All,
         rules: Vec::new(),
     });
     let a1 = s.inspector_controls_region_key();
     assert_ne!(a0, a1);
-    s.albums.facets = Some(rune_editor_core::albums::Facets {
+    s.albums.facets = Some(darkrune_core::albums::Facets {
         total: 3,
         ..Default::default()
     });

@@ -12,8 +12,8 @@
 
 use std::path::Path;
 
-use rune_editor_core::PhotoMeta;
-use rune_editor_core::xmp::{XmpData, build_xmp_packet, load_xmp_sidecar, photo_meta_from_xmp};
+use darkrune_core::PhotoMeta;
+use darkrune_core::xmp::{XmpData, build_xmp_packet, load_xmp_sidecar, photo_meta_from_xmp};
 
 use crate::export::ExportOptions;
 
@@ -272,7 +272,7 @@ pub fn embed_xmp_bytes(
     Err(XmpEmbedError::UnsupportedContainer)
 }
 
-/// Loads the source photo's descriptive metadata (`.rune-edit.json`, else `<stem>.xmp`).
+/// Loads the source photo's descriptive metadata (`.darkrune-edit.json`, else `<stem>.xmp`).
 /// Returns `None` when the photo has no metadata worth embedding.
 pub fn source_metadata(source: &Path) -> Option<PhotoMeta> {
     let meta = match PhotoMeta::load_sidecar(source) {
@@ -280,13 +280,12 @@ pub fn source_metadata(source: &Path) -> Option<PhotoMeta> {
         Ok(None) => photo_meta_from_xmp(load_xmp_sidecar(source).ok().flatten()?),
         Err(_) => return None,
     };
-    let has_any = !meta.iptc.is_empty()
-        || meta.rating > 0
-        || meta.color_tag != rune_editor_core::ColorTag::None;
+    let has_any =
+        !meta.iptc.is_empty() || meta.rating > 0 || meta.color_tag != darkrune_core::ColorTag::None;
     has_any.then_some(meta)
 }
 
-/// Embeds the source photo's descriptive metadata (from its `.rune-edit.json`, else its
+/// Embeds the source photo's descriptive metadata (from its `.darkrune-edit.json`, else its
 /// `<stem>.xmp`) as an XMP packet into already-encoded export bytes. Runs in memory right
 /// after ICC embedding (`export_output::finish_encoded`), before the atomic temp write.
 /// Honours `strip_metadata`, and never fails an export: on any problem (no metadata,
@@ -310,9 +309,9 @@ pub fn embed_source_metadata_bytes(
 }
 
 /// Extracts an embedded XMP packet from a JPEG / PNG / TIFF buffer (used by tests and
-/// `rd inspect`-style tooling). Bounded by `rune_editor_core::xmp::MAX_XMP_BYTES`.
+/// `dr inspect`-style tooling). Bounded by `darkrune_core::xmp::MAX_XMP_BYTES`.
 pub fn extract_xmp_bytes(src: &[u8]) -> Option<String> {
-    let max = rune_editor_core::xmp::MAX_XMP_BYTES;
+    let max = darkrune_core::xmp::MAX_XMP_BYTES;
     if src.starts_with(&[0xFF, 0xD8]) {
         let mut pos = 2;
         while pos + 4 <= src.len() && src[pos] == 0xFF {
@@ -396,8 +395,8 @@ pub fn extract_xmp_bytes(src: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use darkrune_core::xmp::parse_xmp;
     use image::{ImageBuffer, ImageFormat, Rgb};
-    use rune_editor_core::xmp::parse_xmp;
 
     fn encode(fmt: ImageFormat) -> Vec<u8> {
         let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
@@ -475,7 +474,7 @@ mod tests {
 
         let mut img = crate::generate_demo_hdr_scene(32, 24);
         img.source_path = Some(src.clone());
-        let recipe = rune_editor_core::DevelopRecipe::default();
+        let recipe = darkrune_core::DevelopRecipe::default();
         for (name, fmt) in [
             ("o.jpg", ExportFormat::Jpeg { quality: 90 }),
             ("o.png", ExportFormat::Png8),

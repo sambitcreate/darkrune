@@ -1,9 +1,9 @@
 //! Capture One-style per-tool presets: Tone Curve and Levels preset tables shared 1:1 by the
-//! GUI (Curve / Levels panel preset pills), `rd edit --curve-preset/--levels-preset`,
-//! `rd tool-preset`, and MCP `rune_interop` (`tool_preset_*`).
+//! GUI (Curve / Levels panel preset pills), `dr edit --curve-preset/--levels-preset`,
+//! `dr tool-preset`, and MCP `darkrune_interop` (`tool_preset_*`).
 //!
 //! Built-in presets live in static tables. User curve presets ("Save current curve as preset")
-//! are stored as sparse JSON under `~/.config/rune-darkroom/curve_presets/<slug>.json`
+//! are stored as sparse JSON under `~/.config/darkrune/curve_presets/<slug>.json`
 //! (atomic temp-dotfile + `sync_all` + `rename` writes) and are addressed as `user:<slug>`.
 
 use std::path::{Path, PathBuf};
@@ -229,12 +229,12 @@ pub struct UserCurvePreset {
     pub curves: ToneCurves,
 }
 
-/// Default user curve preset directory (`~/.config/rune-darkroom/curve_presets`).
+/// Default user curve preset directory (`~/.config/darkrune/curve_presets`).
 pub fn default_curve_presets_dir() -> PathBuf {
     crate::styles::default_styles_dir()
         .parent()
         .map(|p| p.join("curve_presets"))
-        .unwrap_or_else(|| PathBuf::from(".rune-darkroom-curve-presets"))
+        .unwrap_or_else(|| PathBuf::from(".darkrune-curve-presets"))
 }
 
 fn sanitize_points(pts: &[[f32; 2]], key: &str) -> Result<Vec<[f32; 2]>, CoreError> {

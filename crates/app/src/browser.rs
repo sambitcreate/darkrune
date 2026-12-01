@@ -9,8 +9,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use darkrune_core::{ColorTag, CullFilter, CullFlag};
 use rune::{Color, El, GrowthSpec, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_editor_core::{ColorTag, CullFilter, CullFlag};
 use rune_kit::{Kit, TextInput};
 use rune_theme_opencode::icons;
 

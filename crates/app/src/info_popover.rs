@@ -191,7 +191,7 @@ pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
     };
     let anchor_side = if s.show_settings
         || s.show_export
-        || s.workspace.config.inspector_side == rune_editor_core::InspectorSide::Left
+        || s.workspace.config.inspector_side == darkrune_core::InspectorSide::Left
     {
         Side::Right
     } else {

@@ -12,8 +12,8 @@
 
 use std::cell::{Cell, RefCell};
 
+use darkrune_core::{DevelopRecipe, HistoryStack};
 use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, Tx, el};
-use rune_editor_core::{DevelopRecipe, HistoryStack};
 use rune_kit::Kit;
 
 use crate::state::AppState;

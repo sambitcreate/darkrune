@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Zero-compile pre-push guardrails for Rune Darkroom (adapted from anomalyco/opencode-rune).
+# Zero-compile pre-push guardrails for Darkrune (adapted from anomalyco/opencode-rune).
 # Runs in <1s with zero Cargo invocations.
 #
 # Rules enforced:
@@ -25,7 +25,7 @@ root = sys.argv[1]
 errors = 0
 warnings = 0
 
-print("== Rune Darkroom Guardrails ==")
+print("== Darkrune Guardrails ==")
 
 # ── 1. Single `anomalyco/rune` rev pin across all Cargo.toml files ────────────
 try:

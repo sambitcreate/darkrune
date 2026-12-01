@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rune_editor_core::{DevelopRecipe, linear_to_srgb};
+use darkrune_core::{DevelopRecipe, linear_to_srgb};
 
 use crate::raw::{fit_dimensions, is_raw_extension, is_supported_photo};
 use crate::{DecodeError, LinearImage};
@@ -272,9 +272,9 @@ pub fn extract_detail_luma_proxy(
     let px_count = (thumb.width as usize) * (thumb.height as usize);
     let mut luma = Vec::with_capacity(px_count);
     for chunk in thumb.rgba.as_chunks::<4>().0 {
-        let r = rune_editor_core::srgb_to_linear(chunk[0] as f32 / 255.0);
-        let g = rune_editor_core::srgb_to_linear(chunk[1] as f32 / 255.0);
-        let b = rune_editor_core::srgb_to_linear(chunk[2] as f32 / 255.0);
+        let r = darkrune_core::srgb_to_linear(chunk[0] as f32 / 255.0);
+        let g = darkrune_core::srgb_to_linear(chunk[1] as f32 / 255.0);
+        let b = darkrune_core::srgb_to_linear(chunk[2] as f32 / 255.0);
         let y = (0.2126 * r + 0.7152 * g + 0.0722 * b).max(0.0);
         luma.push(y.sqrt());
     }

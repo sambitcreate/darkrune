@@ -1,24 +1,24 @@
-//! MCP `rune_metadata` tool: IPTC fields, hierarchical keywords, Copy Metadata, XMP sync.
+//! MCP `darkrune_metadata` tool: IPTC fields, hierarchical keywords, Copy Metadata, XMP sync.
 //!
 //! All inputs are untrusted: argument keys are allow-listed, path counts / string sizes are
 //! capped, paths must be existing supported photos without `..` components, and only
-//! `.rune-edit.json` / `<stem>.xmp` sidecars are ever written (never the photo).
+//! `.darkrune-edit.json` / `<stem>.xmp` sidecars are ever written (never the photo).
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use rune_editor_core::xmp::{load_xmp_sidecar, photo_meta_from_xmp};
-use rune_editor_core::{
+use darkrune_core::xmp::{load_xmp_sidecar, photo_meta_from_xmp};
+use darkrune_core::{
     EditActor, MetaCopyOptions, MetaPatch, MetaWriteOptions, PhotoMeta, apply_meta_patch_to_file,
     copy_patch_from, iptc_schema_json,
 };
-use rune_editor_decode::is_supported_photo;
+use darkrune_decode::is_supported_photo;
 use serde_json::{Value, json};
 
 use crate::protocol::{ToolAnnotations, ToolDef, tool_err, tool_ok};
 use crate::tools::McpHostBridge;
 
-/// Maximum photos accepted per `rune_metadata` call.
+/// Maximum photos accepted per `darkrune_metadata` call.
 pub const MAX_META_PATHS: usize = 500;
 const MAX_STRING_BYTES: usize = 16 * 1024;
 
@@ -92,7 +92,7 @@ fn string_list(args: &Value, key: &str) -> Result<Vec<String>, Value> {
             None,
         ));
     };
-    if arr.len() > rune_editor_core::metadata::MAX_PATCH_ENTRIES {
+    if arr.len() > darkrune_core::metadata::MAX_PATCH_ENTRIES {
         return Err(tool_err(
             "VALIDATION_ERROR",
             format!("`{key}` has too many entries."),
@@ -150,7 +150,7 @@ fn resolve_targets(host: &dyn McpHostBridge, args: &Value) -> Result<(Vec<PathBu
         let Some(active) = host.active_canvas().and_then(|c| c.source_path) else {
             return Err(tool_err(
                 "VALIDATION_ERROR",
-                "Missing `path`/`paths` and no on-disk photo is open in Rune Darkroom.",
+                "Missing `path`/`paths` and no on-disk photo is open in Darkrune.",
                 None,
             ));
         };
@@ -199,11 +199,11 @@ fn build_patch(args: &Value) -> Result<MetaPatch, Value> {
                     None,
                 ));
             };
-            let Some(f) = rune_editor_core::find_iptc_field(k) else {
+            let Some(f) = darkrune_core::find_iptc_field(k) else {
                 return Err(tool_err(
                     "UNKNOWN_FIELD",
                     format!("Unknown metadata field '{k}'."),
-                    Some("Call `rune_metadata` with `action: \"schema\"` for valid field ids."),
+                    Some("Call `darkrune_metadata` with `action: \"schema\"` for valid field ids."),
                 ));
             };
             map.insert(f.id.to_owned(), s.to_owned());
@@ -222,14 +222,14 @@ fn build_patch(args: &Value) -> Result<MetaPatch, Value> {
     Ok(patch)
 }
 
-/// Executes `rune_metadata`.
+/// Executes `darkrune_metadata`.
 pub fn tool_metadata(host: &dyn McpHostBridge, args: &Value) -> Value {
     if let Some(obj) = args.as_object() {
         for key in obj.keys() {
             if !ALLOWED_ARGS.contains(&key.as_str()) {
                 return tool_err(
                     "UNKNOWN_ARGUMENT",
-                    format!("Unknown argument '{key}' on rune_metadata."),
+                    format!("Unknown argument '{key}' on darkrune_metadata."),
                     None,
                 );
             }
@@ -262,7 +262,7 @@ pub fn tool_metadata(host: &dyn McpHostBridge, args: &Value) -> Value {
     let agent = args
         .get("agent")
         .and_then(Value::as_str)
-        .map(|s| rune_editor_core::metadata::sanitize_meta_text(s, 64, false))
+        .map(|s| darkrune_core::metadata::sanitize_meta_text(s, 64, false))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "mcp".to_owned());
 
@@ -309,7 +309,7 @@ pub fn tool_metadata(host: &dyn McpHostBridge, args: &Value) -> Value {
             if is_live && !host.allows_live_edits() && !dry_run {
                 return tool_err(
                     "LIVE_EDITS_DISABLED",
-                    "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                    "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                     Some("Pass an explicit `path` or enable live edits."),
                 );
             }
@@ -428,7 +428,7 @@ pub fn tool_metadata(host: &dyn McpHostBridge, args: &Value) -> Value {
                     "metadata": res.meta.iptc.to_json(),
                 }));
             }
-            host.on_activity("rune_metadata", true);
+            host.on_activity("darkrune_metadata", true);
             tool_ok(
                 json!({
                     "ok": true,
@@ -453,12 +453,12 @@ pub fn tool_metadata(host: &dyn McpHostBridge, args: &Value) -> Value {
     }
 }
 
-/// MCP tool descriptor for `rune_metadata`.
+/// MCP tool descriptor for `darkrune_metadata`.
 pub fn metadata_tool_def() -> ToolDef {
     ToolDef {
-        name: "rune_metadata",
+        name: "darkrune_metadata",
         title: "IPTC Metadata, Keywords & XMP",
-        description: "Read and edit IPTC descriptive metadata (title, headline, caption, creator, creator_job_title, copyright, credit, source, usage_terms, city, state, country, job_id, instructions) and hierarchical keywords (`Places|Europe|Paris`) stored in `.rune-edit.json` sidecars; batch over `paths` (<= 500), Copy Metadata from a `source` photo, list keyword counts, and opt-in `<stem>.xmp` sidecar sync (`xmp: true`; refuses to overwrite another app's XMP unless `xmp_overwrite: true`). Never modifies the photo. Omit `path` to target the photo open in the GUI.",
+        description: "Read and edit IPTC descriptive metadata (title, headline, caption, creator, creator_job_title, copyright, credit, source, usage_terms, city, state, country, job_id, instructions) and hierarchical keywords (`Places|Europe|Paris`) stored in `.darkrune-edit.json` sidecars; batch over `paths` (<= 500), Copy Metadata from a `source` photo, list keyword counts, and opt-in `<stem>.xmp` sidecar sync (`xmp: true`; refuses to overwrite another app's XMP unless `xmp_overwrite: true`). Never modifies the photo. Omit `path` to target the photo open in the GUI.",
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -506,7 +506,8 @@ mod tests {
     use crate::tools::HeadlessHostBridge;
 
     fn tmpdir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rune_mcp_meta_{tag}_{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("darkrune_mcp_meta_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -591,7 +592,7 @@ mod tests {
         )));
         assert!(is_err(tool_metadata(
             &host,
-            &json!({ "action": "set", "path": d.join("a.rune-edit.json").to_str().unwrap(), "set": {"title": "x"} })
+            &json!({ "action": "set", "path": d.join("a.darkrune-edit.json").to_str().unwrap(), "set": {"title": "x"} })
         )));
         let many: Vec<String> = (0..600).map(|_| a.to_string_lossy().into_owned()).collect();
         assert!(is_err(tool_metadata(
@@ -611,9 +612,9 @@ mod tests {
     }
 }
 
-/// Executes `rune_batch_rename` (dry-run unless `apply: true`).
+/// Executes `darkrune_batch_rename` (dry-run unless `apply: true`).
 pub fn tool_batch_rename(host: &dyn McpHostBridge, args: &Value) -> Value {
-    use rune_editor_decode::rename::{RenameError, apply_batch_rename, plan_batch_rename};
+    use darkrune_decode::rename::{RenameError, apply_batch_rename, plan_batch_rename};
     const ALLOWED: &[&str] = &["paths", "path", "template", "start", "apply"];
     let Some(obj) = args.as_object() else {
         return tool_err("VALIDATION_ERROR", "Arguments must be an object.", None);
@@ -622,7 +623,7 @@ pub fn tool_batch_rename(host: &dyn McpHostBridge, args: &Value) -> Value {
         if !ALLOWED.contains(&key.as_str()) {
             return tool_err(
                 "UNKNOWN_ARGUMENT",
-                format!("Unknown argument '{key}' on rune_batch_rename."),
+                format!("Unknown argument '{key}' on darkrune_batch_rename."),
                 None,
             );
         }
@@ -662,7 +663,7 @@ pub fn tool_batch_rename(host: &dyn McpHostBridge, args: &Value) -> Value {
     if is_live && apply && !host.allows_live_edits() {
         return tool_err(
             "LIVE_EDITS_DISABLED",
-            "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+            "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
             Some("Pass explicit `path`/`paths` or enable live edits."),
         );
     }
@@ -697,7 +698,7 @@ pub fn tool_batch_rename(host: &dyn McpHostBridge, args: &Value) -> Value {
             .collect();
         let _ = host.on_photos_renamed(&pairs);
     }
-    host.on_activity("rune_batch_rename", true);
+    host.on_activity("darkrune_batch_rename", true);
     tool_ok(
         json!({
             "ok": true,
@@ -711,12 +712,12 @@ pub fn tool_batch_rename(host: &dyn McpHostBridge, args: &Value) -> Value {
     )
 }
 
-/// MCP tool descriptor for `rune_batch_rename`.
+/// MCP tool descriptor for `darkrune_batch_rename`.
 pub fn batch_rename_tool_def() -> ToolDef {
     ToolDef {
-        name: "rune_batch_rename",
+        name: "darkrune_batch_rename",
         title: "Batch Rename Photos",
-        description: "Capture One-style Batch Rename. Expands `template` per photo with Dynamic Naming tokens ({ImageName}, {Counter}, {Date}, {Camera}, {Lens}, {ISO}, {Variant}) and IPTC tokens ({Title}, {Headline}, {Creator}, {Copyright}, {Credit}, {City}, {State}, {Country}, {JobID}, {Keyword}, {Rating}, {ColorTag}). Dry-run preview by default; pass `apply: true` to execute. Files stay in their folder, RAW+JPEG same-stem pairs and `.rune-edit.json` / `.xmp` sidecars move together, and any collision aborts the plan (never overwrites).",
+        description: "Capture One-style Batch Rename. Expands `template` per photo with Dynamic Naming tokens ({ImageName}, {Counter}, {Date}, {Camera}, {Lens}, {ISO}, {Variant}) and IPTC tokens ({Title}, {Headline}, {Creator}, {Copyright}, {Credit}, {City}, {State}, {Country}, {JobID}, {Keyword}, {Rating}, {ColorTag}). Dry-run preview by default; pass `apply: true` to execute. Files stay in their folder, RAW+JPEG same-stem pairs and `.darkrune-edit.json` / `.xmp` sidecars move together, and any collision aborts the plan (never overwrites).",
         input_schema: json!({
             "type": "object",
             "required": ["template"],
@@ -746,7 +747,7 @@ mod rename_tests {
 
     #[test]
     fn rename_dry_run_then_apply() {
-        let d = std::env::temp_dir().join(format!("rune_mcp_rename_{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("darkrune_mcp_rename_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let a = d.join("a.jpg");
@@ -779,13 +780,13 @@ mod rename_tests {
             Some(crate::ActiveCanvasSnapshot {
                 display_name: "live.jpg".to_owned(),
                 source_path: Some(self.0.clone()),
-                image: std::sync::Arc::new(rune_editor_decode::generate_demo_hdr_scene(8, 8)),
+                image: std::sync::Arc::new(darkrune_decode::generate_demo_hdr_scene(8, 8)),
                 is_working_proxy: false,
                 native_dims: None,
-                recipe: rune_editor_core::DevelopRecipe::default(),
+                recipe: darkrune_core::DevelopRecipe::default(),
                 rating: 0,
-                flag: rune_editor_core::CullFlag::None,
-                color_tag: rune_editor_core::ColorTag::None,
+                flag: darkrune_core::CullFlag::None,
+                color_tag: darkrune_core::ColorTag::None,
                 demo_mode: false,
                 folder: None,
                 catalog_len: 1,
@@ -795,7 +796,8 @@ mod rename_tests {
 
     #[test]
     fn rename_of_live_photo_respects_live_edits_toggle() {
-        let d = std::env::temp_dir().join(format!("rune_mcp_rename_live_{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("darkrune_mcp_rename_live_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let a = d.join("live.jpg");
@@ -814,7 +816,7 @@ mod rename_tests {
     }
 }
 
-/// Maximum photos scanned per `rune_albums` call.
+/// Maximum photos scanned per `darkrune_albums` call.
 const MAX_ALBUM_SCAN: usize = 20_000;
 
 fn validate_folder(args: &Value) -> Result<PathBuf, Value> {
@@ -842,12 +844,12 @@ fn validate_folder(args: &Value) -> Result<PathBuf, Value> {
     }
 }
 
-/// Executes `rune_albums` (faceted counts + Smart Albums).
+/// Executes `darkrune_albums` (faceted counts + Smart Albums).
 pub fn tool_albums(host: &dyn McpHostBridge, args: &Value) -> Value {
-    use rune_editor_core::albums::{
+    use darkrune_core::albums::{
         SessionSettings, SmartAlbum, album_rule_schema_json, compute_facets,
     };
-    use rune_editor_decode::facets::{album_members, photo_facts_many};
+    use darkrune_decode::facets::{album_members, photo_facts_many};
     const ALLOWED: &[&str] = &["action", "folder", "recursive", "name", "album"];
     let Some(obj) = args.as_object() else {
         return tool_err("VALIDATION_ERROR", "Arguments must be an object.", None);
@@ -856,7 +858,7 @@ pub fn tool_albums(host: &dyn McpHostBridge, args: &Value) -> Value {
         if !ALLOWED.contains(&key.as_str()) {
             return tool_err(
                 "UNKNOWN_ARGUMENT",
-                format!("Unknown argument '{key}' on rune_albums."),
+                format!("Unknown argument '{key}' on darkrune_albums."),
                 None,
             );
         }
@@ -886,10 +888,10 @@ pub fn tool_albums(host: &dyn McpHostBridge, args: &Value) -> Value {
         Ok(s) => s,
         Err(e) => return tool_err("SESSION_FILE_INVALID", e.to_string(), None),
     };
-    let scan = || -> Result<Vec<rune_editor_core::albums::PhotoFacts>, Value> {
-        let paths = rune_editor_decode::scan_photo_folder_with_options(
+    let scan = || -> Result<Vec<darkrune_core::albums::PhotoFacts>, Value> {
+        let paths = darkrune_decode::scan_photo_folder_with_options(
             &folder,
-            &rune_editor_decode::ScanOptions {
+            &darkrune_decode::ScanOptions {
                 recursive,
                 extensions: Vec::new(),
             },
@@ -965,7 +967,9 @@ pub fn tool_albums(host: &dyn McpHostBridge, args: &Value) -> Value {
                     return tool_err(
                         "VALIDATION_ERROR",
                         format!("Invalid album: {e}"),
-                        Some("Call `rune_albums` with `action: \"schema\"` for the rule format."),
+                        Some(
+                            "Call `darkrune_albums` with `action: \"schema\"` for the rule format.",
+                        ),
                     );
                 }
             };
@@ -997,16 +1001,16 @@ pub fn tool_albums(host: &dyn McpHostBridge, args: &Value) -> Value {
             );
         }
     };
-    host.on_activity("rune_albums", true);
+    host.on_activity("darkrune_albums", true);
     tool_ok(result, None, None)
 }
 
-/// MCP tool descriptor for `rune_albums`.
+/// MCP tool descriptor for `darkrune_albums`.
 pub fn albums_tool_def() -> ToolDef {
     ToolDef {
-        name: "rune_albums",
+        name: "darkrune_albums",
         title: "Faceted Filters & Smart Albums",
-        description: "Faceted counts for a session folder (camera, lens, ISO bucket, capture month, orientation, rating, flag, color tag, ancestor-expanded keyword) and persisted Smart Albums (named all/any boolean rules over min_rating, rating, flag, color_tag, keyword, camera, lens, iso_at_least, iso_at_most, date, orientation, text) stored in `<folder>/.rune-session.json`. Actions: `schema`, `facets` (optionally within album `name`), `list`, `show` (member paths), `save` (`album` object), `delete`.",
+        description: "Faceted counts for a session folder (camera, lens, ISO bucket, capture month, orientation, rating, flag, color tag, ancestor-expanded keyword) and persisted Smart Albums (named all/any boolean rules over min_rating, rating, flag, color_tag, keyword, camera, lens, iso_at_least, iso_at_most, date, orientation, text) stored in `<folder>/.darkrune-session.json`. Actions: `schema`, `facets` (optionally within album `name`), `list`, `show` (member paths), `save` (`album` object), `delete`.",
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -1038,7 +1042,7 @@ mod album_tests {
 
     #[test]
     fn albums_save_list_show_facets_delete() {
-        let d = std::env::temp_dir().join(format!("rune_mcp_albums_{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("darkrune_mcp_albums_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let a = d.join("a.png");

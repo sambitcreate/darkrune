@@ -2,8 +2,8 @@
 //! Inspector Position (`Left` | `Right`), Pin Histogram, Customize Workspace CTA,
 //! Photo Canvas Mat, Ambient Image Lighting, Inspector Navigation, and Haptics.
 
+use darkrune_core::InspectorSide;
 use rune::{El, col, el, row, text};
-use rune_editor_core::InspectorSide;
 
 use crate::state::AppState;
 use crate::tokens::{space, ty};

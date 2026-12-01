@@ -1,8 +1,8 @@
-//! `rd` — Agent-first, non-destructive RAW & photo editing CLI for Rune Darkroom.
+//! `dr` — Agent-first, non-destructive RAW & photo editing CLI for Darkrune.
 //!
 //! Designed for both AI agents (auto-JSON/NDJSON when piped, deterministic exit codes,
-//! self-describing `rd schema` / `rd cli search`, quantitative `analyze` & CIEDE2000 `diff`)
-//! and humans (crisp TTY summaries, atomic `.rune-edit.json` sidecars, batch export).
+//! self-describing `dr schema` / `dr cli search`, quantitative `analyze` & CIEDE2000 `diff`)
+//! and humans (crisp TTY summaries, atomic `.darkrune-edit.json` sidecars, batch export).
 
 mod cmd_albums;
 mod cmd_assist;
@@ -52,7 +52,7 @@ impl CliError {
             code: "VALIDATION_ERROR",
             exit: exit_code::VALIDATION,
             message: msg.into(),
-            hint: Some("Run `rd schema recipe` or `rd cli search <term>` to inspect valid fields and bounds.".to_owned()),
+            hint: Some("Run `dr schema recipe` or `dr cli search <term>` to inspect valid fields and bounds.".to_owned()),
         }
     }
 
@@ -102,55 +102,55 @@ impl CliError {
     }
 }
 
-impl From<rune_editor_core::CoreError> for CliError {
-    fn from(err: rune_editor_core::CoreError) -> Self {
+impl From<darkrune_core::CoreError> for CliError {
+    fn from(err: darkrune_core::CoreError) -> Self {
         match err {
-            rune_editor_core::CoreError::Validation(m) => Self::validation(m),
-            rune_editor_core::CoreError::UnknownParam(p) => Self {
+            darkrune_core::CoreError::Validation(m) => Self::validation(m),
+            darkrune_core::CoreError::UnknownParam(p) => Self {
                 code: "UNKNOWN_PARAMETER",
                 exit: exit_code::VALIDATION,
                 message: format!("Unknown parameter '{p}'"),
-                hint: Some("Run `rd cli search <query>` or `rd schema recipe` to list valid parameter names.".to_owned()),
+                hint: Some("Run `dr cli search <query>` or `dr schema recipe` to list valid parameter names.".to_owned()),
             },
-            rune_editor_core::CoreError::UnknownPreset(p) => Self {
+            darkrune_core::CoreError::UnknownPreset(p) => Self {
                 code: "UNKNOWN_PRESET",
                 exit: exit_code::VALIDATION,
                 message: format!("Unknown preset '{p}'"),
-                hint: Some("Run `rd preset list` to view available built-in presets.".to_owned()),
+                hint: Some("Run `dr preset list` to view available built-in presets.".to_owned()),
             },
-            rune_editor_core::CoreError::SidecarConflict { expected, actual } => {
+            darkrune_core::CoreError::SidecarConflict { expected, actual } => {
                 Self::conflict(format!(
                     "Sidecar changed concurrently (expected revision {expected}, found {actual})"
                 ))
             }
-            rune_editor_core::CoreError::CorruptSidecar { path, message } => Self::validation(
+            darkrune_core::CoreError::CorruptSidecar { path, message } => Self::validation(
                 format!(
                     "Refusing to overwrite corrupt sidecar '{}': {message}",
                     path.display()
                 ),
             ),
-            rune_editor_core::CoreError::Json(e) => Self::validation(format!("Invalid JSON: {e}")),
-            rune_editor_core::CoreError::Io(e) => Self::io(format!("I/O error: {e}")),
+            darkrune_core::CoreError::Json(e) => Self::validation(format!("Invalid JSON: {e}")),
+            darkrune_core::CoreError::Io(e) => Self::io(format!("I/O error: {e}")),
         }
     }
 }
 
-impl From<rune_editor_decode::DecodeError> for CliError {
-    fn from(err: rune_editor_decode::DecodeError) -> Self {
+impl From<darkrune_decode::DecodeError> for CliError {
+    fn from(err: darkrune_decode::DecodeError) -> Self {
         match &err {
-            rune_editor_decode::DecodeError::Io { source, .. }
+            darkrune_decode::DecodeError::Io { source, .. }
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {
                 Self::not_found(err.to_string())
             }
-            rune_editor_decode::DecodeError::Io { .. } => Self::io(err.to_string()),
-            rune_editor_decode::DecodeError::SourceOverwrite(_)
-            | rune_editor_decode::DecodeError::RawDestination(_)
-            | rune_editor_decode::DecodeError::InvalidPath(_)
-            | rune_editor_decode::DecodeError::DestinationExists(_) => {
+            darkrune_decode::DecodeError::Io { .. } => Self::io(err.to_string()),
+            darkrune_decode::DecodeError::SourceOverwrite(_)
+            | darkrune_decode::DecodeError::RawDestination(_)
+            | darkrune_decode::DecodeError::InvalidPath(_)
+            | darkrune_decode::DecodeError::DestinationExists(_) => {
                 Self::validation(err.to_string())
             }
-            rune_editor_decode::DecodeError::DuplicateDestination(_) => {
+            darkrune_decode::DecodeError::DuplicateDestination(_) => {
                 let mut e = Self::validation(err.to_string());
                 e.code = "DUPLICATE_OUTPUT_PATH";
                 e
@@ -160,10 +160,10 @@ impl From<rune_editor_decode::DecodeError> for CliError {
     }
 }
 
-impl From<rune_editor_decode::ModelError> for CliError {
-    fn from(err: rune_editor_decode::ModelError) -> Self {
+impl From<darkrune_decode::ModelError> for CliError {
+    fn from(err: darkrune_decode::ModelError) -> Self {
         match err {
-            rune_editor_decode::ModelError::LicenseRequired {
+            darkrune_decode::ModelError::LicenseRequired {
                 model_id,
                 license,
                 license_url,
@@ -178,56 +178,56 @@ impl From<rune_editor_decode::ModelError> for CliError {
                     "Review {license} at {license_url} and re-run with `--accept-license`."
                 )),
             },
-            rune_editor_decode::ModelError::MissingLocalFile { .. } => {
+            darkrune_decode::ModelError::MissingLocalFile { .. } => {
                 Self::not_found(err.to_string())
             }
-            rune_editor_decode::ModelError::InvalidPath(_)
-            | rune_editor_decode::ModelError::EmptyOrCorruptFile { .. }
-            | rune_editor_decode::ModelError::ChecksumMismatch { .. } => {
+            darkrune_decode::ModelError::InvalidPath(_)
+            | darkrune_decode::ModelError::EmptyOrCorruptFile { .. }
+            | darkrune_decode::ModelError::ChecksumMismatch { .. } => {
                 Self::validation(err.to_string())
             }
-            rune_editor_decode::ModelError::Busy(_) => Self::conflict(err.to_string()),
-            rune_editor_decode::ModelError::Cancelled(_) => Self {
+            darkrune_decode::ModelError::Busy(_) => Self::conflict(err.to_string()),
+            darkrune_decode::ModelError::Cancelled(_) => Self {
                 code: "DOWNLOAD_CANCELLED",
                 exit: exit_code::PARTIAL_OR_ASSERT,
                 message: err.to_string(),
                 hint: None,
             },
-            rune_editor_decode::ModelError::DownloadFailed { .. }
-            | rune_editor_decode::ModelError::Io(_) => Self::io(err.to_string()),
-            rune_editor_decode::ModelError::Core(core_err) => core_err.into(),
+            darkrune_decode::ModelError::DownloadFailed { .. }
+            | darkrune_decode::ModelError::Io(_) => Self::io(err.to_string()),
+            darkrune_decode::ModelError::Core(core_err) => core_err.into(),
         }
     }
 }
 
-impl From<rune_editor_decode::VisionError> for CliError {
-    fn from(err: rune_editor_decode::VisionError) -> Self {
+impl From<darkrune_decode::VisionError> for CliError {
+    fn from(err: darkrune_decode::VisionError) -> Self {
         match err {
-            rune_editor_decode::VisionError::ModelNotInstalled(id) => Self {
+            darkrune_decode::VisionError::ModelNotInstalled(id) => Self {
                 code: "MODEL_NOT_INSTALLED",
                 exit: exit_code::NOT_FOUND,
                 message: format!("Segmentation model '{}' is not installed.", id.id()),
                 hint: Some(if id.is_sam3() {
                     format!(
-                        "Install it with `rd model setup {} --accept-license` (requires {}), or use `--engine auto`.",
+                        "Install it with `dr model setup {} --accept-license` (requires {}), or use `--engine auto`.",
                         id.id(),
                         id.spec().license
                     )
                 } else {
                     format!(
-                        "Install it with `rd model setup {}`, or use `--engine auto`.",
+                        "Install it with `dr model setup {}`, or use `--engine auto`.",
                         id.id()
                     )
                 }),
             },
-            rune_editor_decode::VisionError::BackendUnavailable(msg) => Self {
+            darkrune_decode::VisionError::BackendUnavailable(msg) => Self {
                 code: "BACKEND_UNAVAILABLE",
                 exit: exit_code::VALIDATION,
                 message: format!("Segmentation backend unavailable: {msg}"),
-                hint: Some("Run `rd model status` or re-run with `--engine auto`.".to_owned()),
+                hint: Some("Run `dr model status` or re-run with `--engine auto`.".to_owned()),
             },
-            rune_editor_decode::VisionError::EmptyImage
-            | rune_editor_decode::VisionError::InferenceFailed(_) => Self::decode(err.to_string()),
+            darkrune_decode::VisionError::EmptyImage
+            | darkrune_decode::VisionError::InferenceFailed(_) => Self::decode(err.to_string()),
         }
     }
 }
@@ -269,10 +269,10 @@ pub struct RuntimeOpts {
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "rd",
+    name = "dr",
     version,
-    about = "Rune Darkroom CLI — agent-first, non-destructive RAW & photo editor",
-    long_about = "Agent-first, non-destructive RAW & photo editing CLI sharing Rune Darkroom's scene-referred linear engine and `.rune-edit.json` sidecar format."
+    about = "Darkrune CLI — agent-first, non-destructive RAW & photo editor",
+    long_about = "Agent-first, non-destructive RAW & photo editing CLI sharing Darkrune's scene-referred linear engine and `.darkrune-edit.json` sidecar format."
 )]
 pub struct Cli {
     /// Output format (`auto` emits JSON/NDJSON when piped and readable text on a TTY).
@@ -287,7 +287,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub ndjson: bool,
 
-    /// Simulate mutations without writing `.rune-edit.json` sidecars or exported images.
+    /// Simulate mutations without writing `.darkrune-edit.json` sidecars or exported images.
     #[arg(long, global = true)]
     pub dry_run: bool,
 
@@ -322,11 +322,11 @@ pub enum Command {
         #[command(subcommand)]
         sub: CliSearchCmd,
     },
-    /// Fast read-only inspection of photo EXIF metadata and `.rune-edit.json` sidecar state.
+    /// Fast read-only inspection of photo EXIF metadata and `.darkrune-edit.json` sidecar state.
     Inspect(InspectArgs),
     /// Perceptual tone, color cast, skin-tone, palette, sharpness & auto-suggestion analysis.
     Analyze(AnalyzeArgs),
-    /// Non-destructively edit one or more photos by updating `.rune-edit.json` sidecars.
+    /// Non-destructively edit one or more photos by updating `.darkrune-edit.json` sidecars.
     Edit(Box<EditArgs>),
     /// Batch-update star ratings, Pick/Reject cull flags, and 7 Color Tags without touching develop recipes.
     Cull(CullArgs),
@@ -350,7 +350,7 @@ pub enum Command {
         #[command(subcommand)]
         sub: cmd_fx::FxCmd,
     },
-    /// Manage repeatable `.rlook.json` Creative Looks (`list`, `show`, `save`, `apply`, `macro`, `remix`, `randomize`, `export`, `import`, `delete`).
+    /// Manage repeatable `.drlook.json` Creative Looks (`list`, `show`, `save`, `apply`, `macro`, `remix`, `randomize`, `export`, `import`, `delete`).
     Look {
         #[command(subcommand)]
         sub: cmd_look::LookCmd,
@@ -394,7 +394,7 @@ pub enum Command {
     },
     /// Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo.
     Smart(cmd_smart::SmartArgs),
-    /// Tone Curve eyedropper: `rd curve pick <photo> --at x,y [--channel rgb|luma|r|g|b] [--output 0..1]`.
+    /// Tone Curve eyedropper: `dr curve pick <photo> --at x,y [--channel rgb|luma|r|g|b] [--output 0..1]`.
     Curve {
         #[command(subcommand)]
         sub: cmd_pickers::CurveCmd,
@@ -421,12 +421,12 @@ pub enum Command {
     Rename(cmd_meta::RenameArgs),
     /// Faceted counts (camera, lens, ISO bucket, month, orientation, rating, flag, color tag, keyword) for a folder.
     Facets(cmd_albums::FacetsArgs),
-    /// Manage persisted Smart Albums in `<dir>/.rune-session.json` (`list`, `show`, `save`, `delete`, `schema`).
+    /// Manage persisted Smart Albums in `<dir>/.darkrune-session.json` (`list`, `show`, `save`, `delete`, `schema`).
     Album {
         #[command(subcommand)]
         sub: cmd_albums::AlbumCmd,
     },
-    /// Launch Rune Darkroom GUI on a photo or folder for interactive review.
+    /// Launch Darkrune GUI on a photo or folder for interactive review.
     Open {
         /// Optional photo or folder path to open.
         path: Option<PathBuf>,
@@ -452,7 +452,7 @@ pub enum Command {
         #[arg(long)]
         http: bool,
         /// Localhost port when `--http` is enabled (default `37420`).
-        #[arg(long, default_value_t = rune_editor_mcp::DEFAULT_MCP_PORT)]
+        #[arg(long, default_value_t = darkrune_mcp::DEFAULT_MCP_PORT)]
         port: u16,
     },
 }
@@ -565,10 +565,10 @@ pub struct EditArgs {
     /// Apply a sparse `RecipePatch` JSON string or `-` to read from stdin.
     #[arg(long)]
     pub patch: Option<String>,
-    /// Apply a Tone Curve preset to all curve channels (built-in id from `rd tool-preset list`, or `user:<slug>`).
+    /// Apply a Tone Curve preset to all curve channels (built-in id from `dr tool-preset list`, or `user:<slug>`).
     #[arg(long)]
     pub curve_preset: Option<String>,
-    /// Apply a master Levels preset (built-in id from `rd tool-preset list`).
+    /// Apply a master Levels preset (built-in id from `dr tool-preset list`).
     #[arg(long)]
     pub levels_preset: Option<String>,
     /// Reset a tool group (`all`, `tone`, `film_negative`, `wb`, `color`, `wheels`, `hsl`, `advanced_color`, `skin_tone`, `levels`, `curves`, `detail`, `bw`, `effects`, `lens`, `geometry`, `layers`).
@@ -610,7 +610,7 @@ pub struct EditArgs {
     /// Swap the crop between landscape and portrait (Capture One `Switch Orientation`, `Shift+X`).
     #[arg(long = "switch-orientation")]
     pub switch_orientation: bool,
-    /// Provenance actor label recorded in `.rune-edit.json` history (default `"cli"`).
+    /// Provenance actor label recorded in `.darkrune-edit.json` history (default `"cli"`).
     #[arg(long, default_value = "cli")]
     pub agent: String,
     /// Ignore optimistic concurrency revision conflicts.
@@ -682,7 +682,7 @@ pub enum VariantCmd {
 pub enum StyleCmd {
     /// List all saved User Styles.
     List {
-        /// Optional custom styles directory (defaults to `~/.config/rune-darkroom/styles`).
+        /// Optional custom styles directory (defaults to `~/.config/darkrune/styles`).
         #[arg(long)]
         styles_dir: Option<PathBuf>,
     },
@@ -983,7 +983,7 @@ pub enum SessionCmd {
     Init {
         /// Root directory for the Capture One session.
         dir: PathBuf,
-        /// Create the session from a saved Session Template (`rd session template list`).
+        /// Create the session from a saved Session Template (`dr session template list`).
         #[arg(long)]
         template: Option<String>,
     },
@@ -1044,7 +1044,7 @@ pub enum ProfileCmd {
         /// Optional EXIF camera make to pair with `--camera` (e.g. `"Sony"`, `"Fujifilm"`, `"Apple"`).
         #[arg(long)]
         make: Option<String>,
-        /// Optional custom user profiles directory (defaults to `~/.config/rune-darkroom/profiles`).
+        /// Optional custom user profiles directory (defaults to `~/.config/darkrune/profiles`).
         #[arg(long)]
         profiles_dir: Option<PathBuf>,
     },
@@ -1058,7 +1058,7 @@ pub enum ProfileCmd {
         /// Overwrite an existing user profile with the same slug.
         #[arg(long)]
         overwrite: bool,
-        /// Optional custom user profiles directory (defaults to `~/.config/rune-darkroom/profiles`).
+        /// Optional custom user profiles directory (defaults to `~/.config/darkrune/profiles`).
         #[arg(long)]
         profiles_dir: Option<PathBuf>,
     },
@@ -1066,7 +1066,7 @@ pub enum ProfileCmd {
     Delete {
         /// User profile slug (or `user:<slug>`).
         slug: String,
-        /// Optional custom user profiles directory (defaults to `~/.config/rune-darkroom/profiles`).
+        /// Optional custom user profiles directory (defaults to `~/.config/darkrune/profiles`).
         #[arg(long)]
         profiles_dir: Option<PathBuf>,
     },

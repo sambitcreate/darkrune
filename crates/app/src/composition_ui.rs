@@ -3,11 +3,11 @@
 //! The overlay itself is drawn by `apply_crop_overlay` in `shaders/develop.wgsl`; the recipe
 //! fields (`geometry.grid`, `geometry.grid_orientation`) are shared with the CLI and MCP.
 
-use rune::{El, Tx, col, row, text};
-use rune_editor_core::CompositionGrid;
-use rune_editor_core::geometry::{
+use darkrune_core::CompositionGrid;
+use darkrune_core::geometry::{
     GRID_ORIENT_FLIP_H, GRID_ORIENT_FLIP_V, GRID_ORIENT_TRANSPOSE, rotate_grid_orientation,
 };
+use rune::{El, Tx, col, row, text};
 use rune_kit::Kit;
 
 use crate::state::AppState;

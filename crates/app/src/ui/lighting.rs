@@ -6,9 +6,9 @@
 //! - Bits 16..23: [`LightMaterial`] (`Flat = 0`, `Card = 1`, `Pill = 2`, `Control = 3`,
 //!   `RailTile = 4`, `Thumb = 5`).
 
+use darkrune_core::{DevelopRecipe, ViewportCamera};
 use rune::color::srgb_decode;
 use rune::render::{Instance, NO_CLIP};
-use rune_editor_core::{DevelopRecipe, ViewportCamera};
 use rune_light::{Gi, Prim, Settings, TextPolicy};
 
 use crate::ui::appearance::AmbientLightingMode;

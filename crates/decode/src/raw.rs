@@ -10,9 +10,9 @@
 
 use std::path::Path;
 
+use darkrune_core::{CameraCalibration, srgb_to_linear};
 use half::f16;
 use rayon::prelude::*;
-use rune_editor_core::{CameraCalibration, srgb_to_linear};
 
 use crate::{DecodeError, LinearImage, build_histogram_proxy};
 
@@ -20,7 +20,7 @@ use crate::{DecodeError, LinearImage, build_histogram_proxy};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RawDecodeMode {
     /// True scene-referred linear RAW decode (`boostAmount = 0.0`, `localToneMapAmount = 0.0`,
-    /// `contrastAmount = 0.0`) so Rune's `FilmCurve` and 3D camera profile LUT are never double-applied.
+    /// `contrastAmount = 0.0`) so Darkrune's `FilmCurve` and 3D camera profile LUT are never double-applied.
     #[default]
     Linear,
     /// Apple Native RAW rendering preserving `CIRAWFilter`'s default photographic tone boost (`apple_raw`).
@@ -153,7 +153,7 @@ fn probe_rawler_dimensions(path: &Path) -> Result<[u32; 2], DecodeError> {
 /// Decodes a photo file from disk into scene-referred linear `Rgba16Float`,
 /// optionally scaling the longest edge to `max_edge` for fast interactive editing proxies.
 ///
-/// Uses true linear RAW decoding ([`RawDecodeMode::Linear`]) so Rune's `FilmCurve` and
+/// Uses true linear RAW decoding ([`RawDecodeMode::Linear`]) so Darkrune's `FilmCurve` and
 /// 3D camera profile LUT do not double-apply an OS tone curve.
 pub fn load_file_proxy(path: &Path, max_edge: Option<u32>) -> Result<LinearImage, DecodeError> {
     load_file_proxy_with_mode(path, max_edge, RawDecodeMode::Linear)
@@ -1286,7 +1286,7 @@ pub(crate) mod macos {
                         }
                         if mode == RawDecodeMode::Linear {
                             // Disable Apple's baked tone boost, local tone mapping, and contrast so
-                            // Rune's linear Base Characteristics FilmCurve and 3D profile LUT never
+                            // Darkrune's linear Base Characteristics FilmCurve and 3D profile LUT never
                             // double-apply a tone curve on macOS RAW files.
                             raw_filter.setBoostAmount(0.0);
                             raw_filter.setBoostShadowAmount(0.0);

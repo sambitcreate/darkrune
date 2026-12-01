@@ -1,13 +1,13 @@
 //! GUI hooks for soft proofing (Capture One View → Proof Profile, 2026-11 parity wave 2).
 //!
-//! Proofing is transient viewer state on [`rune_editor_core::ViewportCamera::soft_proof`]; the
+//! Proofing is transient viewer state on [`darkrune_core::ViewportCamera::soft_proof`]; the
 //! GPU applies it as the final `apply_soft_proof` stage in `develop.wgsl` and it never touches
 //! the recipe, sidecars or exports. Turning it on defaults the proof space to the current export
 //! recipe's output colour space.
 
+use darkrune_core::soft_proof::ProofProfile;
+use darkrune_decode::ExportColorSpace;
 use rune::{El, MenuItem, Tx, row, text};
-use rune_editor_core::soft_proof::ProofProfile;
-use rune_editor_decode::ExportColorSpace;
 use rune_kit::Kit;
 
 use crate::state::AppState;

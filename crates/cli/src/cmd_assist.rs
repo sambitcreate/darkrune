@@ -1,21 +1,21 @@
-//! `rd` AI-assisted culling & Auto Dust Removal (2026-11 parity wave 2):
-//! `rd cull --score [--sort sharpness] [--auto-reject-below T [--apply]]`,
-//! `rd heal auto-dust <photo>`, and `rd heal copy-dust --from <photo> <targets…>`.
+//! `dr` AI-assisted culling & Auto Dust Removal (2026-11 parity wave 2):
+//! `dr cull --score [--sort sharpness] [--auto-reject-below T [--apply]]`,
+//! `dr heal auto-dust <photo>`, and `dr heal copy-dust --from <photo> <targets…>`.
 
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use rune_editor_core::cull_score::{CullScore, DEFAULT_REJECT_THRESHOLD, validate_threshold};
-use rune_editor_core::dust::{
+use darkrune_core::cull_score::{CullScore, DEFAULT_REJECT_THRESHOLD, validate_threshold};
+use darkrune_core::dust::{
     DEFAULT_SENSITIVITY, DustOptions, dust_stamps, merge_dust_into_heal_spots,
 };
-use rune_editor_core::{CullFlag, EditActor, MAX_HEAL_SPOTS, PhotoMeta, recipe_field_diffs};
-use rune_editor_decode::cull_assist::{MAX_SCORE_PHOTOS, detect_dust_in_photo, score_photos};
+use darkrune_core::{CullFlag, EditActor, MAX_HEAL_SPOTS, PhotoMeta, recipe_field_diffs};
+use darkrune_decode::cull_assist::{MAX_SCORE_PHOTOS, detect_dust_in_photo, score_photos};
 use serde_json::{Value, json};
 
 use crate::{CliError, CullArgs, RuntimeOpts, emit_ok, exit_code};
 
-/// `rd cull --score` flags (flattened into `CullArgs`).
+/// `dr cull --score` flags (flattened into `CullArgs`).
 #[derive(Args, Debug, Default, Clone)]
 pub struct CullScoreArgs {
     /// AI Assisted Review (read-only unless `--apply`): per-photo sharpness, subject (face)
@@ -36,7 +36,7 @@ pub struct CullScoreArgs {
     pub apply: bool,
 }
 
-/// `rd heal auto-dust` arguments.
+/// `dr heal auto-dust` arguments.
 #[derive(Args, Debug, Clone)]
 pub struct AutoDustArgs {
     pub photo: PathBuf,
@@ -48,7 +48,7 @@ pub struct AutoDustArgs {
     pub max_spots: usize,
 }
 
-/// `rd heal copy-dust` arguments.
+/// `dr heal copy-dust` arguments.
 #[derive(Args, Debug, Clone)]
 pub struct CopyDustArgs {
     /// Photo whose `dust-*` heal stamps are copied.
@@ -69,7 +69,7 @@ fn score_json(path: &Path, s: &CullScore) -> Value {
     })
 }
 
-/// `rd cull <paths…> --score`.
+/// `dr cull <paths…> --score`.
 pub fn cmd_cull_score(
     args: &CullArgs,
     opts: &RuntimeOpts,
@@ -104,12 +104,12 @@ pub fn cmd_cull_score(
     let files = expand(&inputs)?;
     if files.is_empty() {
         return Err(CliError::not_found(
-            "No photo targets supplied to `rd cull --score`.",
+            "No photo targets supplied to `dr cull --score`.",
         ));
     }
     if files.len() > MAX_SCORE_PHOTOS {
         return Err(CliError::validation(format!(
-            "`rd cull --score` handles at most {MAX_SCORE_PHOTOS} photos per call (got {})",
+            "`dr cull --score` handles at most {MAX_SCORE_PHOTOS} photos per call (got {})",
             files.len()
         )));
     }
@@ -117,7 +117,7 @@ pub fn cmd_cull_score(
     let mut order: Vec<usize> = (0..scores.len()).collect();
     if sort_sharp {
         let refs: Vec<Option<&CullScore>> = scores.iter().map(|s| s.score.as_ref()).collect();
-        order = rune_editor_core::cull_score::sort_by_sharpness(&refs);
+        order = darkrune_core::cull_score::sort_by_sharpness(&refs);
     }
 
     let write = a.apply && !opts.dry_run;
@@ -201,7 +201,7 @@ pub fn cmd_cull_score(
             "count": items.len(),
             "failed": failed,
             "sort": if sort_sharp { "sharpness" } else { "input" },
-            "face_detector_available": rune_editor_decode::vision_faces::is_available(),
+            "face_detector_available": darkrune_decode::vision_faces::is_available(),
             "auto_reject": threshold.map(|t| json!({
                 "threshold": t,
                 "include_eyes_closed": a.reject_eyes_closed,
@@ -220,7 +220,7 @@ pub fn cmd_cull_score(
 fn save_heal_change(
     photo: &Path,
     meta: &mut PhotoMeta,
-    before: rune_editor_core::DevelopRecipe,
+    before: darkrune_core::DevelopRecipe,
     summary: String,
     opts: &RuntimeOpts,
 ) -> Result<Value, CliError> {
@@ -244,7 +244,7 @@ fn save_heal_change(
     Ok(json!(diffs))
 }
 
-/// `rd heal auto-dust <photo>`.
+/// `dr heal auto-dust <photo>`.
 pub fn cmd_auto_dust(args: AutoDustArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     if !args.photo.exists() {
         return Err(CliError::not_found(format!(
@@ -285,7 +285,7 @@ pub fn cmd_auto_dust(args: AutoDustArgs, opts: &RuntimeOpts) -> Result<u8, CliEr
         &args.photo,
         &mut meta,
         before,
-        format!("rd heal auto-dust ({added} spots)"),
+        format!("dr heal auto-dust ({added} spots)"),
         opts,
     )?;
     let human = format!(
@@ -323,7 +323,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// `rd heal copy-dust --from <photo> <targets…>`.
+/// `dr heal copy-dust --from <photo> <targets…>`.
 pub fn cmd_copy_dust(args: CopyDustArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     if !args.from.exists() {
         return Err(CliError::not_found(format!(
@@ -335,7 +335,7 @@ pub fn cmd_copy_dust(args: CopyDustArgs, opts: &RuntimeOpts) -> Result<u8, CliEr
     let stamps = dust_stamps(&src.recipe.heal_spots);
     if stamps.is_empty() {
         return Err(CliError::validation(format!(
-            "{} has no `dust-*` heal stamps; run `rd heal auto-dust` on it first.",
+            "{} has no `dust-*` heal stamps; run `dr heal auto-dust` on it first.",
             args.from.display()
         )));
     }
@@ -376,7 +376,7 @@ pub fn cmd_copy_dust(args: CopyDustArgs, opts: &RuntimeOpts) -> Result<u8, CliEr
             &mut meta,
             before,
             format!(
-                "rd heal copy-dust from {} ({added} spots)",
+                "dr heal copy-dust from {} ({added} spots)",
                 args.from.display()
             ),
             opts,

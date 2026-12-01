@@ -1,4 +1,4 @@
-//! Redesigned Settings workspace for Rune Darkroom (`Appearance & UI`,
+//! Redesigned Settings workspace for Darkrune (`Appearance & UI`,
 //! `Workflow & Capture`, `Shortcuts`, `AI Models`, `Local MCP Server`,
 //! `CLI & Agent Skill`, `Security & Storage`), built on the dual Light/Dark
 //! Custom Studio UI library (`crate::ui::*`).
@@ -11,10 +11,10 @@ mod shortcuts;
 mod workflow;
 mod workspace_ergonomics;
 
+use darkrune_core::ModelId;
 use rune::{
     Color, El, Haptic, Icon, ScrollSpec, Spring, TextEdit, col, el, icon, row, text, text_input,
 };
-use rune_editor_core::ModelId;
 use rune_kit::{Kit, ScrollBar as _, ScrollBarStyle};
 use rune_theme_opencode::icons;
 
@@ -102,10 +102,10 @@ const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "mcp local server port 37420 37421 38080 streamable http stdio claude cursor live canvas edits tools",
     },
     SearchEntry {
-        title: "Headless CLI (rd) & Agent SKILL.md",
+        title: "Headless CLI (dr) & Agent SKILL.md",
         section_label: "CLI & Agent Skill",
         section: SettingsSection::CliAndSkill,
-        keywords: "cli rd terminal skill.md schema analyze edit diff parity",
+        keywords: "cli dr darkrune terminal skill.md schema analyze edit diff parity",
     },
     SearchEntry {
         title: "Security, 127.0.0.1 Loopback & settings.json",
@@ -267,7 +267,7 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                 .find(|st| st.id == id)
                 .map_or_else(
                     || {
-                        rune_editor_core::inspect_model_status(id, &s.ai_model_config)
+                        darkrune_core::inspect_model_status(id, &s.ai_model_config)
                             .state
                             .is_installed()
                     },
@@ -556,7 +556,7 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                 .px(8.0)
                 .gap(2.0)
                 .child(
-                    text("Rune Darkroom")
+                    text("Darkrune")
                         .font(ty::mono_micro(k))
                         .color(theme.ink_muted),
                 )
@@ -668,14 +668,14 @@ pub(crate) fn status_dot(theme: &StudioTheme, active: bool) -> El {
         .a11y_hidden()
 }
 
-pub(crate) fn resolve_rd_binary_display() -> String {
+pub(crate) fn resolve_dr_binary_display() -> String {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join("rd");
+        let sibling = dir.join("dr");
         if sibling.exists() {
             return sibling.display().to_string();
         }
     }
-    "rd".to_owned()
+    "dr".to_owned()
 }

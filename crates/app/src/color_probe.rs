@@ -1,7 +1,7 @@
-//! Color probe CMYK readout mode (naive full-GCR sRGB → CMYK, see `rune_editor_core::cmyk`).
+//! Color probe CMYK readout mode (naive full-GCR sRGB → CMYK, see `darkrune_core::cmyk`).
 
+use darkrune_core::cmyk::{format_cmyk, srgb_to_cmyk_percent};
 use rune::{El, row, text};
-use rune_editor_core::cmyk::{format_cmyk, srgb_to_cmyk_percent};
 use rune_kit::Kit;
 
 use crate::state::AppState;

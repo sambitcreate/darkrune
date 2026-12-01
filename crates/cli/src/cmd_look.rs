@@ -1,21 +1,21 @@
-//! `rd look` — First-class repeatable Creative Looks (`.rlook.json`) CLI.
+//! `dr look` — First-class repeatable Creative Looks (`.drlook.json`) CLI.
 //!
 //! Subcommands:
-//! - `rd look list [--family ...] [--mood ...] [--builtin-only | --user-only]`
-//! - `rd look show <id_or_photo>`
-//! - `rd look save <photo> --name <name> [--description ...] [--tags a,b] [--mood a,b] [--seed-policy locked|per-photo] [--auto-suffix] [--overwrite]`
-//! - `rd look apply <look_id> <paths...> [--intensity 1.0] [--seed <u64> | --per-photo-seed [--salt <u64>]] [--dry-run] [--recursive] [--picks]`
-//! - `rd look macro <photo> --target <look-intensity|texture|grain|matte|halation|border|color> --value <f32>`
-//! - `rd look remix <look_a> <look_b> <paths...> [--weight 0.5] [--seed <u64> | --per-photo-seed [--salt <u64>]] [--save-as <name>]`
-//! - `rd look randomize <photo> [--scope seed|subtle|wild] [--seed <u64>]`
-//! - `rd look export <id> -o <file.rlook.json> [--overwrite]`
-//! - `rd look import <file.rlook.json> [--name <name>] [--auto-suffix] [--overwrite]`
-//! - `rd look delete <id>`
+//! - `dr look list [--family ...] [--mood ...] [--builtin-only | --user-only]`
+//! - `dr look show <id_or_photo>`
+//! - `dr look save <photo> --name <name> [--description ...] [--tags a,b] [--mood a,b] [--seed-policy locked|per-photo] [--auto-suffix] [--overwrite]`
+//! - `dr look apply <look_id> <paths...> [--intensity 1.0] [--seed <u64> | --per-photo-seed [--salt <u64>]] [--dry-run] [--recursive] [--picks]`
+//! - `dr look macro <photo> --target <look-intensity|texture|grain|matte|halation|border|color> --value <f32>`
+//! - `dr look remix <look_a> <look_b> <paths...> [--weight 0.5] [--seed <u64> | --per-photo-seed [--salt <u64>]] [--save-as <name>]`
+//! - `dr look randomize <photo> [--scope seed|subtle|wild] [--seed <u64>]`
+//! - `dr look export <id> -o <file.drlook.json> [--overwrite]`
+//! - `dr look import <file.drlook.json> [--name <name>] [--auto-suffix] [--overwrite]`
+//! - `dr look delete <id>`
 
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use rune_editor_core::{
+use darkrune_core::{
     CreativeLayer, CreativeLayerKind, CreativeLook, CullFlag, EditActor, LOOK_FILE_EXTENSION,
     LookMacroTarget, MAX_CREATIVE_LAYERS, PhotoMeta, SeedOverride, SeedPolicy, VariationMode,
     apply_look_macro, apply_look_with_seed, builtin_looks, compute_macro_value_from_layers,
@@ -25,14 +25,14 @@ use rune_editor_core::{
     remix_looks, resolve_look, sanitize_look_slug, save_user_look_in_dir, splitmix64_step,
     unique_user_look_id_in_dir,
 };
-use rune_editor_decode::{guard_not_source, is_raw_extension, is_supported_photo};
+use darkrune_decode::{guard_not_source, is_raw_extension, is_supported_photo};
 use serde_json::{Value, json};
 
 use crate::{CliError, RuntimeOpts, commands::expand_input_paths, emit_ok, exit_code};
 
 #[derive(Subcommand, Debug)]
 pub enum LookCmd {
-    /// List all curated built-in Looks and saved user `.rlook.json` Looks.
+    /// List all curated built-in Looks and saved user `.drlook.json` Looks.
     List {
         /// Filter by aesthetic family substring (e.g. `Editorial`, `Nocturnal`, `Zine`).
         #[arg(long)]
@@ -49,10 +49,10 @@ pub enum LookCmd {
     },
     /// Show full DNA, pre-grade patch, creative layers, and macros for a Look (or active look & live macro values on a photo).
     Show {
-        /// Look ID, name, `.rlook.json` path, or photo path to inspect active look macros.
+        /// Look ID, name, `.drlook.json` path, or photo path to inspect active look macros.
         id: String,
     },
-    /// Save a photo's current develop grade + creative stack as a repeatable `.rlook.json` Look.
+    /// Save a photo's current develop grade + creative stack as a repeatable `.drlook.json` Look.
     Save {
         /// Source photo whose sidecar recipe + creative stack will be extracted.
         photo: PathBuf,
@@ -84,9 +84,9 @@ pub enum LookCmd {
         #[arg(long)]
         overwrite: bool,
     },
-    /// Apply a built-in, user, or `.rlook.json` Look non-destructively to one or more photos (preserving crop/geometry).
+    /// Apply a built-in, user, or `.drlook.json` Look non-destructively to one or more photos (preserving crop/geometry).
     Apply {
-        /// Look ID, name, or `.rlook.json` path.
+        /// Look ID, name, or `.drlook.json` path.
         look_id: String,
         /// One or more photo files or directories.
         #[arg(required = true)]
@@ -135,9 +135,9 @@ pub enum LookCmd {
     },
     /// Remix two Looks (`weight` 0.0 = all A, 1.0 = all B), apply to photos, and/or save as a new Look.
     Remix {
-        /// First Look ID / name / `.rlook.json`.
+        /// First Look ID / name / `.drlook.json`.
         look_a: String,
-        /// Second Look ID / name / `.rlook.json`.
+        /// Second Look ID / name / `.drlook.json`.
         look_b: String,
         /// Optional photo files or directories to apply the remixed Look to.
         paths: Vec<PathBuf>,
@@ -159,7 +159,7 @@ pub enum LookCmd {
         /// Preserve existing white balance.
         #[arg(long = "preserve-wb")]
         preserve_wb: bool,
-        /// Save the remixed Look into `~/.config/rune-darkroom/looks/` under this name.
+        /// Save the remixed Look into `~/.config/darkrune/looks/` under this name.
         #[arg(long = "save-as")]
         save_as: Option<String>,
         /// Automatically append a unique suffix if `--save-as` collides with a built-in or existing user Look.
@@ -192,20 +192,20 @@ pub enum LookCmd {
         #[arg(long, default_value = "look")]
         agent: String,
     },
-    /// Export a built-in or user Look to a portable `.rlook.json` file.
+    /// Export a built-in or user Look to a portable `.drlook.json` file.
     Export {
         /// Look ID or name.
         id: String,
-        /// Destination `.rlook.json` path.
+        /// Destination `.drlook.json` path.
         #[arg(short, long = "out")]
         out: PathBuf,
-        /// Allow overwriting an existing `.rlook.json` file (default: false).
+        /// Allow overwriting an existing `.drlook.json` file (default: false).
         #[arg(long)]
         overwrite: bool,
     },
-    /// Import a `.rlook.json` file into `~/.config/rune-darkroom/looks/`.
+    /// Import a `.drlook.json` file into `~/.config/darkrune/looks/`.
     Import {
-        /// Source `.rlook.json` file.
+        /// Source `.drlook.json` file.
         file: PathBuf,
         /// Optional custom Look name / slug override.
         #[arg(long)]
@@ -217,29 +217,29 @@ pub enum LookCmd {
         #[arg(long)]
         overwrite: bool,
     },
-    /// Delete a saved user Look from `~/.config/rune-darkroom/looks/`.
+    /// Delete a saved user Look from `~/.config/darkrune/looks/`.
     Delete {
         /// User Look ID or name.
         id: String,
     },
 }
 
-/// Resolves a Look by built-in ID, saved user Look ID/name, or `.rlook.json` file path.
+/// Resolves a Look by built-in ID, saved user Look ID/name, or `.drlook.json` file path.
 pub(crate) fn resolve_look_or_file(id: &str) -> Result<CreativeLook, CliError> {
     if let Ok(found) = resolve_look(id, None) {
         return Ok(found);
     }
     let path = Path::new(id);
     if path.is_file() {
-        validate_rlook_extension(path)?;
+        validate_drlook_extension(path)?;
         return Ok(import_look_from_path(path)?);
     }
     Err(CliError::not_found(format!(
-        "Look '{id}' not found. Run `rd look list` to view available built-in and saved looks."
+        "Look '{id}' not found. Run `dr look list` to view available built-in and saved looks."
     )))
 }
 
-fn validate_rlook_extension(path: &Path) -> Result<(), CliError> {
+fn validate_drlook_extension(path: &Path) -> Result<(), CliError> {
     let fname = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -337,7 +337,7 @@ fn scaled_baseline_layers(look: &CreativeLook, intensity: f32) -> Vec<CreativeLa
         .collect()
 }
 
-fn active_baseline_layers(recipe: &rune_editor_core::DevelopRecipe) -> Vec<CreativeLayer> {
+fn active_baseline_layers(recipe: &darkrune_core::DevelopRecipe) -> Vec<CreativeLayer> {
     if let Some(active) = &recipe.active_look
         && let Ok(look_def) = resolve_look(&active.id, None)
     {
@@ -425,7 +425,7 @@ fn apply_look_to_targets(
                     job_id: None,
                 },
                 format!(
-                    "rd look {action_label} '{}' ({:.0}%)",
+                    "dr look {action_label} '{}' ({:.0}%)",
                     look.name,
                     intensity * 100.0
                 ),
@@ -966,7 +966,7 @@ pub fn cmd_look(sub: LookCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         name: agent,
                         job_id: None,
                     },
-                    format!("rd look macro {canonical_target}={applied_value:.2}"),
+                    format!("dr look macro {canonical_target}={applied_value:.2}"),
                     diffs.clone(),
                     Some(before),
                 );
@@ -1139,7 +1139,7 @@ pub fn cmd_look(sub: LookCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         job_id: None,
                     },
                     format!(
-                        "rd look randomize ({scope}, seed={})",
+                        "dr look randomize ({scope}, seed={})",
                         meta.recipe.look_seed
                     ),
                     diffs.clone(),
@@ -1171,7 +1171,7 @@ pub fn cmd_look(sub: LookCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
             Ok(exit_code::OK)
         }
         LookCmd::Export { id, out, overwrite } => {
-            validate_rlook_extension(&out)?;
+            validate_drlook_extension(&out)?;
             if let Ok(canon_out) = std::fs::canonicalize(&out) {
                 let _ = guard_not_source(&canon_out, &out);
             }
@@ -1225,7 +1225,7 @@ pub fn cmd_look(sub: LookCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                     file.display()
                 )));
             }
-            validate_rlook_extension(&file)?;
+            validate_drlook_extension(&file)?;
             let mut look = import_look_from_path(&file)?;
             let raw_id = name.as_deref().unwrap_or(&look.id).to_owned();
             let slug = resolve_save_slug(&looks_dir, &raw_id, auto_suffix, overwrite)?;

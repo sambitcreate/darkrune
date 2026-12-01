@@ -3,7 +3,7 @@
 //!
 //! Strictly UI-, GPU-, and network-agnostic: download and inference live in downstream crates
 //! while this module owns the canonical identifiers, Hugging Face file manifests, license metadata,
-//! prompt contracts, and safe `~/.config/rune-darkroom/` storage paths.
+//! prompt contracts, and safe `~/.config/darkrune/` storage paths.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -15,8 +15,8 @@ use crate::{
     session::{acquire_path_lock, atomic_write_bytes},
 };
 
-/// Environment variable overriding the default AI models directory (`~/.config/rune-darkroom/models`).
-pub const RUNE_MODELS_DIR_ENV: &str = "RUNE_MODELS_DIR";
+/// Environment variable overriding the default AI models directory (`~/.config/darkrune/models`).
+pub const DARKRUNE_MODELS_DIR_ENV: &str = "DARKRUNE_MODELS_DIR";
 
 /// Maximum number of interactive prompt points accepted in a [`SmartMaskPrompt::Interactive`].
 pub const MAX_PROMPT_POINTS: usize = 64;
@@ -29,7 +29,7 @@ const fn default_preferred_sam3_variant() -> ModelId {
     ModelId::Sam3TrackerQ4f16
 }
 
-/// Active segmentation engine selector shared across GUI, `rd` CLI, and MCP.
+/// Active segmentation engine selector shared across GUI, `dr` CLI, and MCP.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SegmentationEngine {
@@ -515,7 +515,7 @@ impl PromptBox {
     }
 }
 
-/// High-level segmentation prompt shared across GUI Smart Select, `rd` CLI, and MCP.
+/// High-level segmentation prompt shared across GUI Smart Select, `dr` CLI, and MCP.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SmartMaskPrompt {
@@ -642,10 +642,10 @@ impl AiModelConfig {
 
 /// Returns the root directory storing downloaded AI models.
 ///
-/// Honors `RUNE_MODELS_DIR` if set and non-empty; otherwise falls back to
-/// `$XDG_CONFIG_HOME/rune-darkroom/models` or `~/.config/rune-darkroom/models`.
+/// Honors `DARKRUNE_MODELS_DIR` if set and non-empty; otherwise falls back to
+/// `$XDG_CONFIG_HOME/darkrune/models` or `~/.config/darkrune/models`.
 pub fn models_root_dir() -> PathBuf {
-    if let Some(override_dir) = std::env::var_os(RUNE_MODELS_DIR_ENV)
+    if let Some(override_dir) = std::env::var_os(DARKRUNE_MODELS_DIR_ENV)
         && !override_dir.is_empty()
     {
         return PathBuf::from(override_dir);
@@ -653,17 +653,17 @@ pub fn models_root_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
-        return PathBuf::from(xdg).join("rune-darkroom").join("models");
+        return PathBuf::from(xdg).join("darkrune").join("models");
     }
     if let Some(home) = std::env::var_os("HOME")
         && !home.is_empty()
     {
         return PathBuf::from(home)
             .join(".config")
-            .join("rune-darkroom")
+            .join("darkrune")
             .join("models");
     }
-    PathBuf::from(".rune-darkroom-models")
+    PathBuf::from(".darkrune-models")
 }
 
 /// Returns the on-disk directory for `id` under [`models_root_dir`].
@@ -773,14 +773,14 @@ pub fn inspect_all_model_statuses_in(root: &Path, config: &AiModelConfig) -> Vec
 
 /// Returns the path to `ai_models.json`.
 ///
-/// When `RUNE_MODELS_DIR` is set (for hermetic tests or portable installs):
+/// When `DARKRUNE_MODELS_DIR` is set (for hermetic tests or portable installs):
 /// - If it ends with `"models"` and has a non-empty parent, returns `<parent>/ai_models.json`.
-/// - Otherwise returns `<RUNE_MODELS_DIR>/ai_models.json` so parallel temp dirs stay isolated.
+/// - Otherwise returns `<DARKRUNE_MODELS_DIR>/ai_models.json` so parallel temp dirs stay isolated.
 ///
-/// Otherwise returns `$XDG_CONFIG_HOME/rune-darkroom/ai_models.json` or
-/// `~/.config/rune-darkroom/ai_models.json`.
+/// Otherwise returns `$XDG_CONFIG_HOME/darkrune/ai_models.json` or
+/// `~/.config/darkrune/ai_models.json`.
 pub fn ai_model_config_path() -> PathBuf {
-    if let Some(override_dir) = std::env::var_os(RUNE_MODELS_DIR_ENV)
+    if let Some(override_dir) = std::env::var_os(DARKRUNE_MODELS_DIR_ENV)
         && !override_dir.is_empty()
     {
         let p = PathBuf::from(override_dir);
@@ -795,19 +795,17 @@ pub fn ai_model_config_path() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
-        return PathBuf::from(xdg)
-            .join("rune-darkroom")
-            .join("ai_models.json");
+        return PathBuf::from(xdg).join("darkrune").join("ai_models.json");
     }
     if let Some(home) = std::env::var_os("HOME")
         && !home.is_empty()
     {
         return PathBuf::from(home)
             .join(".config")
-            .join("rune-darkroom")
+            .join("darkrune")
             .join("ai_models.json");
     }
-    PathBuf::from(".rune-darkroom-ai-models.json")
+    PathBuf::from(".darkrune-ai-models.json")
 }
 
 /// Loads [`AiModelConfig`] from [`ai_model_config_path`], returning [`AiModelConfig::default`]
@@ -887,7 +885,7 @@ mod tests {
             .expect("clock")
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "rune_core_models_{tag}_{}_{nanos}",
+            "darkrune_core_models_{tag}_{}_{nanos}",
             std::process::id()
         ))
     }

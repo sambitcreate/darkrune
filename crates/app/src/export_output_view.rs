@@ -4,17 +4,17 @@
 
 use std::path::PathBuf;
 
-use rune::file_dialog::FileDialogOptions;
-use rune::{El, TextEdit, col, el, row, text};
-use rune_editor_core::export_output::{
+use darkrune_core::export_output::{
     ImageWatermark, OutputScale, OutputSharpenMode, PRINT_DISTANCE_RANGE_CM, PRINT_PPI_RANGE,
     WatermarkPosition,
 };
-use rune_editor_decode::contact_sheet::{
+use darkrune_decode::contact_sheet::{
     ContactSheetEntry, ContactSheetOptions, SheetCaption, export_contact_sheet,
 };
-use rune_editor_decode::export_output::validate_logo_path;
-use rune_editor_decode::{ExportFormat, ExportOptions};
+use darkrune_decode::export_output::validate_logo_path;
+use darkrune_decode::{ExportFormat, ExportOptions};
+use rune::file_dialog::FileDialogOptions;
+use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::state::AppState;

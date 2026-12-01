@@ -4,8 +4,8 @@
 //! Presets, Camera Profiles, and core Darkroom actions with keyboard `↑`/`↓`/`⏎`/`Esc`
 //! navigation, `.truncate_fade()` labels, and shortcut keycap pills.
 
+use darkrune_core::{ToolCardId, builtin_camera_profiles};
 use rune::{Color, Cursor, El, Key, KeyEvent, Transition, Tx, col, icon, row, text, text_input};
-use rune_editor_core::{ToolCardId, builtin_camera_profiles};
 use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
@@ -387,7 +387,7 @@ pub fn all_commands(s: &AppState) -> Vec<CommandItem> {
         CommandItem::action(
             "save_sidecar",
             "Save Sidecar",
-            "Write non-destructive .rune-edit.json sidecar atomically",
+            "Write non-destructive .darkrune-edit.json sidecar atomically",
             Some(&["⌘", "S"]),
             "persist json save",
         ),
@@ -721,7 +721,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                     s.auto_tone_tx(t);
                 } else {
                     let (exp, con, hi, sh) =
-                        rune_editor_core::auto_exposure_and_tone(&s.image.histogram_proxy);
+                        darkrune_core::auto_exposure_and_tone(&s.image.histogram_proxy);
                     let mut next = s.recipe.clone();
                     next.exposure = exp;
                     next.contrast = con;
@@ -735,12 +735,11 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 if let Some(t) = tx {
                     s.auto_white_balance_tx(t);
                 } else {
-                    let (temp, tint) =
-                        rune_editor_core::auto_white_balance(&s.image.histogram_proxy);
+                    let (temp, tint) = darkrune_core::auto_white_balance(&s.image.histogram_proxy);
                     let mut next = s.recipe.clone();
                     next.temperature = temp;
                     next.tint = tint;
-                    next.wb_preset = rune_editor_core::WbPreset::Custom;
+                    next.wb_preset = darkrune_core::WbPreset::Custom;
                     next.preset_name = None;
                     s.commit_recipe_change(next, "Auto White Balance");
                 }
@@ -749,7 +748,7 @@ pub fn execute_command(s: &mut AppState, id: &str, tx: Option<&mut Tx>) -> bool 
                 if let Some(t) = tx {
                     s.auto_levels_tx(t);
                 } else {
-                    let levels = rune_editor_core::color_science::auto_levels_with_clip(
+                    let levels = darkrune_core::color_science::auto_levels_with_clip(
                         &s.image.histogram_proxy,
                         s.smart.auto_settings.levels_clip_fraction(),
                     );

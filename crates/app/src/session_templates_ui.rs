@@ -1,17 +1,17 @@
 //! Minimal GUI hooks for Capture One **Session Templates**: a `File ▸ Session ▸ New Session from
 //! Template` picker and `Save Session as Template`. All logic lives in
-//! `rune_editor_core::session_template`; this module only wires dialogs and status messages.
+//! `darkrune_core::session_template`; this module only wires dialogs and status messages.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use rune::file_dialog::FileDialogOptions;
-use rune::{MenuItem, Tx};
-use rune_editor_core::session_template::{
+use darkrune_core::session_template::{
     SessionTemplateDefaults, create_session_from_template_at, list_session_templates,
     load_session_template, save_session_template, save_template_from_session,
 };
+use rune::file_dialog::FileDialogOptions;
+use rune::{MenuItem, Tx};
 
 use crate::state::AppState;
 
