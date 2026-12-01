@@ -3555,6 +3555,16 @@ fn cmd_mcp(http: bool, port: u16) -> Result<u8, CliError> {
     }
 }
 
+/// The `darkrune` GUI binary next to `exe`, resolving symlinks first so a Homebrew-linked
+/// `/opt/homebrew/bin/dr` finds `Darkrune.app/Contents/MacOS/darkrune`.
+fn sibling_gui_path(exe: &Path) -> Option<PathBuf> {
+    let resolved = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    resolved
+        .parent()
+        .map(|dir| dir.join("darkrune"))
+        .filter(|p| p.exists())
+}
+
 fn cmd_open(
     path: Option<PathBuf>,
     extra_gui_args: &[String],
@@ -3569,8 +3579,7 @@ fn cmd_open(
     };
     let sibling_gui = std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(|dir| dir.join("darkrune")))
-        .filter(|p| p.exists());
+        .and_then(|exe| sibling_gui_path(&exe));
 
     let (launched, mut cmd) = if let Some(bin) = sibling_gui {
         (bin.display().to_string(), ProcessCommand::new(&bin))
@@ -5512,6 +5521,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn sibling_gui_resolves_symlinked_exe() {
+        // real/{dr,darkrune} with bin/dr -> real/dr, as Homebrew's `binary` stanza lays it out.
+        let root = std::env::temp_dir().join(format!(
+            "dr_sibling_gui_{}_{}",
+            std::process::id(),
+            TEST_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let real = root.join("real");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(real.join("dr"), b"").unwrap();
+        std::fs::write(real.join("darkrune"), b"").unwrap();
+        let link = bin.join("dr");
+        std::os::unix::fs::symlink(real.join("dr"), &link).unwrap();
+
+        assert_eq!(
+            sibling_gui_path(&link),
+            Some(std::fs::canonicalize(real.join("darkrune")).unwrap())
+        );
+        assert_eq!(sibling_gui_path(&bin.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn psd_export_formats_parse_and_psd_out_is_never_mislabelled() {

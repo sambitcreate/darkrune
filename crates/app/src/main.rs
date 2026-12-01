@@ -53,6 +53,7 @@ mod tokens;
 mod tool_presets_ui;
 mod toolbar;
 mod ui;
+mod updater;
 mod widgets;
 mod workspace_actions;
 mod workspace_cards;
@@ -3317,6 +3318,15 @@ fn main() {
     let handle = app.handle();
     app.init(move || {
         initial_state.app_handle = Some(handle.clone());
+        initial_state.updater_available =
+            crate::updater::start(headless_snap || has_scene || rune::tooling::is_headless())
+                .is_ok();
+        // The native menu was built before launch (updater not yet started); resend it once now so
+        // "Check for Updates…" is enabled without waiting for the first user action.
+        handle.update_if(|s: &mut AppState, _| {
+            s.sync_native_menu();
+            false
+        });
         if !headless_snap {
             initial_state.init_mcp_if_enabled();
         }

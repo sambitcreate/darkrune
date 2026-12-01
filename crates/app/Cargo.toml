@@ -24,6 +24,8 @@ wgpu.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rune = { workspace = true, features = ["metal-backend"] }
+objc2.workspace = true
+objc2-foundation.workspace = true
 
 [dev-dependencies]
 image.workspace = true

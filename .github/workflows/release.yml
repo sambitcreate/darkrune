@@ -14,6 +14,11 @@ on:
 permissions:
   contents: write
 
+# Releases append to one shared appcast (gh-pages) and one Homebrew tap: never run two at once.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   DARKRUNE_ALLOW_NO_GPU: "1"
@@ -33,6 +38,16 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          if python3 - "${TAG}" <<'PY'
+          import sys
+          sys.exit(0 if "-" not in sys.argv[1] else 1)
+          PY
+          then
+            echo "stable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stable=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/checkout@v4
         with:
@@ -59,8 +74,30 @@ jobs:
       - name: Run workspace tests (release)
         run: cargo test --workspace --release
 
+      - name: Test release tooling (appcast + Homebrew cask)
+        run: python3 -m unittest discover -s scripts/tests -v
+
       - name: Build release binaries
         run: cargo build --release -p darkrune -p darkrune-cli
+
+      - name: Fetch pinned Sparkle framework
+        run: scripts/fetch_sparkle.sh target/sparkle
+
+      - name: Write Sparkle EdDSA private key
+        id: sparkle
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${SPARKLE_ED_PRIVATE_KEY}" ]; then
+            echo "::warning::SPARKLE_ED_PRIVATE_KEY not configured; the update zip will not be signed and the appcast will not be published"
+            exit 0
+          fi
+          KEY_PATH="${RUNNER_TEMP}/sparkle_ed.key"
+          printf '%s' "${SPARKLE_ED_PRIVATE_KEY}" > "${KEY_PATH}"
+          chmod 600 "${KEY_PATH}"
+          echo "key_path=${KEY_PATH}" >> "$GITHUB_OUTPUT"
 
       - name: Import Developer ID certificate & App Store Connect key
         id: signing
@@ -126,6 +163,8 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY_PATH: ${{ steps.signing.outputs.p8_path }}
+          SPARKLE_DIR: target/sparkle
+          SPARKLE_ED_PRIVATE_KEY_PATH: ${{ steps.sparkle.outputs.key_path }}
         shell: bash
         run: |
           set -euo pipefail
@@ -136,7 +175,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -f "${RUNNER_TEMP}/devid.p12" "${RUNNER_TEMP}"/AuthKey_*.p8
+          rm -f "${RUNNER_TEMP}/devid.p12" "${RUNNER_TEMP}"/AuthKey_*.p8 "${RUNNER_TEMP}/sparkle_ed.key"
           if [ -n "${{ steps.signing.outputs.keychain }}" ]; then
             security delete-keychain "${{ steps.signing.outputs.keychain }}" || true
           fi
@@ -150,11 +189,94 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           DMG="dist/Darkrune-${TAG}-macos-arm64.dmg"
           ARCHIVE="dist/darkrune-${TAG}-macos-arm64.tar.gz"
+          ZIP="dist/Darkrune-${TAG}-macos-arm64.zip"
           SUMS="dist/SHA256SUMS.txt"
+          # Scalar, not an array: macOS runners ship bash 3.2, where an empty "${arr[@]}"
+          # aborts under `set -u`.
+          PRERELEASE_FLAG=""
+          if [ "${{ steps.meta.outputs.stable }}" != "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${DMG}" "${ARCHIVE}" "${SUMS}" --clobber
+            gh release upload "${TAG}" "${DMG}" "${ARCHIVE}" "${ZIP}" "${SUMS}" --clobber
           else
-            gh release create "${TAG}" "${DMG}" "${ARCHIVE}" "${SUMS}" \
+            gh release create "${TAG}" "${DMG}" "${ARCHIVE}" "${ZIP}" "${SUMS}" \
               --title "Darkrune ${TAG}" \
-              --generate-notes
+              --generate-notes \
+              ${PRERELEASE_FLAG:+"$PRERELEASE_FLAG"}
+          fi
+
+      - name: Publish Sparkle appcast (gh-pages)
+        if: steps.meta.outputs.stable == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          if [ ! -s dist/sparkle-sign.txt ]; then
+            echo "::warning::dist/sparkle-sign.txt missing (no SPARKLE_ED_PRIVATE_KEY, or build not notarized); appcast not updated"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          PAGES_DIR="${RUNNER_TEMP}/gh-pages"
+          if git fetch --depth=1 origin gh-pages; then
+            git worktree add "${PAGES_DIR}" FETCH_HEAD
+            git -C "${PAGES_DIR}" checkout -B gh-pages
+          else
+            git worktree add --orphan -b gh-pages "${PAGES_DIR}"
+            touch "${PAGES_DIR}/.nojekyll"
+          fi
+          FEED="${PAGES_DIR}/appcast.xml"
+          [ -f "${FEED}" ] || cp packaging/sparkle/appcast.empty.xml "${FEED}"
+          gh release view "${TAG}" --json body -q .body > "${RUNNER_TEMP}/notes.md"
+          python3 scripts/appcast.py add \
+            --feed "${FEED}" --out "${FEED}" \
+            --version "${VERSION}" \
+            --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Darkrune-${TAG}-macos-arm64.zip" \
+            --sign-update-output "$(cat dist/sparkle-sign.txt)" \
+            --notes-file "${RUNNER_TEMP}/notes.md" \
+            --notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          git -C "${PAGES_DIR}" add -A
+          if git -C "${PAGES_DIR}" diff --cached --quiet; then
+            echo "appcast already up to date for ${TAG}"
+          else
+            git -C "${PAGES_DIR}" commit -m "appcast: ${TAG}"
+            git -C "${PAGES_DIR}" push origin gh-pages
+          fi
+
+      - name: Bump Homebrew cask (sambitcreate/homebrew-tap)
+        if: steps.meta.outputs.stable == 'true'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN not configured; Homebrew cask not bumped"
+            exit 0
+          fi
+          if [ ! -f dist/NOTARIZED ]; then
+            echo "::warning::build was not notarized; Homebrew cask not bumped"
+            exit 0
+          fi
+          DMG_NAME="Darkrune-${TAG}-macos-arm64.dmg"
+          SHA="$(awk -v f="${DMG_NAME}" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          TAP_DIR="${RUNNER_TEMP}/homebrew-tap"
+          git clone --depth=1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/sambitcreate/homebrew-tap.git" "${TAP_DIR}"
+          mkdir -p "${TAP_DIR}/Casks"
+          python3 scripts/cask.py --version "${VERSION}" --sha256 "${SHA}" > "${TAP_DIR}/Casks/darkrune.rb"
+          cd "${TAP_DIR}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/darkrune.rb
+          if git diff --cached --quiet; then
+            echo "cask already at ${VERSION}"
+          else
+            git commit -m "darkrune ${VERSION}"
+            git push origin HEAD
           fi
