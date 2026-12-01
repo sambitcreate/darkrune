@@ -1024,6 +1024,7 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
     let dialog_h = DialogSize::Large.height(win_size.1).max(260.0);
     let top_inset = DialogSize::Large.top(win_size.1).min(88.0);
 
+    let theme = tokens::active_theme();
     let search_input = text_input(&s.command_palette.query_edit, ty::dialog_body(k))
         .key("command-palette-input")
         .role("combobox")
@@ -1033,19 +1034,18 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .color(k.c.text_base)
+        .color(theme.ink)
         .placeholder(
             "Jump to tool, apply style or profile, or run an action…",
-            k.c.text_faint,
+            theme.ink_faint,
         )
-        .caret(k.c.text_base, k.c.border_focus.alpha(0.32))
+        .caret(theme.ink, theme.accent_ring)
         .on_edit(|s: &mut AppState| &mut s.command_palette.query_edit)
         .on_input_change(|s: &mut AppState, _tx| {
             s.command_palette.selected = 0;
         })
         .on_input_key(handle_key);
 
-    let theme = tokens::active_theme();
     let search_bar = row()
         .key("command-palette-search")
         .w_full()

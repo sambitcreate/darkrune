@@ -35,9 +35,10 @@ fn photo_menu_item(id: &str, title: &str, key: Option<&str>, symbol: &str) -> Po
 
 /// Builds the native right-click menu for the central photo canvas.
 pub fn build_canvas_menu(s: &AppState) -> PopupMenu {
-    let is_fit = (s.camera.zoom - 1.0).abs() < 0.03;
-    let is_150 = (s.camera.zoom - 1.5).abs() < 0.12;
-    let is_200 = (s.camera.zoom - 2.0).abs() < 0.12;
+    let active_detent = s.camera.active_zoom_detent();
+    let is_fit = active_detent == Some(0);
+    let is_150 = active_detent == Some(1);
+    let is_200 = active_detent == Some(2);
 
     PopupMenu::new()
         .item(item_with_key("zoom_fit", "Zoom to Fit", "mod+0").checked(is_fit))
@@ -78,15 +79,23 @@ pub fn show_canvas_menu(
         };
         match id {
             "zoom_fit" => {
-                s.camera.reset();
+                s.reset_zoom_to_fit();
                 s.bump_all_ui_revs();
             }
             "zoom_150" => {
-                s.camera.zoom = 1.5;
+                let anchor = match local_xy {
+                    Some((lx, ly)) => s.viewport_local_to_uv(lx, ly),
+                    None => s.toolbar_zoom_anchor_uv(),
+                };
+                s.zoom_to_preset_at(1.5, anchor);
                 s.bump_all_ui_revs();
             }
             "zoom_200" => {
-                s.camera.zoom = 2.0;
+                let anchor = match local_xy {
+                    Some((lx, ly)) => s.viewport_local_to_uv(lx, ly),
+                    None => s.toolbar_zoom_anchor_uv(),
+                };
+                s.zoom_to_preset_at(2.0, anchor);
                 s.bump_all_ui_revs();
             }
             "toggle_split" => {

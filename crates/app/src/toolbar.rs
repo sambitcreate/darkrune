@@ -13,11 +13,13 @@ use rune::{
 use rune_kit::{Kit, scrim_tx};
 use rune_theme_opencode::icons;
 
-use crate::state::{AppState, ShortcutAction};
+use crate::state::{AppState, OverlaysPopoverTab, ShortcutAction};
 use crate::tokens::{self, POPOVER_OPEN_SECS, border, color, radius, size, space, ty};
+use crate::ui::lighting::MARK_FLAT;
 use crate::ui::{
-    AmbientLightingMode, CanvasMat, StudioBadge, StudioBadgeTone, StudioKeycap, StudioSegment,
-    StudioSegmented, StudioTheme, ThemeMode, studio_hairline, studio_v_divider,
+    AmbientLightingMode, AmbientShadowMode, CanvasMat, StudioBadge, StudioBadgeTone, StudioKeycap,
+    StudioSegment, StudioSegmented, StudioSwitch, StudioTheme, ThemeMode, studio_hairline,
+    studio_v_divider,
 };
 
 pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
@@ -39,7 +41,9 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .px(space::XS)
         .h(size::ACTION_PILL_H)
         .radius(theme.pill_radius)
+        .continuous_corners()
         .hover(theme.recessed_hover)
+        .mark(crate::ui::lighting::MARK_CONTROL)
         .help("Darkrune — Open Command Palette (⌘K)")
         .child(
             icon(&icons::PHOTO, size::ICON_LG)
@@ -109,144 +113,483 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
 pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
     let theme = tokens::active_theme();
 
-    let toggle_row = |key: &'static str,
+    let active_count = s.active_overlay_count();
+
+    let tab_switcher = StudioSegmented::new(
+        "overlays-popover-tabs",
+        s.overlays_popover_tab,
+        vec![
+            StudioSegment::new(OverlaysPopoverTab::Overlays, "Overlays"),
+            StudioSegment::new(OverlaysPopoverTab::ViewLight, "View & Light"),
+        ],
+    )
+    .compact(true)
+    .full_width(true)
+    .as_tablist()
+    .aria_label("Overlays popover section")
+    .on_select(|s: &mut AppState, tab, tx| {
+        s.overlays_popover_tab = tab;
+        s.bump_chrome_rev();
+        if s.appearance.haptics {
+            tx.haptic(rune::Haptic::Selection);
+        }
+    })
+    .build(theme);
+
+    let group_title = |title: &'static str, hint: Option<String>| {
+        let mut r = row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .px(space::XS)
+            .child(text(title).font(ty::group_label(k)).color(theme.ink_faint));
+        if let Some(h) = hint {
+            r = r.child(text(h).font(ty::mono_micro(k)).color(theme.ink_faint));
+        }
+        r
+    };
+
+    let switch_row = |key: &'static str,
                       label: &'static str,
-                      trailing: El,
+                      shortcut: Option<String>,
                       active: bool,
                       accent: Color,
-                      on_press: fn(&mut AppState, &mut Tx)| {
+                      on_toggle: fn(&mut AppState, &mut Tx)| {
+        let mut left = row().items_center().gap(space::SM).child(
+            el().size(size::STATUS_DOT, size::STATUS_DOT)
+                .radius(radius::circle(size::STATUS_DOT))
+                .fill(if active { accent } else { theme.border_strong })
+                .mark(MARK_FLAT)
+                .a11y_hidden(),
+        );
+        left = left.child(
+            text(label)
+                .font(if active {
+                    ty::control_label_medium(k)
+                } else {
+                    ty::control_label(k)
+                })
+                .color(if active { theme.ink } else { theme.ink_muted }),
+        );
+
+        let mut right = row().items_center().gap(space::SM);
+        if let Some(sc) = shortcut {
+            right = right.child(text(sc).font(ty::mono_micro(k)).color(theme.ink_faint));
+        }
+        right = right.child(
+            StudioSwitch::new(format!("{key}-sw"), label, active)
+                .compact(true)
+                .passive(true)
+                .build(theme),
+        );
+
         row()
             .key(key)
             .role("menuitemcheckbox")
             .label(label)
             .checked(active)
+            .focusable(true)
             .w_full()
             .h(size::ACTION_PILL_H)
-            .px(space::MD)
+            .px(space::SM)
             .items_center()
             .justify_between()
             .radius(theme.pill_radius)
             .continuous_corners()
-            .fill(if active {
-                theme.accent_soft
-            } else {
-                Color::TRANSPARENT
-            })
             .hover(theme.recessed_hover)
-            .child(
+            .child(left)
+            .child(right)
+            .on_press_tx(move |s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(rune::Haptic::Selection);
+                }
+                on_toggle(s, tx);
+            })
+    };
+
+    let body = match s.overlays_popover_tab {
+        OverlaysPopoverTab::Overlays => {
+            let grid_active = (s.camera.crop_mode || s.camera.grid_overlay_always)
+                && s.recipe.geometry.grid != CompositionGrid::None;
+            let grid_label = if grid_active {
+                s.recipe.geometry.grid.label()
+            } else {
+                "Off"
+            };
+            let mask_red_key = s.shortcuts.display_key(ShortcutAction::RedMaskOverlay);
+            let mask_hint = format!("{mask_red_key} / ⌥{mask_red_key}");
+            let loupe_key = s.shortcuts.display_key(ShortcutAction::Loupe);
+
+            let mask_seg = StudioSegmented::new(
+                "ov-mask-mode",
+                s.camera.mask_overlay_mode,
+                vec![
+                    StudioSegment::new(0i32, "Off"),
+                    StudioSegment::new(1i32, "Red"),
+                    StudioSegment::new(2i32, "Gray"),
+                ],
+            )
+            .compact(true)
+            .full_width(true)
+            .aria_label("Mask overlay mode")
+            .on_select(|s: &mut AppState, mode, tx| {
+                s.camera.mask_overlay_mode = mode;
+                s.bump_chrome_rev();
+                s.sync_window_state(tx);
+            })
+            .build(theme);
+
+            let grid_row =
                 row()
+                    .key("ov-grid")
+                    .role("button")
+                    .label("Cycle composition grid")
+                    .help("Click to cycle composition grid overlays")
+                    .focusable(true)
+                    .press_scale(0.99)
+                    .w_full()
+                    .h(size::ACTION_PILL_H)
+                    .px(space::SM)
                     .items_center()
-                    .gap(space::MD)
+                    .justify_between()
+                    .radius(theme.pill_radius)
+                    .continuous_corners()
+                    .hover(theme.recessed_hover)
                     .child(
-                        el().size(size::STATUS_DOT, size::STATUS_DOT)
-                            .radius(radius::circle(size::STATUS_DOT))
-                            .fill(if active { accent } else { theme.border_strong })
-                            .a11y_hidden(),
+                        row()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(
+                                el().size(size::STATUS_DOT, size::STATUS_DOT)
+                                    .radius(radius::circle(size::STATUS_DOT))
+                                    .fill(if grid_active {
+                                        color::mask_guide_primary()
+                                    } else {
+                                        theme.border_strong
+                                    })
+                                    .mark(MARK_FLAT)
+                                    .a11y_hidden(),
+                            )
+                            .child(
+                                text("Composition Grid")
+                                    .font(if grid_active {
+                                        ty::control_label_medium(k)
+                                    } else {
+                                        ty::control_label(k)
+                                    })
+                                    .color(if grid_active {
+                                        theme.ink
+                                    } else {
+                                        theme.ink_muted
+                                    }),
+                            ),
                     )
                     .child(
-                        text(label)
-                            .font(if active {
-                                ty::control_label_medium(k)
+                        row()
+                            .items_center()
+                            .gap(space::XS)
+                            .px(space::SM)
+                            .h(22.0)
+                            .radius(theme.thumb_radius)
+                            .continuous_corners()
+                            .fill(if grid_active {
+                                theme.accent_soft
                             } else {
-                                ty::control_label(k)
+                                theme.recessed_bg
                             })
-                            .color(if active { theme.ink } else { theme.ink_muted }),
-                    ),
+                            .child(text(grid_label).font(ty::badge_label(k)).color(
+                                if grid_active {
+                                    theme.accent
+                                } else {
+                                    theme.ink_muted
+                                },
+                            ))
+                            .child(
+                                icon(&icons::CHEVRON_RIGHT, size::ICON_XS)
+                                    .color(if grid_active {
+                                        theme.accent
+                                    } else {
+                                        theme.ink_faint
+                                    })
+                                    .a11y_hidden(),
+                            ),
+                    )
+                    .on_press_tx(|s: &mut AppState, tx| {
+                        if !s.camera.crop_mode && !s.camera.grid_overlay_always {
+                            s.camera.grid_overlay_always = true;
+                            if s.recipe.geometry.grid == CompositionGrid::None {
+                                s.update_geometry_slider_tx(true, tx, |r| {
+                                    r.geometry.grid = CompositionGrid::RuleOfThirds;
+                                });
+                            } else {
+                                s.bump_chrome_rev();
+                                s.sync_window_state(tx);
+                            }
+                            return;
+                        }
+                        let idx = CompositionGrid::ALL
+                            .iter()
+                            .position(|&g| g == s.recipe.geometry.grid)
+                            .unwrap_or(0);
+                        let next = CompositionGrid::ALL[(idx + 1) % CompositionGrid::ALL.len()];
+                        s.camera.grid_overlay_always = next != CompositionGrid::None;
+                        s.update_geometry_slider_tx(true, tx, |r| r.geometry.grid = next);
+                    });
+
+            let soft_proof_on = s.camera.soft_proof.is_active();
+            let mut proof_section = col()
+                .w_full()
+                .gap(space::XS)
+                .child(group_title("Soft Proofing", None))
+                .child(switch_row(
+                    "ov-soft-proof",
+                    "Soft Proof",
+                    None,
+                    soft_proof_on,
+                    theme.accent,
+                    |s, tx| s.toggle_soft_proof_tx(tx),
+                ));
+
+            if soft_proof_on {
+                proof_section = proof_section.child(
+                    col()
+                        .w_full()
+                        .padding(space::XS)
+                        .gap(space::XXS)
+                        .radius(theme.control_radius)
+                        .continuous_corners()
+                        .fill(theme.recessed_bg)
+                        .mark(MARK_FLAT)
+                        .child(crate::proof_ui::proof_space_row(s, k))
+                        .child(switch_row(
+                            "ov-gamut-warning",
+                            "Gamut Warning",
+                            None,
+                            s.camera.soft_proof.gamut_warning,
+                            color::gamut_warning(),
+                            |s, tx| s.toggle_gamut_warning_tx(tx),
+                        )),
+                );
+            }
+
+            col()
+                .w_full()
+                .gap(space::SM)
+                .child(
+                    col()
+                        .w_full()
+                        .gap(space::XXS)
+                        .child(group_title(
+                            "Diagnostics",
+                            (active_count > 0).then(|| format!("{active_count} active")),
+                        ))
+                        .child(switch_row(
+                            "ov-clipping",
+                            "Exposure Clipping",
+                            Some("⌘E".to_owned()),
+                            s.camera.exposure_warning,
+                            theme.danger,
+                            |s, tx| s.toggle_exposure_warning_tx(tx),
+                        ))
+                        .child(switch_row(
+                            "ov-focus-mask",
+                            "Focus Mask",
+                            Some("⌘M".to_owned()),
+                            s.camera.focus_mask,
+                            theme.green,
+                            |s, tx| s.toggle_focus_mask_tx(tx),
+                        ))
+                        .child(switch_row(
+                            "ov-loupe",
+                            "GPU Loupe",
+                            Some(loupe_key),
+                            s.camera.loupe_enabled,
+                            theme.accent,
+                            |s, tx| s.toggle_loupe_tx(tx),
+                        )),
+                )
+                .child(studio_hairline(theme))
+                .child(
+                    col()
+                        .w_full()
+                        .gap(space::XS)
+                        .child(group_title("Masks & Grid", Some(mask_hint)))
+                        .child(mask_seg)
+                        .child(grid_row),
+                )
+                .child(studio_hairline(theme))
+                .child(proof_section)
+        }
+        OverlaysPopoverTab::ViewLight => {
+            let appearance_seg = StudioSegmented::new(
+                "overlays-theme-mode",
+                theme.dark,
+                vec![
+                    StudioSegment::new(true, "Dark"),
+                    StudioSegment::new(false, "Light"),
+                ],
             )
-            .child(trailing)
-            .on_press_tx(on_press)
-    };
-
-    let keycap = |label: String, active: bool| {
-        StudioKeycap::new(label)
             .compact(true)
-            .accent(active)
-            .build(theme)
-    };
-    let status_badge = |label: &str, active: bool| {
-        StudioBadge::new(label)
-            .tone(if active {
-                StudioBadgeTone::Accent
-            } else {
-                StudioBadgeTone::Neutral
+            .full_width(true)
+            .aria_label("Workspace appearance: Dark or Light")
+            .on_select(|s: &mut AppState, dark, tx| {
+                s.set_theme_mode_tx(
+                    if dark {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    },
+                    tx,
+                );
             })
-            .build(theme)
+            .build(theme);
+
+            let mat_seg = StudioSegmented::new(
+                "overlays-canvas-mat",
+                s.appearance.canvas_mat,
+                vec![
+                    StudioSegment::new(CanvasMat::Dark, "Dark"),
+                    StudioSegment::new(CanvasMat::Neutral18, "18% Gray"),
+                    StudioSegment::new(CanvasMat::MatchUi, "Match UI"),
+                ],
+            )
+            .compact(true)
+            .full_width(true)
+            .aria_label("Photo canvas mat")
+            .on_select(|s: &mut AppState, mat, tx| {
+                s.set_canvas_mat_tx(mat, tx);
+            })
+            .build(theme);
+
+            let ambient_seg = StudioSegmented::new(
+                "overlays-ambient-lighting",
+                s.appearance.ambient_lighting,
+                vec![
+                    StudioSegment::new(AmbientLightingMode::Off, "Off"),
+                    StudioSegment::new(AmbientLightingMode::Subtle, "Subtle"),
+                    StudioSegment::new(AmbientLightingMode::Balanced, "Balanced"),
+                    StudioSegment::new(AmbientLightingMode::Studio, "Studio"),
+                ],
+            )
+            .compact(true)
+            .full_width(true)
+            .aria_label("Ambient image lighting")
+            .on_select(|s: &mut AppState, mode, tx| {
+                s.set_ambient_lighting_tx(mode, tx);
+            })
+            .build(theme);
+
+            let shadows_enabled = s.appearance.ambient_lighting.is_enabled();
+            let shadows_seg = StudioSegmented::new(
+                "overlays-ambient-shadows",
+                s.appearance.ambient_shadows,
+                vec![
+                    StudioSegment::new(AmbientShadowMode::Off, "Off"),
+                    StudioSegment::new(AmbientShadowMode::Soft, "Soft"),
+                    StudioSegment::new(AmbientShadowMode::Deep, "Deep"),
+                ],
+            )
+            .compact(true)
+            .full_width(true)
+            .disabled(!shadows_enabled)
+            .aria_label("Ambient shadow depth")
+            .on_select(|s: &mut AppState, mode, tx| {
+                s.set_ambient_shadows_tx(mode, tx);
+            })
+            .build(theme);
+
+            let labeled_control = |title: &'static str, hint: Option<&'static str>, control: El| {
+                let mut hdr = row()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .px(space::XXS)
+                    .child(
+                        text(title)
+                            .font(ty::control_label_medium(k))
+                            .color(theme.ink),
+                    );
+                if let Some(h) = hint {
+                    hdr = hdr.child(text(h).font(ty::caption(k)).color(theme.ink_faint));
+                }
+                col().w_full().gap(space::XS).child(hdr).child(control)
+            };
+
+            let shadows_group = labeled_control(
+                "Ambient Shadows",
+                Some(if shadows_enabled {
+                    "Decoupled from glow"
+                } else {
+                    "Light is off"
+                }),
+                shadows_seg,
+            );
+
+            let settings_link = row()
+                .key("overlays-open-appearance-settings")
+                .role("button")
+                .label("Open Appearance & Style Lab Settings")
+                .help("Customize accent, corners, card surfaces, and slider ergonomics (⌘,)")
+                .focusable(true)
+                .press_scale(0.99)
+                .w_full()
+                .h(size::ACTION_PILL_H)
+                .px(space::SM)
+                .items_center()
+                .justify_between()
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .hover(theme.recessed_hover)
+                .child(
+                    row()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(
+                            icon(&icons::SETTINGS_GEAR, size::ICON_SM)
+                                .color(theme.ink_muted)
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            text("Appearance & Style Lab…")
+                                .font(ty::control_label(k))
+                                .color(theme.ink),
+                        ),
+                )
+                .child(
+                    row()
+                        .items_center()
+                        .gap(space::XS)
+                        .child(StudioKeycap::new("⌘,").compact(true).build(theme))
+                        .child(
+                            icon(&icons::CHEVRON_RIGHT, size::ICON_XS)
+                                .color(theme.ink_faint)
+                                .a11y_hidden(),
+                        ),
+                )
+                .on_press_tx(|s: &mut AppState, tx| s.open_appearance_settings_tx(tx));
+
+            col()
+                .w_full()
+                .gap(space::MD)
+                .child(labeled_control("Theme", None, appearance_seg))
+                .child(labeled_control("Canvas Mat", None, mat_seg))
+                .child(studio_hairline(theme))
+                .child(labeled_control(
+                    "Photo Light",
+                    Some("Glow & bevel rims"),
+                    ambient_seg,
+                ))
+                .child(shadows_group)
+                .child(studio_hairline(theme))
+                .child(settings_link)
+        }
     };
-
-    let grid_active = (s.camera.crop_mode || s.camera.grid_overlay_always)
-        && s.recipe.geometry.grid != CompositionGrid::None;
-    let grid_label = if grid_active {
-        s.recipe.geometry.grid.label()
-    } else {
-        "Off"
-    };
-    let mask_red_key = s.shortcuts.display_key(ShortcutAction::RedMaskOverlay);
-    let mask_gray_key = format!("⌥{mask_red_key}");
-    let loupe_key = s.shortcuts.display_key(ShortcutAction::Loupe);
-
-    let appearance_seg = StudioSegmented::new(
-        "overlays-theme-mode",
-        theme.dark,
-        vec![
-            StudioSegment::new(true, "Dark"),
-            StudioSegment::new(false, "Light"),
-        ],
-    )
-    .compact(true)
-    .full_width(true)
-    .aria_label("Workspace appearance: Dark or Light")
-    .on_select(|s: &mut AppState, dark, tx| {
-        s.set_theme_mode_tx(
-            if dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            tx,
-        );
-    })
-    .build(theme);
-
-    let mat_seg = StudioSegmented::new(
-        "overlays-canvas-mat",
-        s.appearance.canvas_mat,
-        vec![
-            StudioSegment::new(CanvasMat::Dark, "Dark"),
-            StudioSegment::new(CanvasMat::Neutral18, "18% Gray"),
-            StudioSegment::new(CanvasMat::MatchUi, "Match UI"),
-        ],
-    )
-    .compact(true)
-    .full_width(true)
-    .aria_label("Photo canvas mat")
-    .on_select(|s: &mut AppState, mat, tx| {
-        s.set_canvas_mat_tx(mat, tx);
-    })
-    .build(theme);
-
-    let ambient_seg = StudioSegmented::new(
-        "overlays-ambient-lighting",
-        s.appearance.ambient_lighting,
-        vec![
-            StudioSegment::new(AmbientLightingMode::Off, "Off"),
-            StudioSegment::new(AmbientLightingMode::Subtle, "Subtle"),
-            StudioSegment::new(AmbientLightingMode::Balanced, "Balanced"),
-            StudioSegment::new(AmbientLightingMode::Studio, "Studio"),
-        ],
-    )
-    .compact(true)
-    .full_width(true)
-    .aria_label("Ambient image lighting")
-    .on_select(|s: &mut AppState, mode, tx| {
-        s.set_ambient_lighting_tx(mode, tx);
-    })
-    .build(theme);
 
     let card = StudioTheme::apply_shadows(
         col()
             .key("overlays-popover-card")
             .role("menu")
-            .label("Overlays and diagnostics")
+            .label("Overlays, diagnostics, and studio lighting")
             .anchored_fit(
                 "btn-overlays-popover",
                 Side::Bottom,
@@ -261,143 +604,14 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
             )
             .w(size::OVERLAYS_POPOVER_W)
             .padding(space::CARD_PAD)
-            .gap(space::ROW_GAP)
+            .gap(space::MD)
             .radius(theme.card_radius)
             .continuous_corners()
             .backdrop_blur(size::HUD_BLUR_STRONG)
             .fill(theme.popover_bg)
             .border(border::HAIRLINE, theme.border_strong)
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        text("OVERLAYS & DIAGNOSTICS")
-                            .font(ty::section_header(k))
-                            .color(theme.ink_muted),
-                    )
-                    .child(
-                        text(format!("{} active", s.active_overlay_count()))
-                            .font(ty::mono_probe(k))
-                            .color(theme.ink_faint),
-                    ),
-            )
-            .child(studio_hairline(theme))
-            .child(
-                col()
-                    .w_full()
-                    .gap(space::XS)
-                    .child(toggle_row(
-                        "ov-clipping",
-                        "Exposure Clipping",
-                        keycap("⌘E".to_owned(), s.camera.exposure_warning),
-                        s.camera.exposure_warning,
-                        theme.danger,
-                        |s, tx| s.toggle_exposure_warning_tx(tx),
-                    ))
-                    .child(toggle_row(
-                        "ov-focus-mask",
-                        "Focus Mask",
-                        keycap("⌘M".to_owned(), s.camera.focus_mask),
-                        s.camera.focus_mask,
-                        theme.green,
-                        |s, tx| s.toggle_focus_mask_tx(tx),
-                    ))
-                    .child(toggle_row(
-                        "ov-mask-red",
-                        "Red Mask Overlay",
-                        keycap(mask_red_key, s.camera.mask_overlay_mode == 1),
-                        s.camera.mask_overlay_mode == 1,
-                        color::mask_overlay_red(),
-                        |s, tx| s.toggle_red_mask_overlay_tx(tx),
-                    ))
-                    .child(toggle_row(
-                        "ov-mask-gray",
-                        "Grayscale Mask",
-                        keycap(mask_gray_key, s.camera.mask_overlay_mode == 2),
-                        s.camera.mask_overlay_mode == 2,
-                        color::mask_overlay_gray(),
-                        |s, tx| s.toggle_gray_mask_overlay_tx(tx),
-                    ))
-                    .child(toggle_row(
-                        "ov-loupe",
-                        "GPU Loupe",
-                        keycap(loupe_key, s.camera.loupe_enabled),
-                        s.camera.loupe_enabled,
-                        theme.accent,
-                        |s, tx| s.toggle_loupe_tx(tx),
-                    ))
-                    .child(toggle_row(
-                        "ov-grid",
-                        "Composition Grid",
-                        status_badge(grid_label, grid_active),
-                        grid_active,
-                        color::mask_guide_primary(),
-                        |s, tx| {
-                            if !s.camera.crop_mode && !s.camera.grid_overlay_always {
-                                s.camera.grid_overlay_always = true;
-                                if s.recipe.geometry.grid == CompositionGrid::None {
-                                    s.update_geometry_slider_tx(true, tx, |r| {
-                                        r.geometry.grid = CompositionGrid::RuleOfThirds;
-                                    });
-                                } else {
-                                    s.bump_chrome_rev();
-                                    s.sync_window_state(tx);
-                                }
-                                return;
-                            }
-                            let idx = CompositionGrid::ALL
-                                .iter()
-                                .position(|&g| g == s.recipe.geometry.grid)
-                                .unwrap_or(0);
-                            let next = CompositionGrid::ALL[(idx + 1) % CompositionGrid::ALL.len()];
-                            s.camera.grid_overlay_always = next != CompositionGrid::None;
-                            s.update_geometry_slider_tx(true, tx, |r| r.geometry.grid = next);
-                        },
-                    ))
-                    .child(toggle_row(
-                        "ov-soft-proof",
-                        "Soft Proof",
-                        status_badge(
-                            s.camera.soft_proof.profile.short_label(),
-                            s.camera.soft_proof.is_active(),
-                        ),
-                        s.camera.soft_proof.is_active(),
-                        theme.accent,
-                        |s, tx| s.toggle_soft_proof_tx(tx),
-                    ))
-                    .child(toggle_row(
-                        "ov-gamut-warning",
-                        "Gamut Warning",
-                        status_badge(
-                            if s.camera.soft_proof.gamut_warning {
-                                "On"
-                            } else {
-                                "Off"
-                            },
-                            s.camera.soft_proof.gamut_warning,
-                        ),
-                        s.camera.soft_proof.gamut_warning,
-                        color::gamut_warning(),
-                        |s, tx| s.toggle_gamut_warning_tx(tx),
-                    ))
-                    .child(crate::proof_ui::proof_space_row(s, k)),
-            )
-            .child(studio_hairline(theme))
-            .child(
-                col()
-                    .w_full()
-                    .gap(space::SM)
-                    .child(
-                        text("APPEARANCE, MAT & AMBIENT LIGHT")
-                            .font(ty::section_header(k))
-                            .color(theme.ink_muted),
-                    )
-                    .child(appearance_seg)
-                    .child(mat_seg)
-                    .child(ambient_seg),
-            ),
+            .child(tab_switcher)
+            .child(body),
         &theme.card_shadows,
     );
 

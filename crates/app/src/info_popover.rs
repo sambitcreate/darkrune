@@ -71,7 +71,8 @@ pub(crate) fn info_badge(k: &Kit, tip: InfoTip, hovered: bool) -> El {
                 theme.info_badge_border
             },
         )
-        .child(text("i").font(ty::mono_probe(k)).color(if hovered {
+        .mark(crate::ui::lighting::MARK_CONTROL)
+        .child(text("i").font(ty::badge_label(k)).color(if hovered {
             theme.accent
         } else {
             theme.ink_muted
@@ -128,7 +129,6 @@ pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
     badges = badges.child(
         StudioBadge::new(tip.tier)
             .tone(StudioBadgeTone::Neutral)
-            .mono(true)
             .build(theme),
     );
     header = header.child(badges);
@@ -175,7 +175,7 @@ pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
                         .key("floating-info-cli-text")
                         .w_full()
                         .min_w(0.0)
-                        .font(ty::mono_probe(k))
+                        .font(ty::code_inline(k))
                         .color(theme.accent)
                         .wrap_anywhere(),
                 ),
