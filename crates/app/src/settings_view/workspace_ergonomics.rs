@@ -8,9 +8,12 @@ use rune::{El, col, el, row, text};
 use crate::state::AppState;
 use crate::tokens::{space, ty};
 use crate::ui::{
-    AmbientLightingMode, CanvasMat, InspectorNavStyle, StudioButton, StudioButtonVariant,
-    StudioSegment, StudioSegmented, StudioSwitch, StudioTheme, studio_card, studio_hairline,
+    AmbientLightingMode, AmbientShadowMode, CanvasMat, InspectorNavStyle, StudioButton,
+    StudioButtonVariant, StudioSegment, StudioSegmented, StudioSwitch, StudioTheme,
+    studio_hairline,
 };
+
+use super::settings_card;
 
 pub(super) fn ergonomics_card(s: &AppState, theme: &StudioTheme) -> El {
     let k = &theme.kit;
@@ -108,6 +111,23 @@ pub(super) fn ergonomics_card(s: &AppState, theme: &StudioTheme) -> El {
     .on_select(|s, v, tx| s.set_ambient_lighting_tx(v, tx))
     .build(theme);
 
+    let shadows_enabled = s.appearance.ambient_lighting.is_enabled();
+    let shadows_seg = StudioSegmented::new(
+        "settings-seg-ambient-shadows",
+        s.appearance.ambient_shadows,
+        vec![
+            StudioSegment::new(AmbientShadowMode::Off, AmbientShadowMode::Off.label()),
+            StudioSegment::new(AmbientShadowMode::Soft, AmbientShadowMode::Soft.label()),
+            StudioSegment::new(AmbientShadowMode::Deep, AmbientShadowMode::Deep.label()),
+        ],
+    )
+    .compact(true)
+    .disabled(!shadows_enabled)
+    .aria_label("Ambient shadow depth")
+    .full_width(true)
+    .on_select(|s, v, tx| s.set_ambient_shadows_tx(v, tx))
+    .build(theme);
+
     let nav_seg = StudioSegmented::new(
         "settings-seg-inspector-nav",
         s.appearance.inspector_nav,
@@ -134,6 +154,7 @@ pub(super) fn ergonomics_card(s: &AppState, theme: &StudioTheme) -> El {
     let ergonomics_row = |title: &'static str, subtitle: &'static str, control: El| {
         row()
             .w_full()
+            .min_h(34.0)
             .items_center()
             .justify_between()
             .gap(space::CARD_GAP)
@@ -157,7 +178,13 @@ pub(super) fn ergonomics_card(s: &AppState, theme: &StudioTheme) -> El {
             .child(control)
     };
 
-    studio_card(theme, "settings-appearance-ergonomics")
+    settings_card(theme, "settings-appearance-ergonomics")
+        .child(
+            text("Workspace & Ergonomics")
+                .font(ty::section_header(k))
+                .color(theme.ink),
+        )
+        .child(studio_hairline(theme))
         .child(ergonomics_row(
             "Inspector Position",
             "Dock the develop controls on the left (default) or right side of the photo.",
@@ -194,8 +221,18 @@ pub(super) fn ergonomics_card(s: &AppState, theme: &StudioTheme) -> El {
         .child(studio_hairline(theme))
         .child(ergonomics_row(
             "Ambient Image Lighting",
-            "Let the live graded photo emit real-time 2D GI bounce, bevel rims, and soft shadows onto UI cards as you flip or edit.",
+            "Let the live graded photo emit real-time 2D GI bounce and directional bevel rims onto UI cards as you flip or edit.",
             el().w(284.0).child(ambient_seg),
+        ))
+        .child(studio_hairline(theme))
+        .child(ergonomics_row(
+            "Ambient Shadows",
+            if shadows_enabled {
+                "Control cast shadow and contact occlusion depth independently of photo glow and bevel glints."
+            } else {
+                "Photo light is off — enable Ambient Image Lighting above to cast live UI shadows."
+            },
+            el().w(214.0).child(shadows_seg),
         ))
         .child(studio_hairline(theme))
         .child(ergonomics_row(

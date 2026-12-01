@@ -6,13 +6,14 @@ use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, ShortcutAction, ShortcutCategory};
 use crate::tokens::{border, radius, size, space, ty};
+use crate::ui::lighting::{MARK_FLAT, MARK_PILL};
 use crate::ui::{
     StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioIconButton,
-    StudioKeycap, StudioSegment, StudioSegmented, StudioTheme, studio_card, studio_hairline,
+    StudioKeycap, StudioSegment, StudioSegmented, StudioTheme, studio_hairline, studio_text_field,
 };
 use crate::widgets::info_badge;
 
-use super::{section_header, with_disabled_cursor};
+use super::{section_header, settings_card, soft_recessed_surface, with_disabled_cursor};
 
 const WORKFLOW_FIXED_SHORTCUTS: [(&str, &str); 8] = [
     ("Command Palette", "⌘K"),
@@ -98,39 +99,32 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
     let filter_query = s.settings_shortcut_filter.text.trim().to_ascii_lowercase();
     let has_filter_text = !s.settings_shortcut_filter.text.is_empty();
 
-    let mut filter_box = theme.apply_recessed_field(
-        row()
-            .key("settings-shortcut-filter")
-            .grow(1.0)
-            .min_w(160.0)
-            .h(30.0)
-            .px(space::MD)
-            .gap(space::SM)
-            .items_center()
-            .child(
-                icon(&icons::MAGNIFYING_GLASS, size::ICON_SM)
-                    .color(theme.ink_faint)
-                    .a11y_hidden(),
-            )
-            .child(
-                text_input(&s.settings_shortcut_filter, ty::control_label(k))
-                    .key("settings-shortcut-filter-input")
-                    .role("searchbox")
-                    .label("Filter keyboard shortcuts")
-                    .single_line()
-                    .truncate_fade()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .color(theme.ink)
-                    .placeholder(
-                        "Filter shortcuts (e.g. Loupe, Crop, Mask)…",
-                        theme.ink_faint,
-                    )
-                    .caret(theme.ink, theme.accent_ring)
-                    .on_edit(|s: &mut AppState| &mut s.settings_shortcut_filter),
-            ),
-    );
+    let mut filter_box = studio_text_field(theme, "settings-shortcut-filter")
+        .grow(1.0)
+        .min_w(160.0)
+        .child(
+            icon(&icons::MAGNIFYING_GLASS, size::ICON_SM)
+                .color(theme.ink_faint)
+                .a11y_hidden(),
+        )
+        .child(
+            text_input(&s.settings_shortcut_filter, ty::control_label(k))
+                .key("settings-shortcut-filter-input")
+                .role("searchbox")
+                .label("Filter keyboard shortcuts")
+                .single_line()
+                .truncate_fade()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .color(theme.ink)
+                .placeholder(
+                    "Filter shortcuts (e.g. Loupe, Crop, Mask)…",
+                    theme.ink_faint,
+                )
+                .caret(theme.ink, theme.accent_ring)
+                .on_edit(|s: &mut AppState| &mut s.settings_shortcut_filter),
+        );
     if has_filter_text {
         filter_box = filter_box.child(
             StudioIconButton::new(&icons::CLOSE, "Clear shortcut filter")
@@ -190,12 +184,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
             }
             total_visible += matching_items.len();
 
-            let mut rows_box = col()
-                .w_full()
-                .radius(theme.control_radius)
-                .continuous_corners()
-                .fill(theme.chrome_bg)
-                .border(border::HAIRLINE, theme.divider);
+            let mut rows_box = soft_recessed_surface(theme, col().w_full());
 
             for (idx, (label, keys)) in matching_items.into_iter().enumerate() {
                 if idx > 0 {
@@ -204,7 +193,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
                 rows_box = rows_box.child(
                     row()
                         .w_full()
-                        .min_h(36.0)
+                        .min_h(38.0)
                         .px(space::XL)
                         .py(space::SM)
                         .items_center()
@@ -226,7 +215,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
                     .gap(space::SM)
                     .child(
                         text(cat.label())
-                            .font(ty::section_header(k))
+                            .font(ty::group_label(k))
                             .color(theme.ink_faint),
                     )
                     .child(rows_box),
@@ -250,12 +239,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
             }
             total_visible += actions.len();
 
-            let mut rows_box = col()
-                .w_full()
-                .radius(theme.control_radius)
-                .continuous_corners()
-                .fill(theme.chrome_bg)
-                .border(border::HAIRLINE, theme.divider);
+            let mut rows_box = soft_recessed_surface(theme, col().w_full());
 
             for (idx, action) in actions.into_iter().enumerate() {
                 if idx > 0 {
@@ -270,7 +254,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
                     .gap(space::SM)
                     .child(
                         text(cat.label())
-                            .font(ty::section_header(k))
+                            .font(ty::group_label(k))
                             .color(theme.ink_faint),
                     )
                     .child(rows_box),
@@ -279,14 +263,13 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
     }
 
     if total_visible == 0 {
-        shortcut_groups = shortcut_groups.child(
+        shortcut_groups = shortcut_groups.child(soft_recessed_surface(
+            theme,
             col()
                 .w_full()
                 .padding(24.0)
                 .items_center()
                 .gap(space::SM)
-                .radius(theme.control_radius)
-                .fill(theme.recessed_bg)
                 .child(
                     text("No shortcuts match your filter.")
                         .font(ty::control_label(k))
@@ -302,10 +285,10 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
                         })
                         .build(theme),
                 ),
-        );
+        ));
     }
 
-    let mut card = studio_card(theme, "settings-shortcuts-card")
+    let mut card = settings_card(theme, "settings-shortcuts-card")
         .child(
             row()
                 .w_full()
@@ -318,7 +301,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
                         .gap(space::SM)
                         .child(
                             text("Shortcut Bindings")
-                                .font(ty::control_label_medium(k))
+                                .font(ty::section_header(k))
                                 .color(theme.ink),
                         )
                         .child(info_badge(
@@ -329,8 +312,8 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
                         )),
                 )
                 .child(
-                    text(format!("Persisted to {settings_path_str}"))
-                        .font(ty::mono_micro(k))
+                    text(settings_path_str)
+                        .font(ty::code_inline(k))
                         .color(theme.ink_faint)
                         .truncate_fade(),
                 ),
@@ -348,16 +331,17 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
         card = card.child(
             row()
                 .w_full()
-                .px(space::MD)
+                .px(space::LG)
                 .py(space::SM)
-                .radius(theme.pill_radius)
+                .radius(theme.control_radius)
                 .continuous_corners()
                 .fill(theme.danger_bg)
-                .border(border::HAIRLINE, theme.danger.alpha(0.4))
+                .border(border::HAIRLINE, theme.danger.alpha(0.28))
+                .mark(MARK_FLAT)
                 .child(
                     text(err)
                         .role("alert")
-                        .font(ty::mono_compact(k))
+                        .font(ty::caption(k))
                         .color(theme.danger),
                 ),
         );
@@ -367,7 +351,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
 
     col()
         .w_full()
-        .gap(space::CARD_GAP)
+        .gap(space::SETTINGS_CARD_GAP)
         .child(header)
         .child(card)
 }
@@ -412,11 +396,13 @@ fn shortcut_action_row(
                 .h(18.0)
                 .items_center()
                 .radius(radius::circle(18.0))
+                .continuous_corners()
                 .fill(theme.danger_bg)
+                .mark(MARK_FLAT)
                 .child(
                     text(format!("Conflicts with {}", other.label()))
                         .role("alert")
-                        .font(ty::mono_micro(k))
+                        .font(ty::badge_label(k))
                         .color(theme.danger)
                         .truncate_fade(),
                 ),
@@ -459,10 +445,11 @@ fn shortcut_action_row(
             .description("Press a key to rebind. Escape cancels.")
             .h(24.0)
             .px(10.0)
-            .radius(theme.thumb_radius.clamp(4.0, 7.0))
+            .radius(theme.thumb_radius.clamp(5.0, 7.0))
             .continuous_corners()
             .fill(theme.accent_soft)
             .border(1.5, ring_col)
+            .mark(MARK_PILL)
             .box_shadow(Shadow {
                 spread: border::FOCUS_RING,
                 color: ring_col.alpha(0.32),
@@ -470,7 +457,7 @@ fn shortcut_action_row(
             })
             .child(
                 text("Press key or Esc…")
-                    .font(ty::mono_micro(k))
+                    .font(ty::badge_label(k))
                     .color(if has_error {
                         theme.danger
                     } else {
@@ -532,7 +519,7 @@ fn shortcut_action_row(
         .child(
             row()
                 .w_full()
-                .min_h(36.0)
+                .min_h(38.0)
                 .px(space::XL)
                 .py(space::SM)
                 .items_center()
@@ -549,7 +536,7 @@ fn shortcut_action_row(
             row().w_full().px(space::XL).pb(space::SM).child(
                 text(err)
                     .role("alert")
-                    .font(ty::mono_micro(k))
+                    .font(ty::caption(k))
                     .color(theme.danger),
             ),
         );

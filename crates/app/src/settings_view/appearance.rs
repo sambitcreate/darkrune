@@ -11,15 +11,19 @@ use rune::{Color, El, col, el, icon, row, text};
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip};
-use crate::tokens::{border, space, srgb, ty};
+use crate::tokens::{border, radius, space, srgb, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
     AccentSwatchPicker, CanvasMat, CardSurface, CornerRoundness, SliderStyle, StudioBadge,
     StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment, StudioSegmented,
-    StudioSlider, StudioSwitch, StudioTheme, ThemeMode, studio_card, studio_card_padded,
+    StudioSlider, StudioSwitch, StudioTheme, ThemeMode,
 };
 use crate::widgets::info_badge;
 
-use super::{section_header, workspace_ergonomics};
+use super::{
+    active_option_border, section_header, settings_card, soft_recessed_surface,
+    workspace_ergonomics,
+};
 
 #[inline]
 fn srgb_u8(r: u8, g: u8, b: u8) -> Color {
@@ -65,7 +69,7 @@ pub(super) fn appearance_section(s: &AppState, theme: &StudioTheme) -> El {
         .child(theme_mode_card(s, theme, ThemeMode::Light))
         .child(theme_mode_card(s, theme, ThemeMode::Dark));
 
-    let theme_card = studio_card(theme, "settings-appearance-theme")
+    let theme_card = settings_card(theme, "settings-appearance-theme")
         .child(
             row()
                 .w_full()
@@ -76,9 +80,9 @@ pub(super) fn appearance_section(s: &AppState, theme: &StudioTheme) -> El {
                         .items_center()
                         .gap(space::SM)
                         .child(
-                            text("THEME MODE")
+                            text("Theme Mode")
                                 .font(ty::section_header(k))
-                                .color(theme.ink_muted),
+                                .color(theme.ink),
                         )
                         .child(info_badge(
                             k,
@@ -161,15 +165,11 @@ pub(super) fn appearance_section(s: &AppState, theme: &StudioTheme) -> El {
             .items_center()
             .justify_between()
             .gap(space::CARD_GAP)
-            .child(
-                text(label)
-                    .font(ty::control_label_medium(k))
-                    .color(theme.ink_muted),
-            )
+            .child(text(label).font(ty::control_label(k)).color(theme.ink))
             .child(el().w(284.0).child(control))
     };
 
-    let style_lab_card = studio_card_padded(theme, "settings-appearance-style-lab", 18.0)
+    let style_lab_card = settings_card(theme, "settings-appearance-style-lab")
         .child(
             row()
                 .w_full()
@@ -181,9 +181,9 @@ pub(super) fn appearance_section(s: &AppState, theme: &StudioTheme) -> El {
                         .items_center()
                         .gap(space::SM)
                         .child(
-                            text("STYLE LAB")
+                            text("Style Lab")
                                 .font(ty::section_header(k))
-                                .color(theme.ink_muted),
+                                .color(theme.ink),
                         )
                         .child(info_badge(
                             k,
@@ -221,7 +221,7 @@ pub(super) fn appearance_section(s: &AppState, theme: &StudioTheme) -> El {
 
     col()
         .w_full()
-        .gap(space::CARD_GAP)
+        .gap(space::SETTINGS_CARD_GAP)
         .child(header)
         .child(theme_card)
         .child(style_lab_card)
@@ -233,8 +233,20 @@ pub(super) fn appearance_section(s: &AppState, theme: &StudioTheme) -> El {
 fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
     let k = &theme.kit;
     let active = s.appearance.theme_mode == mode;
+    let preview_r = theme.pill_radius;
+    let pane_r = theme.thumb_radius.min(5.0);
+    let bar_r = (theme.thumb_radius * 0.45).max(2.0);
+    const DOT_D: f32 = 5.0;
+    const CHECK_D: f32 = 16.0;
 
-    let dot = |c: Color| el().size(5.0, 5.0).radius(2.5).fill(c).a11y_hidden();
+    let dot = |c: Color| {
+        el().size(DOT_D, DOT_D)
+            .radius(radius::circle(DOT_D))
+            .continuous_corners()
+            .fill(c)
+            .mark(MARK_FLAT)
+            .a11y_hidden()
+    };
     let traffic_dots = row()
         .gap(2.5)
         .child(dot(srgb_u8(0xFF, 0x5F, 0x57)))
@@ -245,17 +257,17 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
         ThemeMode::System => row()
             .w_full()
             .h(62.0)
-            .radius(7.0)
+            .radius(preview_r)
             .continuous_corners()
-            .border(border::HAIRLINE, Color::BLACK.alpha(0.14))
-            .clip_rounded(7.0)
+            .border(border::HAIRLINE, Color::BLACK.alpha(0.10))
+            .clip_rounded(preview_r)
             .child(
                 col()
                     .grow(1.0)
                     .h_full()
                     .padding(6.0)
                     .gap(5.0)
-                    .fill(srgb_u8(0xEC, 0xEF, 0xF4))
+                    .fill(srgb_u8(0xF0, 0xF1, 0xF3))
                     .child(
                         row()
                             .gap(2.5)
@@ -265,9 +277,10 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
                     .child(
                         el().w_full()
                             .grow(1.0)
-                            .radius(4.0)
+                            .radius(pane_r)
+                            .continuous_corners()
                             .fill(Color::WHITE)
-                            .border(0.5, Color::BLACK.alpha(0.08)),
+                            .border(border::HAIRLINE, Color::BLACK.alpha(0.06)),
                     ),
             )
             .child(
@@ -276,19 +289,21 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
                     .h_full()
                     .padding(6.0)
                     .gap(5.0)
-                    .fill(srgb_u8(0x12, 0x14, 0x18))
+                    .fill(srgb_u8(0x0D, 0x0E, 0x10))
                     .child(
                         el().w(28.0)
                             .h(5.0)
-                            .radius(2.5)
+                            .radius(radius::circle(5.0))
+                            .continuous_corners()
                             .fill(Color::WHITE.alpha(0.16)),
                     )
                     .child(
                         el().w_full()
                             .grow(1.0)
-                            .radius(4.0)
-                            .fill(srgb_u8(0x1E, 0x22, 0x29))
-                            .border(0.5, Color::WHITE.alpha(0.10)),
+                            .radius(pane_r)
+                            .continuous_corners()
+                            .fill(srgb_u8(0x19, 0x1B, 0x1F))
+                            .border(border::HAIRLINE, Color::WHITE.alpha(0.08)),
                     ),
             ),
         ThemeMode::Light => row()
@@ -296,26 +311,34 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
             .h(62.0)
             .padding(6.0)
             .gap(5.0)
-            .radius(7.0)
+            .radius(preview_r)
             .continuous_corners()
-            .fill(srgb_u8(0xEC, 0xEF, 0xF4))
-            .border(border::HAIRLINE, Color::BLACK.alpha(0.12))
-            .clip_rounded(7.0)
+            .fill(srgb_u8(0xF0, 0xF1, 0xF3))
+            .border(border::HAIRLINE, Color::BLACK.alpha(0.09))
+            .clip_rounded(preview_r)
             .child(
                 col()
                     .w(44.0)
                     .h_full()
                     .padding(4.0)
                     .gap(4.0)
-                    .radius(4.0)
-                    .fill(srgb_u8(0xF6, 0xF7, 0xFA))
+                    .radius(pane_r)
+                    .continuous_corners()
+                    .fill(srgb_u8(0xF7, 0xF7, 0xF8))
                     .child(traffic_dots)
-                    .child(el().w_full().h(7.0).radius(2.5).fill(Color::WHITE))
+                    .child(
+                        el().w_full()
+                            .h(7.0)
+                            .radius(bar_r)
+                            .continuous_corners()
+                            .fill(Color::WHITE),
+                    )
                     .child(
                         el().w(26.0)
                             .h(5.0)
-                            .radius(2.0)
-                            .fill(Color::BLACK.alpha(0.12)),
+                            .radius(radius::circle(5.0))
+                            .continuous_corners()
+                            .fill(Color::BLACK.alpha(0.11)),
                     ),
             )
             .child(
@@ -324,20 +347,23 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
                     .h_full()
                     .padding(6.0)
                     .gap(5.0)
-                    .radius(4.0)
+                    .radius(pane_r)
+                    .continuous_corners()
                     .fill(Color::WHITE)
-                    .border(0.5, Color::BLACK.alpha(0.06))
+                    .border(border::HAIRLINE, Color::BLACK.alpha(0.05))
                     .child(
                         el().w(44.0)
                             .h(6.0)
-                            .radius(2.5)
-                            .fill(Color::BLACK.alpha(0.16)),
+                            .radius(radius::circle(6.0))
+                            .continuous_corners()
+                            .fill(Color::BLACK.alpha(0.14)),
                     )
                     .child(
                         el().w_full()
                             .h(10.0)
-                            .radius(3.0)
-                            .fill(srgb_u8(0xEF, 0xF1, 0xF5)),
+                            .radius(bar_r)
+                            .continuous_corners()
+                            .fill(srgb_u8(0xF3, 0xF3, 0xF5)),
                     ),
             ),
         ThemeMode::Dark => row()
@@ -345,30 +371,33 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
             .h(62.0)
             .padding(6.0)
             .gap(5.0)
-            .radius(7.0)
+            .radius(preview_r)
             .continuous_corners()
-            .fill(srgb_u8(0x0E, 0x10, 0x13))
-            .border(border::HAIRLINE, Color::WHITE.alpha(0.12))
-            .clip_rounded(7.0)
+            .fill(srgb_u8(0x0D, 0x0E, 0x10))
+            .border(border::HAIRLINE, Color::WHITE.alpha(0.10))
+            .clip_rounded(preview_r)
             .child(
                 col()
                     .w(44.0)
                     .h_full()
                     .padding(4.0)
                     .gap(4.0)
-                    .radius(4.0)
-                    .fill(srgb_u8(0x15, 0x18, 0x1E))
+                    .radius(pane_r)
+                    .continuous_corners()
+                    .fill(srgb_u8(0x13, 0x14, 0x17))
                     .child(traffic_dots)
                     .child(
                         el().w_full()
                             .h(7.0)
-                            .radius(2.5)
-                            .fill(srgb_u8(0x27, 0x2B, 0x34)),
+                            .radius(bar_r)
+                            .continuous_corners()
+                            .fill(srgb_u8(0x28, 0x2B, 0x32)),
                     )
                     .child(
                         el().w(26.0)
                             .h(5.0)
-                            .radius(2.0)
+                            .radius(radius::circle(5.0))
+                            .continuous_corners()
                             .fill(Color::WHITE.alpha(0.16)),
                     ),
             )
@@ -378,28 +407,32 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
                     .h_full()
                     .padding(6.0)
                     .gap(5.0)
-                    .radius(4.0)
-                    .fill(srgb_u8(0x1B, 0x1F, 0x26))
-                    .border(0.5, Color::WHITE.alpha(0.10))
+                    .radius(pane_r)
+                    .continuous_corners()
+                    .fill(srgb_u8(0x19, 0x1B, 0x1F))
+                    .border(border::HAIRLINE, Color::WHITE.alpha(0.08))
                     .child(
                         el().w(44.0)
                             .h(6.0)
-                            .radius(2.5)
-                            .fill(Color::WHITE.alpha(0.24)),
+                            .radius(radius::circle(6.0))
+                            .continuous_corners()
+                            .fill(Color::WHITE.alpha(0.22)),
                     )
                     .child(
                         el().w_full()
                             .h(10.0)
-                            .radius(3.0)
-                            .fill(srgb_u8(0x12, 0x14, 0x18)),
+                            .radius(bar_r)
+                            .continuous_corners()
+                            .fill(srgb_u8(0x12, 0x13, 0x16)),
                     ),
             ),
     };
 
     let check_badge = el()
-        .size(16.0, 16.0)
+        .size(CHECK_D, CHECK_D)
         .center()
-        .radius(8.0)
+        .radius(radius::circle(CHECK_D))
+        .continuous_corners()
         .fill(if active {
             theme.accent
         } else {
@@ -413,6 +446,7 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
                 theme.border_strong
             },
         )
+        .mark(MARK_FLAT)
         .child(
             icon(&icons::CHECK, 10.0)
                 .color(if active {
@@ -422,6 +456,14 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
                 })
                 .a11y_hidden(),
         );
+
+    let (stroke_w, stroke_col) = if active {
+        active_option_border(theme)
+    } else if theme.cfg.card_surface == CardSurface::Outline {
+        (border::HAIRLINE, theme.border_strong)
+    } else {
+        (border::HAIRLINE, theme.divider)
+    };
 
     let mut card = col()
         .key(format!("settings-theme-card-{}", mode.slug()))
@@ -436,13 +478,19 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
         .gap(8.0)
         .radius(theme.control_radius)
         .continuous_corners()
-        .fill(theme.recessed_bg)
-        .hover(theme.recessed_hover)
-        .border(
-            if active { 1.5 } else { border::HAIRLINE },
-            if active { theme.accent } else { theme.border },
-        )
-        .child(preview_window)
+        .fill(if active {
+            theme.elevated_bg
+        } else {
+            theme.recessed_bg
+        })
+        .hover(if active {
+            theme.elevated_bg
+        } else {
+            theme.recessed_hover
+        })
+        .border(stroke_w, stroke_col)
+        .mark(if active { MARK_PILL } else { MARK_CONTROL })
+        .child(preview_window.mark(MARK_FLAT))
         .child(
             row()
                 .w_full()
@@ -502,7 +550,7 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
     let mini_photo = el()
         .w_full()
         .h(78.0)
-        .radius(4.0)
+        .radius(theme.thumb_radius)
         .continuous_corners()
         .linear_gradient(
             145.0,
@@ -513,9 +561,10 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
                 (1.0, dark_col),
             ],
         )
-        .border(0.5, Color::BLACK.alpha(0.22));
+        .border(border::HAIRLINE, Color::BLACK.alpha(0.18))
+        .mark(MARK_FLAT);
 
-    let mini_mat_box = col()
+    let mut mini_mat_box = col()
         .w(170.0)
         .padding(10.0)
         .gap(6.0)
@@ -524,9 +573,14 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
         .radius(theme.control_radius)
         .continuous_corners()
         .fill(mat_bg)
-        .border(border::HAIRLINE, theme.border)
+        .mark(MARK_FLAT)
         .child(mini_photo)
         .child(text(mat_label).font(ty::mono_micro(k)).color(mat_label_col));
+    if s.appearance.canvas_mat == CanvasMat::MatchUi
+        || theme.cfg.card_surface == CardSurface::Outline
+    {
+        mini_mat_box = mini_mat_box.border(border::HAIRLINE, theme.divider);
+    }
 
     // Live interactive Exposure slider morphing across Capsule / Paddle / Thin Ring
     let exp_val = s.preview_exposure;
@@ -539,7 +593,7 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
     )
     .reset_val(0.0)
     .width(300.0)
-    .capsule_height(30.0)
+    .capsule_height(32.0)
     .on_change(|s, v, _done, _tx| {
         s.preview_exposure = (v * 20.0).round() / 20.0;
     })
@@ -580,46 +634,45 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
         })
         .build(theme);
 
-    let controls_sandbox = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(12.0)
-        .gap(12.0)
-        .justify_between()
-        .radius(theme.control_radius)
-        .continuous_corners()
-        .fill(theme.chrome_bg)
-        .border(border::HAIRLINE, theme.divider)
-        .child(exp_slider)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(space::ROW_GAP)
-                .child(
-                    row()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(recovery_sw)
-                        .child(text("Highlight Recovery").font(ty::control_label(k)).color(
-                            if s.preview_recovery {
-                                theme.ink
-                            } else {
-                                theme.ink_muted
-                            },
-                        )),
-                )
-                .child(
-                    row()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(reset_preview_btn)
-                        .child(copy_preset_btn),
-                ),
-        );
+    let controls_sandbox = soft_recessed_surface(
+        theme,
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .padding(14.0)
+            .gap(12.0)
+            .justify_between()
+            .child(exp_slider)
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::ROW_GAP)
+                    .child(
+                        row()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(recovery_sw)
+                            .child(text("Highlight Recovery").font(ty::control_label(k)).color(
+                                if s.preview_recovery {
+                                    theme.ink
+                                } else {
+                                    theme.ink_muted
+                                },
+                            )),
+                    )
+                    .child(
+                        row()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(reset_preview_btn)
+                            .child(copy_preset_btn),
+                    ),
+            ),
+    );
 
-    studio_card(theme, "settings-appearance-preview")
+    settings_card(theme, "settings-appearance-preview")
         .child(
             row()
                 .w_full()
@@ -627,14 +680,14 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
                 .justify_between()
                 .gap(space::ROW_GAP)
                 .child(
-                    text("LIVE CONTROL PREVIEW")
+                    text("Live Control Preview")
                         .font(ty::section_header(k))
-                        .color(theme.ink_muted),
+                        .color(theme.ink),
                 )
                 .child(
                     text(s.appearance.preset_summary())
                         .font(ty::mono_micro(k))
-                        .color(theme.ink_muted),
+                        .color(theme.ink_faint),
                 ),
         )
         .child(
