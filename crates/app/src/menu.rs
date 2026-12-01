@@ -366,17 +366,29 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
         MenuItem::submenu(
             "Zoom",
             [
-                MenuItem::new("Zoom to Fit", |s: &mut AppState, _| s.camera.reset())
+                MenuItem::new("Zoom In", |s: &mut AppState, tx| {
+                    s.zoom_step_tx(true, tx);
+                })
+                .id("view-zoom-in")
+                .key_equivalent(sc("cmd+plus")),
+                MenuItem::new("Zoom Out", |s: &mut AppState, tx| {
+                    s.zoom_step_tx(false, tx);
+                })
+                .id("view-zoom-out")
+                .key_equivalent(sc("cmd+minus")),
+                MenuItem::separator(),
+                MenuItem::new("Zoom to Fit", |s: &mut AppState, _| s.reset_zoom_to_fit())
                     .id("view-zoom-fit")
                     .key_equivalent(sc("cmd+0")),
                 MenuItem::new("Zoom 150%", |s: &mut AppState, _| {
-                    s.camera.zoom = 1.5;
-                    s.camera.pan = [0.0, 0.0];
+                    let anchor = s.toolbar_zoom_anchor_uv();
+                    s.zoom_to_preset_at(1.5, anchor);
                 })
                 .id("view-zoom-150")
                 .key_equivalent(sc("cmd+alt+1")),
                 MenuItem::new("Zoom 200%", |s: &mut AppState, _| {
-                    s.camera.zoom = 2.0;
+                    let anchor = s.toolbar_zoom_anchor_uv();
+                    s.zoom_to_preset_at(2.0, anchor);
                 })
                 .id("view-zoom-200")
                 .key_equivalent(sc("cmd+alt+2")),
