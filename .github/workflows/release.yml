@@ -216,7 +216,7 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           VERSION="${{ steps.meta.outputs.version }}"
           if [ ! -s dist/sparkle-sign.txt ]; then
-            echo "::warning::dist/sparkle-sign.txt missing (no SPARKLE_ED_PRIVATE_KEY); appcast not updated"
+            echo "::warning::dist/sparkle-sign.txt missing (no SPARKLE_ED_PRIVATE_KEY, or build not notarized); appcast not updated"
             exit 0
           fi
           git config user.name "github-actions[bot]"
@@ -258,6 +258,10 @@ jobs:
           VERSION="${{ steps.meta.outputs.version }}"
           if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
             echo "::warning::HOMEBREW_TAP_TOKEN not configured; Homebrew cask not bumped"
+            exit 0
+          fi
+          if [ ! -f dist/NOTARIZED ]; then
+            echo "::warning::build was not notarized; Homebrew cask not bumped"
             exit 0
           fi
           DMG_NAME="Darkrune-${TAG}-macos-arm64.dmg"

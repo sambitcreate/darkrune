@@ -15,8 +15,11 @@ set -euo pipefail
 #
 # Sparkle 2 in-app updates (see docs/RELEASING.md):
 #   SPARKLE_DIR                  Output of scripts/fetch_sparkle.sh (default: target/sparkle)
-#   SPARKLE_ED_PRIVATE_KEY_PATH  EdDSA private key file; when set, signs the update zip
-#                                into ${OUT_DIR}/sparkle-sign.txt
+#   SPARKLE_ED_PRIVATE_KEY_PATH  EdDSA private key file; when set AND the build was notarized,
+#                                signs the update zip into ${OUT_DIR}/sparkle-sign.txt
+#
+# ${OUT_DIR}/NOTARIZED is written only after the app and DMG are notarized and stapled. The
+# release workflow publishes the appcast / Homebrew cask only for notarized builds.
 #   KEEP_STAGE=1                 Keep the staged bundle directory (debugging)
 
 TAG="${1:?Usage: scripts/package_macos.sh <tag> [out_dir]}"
@@ -143,6 +146,7 @@ ${SPARKLE_PLIST}
 EOF
 
 SIGNED=0
+NOTARIZED=0
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   echo "==> Code signing binaries and app bundle with Developer ID + Hardened Runtime"
   codesign --force --options runtime --timestamp \
@@ -237,6 +241,8 @@ if [[ "${SIGNED}" -eq 1 && -n "${ASC_KEY_ID:-}" && -n "${ASC_ISSUER_ID:-}" && -n
     --wait
   xcrun stapler staple "${DMG_PATH}"
   xcrun stapler validate "${DMG_PATH}"
+  NOTARIZED=1
+  touch "${OUT_DIR}/NOTARIZED"
 
   echo "==> Verifying Gatekeeper assessment"
   spctl -a -vv -t exec "${APP_BUNDLE}" || true
@@ -255,6 +261,10 @@ if [[ -n "${SPARKLE_ED_PRIVATE_KEY_PATH:-}" ]]; then
     echo "error: SPARKLE_ED_PRIVATE_KEY_PATH set but Sparkle is not embedded" >&2
     exit 1
   fi
+fi
+if [[ -n "${SPARKLE_ED_PRIVATE_KEY_PATH:-}" && "${NOTARIZED}" -ne 1 ]]; then
+  echo "warning: build is not notarized; not EdDSA-signing the update zip, so it will not be offered to users" >&2
+elif [[ -n "${SPARKLE_ED_PRIVATE_KEY_PATH:-}" ]]; then
   echo "==> EdDSA-signing update zip"
   "${SPARKLE_DIR}/bin/sign_update" --ed-key-file "${SPARKLE_ED_PRIVATE_KEY_PATH}" "${ZIP_PATH}" \
     > "${OUT_DIR}/sparkle-sign.txt"
