@@ -338,6 +338,49 @@ impl AmbientLightingMode {
     }
 }
 
+/// Independent shadow depth for Ambient Image Lighting (`rune-light` contact AO and cast shadows),
+/// cleanly decoupled from photo glow & directional specular bevel rims.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AmbientShadowMode {
+    /// Pure photo glow & specular bevel rims with zero cast-shadow smog or contact AO darkening.
+    Off,
+    /// Airy, calibrated soft shadows (default — keeps Light Mode crisp and Dark Mode clean).
+    #[default]
+    Soft,
+    /// Full sculptural darkroom cast shadows and deeper contact-hardening occlusion.
+    Deep,
+}
+
+impl AmbientShadowMode {
+    #[cfg(test)]
+    pub const ALL: [Self; 3] = [Self::Off, Self::Soft, Self::Deep];
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Soft => "soft",
+            Self::Deep => "deep",
+        }
+    }
+
+    pub fn from_slug(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "disabled" => Some(Self::Off),
+            "soft" | "subtle" | "light" | "default" => Some(Self::Soft),
+            "deep" | "full" | "strong" | "studio" => Some(Self::Deep),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Soft => "Soft",
+            Self::Deep => "Deep",
+        }
+    }
+}
+
 /// Complete persisted UI appearance & Style Lab configuration.
 ///
 /// Locked defaults:
@@ -349,6 +392,7 @@ impl AmbientLightingMode {
 /// - `canvas_mat`: `Dark`
 /// - `inspector_nav`: `Rail`
 /// - `ambient_lighting`: `Balanced`
+/// - `ambient_shadows`: `Soft`
 /// - `haptics`: `true`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UiAppearanceConfig {
@@ -360,6 +404,7 @@ pub struct UiAppearanceConfig {
     pub canvas_mat: CanvasMat,
     pub inspector_nav: InspectorNavStyle,
     pub ambient_lighting: AmbientLightingMode,
+    pub ambient_shadows: AmbientShadowMode,
     pub haptics: bool,
 }
 
@@ -374,6 +419,7 @@ impl Default for UiAppearanceConfig {
             canvas_mat: CanvasMat::Dark,
             inspector_nav: InspectorNavStyle::Rail,
             ambient_lighting: AmbientLightingMode::Balanced,
+            ambient_shadows: AmbientShadowMode::Soft,
             haptics: true,
         }
     }
@@ -425,6 +471,7 @@ impl UiAppearanceConfig {
              {inner}\"canvas_mat\": \"{}\",\n\
              {inner}\"inspector_nav\": \"{}\",\n\
              {inner}\"ambient_lighting\": \"{}\",\n\
+             {inner}\"ambient_shadows\": \"{}\",\n\
              {inner}\"haptics\": {}\n\
              {pad}}}",
             self.theme_mode.slug(),
@@ -435,6 +482,7 @@ impl UiAppearanceConfig {
             self.canvas_mat.slug(),
             self.inspector_nav.slug(),
             self.ambient_lighting.slug(),
+            self.ambient_shadows.slug(),
             self.haptics,
         )
     }
@@ -500,6 +548,11 @@ impl UiAppearanceConfig {
             && let Some(v) = AmbientLightingMode::from_slug(&s)
         {
             cfg.ambient_lighting = v;
+        }
+        if let Some(s) = extract_top_level_string(trimmed, "ambient_shadows")
+            && let Some(v) = AmbientShadowMode::from_slug(&s)
+        {
+            cfg.ambient_shadows = v;
         }
         if let Some(b) = extract_top_level_bool(trimmed, "haptics") {
             cfg.haptics = b;
