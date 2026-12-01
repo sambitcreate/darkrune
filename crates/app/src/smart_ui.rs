@@ -439,8 +439,11 @@ impl AppState {
 /// Compact Levels eyedropper pill (`◐` shadow / `○` highlight) for the Levels card header,
 /// styled like the card's `A` (Auto) button and highlighted while armed.
 pub fn levels_picker_btn(s: &AppState, k: &rune_kit::Kit, white: bool) -> rune::El {
-    use crate::tokens::{border, size, ty};
+    use crate::tokens::{self, size, ty};
+    use crate::ui::lighting::{MARK_CONTROL, MARK_PILL};
+    use crate::widgets::apply_calm_pill_border;
     use rune::{row, text};
+    let theme = tokens::active_theme();
     let armed = s.smart.levels_picker == Some(white);
     let (key, glyph, help) = if white {
         (
@@ -460,31 +463,38 @@ pub fn levels_picker_btn(s: &AppState, k: &rune_kit::Kit, white: bool) -> rune::
     } else {
         |s, tx| s.toggle_levels_picker_tx(false, tx)
     };
-    row()
-        .key(key)
-        .role("button")
-        .label(help)
-        .help(help)
-        .focusable(true)
-        .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
-        .center()
-        .radius(k.radius.sm)
-        .fill(if armed { k.c.hover } else { k.c.bg_base })
-        .hover(k.c.hover)
-        .border(
-            border::HAIRLINE,
-            if armed {
-                k.c.border_focus
+    apply_calm_pill_border(
+        row()
+            .key(key)
+            .role("button")
+            .label(help)
+            .help(help)
+            .focusable(true)
+            .press_scale(0.94)
+            .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
+            .center()
+            .radius(theme.thumb_radius)
+            .continuous_corners()
+            .fill(if armed {
+                theme.accent_soft
             } else {
-                k.c.border_base
-            },
-        )
-        .child(text(glyph).font(ty::mono_compact(k)).color(if armed {
-            k.c.text_accent
-        } else {
-            k.c.text_muted
-        }))
-        .on_press_tx(on_press)
+                theme.recessed_bg
+            })
+            .hover(if armed {
+                theme.accent_soft
+            } else {
+                theme.recessed_hover
+            })
+            .mark(if armed { MARK_PILL } else { MARK_CONTROL })
+            .child(text(glyph).font(ty::mono_compact(k)).color(if armed {
+                theme.accent
+            } else {
+                theme.ink_muted
+            }))
+            .on_press_tx(on_press),
+        theme,
+        armed,
+    )
 }
 
 /// `Image → Configurable Auto Adjust` submenu: `⌘L`, Auto Rotate / Keystone, and the

@@ -144,10 +144,9 @@ pub fn proof_space_row(s: &AppState, k: &Kit) -> El {
     let theme = crate::tokens::active_theme();
     let p = s.camera.soft_proof.profile;
     let value = if p == ProofProfile::Off {
-        format!(
-            "{} (off)",
-            proof_for_export_space(s.export_color_space).label()
-        )
+        proof_for_export_space(s.export_color_space)
+            .label()
+            .to_owned()
     } else {
         p.label().to_owned()
     };
@@ -155,20 +154,38 @@ pub fn proof_space_row(s: &AppState, k: &Kit) -> El {
         .key("ov-proof-space")
         .role("button")
         .label("Proof space")
+        .help("Click to cycle soft-proof ICC profile (sRGB, Display P3, Adobe RGB, CMYK)")
+        .focusable(true)
+        .press_scale(0.99)
         .w_full()
         .items_center()
         .justify_between()
-        .px(space::MD)
-        .h(size::PILL_H)
+        .px(space::SM)
+        .h(28.0)
         .radius(theme.pill_radius)
         .continuous_corners()
         .hover(theme.recessed_hover)
+        .mark(crate::ui::lighting::MARK_CONTROL)
         .child(
             text("Proof Space")
                 .font(ty::control_label(k))
                 .color(theme.ink_muted),
         )
-        .child(text(value).font(ty::mono_probe(k)).color(theme.ink))
+        .child(
+            row()
+                .items_center()
+                .gap(space::XS)
+                .child(
+                    text(value)
+                        .font(ty::control_label_medium(k))
+                        .color(theme.ink),
+                )
+                .child(
+                    rune::icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, size::ICON_XS)
+                        .color(theme.ink_faint)
+                        .a11y_hidden(),
+                ),
+        )
         .on_press_tx(|s: &mut AppState, tx| s.cycle_proof_profile_tx(tx))
 }
 

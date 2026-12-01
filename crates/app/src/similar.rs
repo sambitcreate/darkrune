@@ -115,6 +115,7 @@ pub fn stack_badge(s: &AppState, k: &Kit, idx: usize) -> Option<El> {
     } else {
         format!("▣ {len}")
     };
+    let theme = tokens::active_theme();
     Some(
         row()
             .key(format!("stack-badge-{idx}"))
@@ -128,17 +129,18 @@ pub fn stack_badge(s: &AppState, k: &Kit, idx: usize) -> Option<El> {
             .pin(None, None, Some(space::SM), Some(space::SM))
             .px(space::TIGHT)
             .py(space::MICRO)
-            .radius(k.radius.xs)
+            .radius(theme.thumb_radius)
+            .continuous_corners()
             .fill(color::hud_surface_strong(k))
             .border(
                 border::HAIRLINE,
                 if expanded {
-                    k.c.border_focus
+                    theme.accent
                 } else {
-                    k.c.border_strong
+                    theme.border_strong
                 },
             )
-            .child(text(label).font(ty::mono_micro(k)).color(k.c.text_base))
+            .child(text(label).font(ty::badge_label(k)).color(theme.ink))
             .on_press_tx(move |s: &mut AppState, tx| {
                 if !s.similar.expanded.remove(&si) {
                     s.similar.expanded.insert(si);
