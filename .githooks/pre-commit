@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Darkrune pre-commit hook (tracked in .githooks/pre-commit).
+# Install once per clone via: ./scripts/install_hooks.sh
+#
+# Enforces:
+#   1. No stray PNG screenshots committed outside docs/assets/.
+#   2. When UI-visible files change, README screenshots (docs/assets/darkroom-*.png)
+#      must be up to date and staged together with the UI commit.
+#
+# Environment overrides:
+#   DARKRUNE_AUTO_UPDATE_SCREENSHOTS=1  Regenerate and auto-stage stale README screenshots
+#   DARKRUNE_SKIP_SCREENSHOT_CHECK=1    Skip the README screenshot check for this commit
+
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+STAGED="$(git diff --cached --name-only --diff-filter=ACMRD)"
+if [[ -z "$STAGED" ]]; then
+  exit 0
+fi
+
+# ── 1. Block accidental PNG snapshots outside docs/assets/ ────────────────────
+STRAY_PNGS="$(printf '%s\n' "$STAGED" | grep -E '\.png$' | grep -Ev '^docs/assets/' || true)"
+if [[ -n "$STRAY_PNGS" ]]; then
+  echo "ERROR: Do not commit temporary PNG snapshots outside docs/assets/:" >&2
+  printf '  %s\n' $STRAY_PNGS >&2
+  echo "Remove or unstage them before committing (per AGENTS.md)." >&2
+  exit 1
+fi
+
+# ── 2. Check README screenshot freshness whenever UI-visible files change ─────
+UI_CHANGED="$(
+  printf '%s\n' "$STAGED" \
+    | grep -E '^(crates/app/src/.*\.rs|shaders/.*\.wgsl|assets/samples/.*)$' \
+    | grep -Ev '(_tests\.rs|scroll_tests\.rs|workspace_tests\.rs|mcp_bridge\.rs|shortcuts_export\.rs|slideshow\.rs)$' \
+    || true
+)"
+
+if [[ -z "$UI_CHANGED" ]]; then
+  exit 0
+fi
+
+if [[ "${DARKRUNE_SKIP_SCREENSHOT_CHECK:-0}" == "1" ]]; then
+  echo "pre-commit: skipping README screenshot check (DARKRUNE_SKIP_SCREENSHOT_CHECK=1)"
+  exit 0
+fi
+
+# Non-macOS environments cannot run headless Metal --chrome --snap.
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  SHOTS_STAGED="$(printf '%s\n' "$STAGED" | grep -E '^docs/assets/darkroom-.*\.png$' || true)"
+  if [[ -z "$SHOTS_STAGED" ]]; then
+    echo "WARN: UI files are staged without docs/assets/darkroom-*.png (headless Metal snap unavailable on $(uname -s))." >&2
+    echo "      Regenerate README screenshots on macOS with: ./scripts/update_readme_screenshots.sh" >&2
+  fi
+  exit 0
+fi
+
+if [[ "${DARKRUNE_AUTO_UPDATE_SCREENSHOTS:-0}" == "1" ]]; then
+  echo "pre-commit: UI changes detected — regenerating README screenshots..."
+  "$ROOT/scripts/update_readme_screenshots.sh" --quiet
+  git add docs/assets/darkroom-*.png
+  echo "pre-commit: README screenshots updated and staged."
+  exit 0
+fi
+
+# First, catch the common case where screenshots were regenerated on disk but not staged.
+UNSTAGED_SHOTS="$(git diff --name-only -- docs/assets/darkroom-*.png || true)"
+if [[ -n "$UNSTAGED_SHOTS" ]]; then
+  echo "ERROR: Updated README screenshots exist in the working tree but are not staged:" >&2
+  printf '  %s\n' $UNSTAGED_SHOTS >&2
+  echo "" >&2
+  echo "Stage them together with your UI commit:" >&2
+  echo "  git add docs/assets/darkroom-*.png" >&2
+  exit 1
+fi
+
+echo "pre-commit: UI changes detected — verifying README screenshots..."
+if ! "$ROOT/scripts/update_readme_screenshots.sh" --check --quiet; then
+  echo "" >&2
+  echo "UI changes visually affected one or more README screenshots." >&2
+  echo "" >&2
+  echo "Update and stage them together:" >&2
+  echo "  ./scripts/update_readme_screenshots.sh && git add docs/assets/darkroom-*.png" >&2
+  echo "" >&2
+  echo "Or auto-update and stage in one step:" >&2
+  echo "  DARKRUNE_AUTO_UPDATE_SCREENSHOTS=1 git commit ..." >&2
+  echo "" >&2
+  echo "Or skip intentionally (non-visual refactor):" >&2
+  echo "  DARKRUNE_SKIP_SCREENSHOT_CHECK=1 git commit ..." >&2
+  exit 1
+fi
+
+echo "pre-commit: README screenshots are up to date."
+exit 0

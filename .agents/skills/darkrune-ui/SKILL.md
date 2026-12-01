@@ -121,3 +121,7 @@ Never create `target/debug` locally when `target/release` is active (per `AGENTS
    # inspect with read_file, then clean up:
    rm -f /tmp/dr-ui-*.png
    ```
+3. **Keep README screenshots in sync (enforced by `.githooks/pre-commit`):**
+   - Run `./scripts/update_readme_screenshots.sh --check` (or `./scripts/update_readme_screenshots.sh` to regenerate all 6 `docs/assets/darkroom-*.png` scenes) and commit updated `docs/assets/darkroom-*.png` alongside any UI changes that visually affect them.
+   - Ensure the repo hook is installed (`./scripts/install_hooks.sh` -> `core.hooksPath = .githooks`).
+   - Also keep Light Mode's default `CanvasMat::MatchUi` matching the active theme (`#F0F1F3` in Light, `#0D0E10` in Dark).

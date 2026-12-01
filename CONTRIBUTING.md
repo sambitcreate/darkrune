@@ -6,10 +6,11 @@ Please read [docs/ENGINEERING_GUIDELINES.md](docs/ENGINEERING_GUIDELINES.md) for
 
 ## Getting Started
 
-1. Fork the repository and clone your fork:
+1. Fork the repository, clone your fork, and enable the tracked git hooks:
    ```bash
    git clone https://github.com/<your-username>/darkrune.git
    cd darkrune
+   ./scripts/install_hooks.sh
    ```
 2. Ensure you have a recent Rust toolchain supporting **Edition 2024** (`rustc --version`). On macOS, make sure Xcode Command Line Tools are installed (`xcode-select --install`).
 3. Verify everything builds and passes locally (prefer `--release` to keep a single Cargo build profile on disk):
@@ -39,6 +40,13 @@ done
 ```
 
 Confirm Rune reports `0 overlapping elements` on the macOS traffic lights, attach before/after screenshots to your PR, and delete temporary PNGs before committing.
+
+If your UI change visibly affects any README screenshot (`docs/assets/darkroom-*.png`), regenerate and commit them together (enforced automatically by `.githooks/pre-commit` on macOS):
+
+```bash
+./scripts/update_readme_screenshots.sh
+git add docs/assets/darkroom-*.png
+```
 
 ## Note on Pinned `anomalyco/rune`
 
