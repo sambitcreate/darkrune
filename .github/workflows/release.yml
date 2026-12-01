@@ -191,9 +191,11 @@ jobs:
           ARCHIVE="dist/darkrune-${TAG}-macos-arm64.tar.gz"
           ZIP="dist/Darkrune-${TAG}-macos-arm64.zip"
           SUMS="dist/SHA256SUMS.txt"
-          PRERELEASE=()
+          # Scalar, not an array: macOS runners ship bash 3.2, where an empty "${arr[@]}"
+          # aborts under `set -u`.
+          PRERELEASE_FLAG=""
           if [ "${{ steps.meta.outputs.stable }}" != "true" ]; then
-            PRERELEASE=(--prerelease)
+            PRERELEASE_FLAG="--prerelease"
           fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${DMG}" "${ARCHIVE}" "${ZIP}" "${SUMS}" --clobber
@@ -201,7 +203,7 @@ jobs:
             gh release create "${TAG}" "${DMG}" "${ARCHIVE}" "${ZIP}" "${SUMS}" \
               --title "Darkrune ${TAG}" \
               --generate-notes \
-              "${PRERELEASE[@]}"
+              ${PRERELEASE_FLAG:+"$PRERELEASE_FLAG"}
           fi
 
       - name: Publish Sparkle appcast (gh-pages)
