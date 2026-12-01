@@ -49,6 +49,20 @@ Inspired by **Capture One** and **Lightroom**, Darkrune runs a single-pass scene
 
 ---
 
+## Install
+
+**Homebrew** (Apple Silicon, macOS 14+):
+```bash
+brew install --cask sambitcreate/tap/darkrune
+```
+This installs `Darkrune.app` and puts the `dr` CLI on your `PATH`.
+
+**Direct download:** grab the signed, notarized `Darkrune-vX.Y.Z-macos-arm64.dmg` from [Releases](https://github.com/sambitcreate/darkrune/releases/latest).
+
+**Updates:** from v0.4.0 on, Darkrune updates itself via Sparkle (Darkrune → *Check for Updates…*, plus a daily background check). The bundled `dr` CLI updates with the app. Set `DARKRUNE_DISABLE_UPDATER=1` to turn the updater off.
+
+---
+
 ## Quick Start
 
 ### Prerequisites
