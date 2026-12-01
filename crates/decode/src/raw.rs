@@ -193,20 +193,18 @@ pub fn load_file_with_options_info(
         return decode_raw_or_heif_info(path, max_edge, mode);
     }
 
-    match decode_raster_image_info(path, max_edge) {
-        Ok(info) => Ok(info),
-        Err(raster_err) => {
+    #[cfg(target_os = "macos")]
+    {
+        decode_raster_image_info(path, max_edge).or_else(|raster_err| {
             // Gracefully handle misnamed HEIC/RAW files on macOS via CoreImage before failing.
-            #[cfg(target_os = "macos")]
-            {
-                if let Ok(info) =
-                    macos::decode_coreimage_linear_with_mode_info(path, max_edge, false, mode)
-                {
-                    return Ok(info);
-                }
-            }
-            Err(raster_err)
-        }
+            macos::decode_coreimage_linear_with_mode_info(path, max_edge, false, mode)
+                .map_err(|_| raster_err)
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        decode_raster_image_info(path, max_edge)
     }
 }
 
