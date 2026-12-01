@@ -5,24 +5,66 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   DARKRUNE_ALLOW_NO_GPU: "1"
 
 jobs:
-  macos:
-    name: macOS Check, Clippy & Test
-    runs-on: macos-latest
+  linux:
+    name: Linux Check, Clippy & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - name: Install Linux build dependencies and mold
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mold \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libssl-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Cache ONNX Runtime binaries
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ort.pyke.io
+          key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ort-${{ runner.os }}-
+
       - name: Cache Cargo registry, git, and target
         uses: Swatinem/rust-cache@v2
+
+      - name: Ensure ort-sys re-downloads if ORT cache is absent
+        run: |
+          echo "ORT_CACHE_DIR=$HOME/.cache/ort.pyke.io" >> "$GITHUB_ENV"
+          if ! find "$HOME/.cache/ort.pyke.io" -name 'libonnxruntime.a' 2>/dev/null | grep -q .; then
+            echo "ONNX Runtime static library missing from cache; cleaning ort-sys to trigger download"
+            cargo clean -p ort-sys -v
+          fi
 
       - name: Verify seamless analog texture bank
         run: python3 scripts/generate_textures.py --verify-only
@@ -34,4 +76,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo nextest run --workspace --no-fail-fast
+
+      - name: Run doc tests
+        run: cargo test --workspace --doc

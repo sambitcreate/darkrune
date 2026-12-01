@@ -22,5 +22,8 @@ rune-light.workspace = true
 rune-theme-opencode.workspace = true
 wgpu.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rune = { workspace = true, features = ["metal-backend"] }
+
 [dev-dependencies]
 image.workspace = true
