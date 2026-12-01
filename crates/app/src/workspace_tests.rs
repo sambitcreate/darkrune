@@ -998,14 +998,34 @@ fn solo_mode_accordion_slim_scope_and_chrome_declutter() {
         assert!(!s.workspace.config.solo_mode);
     });
 
-    // 5. Overlays popover includes Dark | Light appearance segmented control
-    rt.update(|s, _| s.overlays_popover_open = true);
+    // 5. Overlays popover has 2 tabs: Overlays (diagnostics/masks/proofing) & View & Light
+    rt.update(|s, _| {
+        s.overlays_popover_open = true;
+        s.overlays_popover_tab = crate::state::OverlaysPopoverTab::Overlays;
+    });
+    rt.frame(1.0 / 60.0);
+    let tabs_rect = find_rect(&rt, "overlays-popover-tabs");
+    assert!(
+        tabs_rect[2] > 180.0 && tabs_rect[3] >= 24.0,
+        "{tabs_rect:?}"
+    );
+    let _ = find_rect(&rt, "ov-clipping");
+    let _ = find_rect(&rt, "ov-mask-mode");
+    let _ = find_rect(&rt, "ov-soft-proof");
+
+    rt.update(|s, _| s.overlays_popover_tab = crate::state::OverlaysPopoverTab::ViewLight);
     rt.frame(1.0 / 60.0);
     let theme_seg = find_rect(&rt, "overlays-theme-mode");
     assert!(
         theme_seg[2] > 100.0 && theme_seg[3] >= 20.0,
         "{theme_seg:?}"
     );
+    let shadows_seg = find_rect(&rt, "overlays-ambient-shadows");
+    assert!(
+        shadows_seg[2] > 100.0 && shadows_seg[3] >= 20.0,
+        "{shadows_seg:?}"
+    );
+    let _ = find_rect(&rt, "overlays-open-appearance-settings");
 }
 
 #[test]
@@ -1052,4 +1072,57 @@ fn develop_progressive_disclosure_detail_nr_and_info_collapsible_cards() {
     assert!(rt.state.batch_rename_open);
     assert!(!rt.state.iptc_open);
     assert!(!rt.state.smart_albums_open);
+}
+
+#[test]
+fn escape_blurs_focused_text_input_before_closing_settings_and_overlays() {
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    let esc = KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    };
+
+    rt.update(|s, tx| {
+        // 1. Settings open with focused sidebar search: first Esc blurs search, keeps Settings open.
+        s.set_show_settings_tx(true, tx);
+        s.settings_search.focused = true;
+        assert!(s.show_settings);
+        assert!(s.any_text_input_focused());
+
+        assert!(handle_key(s, &esc, tx));
+        assert!(
+            !s.settings_search.focused,
+            "first Esc must blur focused settings search input"
+        );
+        assert!(
+            !s.any_text_input_focused(),
+            "no text inputs should remain focused after Esc blur"
+        );
+        assert!(
+            s.show_settings,
+            "first Esc must NOT close Settings while blurring a focused search input"
+        );
+
+        // 2. Second Esc now closes Settings cleanly.
+        assert!(handle_key(s, &esc, tx));
+        assert!(!s.show_settings, "second Esc should close Settings");
+
+        // 3. Grid Browser search blur does not cancel loupe behind it, and toggling Grid Browser
+        //    dismisses an open overlays popover.
+        s.overlays_popover_open = true;
+        s.toggle_grid_browser_tx(tx);
+        assert!(s.show_grid_browser);
+        assert!(
+            !s.overlays_popover_open,
+            "toggle_grid_browser_tx must dismiss overlays_popover_open"
+        );
+        s.camera.loupe_enabled = true;
+        s.browser_search_edit.focused = true;
+        assert!(handle_key(s, &esc, tx));
+        assert!(!s.browser_search_edit.focused);
+        assert!(
+            s.camera.loupe_enabled,
+            "first Esc must blur Grid Browser search without toggling off loupe"
+        );
+    });
 }
