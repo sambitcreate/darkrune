@@ -9,6 +9,7 @@ use rune_kit::Kit;
 
 use crate::state::AppState;
 use crate::tokens::{self, border, size, space, ty};
+use crate::ui::lighting::MARK_FLAT;
 use crate::ui::{
     ICON_EDIT_PENCIL, ICON_MINUS, ICON_PLUS, StudioBadge, StudioBadgeTone, StudioButton,
     StudioButtonVariant, editable_tool_card, studio_card, studio_card_padded,
@@ -27,11 +28,7 @@ fn layer_placeholder_card(
 ) -> El {
     let theme = tokens::active_theme();
     studio_card(theme, key)
-        .child(
-            text(title)
-                .font(ty::section_header(k))
-                .color(theme.ink_muted),
-        )
+        .child(text(title).font(ty::section_header(k)).color(theme.ink))
         .child(
             text(hint)
                 .font(ty::caption(k))
@@ -79,7 +76,7 @@ pub fn render_tool_card(s: &AppState, k: &Kit, card: ToolCardId) -> El {
                 layer_placeholder_card(
                     k,
                     "sec-combine-masks-empty",
-                    "COMBINE MASKS",
+                    "Combine Masks",
                     "Select or add an adjustment layer to combine boolean masks.",
                 )
             }
@@ -93,7 +90,7 @@ pub fn render_tool_card(s: &AppState, k: &Kit, card: ToolCardId) -> El {
                 layer_placeholder_card(
                     k,
                     "sec-local-adj-empty",
-                    "LOCAL ADJUSTMENTS",
+                    "Local Adjustments",
                     "Select or add an adjustment layer to edit local adjustments.",
                 )
             }
@@ -175,6 +172,7 @@ pub fn render_custom_action_card(
                 theme.border
             },
         )
+        .mark(MARK_FLAT)
         .child(
             icon(ic, size::ICON_LG)
                 .color(if active {
@@ -195,7 +193,7 @@ pub fn render_custom_action_card(
                 .color(if active { theme.accent } else { theme.ink })
                 .truncate_fade(),
         )
-        .child(text(subtitle).font(ty::mono_micro(k)).color(if active {
+        .child(text(subtitle).font(ty::caption(k)).color(if active {
             theme.accent.alpha(0.85)
         } else {
             theme.ink_faint
@@ -211,9 +209,8 @@ pub fn render_custom_action_card(
 
     if active {
         card_row = card_row.child(
-            StudioBadge::new("ON")
+            StudioBadge::new("On")
                 .tone(StudioBadgeTone::Accent)
-                .mono(true)
                 .dot(true)
                 .build(theme),
         );

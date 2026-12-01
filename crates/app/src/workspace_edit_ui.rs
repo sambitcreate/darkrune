@@ -22,7 +22,7 @@ use crate::tokens::{self, border, radius, size, space, ty};
 use crate::ui::lighting::MARK_OVERLAY;
 use crate::ui::{
     ICON_PLUS, StudioButton, StudioButtonVariant, StudioIconButton, StudioTheme, studio_hairline,
-    studio_v_divider,
+    studio_text_field, studio_v_divider,
 };
 use crate::workspace_actions::{
     all_catalog_actions, custom_action_default_icon, custom_action_label, workspace_icon,
@@ -229,8 +229,8 @@ fn two_col_section<T>(
 ) -> El {
     let mut group = col().w_full().gap(space::SM).child(
         text(title.into())
-            .font(ty::section_header(k))
-            .color(theme.ink_muted),
+            .font(ty::group_label(k))
+            .color(theme.ink_faint),
     );
     for chunk in items.chunks(2) {
         let mut r = row().w_full().gap(space::SM);
@@ -308,81 +308,75 @@ fn add_tool_picker_modal(s: &AppState, k: &Kit, win_size: (f32, f32)) -> El {
             .copied()
             .filter(|c| c.category() == cat)
             .collect();
-        let group = two_col_section(
-            cat.label().to_ascii_uppercase(),
-            &cat_cards,
-            k,
-            theme,
-            |&card| {
-                let pinned_hist = card == ToolCardId::Histogram && s.workspace.config.pin_histogram;
-                let added = existing.contains(&card) || pinned_hist;
-                let mut item = row()
-                    .key(format!("ws-pick-tool-{}", card.slug()))
-                    .role("button")
-                    .label(if pinned_hist {
-                        format!("{} (Pinned at top)", card.label())
-                    } else {
-                        format!("Add {}", card.label())
-                    })
-                    .cursor(if added {
-                        Cursor::NotAllowed
-                    } else {
-                        Cursor::Default
-                    })
-                    .focusable(!added)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h(34.0)
-                    .px(space::LG)
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
-                    .radius(theme.pill_radius)
-                    .continuous_corners()
-                    .fill(if added {
-                        theme.accent_soft
-                    } else {
-                        theme.recessed_bg
-                    })
-                    .border(
-                        border::HAIRLINE,
-                        if added {
-                            theme.accent.alpha(0.35)
-                        } else {
-                            theme.border
-                        },
-                    )
-                    .child(
-                        text(card.label())
-                            .font(ty::control_label(k))
-                            .color(if added { theme.accent } else { theme.ink })
-                            .min_w(0.0)
-                            .shrink()
-                            .truncate_fade(),
-                    )
-                    .child(if pinned_hist {
-                        text("Pinned").font(ty::mono_micro(k)).color(theme.accent)
-                    } else {
-                        icon(
-                            if added { &icons::CHECK } else { &ICON_PLUS },
-                            size::ICON_SM,
-                        )
-                        .color(if added { theme.accent } else { theme.ink_muted })
-                        .a11y_hidden()
-                    });
-                if added {
-                    item = item.opacity(0.72);
+        let group = two_col_section(cat.label(), &cat_cards, k, theme, |&card| {
+            let pinned_hist = card == ToolCardId::Histogram && s.workspace.config.pin_histogram;
+            let added = existing.contains(&card) || pinned_hist;
+            let mut item = row()
+                .key(format!("ws-pick-tool-{}", card.slug()))
+                .role("button")
+                .label(if pinned_hist {
+                    format!("{} (Pinned at top)", card.label())
                 } else {
-                    item = item
-                        .press_scale(0.98)
-                        .hover(theme.recessed_hover)
-                        .on_press_tx(move |s: &mut AppState, tx| {
-                            s.add_tool_to_active_panel_tx(card, tx);
-                        });
-                }
-                item
-            },
-        );
+                    format!("Add {}", card.label())
+                })
+                .cursor(if added {
+                    Cursor::NotAllowed
+                } else {
+                    Cursor::Default
+                })
+                .focusable(!added)
+                .grow(1.0)
+                .min_w(0.0)
+                .h(34.0)
+                .px(space::LG)
+                .items_center()
+                .justify_between()
+                .gap(space::SM)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if added {
+                    theme.accent_soft
+                } else {
+                    theme.recessed_bg
+                })
+                .border(
+                    border::HAIRLINE,
+                    if added {
+                        theme.accent.alpha(0.35)
+                    } else {
+                        theme.border
+                    },
+                )
+                .child(
+                    text(card.label())
+                        .font(ty::control_label(k))
+                        .color(if added { theme.accent } else { theme.ink })
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate_fade(),
+                )
+                .child(if pinned_hist {
+                    text("Pinned").font(ty::badge_label(k)).color(theme.accent)
+                } else {
+                    icon(
+                        if added { &icons::CHECK } else { &ICON_PLUS },
+                        size::ICON_SM,
+                    )
+                    .color(if added { theme.accent } else { theme.ink_muted })
+                    .a11y_hidden()
+                });
+            if added {
+                item = item.opacity(0.72);
+            } else {
+                item = item
+                    .press_scale(0.98)
+                    .hover(theme.recessed_hover)
+                    .on_press_tx(move |s: &mut AppState, tx| {
+                        s.add_tool_to_active_panel_tx(card, tx);
+                    });
+            }
+            item
+        });
         list = list.child(group);
     }
 
@@ -477,8 +471,8 @@ fn add_tool_picker_modal(s: &AppState, k: &Kit, win_size: (f32, f32)) -> El {
 
         list = list
             .child(studio_hairline(theme))
-            .child(build_action_section("QUICK ACTIONS", &quick_actions))
-            .child(build_action_section("BUILT-IN PRESETS", &preset_actions));
+            .child(build_action_section("Quick Actions", &quick_actions))
+            .child(build_action_section("Built-In Presets", &preset_actions));
     }
 
     let footer = row()
@@ -602,33 +596,20 @@ fn panel_editor_modal(
             _ => false,
         });
 
+    let mut name_shell = studio_text_field(theme, "ws-panel-name-field").child(name_input);
+    if s.workspace.panel_name_edit.focused {
+        name_shell = name_shell.border(border::HAIRLINE, theme.accent);
+    }
+
     let name_field = col()
         .w_full()
         .gap(space::SM)
         .child(
-            text("PANEL NAME")
-                .font(ty::section_header(k))
-                .color(theme.ink_muted),
+            text("Panel Name")
+                .font(ty::group_label(k))
+                .color(theme.ink_faint),
         )
-        .child(
-            row()
-                .w_full()
-                .h(34.0)
-                .px(space::LG)
-                .items_center()
-                .radius(theme.control_radius)
-                .continuous_corners()
-                .fill(theme.recessed_bg)
-                .border(
-                    border::HAIRLINE,
-                    if s.workspace.panel_name_edit.focused {
-                        theme.accent
-                    } else {
-                        theme.border
-                    },
-                )
-                .child(name_input),
-        );
+        .child(name_shell);
 
     let mut icon_grid = col().w_full().gap(space::XS);
     for chunk in WorkspaceIconId::ALL.chunks(4) {
@@ -670,7 +651,7 @@ fn panel_editor_modal(
                 .child(icon(workspace_icon(ic_id), 15.0).color(fg).a11y_hidden())
                 .child(
                     text(ic_id.label())
-                        .font(ty::mono_micro(k))
+                        .font(ty::rail_label(k))
                         .color(fg)
                         .truncate_fade(),
                 )
@@ -692,9 +673,9 @@ fn panel_editor_modal(
         .w_full()
         .gap(space::SM)
         .child(
-            text("RAIL ICON")
-                .font(ty::section_header(k))
-                .color(theme.ink_muted),
+            text("Rail Icon")
+                .font(ty::group_label(k))
+                .color(theme.ink_faint),
         )
         .child(icon_grid);
 
