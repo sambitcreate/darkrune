@@ -53,6 +53,7 @@ mod tokens;
 mod tool_presets_ui;
 mod toolbar;
 mod ui;
+mod updater;
 mod widgets;
 mod workspace_actions;
 mod workspace_cards;
