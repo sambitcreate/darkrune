@@ -4,18 +4,17 @@
 
 use darkrune_decode::{ExportColorSpace, ExportFormat, WatermarkPosition};
 use rune::file_dialog::FileDialogOptions;
-use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Kit, ScrollBar as _, ScrollBarStyle, TextInput,
-};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row, text, text_input};
+use rune_kit::{Kit, ScrollBar as _, ScrollBarStyle};
 use rune_theme_opencode::icons;
 
 use crate::menu::trigger_export_dialog;
 use crate::state::AppState;
-use crate::tokens::{self, border, color, size, space, ty, with_disabled_cursor};
+use crate::tokens::{self, border, size, space, ty, with_disabled_cursor};
+use crate::ui::lighting::{MARK_CARD, MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
     StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
-    StudioSegmented, StudioSlider, StudioSwitch, studio_hairline,
+    StudioSegmented, StudioSlider, StudioSwitch, studio_hairline, studio_text_field,
 };
 
 const NAMING_TOKENS: [&str; 6] = [
@@ -108,13 +107,14 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
         )
         .child(back_btn)
         .child(
-            text("PROCESS RECIPES")
-                .font(ty::section_header(k))
+            text("Process Recipes")
+                .font(ty::group_label(k))
                 .color(theme.ink_faint),
         )
         .child(
             theme
                 .apply_card_surface(col().gap(space::SM).padding(space::LG))
+                .mark(MARK_CARD)
                 .child(
                     text(s.active_display_name())
                         .font(ty::control_label_medium(k))
@@ -153,12 +153,12 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
                 .gap(space::XXS)
                 .child(
                     text("Originals Protected")
-                        .font(ty::mono_micro(k))
+                        .font(ty::caption(k))
                         .color(theme.ink_faint),
                 )
                 .child(
                     text("Atomic writes · source files never overwritten")
-                        .font(ty::mono_micro(k))
+                        .font(ty::caption(k))
                         .color(theme.ink_faint),
                 ),
         )
@@ -166,7 +166,14 @@ fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h
 
 fn export_card(_k: &Kit) -> El {
     let theme = tokens::active_theme();
-    theme.apply_card_surface(col().w_full().px(space::XXL).py(space::XL).gap(space::MD))
+    theme
+        .apply_card_surface(
+            col()
+                .w_full()
+                .padding(space::SETTINGS_CARD_PAD)
+                .gap(space::MD),
+        )
+        .mark(MARK_CARD)
 }
 
 fn format_summary(fmt: ExportFormat, max_edge: Option<u32>, sharpen: f32) -> String {
@@ -217,6 +224,7 @@ fn next_export_format(fmt: ExportFormat) -> ExportFormat {
 }
 
 fn recipes_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let mut rows = col().w_full().gap(space::SM);
     for (idx, spec) in s.export_recipes.iter().enumerate() {
         let preview = s.preview_export_filename(spec);
@@ -234,31 +242,40 @@ fn recipes_card(s: &AppState, k: &Kit) -> El {
             .gap(space::MD)
             .px(space::LG)
             .py(space::MD)
-            .radius(k.radius.md)
-            .fill(if enabled { k.c.layer_01 } else { k.c.bg_deep })
+            .radius(theme.control_radius)
+            .continuous_corners()
+            .fill(if enabled {
+                theme.elevated_bg
+            } else {
+                theme.recessed_bg
+            })
             .border(
                 border::HAIRLINE,
                 if enabled {
-                    k.c.border_strong
+                    theme.border_strong
                 } else {
-                    k.c.border_muted
+                    theme.divider
                 },
             )
+            .mark(MARK_FLAT)
             .child(
                 row()
                     .items_center()
                     .gap(space::MD)
                     .child(
-                        Checkbox::new(enabled)
-                            .label(format!("Enable {}", spec.name))
-                            .hide_label()
-                            .on_toggle_tx(move |s: &mut AppState, tx| {
-                                if let Some(r) = s.export_recipes.get_mut(idx) {
-                                    r.enabled = !r.enabled;
-                                    s.sync_window_state(tx);
-                                }
-                            })
-                            .build(k),
+                        StudioSwitch::new(
+                            format!("export-recipe-toggle-{idx}"),
+                            format!("Enable {}", spec.name),
+                            enabled,
+                        )
+                        .compact(true)
+                        .on_toggle(move |s: &mut AppState, tx| {
+                            if let Some(r) = s.export_recipes.get_mut(idx) {
+                                r.enabled = !r.enabled;
+                                s.sync_window_state(tx);
+                            }
+                        })
+                        .build(theme),
                     )
                     .child(
                         col()
@@ -266,13 +283,9 @@ fn recipes_card(s: &AppState, k: &Kit) -> El {
                             .child(
                                 text(spec.name.as_str())
                                     .font(ty::control_label_medium(k))
-                                    .color(if enabled {
-                                        k.c.text_base
-                                    } else {
-                                        k.c.text_muted
-                                    }),
+                                    .color(if enabled { theme.ink } else { theme.ink_muted }),
                             )
-                            .child(text(summary).font(ty::caption(k)).color(k.c.text_faint)),
+                            .child(text(summary).font(ty::caption(k)).color(theme.ink_faint)),
                     ),
             )
             .child(
@@ -285,25 +298,25 @@ fn recipes_card(s: &AppState, k: &Kit) -> El {
                         text(preview)
                             .font(ty::mono_compact(k))
                             .color(if enabled {
-                                k.c.text_accent
+                                theme.accent
                             } else {
-                                k.c.text_faint
+                                theme.ink_faint
                             })
                             .shrink()
                             .truncate_fade(),
                     )
                     .child(
-                        Button::new(format_chip_label(spec.options.format))
-                            .variant(ButtonVariant::Neutral)
-                            .control_size(ControlSize::Small)
+                        StudioButton::new(format_chip_label(spec.options.format))
+                            .key(format!("export-recipe-format-{idx}"))
+                            .variant(StudioButtonVariant::Secondary)
+                            .compact(true)
                             .on_press_tx(move |s: &mut AppState, tx| {
                                 if let Some(r) = s.export_recipes.get_mut(idx) {
                                     r.options.format = next_export_format(r.options.format);
                                     s.sync_window_state(tx);
                                 }
                             })
-                            .build(k)
-                            .key(format!("export-recipe-format-{idx}")),
+                            .build(theme),
                     ),
             );
         rows = rows.child(item);
@@ -318,19 +331,20 @@ fn recipes_card(s: &AppState, k: &Kit) -> El {
                 .child(
                     text("Simultaneous Export Recipes")
                         .font(ty::dialog_title(k))
-                        .color(k.c.text_base),
+                        .color(theme.ink),
                 )
                 .child(
                     text("Checked recipes export in one atomic pass")
                         .font(ty::caption(k))
-                        .color(k.c.text_muted),
+                        .color(theme.ink_muted),
                 ),
         )
-        .child(studio_hairline(tokens::active_theme()))
+        .child(studio_hairline(theme))
         .child(rows)
 }
 
 fn naming_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let preview_name = s
         .export_recipes
         .iter()
@@ -339,7 +353,7 @@ fn naming_card(s: &AppState, k: &Kit) -> El {
         .map(|spec| s.preview_export_filename(spec))
         .unwrap_or_else(|| "Editorial_Portrait.jpg".to_owned());
 
-    let mut chips = row().w_full().gap(space::XS);
+    let mut chips = row().w_full().gap(space::XS).flex_wrap();
     for token in NAMING_TOKENS {
         chips = chips.child(
             row()
@@ -347,14 +361,17 @@ fn naming_card(s: &AppState, k: &Kit) -> El {
                 .role("button")
                 .label(format!("Insert naming token {token}"))
                 .focusable(true)
+                .press_scale(0.97)
                 .px(space::MD)
                 .h(size::PILL_COMPACT_H)
                 .center()
-                .radius(k.radius.sm)
-                .fill(k.c.layer_01)
-                .hover(k.c.hover)
-                .border(border::HAIRLINE, k.c.border_base)
-                .child(text(token).font(ty::mono_micro(k)).color(k.c.text_muted))
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(theme.recessed_bg)
+                .hover(theme.recessed_hover)
+                .border(border::HAIRLINE, theme.border)
+                .mark(MARK_CONTROL)
+                .child(text(token).font(ty::code_inline(k)).color(theme.ink_muted))
                 .on_press(move |s: &mut AppState| {
                     if !s.export_naming_edit.text.is_empty()
                         && !s.export_naming_edit.text.ends_with('_')
@@ -376,22 +393,32 @@ fn naming_card(s: &AppState, k: &Kit) -> El {
                 .child(
                     text("Output Naming Template")
                         .font(ty::dialog_title(k))
-                        .color(k.c.text_base),
+                        .color(theme.ink),
                 )
                 .child(
                     text(format!("Preview: {preview_name}"))
                         .font(ty::mono_compact(k))
-                        .color(k.c.text_accent)
+                        .color(theme.accent)
                         .shrink()
                         .truncate_fade(),
                 ),
         )
         .child(
-            TextInput::new(&s.export_naming_edit)
-                .placeholder("{ImageName}_{Recipe}")
-                .width(None)
-                .on_edit(|s: &mut AppState| &mut s.export_naming_edit)
-                .build(k),
+            studio_text_field(theme, "export-naming-field").child(
+                text_input(&s.export_naming_edit, ty::control_label(k))
+                    .key("export-naming-input")
+                    .role("textbox")
+                    .label("Output naming template")
+                    .single_line()
+                    .truncate_fade()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .color(theme.ink)
+                    .placeholder("{ImageName}_{Recipe}", theme.ink_faint)
+                    .caret(theme.ink, theme.accent_ring)
+                    .on_edit(|s: &mut AppState| &mut s.export_naming_edit),
+            ),
         )
         .child(chips)
 }
@@ -414,7 +441,11 @@ fn watermark_card(s: &AppState, k: &Kit) -> El {
     })
     .build(theme);
 
-    let mut pos_row = row().w_full().gap(space::XS);
+    let mut pos_row = row()
+        .role("radiogroup")
+        .label("Watermark position")
+        .w_full()
+        .gap(space::XS);
     for pos in WatermarkPosition::ALL {
         let active = s.export_watermark_position == pos;
         pos_row = pos_row.child(
@@ -424,28 +455,39 @@ fn watermark_card(s: &AppState, k: &Kit) -> El {
                 .label(format!("Watermark position {}", pos.label()))
                 .checked(active)
                 .focusable(true)
+                .press_scale(0.97)
                 .grow(1.0)
                 .min_w(0.0)
                 .h(size::PILL_H)
                 .center()
-                .radius(k.radius.sm)
-                .fill(color::pill_fill(k, active))
-                .hover(k.c.hover)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if active {
+                    theme.accent_soft
+                } else {
+                    theme.recessed_bg
+                })
+                .hover(theme.recessed_hover)
                 .border(
+                    border::HAIRLINE,
                     if active {
-                        border::REGULAR
+                        theme.accent.alpha(0.45)
                     } else {
-                        border::HAIRLINE
+                        theme.border
                     },
-                    color::pill_border(k, active),
                 )
+                .mark(if active { MARK_PILL } else { MARK_CONTROL })
                 .child(
                     text(pos.label())
-                        .font(ty::section_header(k))
-                        .color(if active {
-                            k.c.text_accent
+                        .font(if active {
+                            ty::button_compact(k)
                         } else {
-                            k.c.text_muted
+                            ty::button_compact_rest(k)
+                        })
+                        .color(if active {
+                            theme.accent
+                        } else {
+                            theme.ink_muted
                         }),
                 )
                 .on_press(move |s: &mut AppState| {
@@ -496,11 +538,21 @@ fn watermark_card(s: &AppState, k: &Kit) -> El {
                     .gap(space::MD)
                     .child(
                         el().grow(1.0).min_w(0.0).child(
-                            TextInput::new(&s.export_watermark_edit)
-                                .placeholder("© Photographer Name")
-                                .width(None)
-                                .on_edit(|s: &mut AppState| &mut s.export_watermark_edit)
-                                .build(k),
+                            studio_text_field(theme, "export-watermark-field").child(
+                                text_input(&s.export_watermark_edit, ty::control_label(k))
+                                    .key("export-watermark-input")
+                                    .role("textbox")
+                                    .label("Watermark text")
+                                    .single_line()
+                                    .truncate_fade()
+                                    .grow(1.0)
+                                    .shrink()
+                                    .min_w(0.0)
+                                    .color(theme.ink)
+                                    .placeholder("© Photographer Name", theme.ink_faint)
+                                    .caret(theme.ink, theme.accent_ring)
+                                    .on_edit(|s: &mut AppState| &mut s.export_watermark_edit),
+                            ),
                         ),
                     )
                     .child(opacity_capsule),

@@ -11,12 +11,16 @@ use darkrune_core::{
     EditActor, IPTC_FIELDS, IptcMeta, MetaCopyOptions, MetaPatch, MetaWriteOptions, PhotoMeta,
     ToolCardId, apply_meta_patch, apply_meta_patch_to_file, copy_patch_from,
 };
-use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip};
-use crate::tokens::{border, space, ty};
+use crate::tokens::{self, border, space, ty, with_disabled_cursor};
+use crate::ui::lighting::MARK_FLAT;
+use crate::ui::{
+    StudioButton, StudioButtonVariant, StudioIconButton, StudioSwitch, studio_text_field_compact,
+};
 
 /// Buffered GUI metadata editor state (one `TextEdit` per registered IPTC field).
 pub struct MetadataEditor {
@@ -61,6 +65,16 @@ impl MetadataEditor {
         self.keyword_edit.focused
             || self.rename_edit.focused
             || self.fields.iter().any(|f| f.focused)
+    }
+
+    pub fn blur_all(&mut self) -> bool {
+        let had = self.any_focused();
+        self.keyword_edit.focused = false;
+        self.rename_edit.focused = false;
+        for f in &mut self.fields {
+            f.focused = false;
+        }
+        had
     }
 
     pub fn load(&mut self, path: Option<PathBuf>, iptc: &IptcMeta) {
@@ -336,38 +350,58 @@ pub fn paste_metadata_to_filtered_tx(s: &mut AppState, tx: &mut Tx) {
 }
 
 fn field_row(s: &AppState, k: &Kit, idx: usize) -> El {
+    let theme = tokens::active_theme();
     let spec = &IPTC_FIELDS[idx];
     col()
         .key(format!("meta-field-{}", spec.id))
         .w_full()
         .gap(space::XXS)
-        .child(text(spec.label).font(ty::caption(k)).color(k.c.text_muted))
+        .child(text(spec.label).font(ty::caption(k)).color(theme.ink_muted))
         .child(
-            TextInput::new(&s.meta_editor.fields[idx])
-                .placeholder(spec.label)
-                .label(spec.label)
-                .width(None)
-                .on_edit(move |s: &mut AppState| &mut s.meta_editor.fields[idx])
-                .on_submit(apply_editor_tx)
-                .build(k),
+            studio_text_field_compact(theme, format!("meta-field-box-{}", spec.id)).child(
+                text_input(&s.meta_editor.fields[idx], ty::control_label(k))
+                    .key(format!("meta-field-input-{}", spec.id))
+                    .role("textbox")
+                    .label(spec.label)
+                    .single_line()
+                    .truncate_fade()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .color(theme.ink)
+                    .placeholder(spec.label, theme.ink_faint)
+                    .caret(theme.ink, theme.accent_ring)
+                    .on_edit(move |s: &mut AppState| &mut s.meta_editor.fields[idx])
+                    .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx| match ev.key {
+                        Key::Enter => {
+                            apply_editor_tx(s, tx);
+                            true
+                        }
+                        _ => false,
+                    }),
+            ),
         )
 }
 
 fn keyword_chip(k: &Kit, idx: usize, kw: &str) -> El {
+    let theme = tokens::active_theme();
     let depth = kw.matches('|').count();
     let leaf = kw.rsplit('|').next().unwrap_or(kw).to_owned();
     let parent = kw.rsplit_once('|').map(|(p, _)| p.replace('|', " › "));
     row()
         .key(format!("meta-kw-{idx}"))
         .w_full()
+        .min_h(28.0)
         .items_center()
         .justify_between()
         .gap(space::XS)
         .px(space::MD)
         .py(space::XXS)
-        .radius(k.radius.sm)
-        .fill(k.c.layer_01)
-        .border(border::HAIRLINE, k.c.border_base)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.divider)
+        .mark(MARK_FLAT)
         .child(
             row()
                 .min_w(0.0)
@@ -377,7 +411,7 @@ fn keyword_chip(k: &Kit, idx: usize, kw: &str) -> El {
                 .child(
                     text(leaf)
                         .font(ty::control_label(k))
-                        .color(k.c.text_base)
+                        .color(theme.ink)
                         .truncate_fade(),
                 )
                 .child(
@@ -388,22 +422,21 @@ fn keyword_chip(k: &Kit, idx: usize, kw: &str) -> El {
                             kw.to_owned()
                         }
                     }))
-                    .font(ty::mono_micro(k))
-                    .color(k.c.text_faint)
+                    .font(ty::caption(k))
+                    .color(theme.ink_faint)
                     .truncate_fade(),
                 ),
         )
         .child(
-            IconButton::new(&icons::CLOSE)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Mini)
-                .label(format!("Remove keyword {kw}"))
+            StudioIconButton::new(&icons::CLOSE, format!("Remove keyword {kw}"))
+                .variant(StudioButtonVariant::Ghost)
+                .size_pt(22.0, 11.0)
                 .on_press(move |s: &mut AppState| {
                     if idx < s.meta_editor.keywords.len() {
                         s.meta_editor.keywords.remove(idx);
                     }
                 })
-                .build(k),
+                .build(theme),
         )
 }
 
@@ -553,6 +586,7 @@ pub fn refresh_rename_preview(s: &mut AppState) {
 }
 
 pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let count = s.catalog.filtered_indices().len();
     let template_modified = s.meta_editor.rename_edit.text.trim() != "{ImageName}_{Counter}";
     let mut card = col()
@@ -560,42 +594,51 @@ pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
         .w_full()
         .gap(space::SM)
         .child(
-            TextInput::new(&s.meta_editor.rename_edit)
-                .placeholder("{ImageName}_{Counter}")
-                .label("Batch rename template")
-                .width(None)
-                .on_edit(|s: &mut AppState| &mut s.meta_editor.rename_edit)
-                .on_change(|s: &mut AppState, _tx| refresh_rename_preview(s))
-                .build(k),
+            studio_text_field_compact(theme, "meta-rename-field").child(
+                text_input(&s.meta_editor.rename_edit, ty::control_label(k))
+                    .key("meta-rename-input")
+                    .role("textbox")
+                    .label("Batch rename template")
+                    .single_line()
+                    .truncate_fade()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .color(theme.ink)
+                    .placeholder("{ImageName}_{Counter}", theme.ink_faint)
+                    .caret(theme.ink, theme.accent_ring)
+                    .on_edit(|s: &mut AppState| &mut s.meta_editor.rename_edit)
+                    .on_input_change(|s: &mut AppState, _tx| refresh_rename_preview(s)),
+            ),
         )
         .child(
             text("Tokens: {Counter} {Date} {Camera} {Title} {Creator} {City} {Keyword} {Rating}")
-                .font(ty::mono_micro(k))
-                .color(k.c.text_faint)
+                .font(ty::caption(k))
+                .color(theme.ink_faint)
                 .wrap(),
         );
     for line in &s.meta_editor.rename_preview {
         card = card.child(
             text(line.as_str())
-                .font(ty::mono_micro(k))
-                .color(k.c.text_muted)
+                .font(ty::code_inline(k))
+                .color(theme.ink_muted)
                 .truncate_fade(),
         );
     }
     let rename_disabled = s.demo_mode || count == 0;
-    let body = card.child(crate::tokens::with_disabled_cursor(
-        Button::new(format!("Rename {count} photo(s)"))
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+    let body = card.child(with_disabled_cursor(
+        StudioButton::new(format!("Rename {count} photo(s)"))
+            .variant(StudioButtonVariant::Secondary)
+            .compact(true)
             .disabled(rename_disabled)
             .on_press_tx(batch_rename_filtered_tx)
-            .build(k),
+            .build(theme),
         rename_disabled,
     ));
     crate::widgets::collapsible_section_card(
         k,
         "card-batch-rename",
-        "BATCH RENAME",
+        "Batch Rename",
         s.batch_rename_open,
         template_modified,
         |s| s.toggle_tool_card_open(ToolCardId::BatchRename),
@@ -614,6 +657,7 @@ pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
 
 /// IPTC Metadata & Keywords card.
 pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let saved = active_iptc(s);
     let dirty = s.meta_editor.is_dirty(&saved);
     let has_photo = s.catalog.active_index.is_some();
@@ -635,21 +679,36 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
         .gap(space::XS)
         .child(
             el().grow(1.0).min_w(0.0).child(
-                TextInput::new(&s.meta_editor.keyword_edit)
-                    .placeholder("Add keyword (Places|Europe|Paris)…")
-                    .label("Add keyword")
-                    .width(None)
-                    .on_edit(|s: &mut AppState| &mut s.meta_editor.keyword_edit)
-                    .on_submit(|s: &mut AppState, _tx| add_keyword_from_edit(s))
-                    .build(k),
+                studio_text_field_compact(theme, "meta-kw-field").child(
+                    text_input(&s.meta_editor.keyword_edit, ty::control_label(k))
+                        .key("meta-kw-input")
+                        .role("textbox")
+                        .label("Add keyword")
+                        .single_line()
+                        .truncate_fade()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .color(theme.ink)
+                        .placeholder("Add keyword (Places|Europe|Paris)…", theme.ink_faint)
+                        .caret(theme.ink, theme.accent_ring)
+                        .on_edit(|s: &mut AppState| &mut s.meta_editor.keyword_edit)
+                        .on_input_key(|s: &mut AppState, ev: &KeyEvent, _tx| match ev.key {
+                            Key::Enter => {
+                                add_keyword_from_edit(s);
+                                true
+                            }
+                            _ => false,
+                        }),
+                ),
             ),
         )
         .child(
-            Button::new("Add")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Add")
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
                 .on_press(add_keyword_from_edit)
-                .build(k),
+                .build(theme),
         );
 
     let mut kw_list = col().w_full().gap(space::PILL_GAP);
@@ -657,7 +716,7 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
         kw_list = kw_list.child(
             text("No keywords yet.")
                 .font(ty::caption(k))
-                .color(k.c.text_faint),
+                .color(theme.ink_faint),
         );
     } else {
         for (idx, kw) in s.meta_editor.keywords.iter().enumerate() {
@@ -670,35 +729,35 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
         .w_full()
         .gap(space::XS)
         .child(
-            Button::new(if dirty { "Apply •" } else { "Apply" })
-                .variant(ButtonVariant::Contrast)
-                .control_size(ControlSize::Small)
+            StudioButton::new(if dirty { "Apply •" } else { "Apply" })
+                .variant(StudioButtonVariant::PrimaryCta)
+                .compact(true)
                 .on_press_tx(apply_editor_tx)
-                .build(k),
+                .build(theme),
         )
         .child(
-            Button::new("Revert")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Revert")
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
                 .on_press(on_photo_switch)
-                .build(k),
+                .build(theme),
         )
         .child(
-            Button::new("Copy")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Copy")
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
                 .on_press(copy_metadata)
-                .build(k),
+                .build(theme),
         )
         .child({
             let paste_disabled = s.meta_editor.clipboard.is_none() || filtered == 0;
-            crate::tokens::with_disabled_cursor(
-                Button::new(format!("Paste ({filtered})"))
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+            with_disabled_cursor(
+                StudioButton::new(format!("Paste ({filtered})"))
+                    .variant(StudioButtonVariant::Secondary)
+                    .compact(true)
                     .disabled(paste_disabled)
                     .on_press_tx(paste_metadata_to_filtered_tx)
-                    .build(k),
+                    .build(theme),
                 paste_disabled,
             )
         });
@@ -710,16 +769,14 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
         .child(
             text("Sync .xmp sidecar")
                 .font(ty::control_label(k))
-                .color(k.c.text_muted),
+                .color(theme.ink_muted),
         )
         .child(
-            crate::ui::StudioSwitch::new(
-                "sw-meta-xmp",
-                "Sync .xmp sidecar",
-                s.meta_editor.write_xmp,
-            )
-            .on_toggle(|s: &mut AppState, _tx| s.meta_editor.write_xmp = !s.meta_editor.write_xmp)
-            .build(crate::tokens::active_theme()),
+            StudioSwitch::new("sw-meta-xmp", "Sync .xmp sidecar", s.meta_editor.write_xmp)
+                .on_toggle(|s: &mut AppState, _tx| {
+                    s.meta_editor.write_xmp = !s.meta_editor.write_xmp
+                })
+                .build(theme),
         );
 
     let mut body = col().key("meta-iptc").w_full().gap(space::MD);
@@ -727,15 +784,15 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
         body = body.child(
             text("Open a photo to edit its metadata.")
                 .font(ty::caption(k))
-                .color(k.c.text_faint),
+                .color(theme.ink_faint),
         );
     } else {
         body = body
             .child(fields)
             .child(
-                text("KEYWORDS")
-                    .font(ty::section_header(k))
-                    .color(k.c.text_muted),
+                text("Keywords")
+                    .font(ty::group_label(k))
+                    .color(theme.ink_faint),
             )
             .child(add_row)
             .child(kw_list)
@@ -745,14 +802,14 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
             body = body.child(
                 text(status.as_str())
                     .font(ty::caption(k))
-                    .color(k.c.text_accent),
+                    .color(theme.accent),
             );
         }
     }
     crate::widgets::collapsible_section_card(
         k,
         "card-iptc-metadata",
-        "IPTC METADATA",
+        "IPTC Metadata",
         s.iptc_open,
         has_content,
         |s| s.toggle_tool_card_open(ToolCardId::IptcMetadata),

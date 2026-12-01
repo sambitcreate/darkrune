@@ -10,11 +10,12 @@ use darkrune_core::albums::{
 };
 use darkrune_core::{CullFilter, ToolCardId};
 use darkrune_decode::facets::photo_facts_with_meta;
-use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune_kit::Kit;
 
 use crate::state::{AppState, InfoTip};
-use crate::tokens::{border, space, ty};
+use crate::tokens::{self, border, space, ty};
+use crate::ui::{StudioButton, StudioButtonVariant, studio_text_field_compact};
 
 /// GUI Smart Album / facet state.
 pub struct AlbumsState {
@@ -184,7 +185,7 @@ pub fn compute_facets_now(s: &mut AppState) {
 }
 
 fn chip(k: &Kit, key: String, label: String, active: bool) -> El {
-    let theme = crate::tokens::active_theme();
+    let theme = tokens::active_theme();
     row()
         .key(key)
         .role("button")
@@ -193,8 +194,9 @@ fn chip(k: &Kit, key: String, label: String, active: bool) -> El {
         .press_scale(0.97)
         .min_w(0.0)
         .max_w(crate::widgets::active_card_inner_w())
+        .h(24.0)
         .px(space::MD)
-        .py(space::XXS)
+        .items_center()
         .radius(theme.pill_radius)
         .continuous_corners()
         .fill(if active {
@@ -206,20 +208,30 @@ fn chip(k: &Kit, key: String, label: String, active: bool) -> El {
         .border(
             border::HAIRLINE,
             if active {
-                theme.accent.alpha(0.45)
+                theme.accent.alpha(0.42)
             } else {
                 theme.border
             },
         )
+        .mark(if active {
+            crate::ui::lighting::MARK_PILL
+        } else {
+            crate::ui::lighting::MARK_CONTROL
+        })
         .child(
             text(label)
-                .font(ty::mono_micro(k))
+                .font(if active {
+                    ty::button_compact(k)
+                } else {
+                    ty::button_compact_rest(k)
+                })
                 .color(if active { theme.accent } else { theme.ink })
                 .truncate_fade(),
         )
 }
 
 fn facet_row(k: &Kit, title: &'static str, entries: Vec<(String, usize, AlbumRule)>) -> El {
+    let theme = tokens::active_theme();
     let mut wrap = row().w_full().gap(space::XS).flex_wrap();
     for (i, (value, count, rule)) in entries.into_iter().take(8).enumerate() {
         let label = format!("{value} · {count}");
@@ -234,13 +246,14 @@ fn facet_row(k: &Kit, title: &'static str, entries: Vec<(String, usize, AlbumRul
     }
     col()
         .w_full()
-        .gap(space::XXS)
-        .child(text(title).font(ty::caption(k)).color(k.c.text_muted))
+        .gap(space::XS)
+        .child(text(title).font(ty::group_label(k)).color(theme.ink_faint))
         .child(wrap)
 }
 
 /// "Smart Albums & Facets" card in the Info tab.
 pub fn albums_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let active_label = s.catalog.album_filter.as_ref().map(|(l, _)| l.clone());
     let modified = active_label.is_some() || !s.albums.albums.is_empty();
     let mut card = col().key("meta-albums").w_full().gap(space::SM);
@@ -269,7 +282,7 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
         card = card.child(
             text(format!("Filter: {label}"))
                 .font(ty::caption(k))
-                .color(k.c.text_accent)
+                .color(theme.accent)
                 .truncate_fade(),
         );
     }
@@ -278,11 +291,11 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
         .and_then(|l| s.albums.albums.iter().position(|a| a.name == l))
     {
         card = card.child(
-            Button::new("Delete album")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Delete album")
+                .variant(StudioButtonVariant::Danger)
+                .compact(true)
                 .on_press_tx(move |s: &mut AppState, tx| delete_album_tx(s, idx, tx))
-                .build(k),
+                .build(theme),
         );
     }
 
@@ -292,33 +305,48 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
             .items_center()
             .gap(space::XS)
             .child(
-                rune::el().grow(1.0).min_w(0.0).child(
-                    TextInput::new(&s.albums.name_edit)
-                        .placeholder("Album name from current filters…")
-                        .label("Smart Album name")
-                        .width(None)
-                        .on_edit(|s: &mut AppState| &mut s.albums.name_edit)
-                        .on_submit(save_current_filters_tx)
-                        .build(k),
+                el().grow(1.0).min_w(0.0).child(
+                    studio_text_field_compact(theme, "albums-name-field").child(
+                        text_input(&s.albums.name_edit, ty::control_label(k))
+                            .key("albums-name-input")
+                            .role("textbox")
+                            .label("Smart Album name")
+                            .single_line()
+                            .truncate_fade()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .color(theme.ink)
+                            .placeholder("Album name from current filters…", theme.ink_faint)
+                            .caret(theme.ink, theme.accent_ring)
+                            .on_edit(|s: &mut AppState| &mut s.albums.name_edit)
+                            .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx| match ev.key {
+                                Key::Enter => {
+                                    save_current_filters_tx(s, tx);
+                                    true
+                                }
+                                _ => false,
+                            }),
+                    ),
                 ),
             )
             .child(
-                Button::new("Save")
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                StudioButton::new("Save")
+                    .variant(StudioButtonVariant::Secondary)
+                    .compact(true)
                     .on_press_tx(save_current_filters_tx)
-                    .build(k),
+                    .build(theme),
             ),
     );
 
     match &s.albums.facets {
         None => {
             card = card.child(
-                Button::new("Compute facets")
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                StudioButton::new("Compute facets")
+                    .variant(StudioButtonVariant::Secondary)
+                    .compact(true)
                     .on_press(compute_facets_now)
-                    .build(k),
+                    .build(theme),
             );
         }
         Some(f) => {
@@ -360,11 +388,11 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
                 }
             }
             card = card.child(
-                Button::new("Refresh facets")
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                StudioButton::new("Refresh facets")
+                    .variant(StudioButtonVariant::Secondary)
+                    .compact(true)
                     .on_press(compute_facets_now)
-                    .build(k),
+                    .build(theme),
             );
         }
     }
@@ -372,14 +400,14 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
         card = card.child(
             text(status.as_str())
                 .font(ty::caption(k))
-                .color(k.c.text_accent)
+                .color(theme.accent)
                 .truncate_fade(),
         );
     }
     crate::widgets::collapsible_section_card(
         k,
         "card-smart-albums",
-        "SMART ALBUMS & FACETS",
+        "Smart Albums & Facets",
         s.smart_albums_open,
         modified,
         |s| s.toggle_tool_card_open(ToolCardId::SmartAlbums),
