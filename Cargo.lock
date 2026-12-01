@@ -908,7 +908,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "darkrune"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "darkrune-core",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "darkrune-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "darkrune-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "half",
  "miniz_oxide 0.8.9",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "darkrune-decode"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "darkrune-core",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "darkrune-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "darkrune-core",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "darkrune-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "darkrune-core",
  "darkrune-decode",
