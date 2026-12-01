@@ -12,12 +12,33 @@ set -euo pipefail
 #   ASC_KEY_ID              App Store Connect API Key ID
 #   ASC_ISSUER_ID           App Store Connect Issuer ID (UUID)
 #   ASC_PRIVATE_KEY_PATH    Path to AuthKey_<KEY_ID>.p8 (chmod 600)
+#
+# Sparkle 2 in-app updates (see docs/RELEASING.md):
+#   SPARKLE_DIR                  Output of scripts/fetch_sparkle.sh (default: target/sparkle)
+#   SPARKLE_ED_PRIVATE_KEY_PATH  EdDSA private key file; when set, signs the update zip
+#                                into ${OUT_DIR}/sparkle-sign.txt
+#   KEEP_STAGE=1                 Keep the staged bundle directory (debugging)
 
 TAG="${1:?Usage: scripts/package_macos.sh <tag> [out_dir]}"
 OUT_DIR="${2:-dist}"
 VERSION="${TAG#v}"
 BUNDLE_ID="${MACOS_BUNDLE_ID:-com.sambitcreate.darkrune}"
 APP_NAME="Darkrune"
+SPARKLE_FEED_URL="https://sambitcreate.github.io/darkrune/appcast.xml"
+SPARKLE_DIR="${SPARKLE_DIR:-target/sparkle}"
+SPARKLE_PUBLIC_KEY_FILE="packaging/sparkle/ed25519_public_key.txt"
+SPARKLE_PUBLIC_KEY="$(tr -d '[:space:]' < "${SPARKLE_PUBLIC_KEY_FILE}" 2>/dev/null || true)"
+
+EMBED_SPARKLE=0
+if [[ -d "${SPARKLE_DIR}/Sparkle.framework" && -n "${SPARKLE_PUBLIC_KEY}" ]]; then
+  EMBED_SPARKLE=1
+elif [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+  echo "error: Sparkle framework or public key missing for a signed release" >&2
+  echo "       run scripts/fetch_sparkle.sh and fill ${SPARKLE_PUBLIC_KEY_FILE}" >&2
+  exit 1
+else
+  echo "warning: Sparkle framework or public key missing; building without in-app updates" >&2
+fi
 
 GUI_BIN="target/release/darkrune"
 CLI_BIN="target/release/dr"
@@ -35,14 +56,35 @@ APP_BUNDLE="${STAGE_DIR}/${APP_NAME}.app"
 DMG_STAGE="${OUT_DIR}/dmg-stage"
 DMG_PATH="${OUT_DIR}/Darkrune-${TAG}-macos-arm64.dmg"
 TAR_PATH="${OUT_DIR}/darkrune-${TAG}-macos-arm64.tar.gz"
+ZIP_PATH="${OUT_DIR}/Darkrune-${TAG}-macos-arm64.zip"
 
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources" "${STAGE_DIR}/skills/darkrune"
 
 cp "${GUI_BIN}" "${APP_BUNDLE}/Contents/MacOS/darkrune"
 cp "${CLI_BIN}" "${STAGE_DIR}/dr"
+cp "${CLI_BIN}" "${APP_BUNDLE}/Contents/MacOS/dr"
 cp README.md LICENSE "${STAGE_DIR}/"
 cp skills/darkrune/SKILL.md "${STAGE_DIR}/skills/darkrune/SKILL.md"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/darkrune" "${STAGE_DIR}/dr"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/darkrune" "${APP_BUNDLE}/Contents/MacOS/dr" "${STAGE_DIR}/dr"
+
+SPARKLE_FW="${APP_BUNDLE}/Contents/Frameworks/Sparkle.framework"
+SPARKLE_PLIST=""
+if [[ "${EMBED_SPARKLE}" -eq 1 ]]; then
+  echo "==> Embedding Sparkle.framework (XPC services removed: app is not sandboxed)"
+  mkdir -p "${APP_BUNDLE}/Contents/Frameworks"
+  ditto "${SPARKLE_DIR}/Sparkle.framework" "${SPARKLE_FW}"
+  rm -rf "${SPARKLE_FW}/Versions/B/XPCServices" "${SPARKLE_FW}/XPCServices"
+  SPARKLE_PLIST="    <key>SUFeedURL</key>
+    <string>${SPARKLE_FEED_URL}</string>
+    <key>SUPublicEDKey</key>
+    <string>${SPARKLE_PUBLIC_KEY}</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>"
+fi
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -75,6 +117,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+${SPARKLE_PLIST}
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -105,6 +148,21 @@ if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   codesign --force --options runtime --timestamp \
     --sign "${APPLE_SIGNING_IDENTITY}" \
     "${STAGE_DIR}/dr"
+
+  # Inside-out, never --deep (Sparkle docs): helpers, framework, executables, bundle.
+  if [[ "${EMBED_SPARKLE}" -eq 1 ]]; then
+    for target in \
+      "${SPARKLE_FW}/Versions/B/Autoupdate" \
+      "${SPARKLE_FW}/Versions/B/Updater.app" \
+      "${SPARKLE_FW}"; do
+      codesign --force --options runtime --timestamp \
+        --sign "${APPLE_SIGNING_IDENTITY}" "${target}"
+    done
+  fi
+
+  codesign --force --options runtime --timestamp \
+    --sign "${APPLE_SIGNING_IDENTITY}" \
+    "${APP_BUNDLE}/Contents/MacOS/dr"
 
   codesign --force --options runtime --timestamp \
     --sign "${APPLE_SIGNING_IDENTITY}" \
@@ -190,6 +248,19 @@ else
   build_dmg
 fi
 
+echo "==> Building Sparkle update zip (from the final, stapled-if-notarized bundle)"
+ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+if [[ -n "${SPARKLE_ED_PRIVATE_KEY_PATH:-}" ]]; then
+  if [[ "${EMBED_SPARKLE}" -ne 1 ]]; then
+    echo "error: SPARKLE_ED_PRIVATE_KEY_PATH set but Sparkle is not embedded" >&2
+    exit 1
+  fi
+  echo "==> EdDSA-signing update zip"
+  "${SPARKLE_DIR}/bin/sign_update" --ed-key-file "${SPARKLE_ED_PRIVATE_KEY_PATH}" "${ZIP_PATH}" \
+    > "${OUT_DIR}/sparkle-sign.txt"
+  cat "${OUT_DIR}/sparkle-sign.txt"
+fi
+
 echo "==> Building tarball archive"
 tar -czf "${TAR_PATH}" -C "${OUT_DIR}" "darkrune-${TAG}-macos-arm64"
 
@@ -199,9 +270,12 @@ echo "==> Writing SHA256SUMS.txt"
   shasum -a 256 \
     "$(basename "${DMG_PATH}")" \
     "$(basename "${TAR_PATH}")" \
+    "$(basename "${ZIP_PATH}")" \
     > SHA256SUMS.txt
 )
 
-rm -rf "${STAGE_DIR}"
+if [[ "${KEEP_STAGE:-0}" != "1" ]]; then
+  rm -rf "${STAGE_DIR}"
+fi
 ls -lh "${OUT_DIR}"
 cat "${OUT_DIR}/SHA256SUMS.txt"
