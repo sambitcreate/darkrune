@@ -28,13 +28,20 @@ Without `SPARKLE_ED_PRIVATE_KEY` or `HOMEBREW_TAP_TOKEN` the release still publi
 
 ## One-time setup
 
-1. **EdDSA keys.** Run `scripts/fetch_sparkle.sh`, then:
+1. **EdDSA keys.** Run `scripts/fetch_sparkle.sh`, then run these one at a time (zsh does not treat a pasted `#` as a comment, so the blocks hold commands only).
+
+   Create the key in your login keychain (allow the keychain prompt):
    ```bash
-   target/sparkle/bin/generate_keys            # creates the key in your login keychain, prints the public key
-   target/sparkle/bin/generate_keys -x /tmp/sparkle_ed.key
-   gh secret set SPARKLE_ED_PRIVATE_KEY < /tmp/sparkle_ed.key && rm -P /tmp/sparkle_ed.key
+   target/sparkle/bin/generate_keys
    ```
-   Put the printed public key in `packaging/sparkle/ed25519_public_key.txt` and commit it.
+   Upload the private key as a repo secret, via a private temp file that is wiped afterwards:
+   ```bash
+   KEYDIR="$(mktemp -d)" && target/sparkle/bin/generate_keys -x "$KEYDIR/sparkle_ed.key" && gh secret set SPARKLE_ED_PRIVATE_KEY --repo sambitcreate/darkrune < "$KEYDIR/sparkle_ed.key"; rm -rfP "$KEYDIR"
+   ```
+   Write the public key into the repo, then commit it:
+   ```bash
+   target/sparkle/bin/generate_keys -p > packaging/sparkle/ed25519_public_key.txt
+   ```
    **Back the private key up (e.g. 1Password).** If it is lost, installed copies can never verify another update.
 2. **GitHub Pages.** Create an orphan `gh-pages` branch containing `appcast.xml` (copy of `packaging/sparkle/appcast.empty.xml`) and `.nojekyll`, then set Settings → Pages → source `gh-pages` / root. Check it with `curl -fsS https://sambitcreate.github.io/darkrune/appcast.xml`.
 3. **Homebrew tap.** Create the public repo `sambitcreate/homebrew-tap`, then set `HOMEBREW_TAP_TOKEN`. Users install with `brew install --cask sambitcreate/tap/darkrune`.
