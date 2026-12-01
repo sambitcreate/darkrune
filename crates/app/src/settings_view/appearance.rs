@@ -525,7 +525,7 @@ fn live_control_preview_card(s: &AppState, theme: &StudioTheme) -> El {
     let (mat_label, mat_label_col) = match s.appearance.canvas_mat {
         CanvasMat::Dark => ("Dark Mat #141619", Color::WHITE.alpha(0.70)),
         CanvasMat::Neutral18 => ("Neutral 18% Gray", Color::WHITE.alpha(0.92)),
-        CanvasMat::MatchUi => ("Matches UI Chrome", theme.ink_muted),
+        CanvasMat::MatchUi => ("Matches Theme", theme.ink_muted),
     };
 
     let ev_scale = (1.0 + s.preview_exposure * 0.24).clamp(0.45, 1.55);

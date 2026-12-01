@@ -8,7 +8,7 @@ fn locked_defaults_match_style_lab_preset() {
     assert_eq!(cfg.roundness, CornerRoundness::Round);
     assert_eq!(cfg.card_surface, CardSurface::Shadow);
     assert_eq!(cfg.slider_style, SliderStyle::Capsule);
-    assert_eq!(cfg.canvas_mat, CanvasMat::Dark);
+    assert_eq!(cfg.canvas_mat, CanvasMat::MatchUi);
     assert_eq!(cfg.inspector_nav, InspectorNavStyle::Rail);
     assert_eq!(cfg.ambient_lighting, AmbientLightingMode::Balanced);
     assert_eq!(cfg.ambient_shadows, AmbientShadowMode::Soft);

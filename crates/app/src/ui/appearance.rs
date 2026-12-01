@@ -223,9 +223,9 @@ impl SliderStyle {
 /// Color-accurate photo canvas surround mat behind the GPU viewport.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CanvasMat {
-    #[default]
     Dark,
     Neutral18,
+    #[default]
     MatchUi,
 }
 
@@ -389,7 +389,7 @@ impl AmbientShadowMode {
 /// - `roundness`: `Round`
 /// - `card_surface`: `Shadow`
 /// - `slider_style`: `Capsule`
-/// - `canvas_mat`: `Dark`
+/// - `canvas_mat`: `MatchUi`
 /// - `inspector_nav`: `Rail`
 /// - `ambient_lighting`: `Balanced`
 /// - `ambient_shadows`: `Soft`
@@ -416,7 +416,7 @@ impl Default for UiAppearanceConfig {
             roundness: CornerRoundness::Round,
             card_surface: CardSurface::Shadow,
             slider_style: SliderStyle::Capsule,
-            canvas_mat: CanvasMat::Dark,
+            canvas_mat: CanvasMat::MatchUi,
             inspector_nav: InspectorNavStyle::Rail,
             ambient_lighting: AmbientLightingMode::Balanced,
             ambient_shadows: AmbientShadowMode::Soft,

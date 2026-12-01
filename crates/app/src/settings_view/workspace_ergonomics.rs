@@ -215,7 +215,7 @@ pub(super) fn ergonomics_card(s: &AppState, theme: &StudioTheme) -> El {
         .child(studio_hairline(theme))
         .child(ergonomics_row(
             "Photo Canvas Mat",
-            "Keep the photo surround color-neutral even while browsing in Light Mode.",
+            "Match the active Light or Dark theme, or switch to a neutral Dark or 18% Gray proofing surround.",
             el().w(248.0).child(mat_seg),
         ))
         .child(studio_hairline(theme))
