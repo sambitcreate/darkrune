@@ -1,9 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <title>Darkrune</title>
     <link>https://github.com/sambitcreate/darkrune</link>
     <description>Darkrune release feed</description>
     <language>en</language>
+    <item>
+      <title>Darkrune 0.4.0</title>
+      <pubDate>Tue, 01 Dec 2026 23:58:48 GMT</pubDate>
+      <sparkle:version>0.4.0</sparkle:version>
+      <sparkle:shortVersionString>0.4.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <sparkle:fullReleaseNotesLink>https://github.com/sambitcreate/darkrune/releases/tag/v0.4.0</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown">## What's Changed
+* ci: switch PR CI to fast Linux (ubuntu-latest + mold + nextest) by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/6
+* Auto-updates: Sparkle 2 in-app updates + Homebrew cask by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/7
+
+
+**Full Changelog**: https://github.com/sambitcreate/darkrune/compare/v0.3.0...v0.4.0</description>
+      <enclosure url="https://github.com/sambitcreate/darkrune/releases/download/v0.4.0/Darkrune-v0.4.0-macos-arm64.zip" sparkle:edSignature="S4GmZe7qUEmfywDVo6NGG5C0wqjZqJUPaNg3uOFD5hXg63J6c6hnLLozniiXHXczE/8mzGdt4U5T1CeEVCH4CQ==" length="51474451" type="application/octet-stream" />
+    </item>
   </channel>
 </rss>
