@@ -5,11 +5,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rune::{Haptic, TextEdit, Tx};
-use rune_editor_core::{
+use darkrune_core::{
     BuiltInTabId, CustomButtonAction, CustomButtonSpec, CustomPanelItem, CustomPanelSpec,
     InspectorSide, ToolCardId, ToolbarItemId, WorkspaceIconId, WorkspaceLayoutConfig,
 };
+use rune::{Haptic, TextEdit, Tx};
 
 use crate::state::{AppState, InspectorTab};
 

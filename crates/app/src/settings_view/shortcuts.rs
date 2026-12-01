@@ -1,7 +1,7 @@
 //! Settings Section 3 (`Keyboard Shortcuts`).
 
+use darkrune_mcp::McpSettings;
 use rune::{El, Haptic, Shadow, TextEdit, col, icon, row, text, text_input};
-use rune_editor_mcp::McpSettings;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, ShortcutAction, ShortcutCategory};
@@ -61,7 +61,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
     let k = &theme.kit;
     let settings_path_str = McpSettings::config_path()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "~/.config/rune-darkroom/settings.json".to_owned());
+        .unwrap_or_else(|| "~/.config/darkrune/settings.json".to_owned());
 
     let reset_disabled = !s.shortcuts.is_any_customized();
     let reset_btn = StudioButton::new("Reset Defaults")
@@ -90,7 +90,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
         title: "Custom Keyboard Shortcuts",
         shortcut: None,
         description: "Click any keycap to rebind single-key darkroom shortcuts. Digits 0–5 stay reserved for star ratings. Changes persist atomically to settings.json.",
-        cli_key: "~/.config/rune-darkroom/settings.json → shortcuts",
+        cli_key: "~/.config/darkrune/settings.json → shortcuts",
         tier: "Settings · Shortcuts",
     };
 

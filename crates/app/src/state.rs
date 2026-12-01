@@ -10,8 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use rune::{AppHandle, ChromeInsets, LiveRegion, Mods, Pixels, TextEdit, Tx};
-use rune_editor_core::{
+use darkrune_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, AdjustmentLayer, AiModelConfig, BrushDab,
     CameraProfileDescriptor, ChannelLevels, ClarityMethod, ColorTag, CompiledRecipe, CropAspect,
     CullFilter, CullFlag, DEFAULT_CAMERA_PROFILE, DEFAULT_PROFILE_STRENGTH, DevelopRecipe,
@@ -30,7 +29,7 @@ use rune_editor_core::{
     recipe_to_sparse_patch, rgb_to_hsl_and_lab, save_user_style, stack_style_onto_recipe,
     temperature_to_kelvin, update_ai_model_config, update_ai_model_config_at,
 };
-use rune_editor_decode::{
+use darkrune_decode::{
     ActiveEngineSummary, ExportColorSpace, ExportFormat, ExportOptions, ExportRecipeSpec,
     HotFolderWatcher, LinearImage, ModelDownloadProgress, NamingContext, RawDecodeMode,
     SmartMaskResult, TextWatermark, ThumbnailRgba8, WatermarkPosition, active_engine_summary,
@@ -41,7 +40,8 @@ use rune_editor_decode::{
     load_from_memory, load_thumbnail, probe_image_dimensions, remove_model, scan_photo_folder,
     setup_model_from_local_dir,
 };
-use rune_editor_mcp::{ActiveCanvasSnapshot, LocalMcpServer, McpService, McpSettings};
+use darkrune_mcp::{ActiveCanvasSnapshot, LocalMcpServer, McpService, McpSettings};
+use rune::{AppHandle, ChromeInsets, LiveRegion, Mods, Pixels, TextEdit, Tx};
 
 use crate::mcp_bridge::GuiMcpBridge;
 use crate::ui::appearance::UiAppearanceConfig;
@@ -94,22 +94,22 @@ pub(crate) struct FullResPromotionResult {
 /// Canonical `(min, max)` bounds for any top-level scalar parameter in `SCALAR_PARAMS`.
 pub fn scalar_bounds(id: &str) -> (f32, f32) {
     let spec = find_scalar_param(id).unwrap_or_else(|| {
-        panic!("scalar parameter `{id}` must be registered in rune_editor_core::SCALAR_PARAMS")
+        panic!("scalar parameter `{id}` must be registered in darkrune_core::SCALAR_PARAMS")
     });
     (spec.min, spec.max)
 }
 
-/// Inclusive range `min..=max` sourced directly from `rune_editor_core::SCALAR_PARAMS`.
+/// Inclusive range `min..=max` sourced directly from `darkrune_core::SCALAR_PARAMS`.
 pub fn scalar_range(id: &str) -> std::ops::RangeInclusive<f32> {
     let (min, max) = scalar_bounds(id);
     min..=max
 }
 
-/// Canonical default value sourced directly from `rune_editor_core::SCALAR_PARAMS`.
+/// Canonical default value sourced directly from `darkrune_core::SCALAR_PARAMS`.
 pub fn scalar_default(id: &str) -> f32 {
     find_scalar_param(id)
         .unwrap_or_else(|| {
-            panic!("scalar parameter `{id}` must be registered in rune_editor_core::SCALAR_PARAMS")
+            panic!("scalar parameter `{id}` must be registered in darkrune_core::SCALAR_PARAMS")
         })
         .default
 }
@@ -142,13 +142,13 @@ pub fn descriptor_bounds(id: &str) -> (f32, f32) {
     (min, max)
 }
 
-/// Inclusive range `min..=max` sourced directly from `rune_editor_core::all_param_descriptors()`.
+/// Inclusive range `min..=max` sourced directly from `darkrune_core::all_param_descriptors()`.
 pub fn descriptor_range(id: &str) -> std::ops::RangeInclusive<f32> {
     let (min, max) = descriptor_bounds(id);
     min..=max
 }
 
-/// Canonical default value sourced directly from `rune_editor_core::all_param_descriptors()`.
+/// Canonical default value sourced directly from `darkrune_core::all_param_descriptors()`.
 pub fn descriptor_default(id: &str) -> f32 {
     param_descriptor_table()
         .get(id)
@@ -158,7 +158,7 @@ pub fn descriptor_default(id: &str) -> f32 {
         .2
 }
 
-/// Canonical exposure slider bounds sourced directly from `rune_editor_core`'s parameter registry.
+/// Canonical exposure slider bounds sourced directly from `darkrune_core`'s parameter registry.
 #[cfg(test)]
 pub fn exposure_bounds() -> (f32, f32) {
     scalar_bounds("exposure")
@@ -896,7 +896,7 @@ impl ShortcutCategory {
     }
 }
 
-/// Customizable single-key actions persisted in `~/.config/rune-darkroom/settings.json`.
+/// Customizable single-key actions persisted in `~/.config/darkrune/settings.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShortcutAction {
     AiSelect,
@@ -1727,7 +1727,7 @@ impl Default for AppState {
             export_recipes: builtin_export_recipes(),
             export_naming_edit: TextEdit::new("{ImageName}_{Recipe}"),
             export_watermark_enabled: false,
-            export_watermark_edit: TextEdit::new("© Rune Darkroom"),
+            export_watermark_edit: TextEdit::new("© Darkrune"),
             meta_editor: crate::metadata_view::MetadataEditor::default(),
             albums: crate::albums_view::AlbumsState::default(),
             export_watermark_opacity: 0.45,
@@ -2203,7 +2203,7 @@ impl AppState {
         self.ai_engine_summary.apple_vision_label.hash(&mut h);
         self.ai_engine_summary.installed_models.len().hash(&mut h);
         self.catalog.entries.len().hash(&mut h);
-        if self.active_panel_contains(rune_editor_core::ToolCardId::HealClone) {
+        if self.active_panel_contains(darkrune_core::ToolCardId::HealClone) {
             self.dust_copy_targets_count().hash(&mut h);
         }
         self.normalize
@@ -2211,7 +2211,7 @@ impl AppState {
             .map(|rgb| rgb.map(f32::to_bits))
             .hash(&mut h);
         self.catalog.has_clipboard().hash(&mut h);
-        if self.active_panel_contains(rune_editor_core::ToolCardId::AdjustmentsClipboard) {
+        if self.active_panel_contains(darkrune_core::ToolCardId::AdjustmentsClipboard) {
             self.clipboard_groups.hash(&mut h);
         }
         self.compare_reference.is_some().hash(&mut h);
@@ -2312,7 +2312,7 @@ impl AppState {
         self.recipe.geometry.flip_v.hash(&mut h);
         std::mem::discriminant(&self.recipe.geometry.grid).hash(&mut h);
         self.recipe.geometry.grid_orientation.hash(&mut h);
-        if self.curve_open && self.active_panel_contains(rune_editor_core::ToolCardId::ToneCurve) {
+        if self.curve_open && self.active_panel_contains(darkrune_core::ToolCardId::ToneCurve) {
             self.cursor_readout
                 .map(|c| (self.curve_channel.probe_tone(&c) * 255.0).round() as u8)
                 .hash(&mut h);
@@ -2366,8 +2366,8 @@ impl AppState {
     pub fn drag_inspector_resize(&mut self, delta_x: f32) {
         if let RailResizeState::Inspector { start_w } = self.rail_resize {
             let raw = match self.workspace.config.inspector_side {
-                rune_editor_core::InspectorSide::Left => start_w + delta_x,
-                rune_editor_core::InspectorSide::Right => start_w - delta_x,
+                darkrune_core::InspectorSide::Left => start_w + delta_x,
+                darkrune_core::InspectorSide::Right => start_w - delta_x,
             };
             let next = raw.clamp(
                 crate::tokens::size::INSPECTOR_MIN_W,
@@ -2437,7 +2437,7 @@ impl AppState {
         self.rail_resize = RailResizeState::Idle;
         self.show_inspector = true;
         self.show_filmstrip = false;
-        self.workspace.config = rune_editor_core::WorkspaceLayoutConfig::default();
+        self.workspace.config = darkrune_core::WorkspaceLayoutConfig::default();
         self.workspace.drag = None;
         self.workspace.add_tool_picker_open = false;
         self.workspace.add_toolbar_picker_open = false;
@@ -2661,7 +2661,7 @@ impl AppState {
 
         // Flush macOS CoreImage compiled/intermediate caches during genuine idle rests rather
         // than per-decode (avoids kernel recompiles during prefetch/promotion/export).
-        rune_editor_decode::raw::clear_core_image_caches();
+        darkrune_decode::raw::clear_core_image_caches();
 
         // Only evict ONNX Runtime SAM sessions after prolonged idle (`>= 120s`) when AI Select
         // is not active and no segmentation is running, so pausing 10s while refining a mask
@@ -2792,7 +2792,7 @@ impl AppState {
             + usize::from(self.camera.soft_proof.is_active())
             + usize::from(
                 (self.camera.crop_mode || self.camera.grid_overlay_always)
-                    && self.recipe.geometry.grid != rune_editor_core::CompositionGrid::None,
+                    && self.recipe.geometry.grid != darkrune_core::CompositionGrid::None,
             )
     }
 
@@ -3072,7 +3072,7 @@ impl AppState {
                         spec.display_name
                     )
                 }
-                Err(rune_editor_decode::ModelError::Cancelled(_)) => {
+                Err(darkrune_decode::ModelError::Cancelled(_)) => {
                     if let Ok(mut guard) = job.lock() {
                         guard.phase = ModelDownloadPhase::Cancelled;
                     }
@@ -3122,7 +3122,7 @@ impl AppState {
     }
 
     fn persist_preferred_sam3_variant(&mut self, id: ModelId) {
-        let path = rune_editor_core::ai_model_config_path();
+        let path = darkrune_core::ai_model_config_path();
         self.persist_preferred_sam3_variant_at(&path, id);
         self.refresh_ai_models();
     }
@@ -3662,7 +3662,7 @@ impl AppState {
         dir: &Path,
         path: &Path,
     ) -> Result<CameraProfileDescriptor, String> {
-        let desc = rune_editor_core::import_user_profile_in_dir(dir, path, None)
+        let desc = darkrune_core::import_user_profile_in_dir(dir, path, None)
             .map_err(|e| e.to_string())?;
         self.refresh_user_profiles_in_dir(dir);
         self.profile_picker_open = false;
@@ -3990,7 +3990,7 @@ impl AppState {
     }
 
     pub fn auto_levels_tx(&mut self, tx: &mut Tx) {
-        let levels = rune_editor_core::color_science::auto_levels_with_clip(
+        let levels = darkrune_core::color_science::auto_levels_with_clip(
             &self.image.histogram_proxy,
             self.smart.auto_settings.levels_clip_fraction(),
         );
@@ -4178,7 +4178,7 @@ impl AppState {
             slot_size,
             [self.image.width, self.image.height],
             &self.camera,
-            &rune_editor_core::LensParams {
+            &darkrune_core::LensParams {
                 distortion,
                 ..self.recipe.lens.sanitized()
             },
@@ -4455,7 +4455,7 @@ impl AppState {
     /// Applies the Crop tab's custom `W:H` ratio input (e.g. `7:5`).
     pub fn apply_custom_crop_ratio_tx(&mut self, tx: &mut Tx) {
         let raw = self.crop_ratio_edit.text.clone();
-        let Some(ratio) = rune_editor_core::parse_crop_ratio_str(&raw) else {
+        let Some(ratio) = darkrune_core::parse_crop_ratio_str(&raw) else {
             self.status_message = Some(format!("Invalid crop ratio '{raw}' — use W:H, e.g. 7:5"));
             self.sync_window_state(tx);
             return;
@@ -4472,7 +4472,7 @@ impl AppState {
         }
         self.status_message = Some(format!(
             "Crop aspect: {}",
-            rune_editor_core::format_crop_ratio(ratio)
+            darkrune_core::format_crop_ratio(ratio)
         ));
         self.bump_inspector_rev();
         self.sync_window_state(tx);
@@ -4522,11 +4522,8 @@ impl AppState {
             stacked.preset_name = None;
             stacked
         } else if (strength - 1.0).abs() > 1e-3 {
-            let mut blended = rune_editor_core::blend_recipes(
-                &DevelopRecipe::default(),
-                &preset.recipe,
-                strength,
-            );
+            let mut blended =
+                darkrune_core::blend_recipes(&DevelopRecipe::default(), &preset.recipe, strength);
             blended.geometry = self.recipe.geometry;
             blended.preset_name = None;
             if preset.recipe.creative_layers.is_empty() && preset.recipe.active_look.is_none() {
@@ -5108,7 +5105,7 @@ impl AppState {
 
     fn apply_ai_select_result(
         &mut self,
-        result: Result<SmartMaskResult, rune_editor_decode::VisionError>,
+        result: Result<SmartMaskResult, darkrune_decode::VisionError>,
     ) -> bool {
         match result {
             Ok(res) => {
@@ -6128,7 +6125,7 @@ impl AppState {
         }
     }
 
-    /// Safely moves the active photo + `.rune-edit.json` sidecar into `Selects/` (`⌘J`)
+    /// Safely moves the active photo + `.darkrune-edit.json` sidecar into `Selects/` (`⌘J`)
     /// without ever clobbering existing files.
     pub fn move_active_to_selects_tx(&mut self, tx: &mut Tx) {
         if self.demo_mode {
@@ -6229,7 +6226,7 @@ impl AppState {
             self.schedule_toast_wakeup(tx);
             self.bump_status_rev();
             let _ = std::thread::Builder::new()
-                .name("rune-export-external".to_owned())
+                .name("darkrune-export-external".to_owned())
                 .spawn(move || {
                     let result =
                         Self::resolve_fullres_image_for_export_from(&image, is_proxy, decode_mode)
@@ -6741,7 +6738,7 @@ impl AppState {
             self.schedule_toast_wakeup(tx);
             self.bump_status_rev();
             let _ = std::thread::Builder::new()
-                .name("rune-export-multi".to_owned())
+                .name("darkrune-export-multi".to_owned())
                 .spawn(move || {
                     let result =
                         Self::resolve_fullres_image_for_export_from(&image, is_proxy, decode_mode)
@@ -6916,7 +6913,7 @@ impl AppState {
     pub fn save_sidecar_tx(&mut self, tx: &mut Tx) {
         let Some(path) = self.image.source_path.as_deref() else {
             self.status_message =
-                Some("Open a photo from disk to save a .rune-edit.json sidecar".to_owned());
+                Some("Open a photo from disk to save a .darkrune-edit.json sidecar".to_owned());
             return;
         };
         let mut meta = self
@@ -6931,10 +6928,10 @@ impl AppState {
                 recipe: self.recipe.clone(),
                 ..PhotoMeta::default()
             });
-        let diffs = rune_editor_core::recipe_field_diffs(&self.saved_recipe, &self.recipe);
+        let diffs = darkrune_core::recipe_field_diffs(&self.saved_recipe, &self.recipe);
         if !diffs.is_empty() {
             meta.push_history(
-                rune_editor_core::EditActor::Human,
+                darkrune_core::EditActor::Human,
                 format!("GUI save ({} field(s))", diffs.len()),
                 diffs,
                 Some(self.saved_recipe.clone()),
@@ -7085,7 +7082,7 @@ impl AppState {
         let result_slot = Arc::clone(&self.fullres_promo_result);
         let handle = self.app_handle.clone();
         let spawned = std::thread::Builder::new()
-            .name("rune-fullres-promote".to_owned())
+            .name("darkrune-fullres-promote".to_owned())
             .spawn(move || {
                 if seq_atomic.load(Ordering::Acquire) != seq {
                     return;
@@ -7235,7 +7232,7 @@ impl AppState {
                 self.status_message = Some(format!("Loaded {name} ({dims})"));
 
                 tx.set_represented_file(Some(path));
-                tx.set_title(format!("{name} — Rune Darkroom"));
+                tx.set_title(format!("{name} — Darkrune"));
                 self.sync_window_state(tx);
                 self.spawn_prefetch_neighbors();
             }
@@ -7284,7 +7281,7 @@ impl AppState {
         }
     }
 
-    /// Auto-saves dirty `.rune-edit.json` sidecar edits for `index` before switching away
+    /// Auto-saves dirty `.darkrune-edit.json` sidecar edits for `index` before switching away
     /// in a real folder session so unsaved adjustments are never silently discarded.
     pub(crate) fn autosave_dirty_entry_sidecar(&mut self, index: usize) {
         if self.demo_mode || !self.is_dirty() || self.image.source_path.is_none() {
@@ -7294,15 +7291,15 @@ impl AppState {
             return;
         };
         if !entry.path.is_file() {
-            // Renamed / moved outside the GUI (e.g. `rd rename`): never write an orphan
+            // Renamed / moved outside the GUI (e.g. `dr rename`): never write an orphan
             // sidecar under the old name; the edit stays dirty in memory.
             self.status_message = Some(format!(
-                "Not auto-saved: {} was renamed or moved outside Rune Darkroom",
+                "Not auto-saved: {} was renamed or moved outside Darkrune",
                 entry.path.display()
             ));
             return;
         }
-        // `rd meta` / `rd cull` / MCP may have saved a newer revision since this entry was
+        // `dr meta` / `dr cull` / MCP may have saved a newer revision since this entry was
         // loaded: merge the GUI recipe onto the on-disk sidecar (keeping its IPTC, rating,
         // flag, tag, variants and history) instead of overwriting it with stale fields.
         let disk = match PhotoMeta::load_sidecar(&entry.path) {
@@ -7317,11 +7314,11 @@ impl AppState {
             Some(d) if d.revision > entry.meta.revision => d,
             _ => entry.meta.clone(),
         };
-        let diffs = rune_editor_core::recipe_field_diffs(&self.saved_recipe, &self.recipe);
+        let diffs = darkrune_core::recipe_field_diffs(&self.saved_recipe, &self.recipe);
         meta.recipe = self.recipe.clone();
         if !diffs.is_empty() {
             meta.push_history(
-                rune_editor_core::EditActor::Human,
+                darkrune_core::EditActor::Human,
                 format!("GUI auto-save ({} field(s))", diffs.len()),
                 diffs,
                 Some(self.saved_recipe.clone()),
@@ -7401,7 +7398,7 @@ impl AppState {
             self.recompute_histogram();
             self.status_message = Some(format!("Switched to demo frame: {name}"));
             tx.set_represented_file(None);
-            tx.set_title(format!("{name} — Rune Darkroom"));
+            tx.set_title(format!("{name} — Darkrune"));
             self.sync_window_state(tx);
             crate::browser::reveal_active_photo_tx(self, tx);
             return;
@@ -7452,7 +7449,7 @@ impl AppState {
                 self.recompute_histogram();
                 self.status_message = Some(format!("Loaded {name} ({dims})"));
                 tx.set_represented_file(Some(path));
-                tx.set_title(format!("{name} — Rune Darkroom"));
+                tx.set_title(format!("{name} — Darkrune"));
                 self.sync_window_state(tx);
                 crate::browser::reveal_active_photo_tx(self, tx);
                 self.spawn_prefetch_neighbors();
@@ -7661,7 +7658,7 @@ impl AppState {
             self.schedule_toast_wakeup(tx);
             self.bump_status_rev();
             let _ = std::thread::Builder::new()
-                .name("rune-export-single".to_owned())
+                .name("darkrune-export-single".to_owned())
                 .spawn(move || {
                     let result =
                         Self::resolve_fullres_image_for_export_from(&image, is_proxy, decode_mode)
@@ -7825,7 +7822,7 @@ impl AppState {
         let in_flight = Arc::clone(&self.prefetch_in_flight);
         let gen_counter = Arc::clone(&self.prefetch_gen);
         if std::thread::Builder::new()
-            .name("rune-prefetch".to_owned())
+            .name("darkrune-prefetch".to_owned())
             .spawn(move || {
                 while let Ok(mut job) = rx.recv() {
                     // Collapse bursts of rapid `←`/`→` keypresses into the latest request.
@@ -7930,13 +7927,13 @@ pub(crate) fn hash_text_edit(edit: &TextEdit, h: &mut impl Hasher) {
     edit.preedit().hash(h);
 }
 
-/// Hashes every parameter of a [`rune_editor_core::CreativeLayerKind`] without heap
+/// Hashes every parameter of a [`darkrune_core::CreativeLayerKind`] without heap
 /// allocation so MCP / CLI `kind` updates immediately invalidate the Selected Layer Inspector.
 pub(crate) fn hash_creative_layer_kind(
-    kind: &rune_editor_core::CreativeLayerKind,
+    kind: &darkrune_core::CreativeLayerKind,
     h: &mut impl Hasher,
 ) {
-    use rune_editor_core::{CreativeLayerKind, TextureStackMode};
+    use darkrune_core::{CreativeLayerKind, TextureStackMode};
     std::mem::discriminant(kind).hash(h);
     match kind {
         CreativeLayerKind::Halation {
@@ -8535,7 +8532,7 @@ mod tests {
 
     #[test]
     fn exposure_bounds_match_core_registry() {
-        let spec = rune_editor_core::find_scalar_param("exposure")
+        let spec = darkrune_core::find_scalar_param("exposure")
             .expect("exposure must be registered in SCALAR_PARAMS");
         assert_eq!(exposure_bounds(), (spec.min, spec.max));
         assert_eq!(exposure_bounds(), (-5.0, 5.0));
@@ -8629,7 +8626,7 @@ mod tests {
             "grain",
             "grain_size",
         ];
-        assert_eq!(gui_ids.len(), rune_editor_core::SCALAR_PARAMS.len());
+        assert_eq!(gui_ids.len(), darkrune_core::SCALAR_PARAMS.len());
         for id in gui_ids {
             let spec = find_scalar_param(id)
                 .unwrap_or_else(|| panic!("missing `{id}` in core SCALAR_PARAMS"));
@@ -9019,7 +9016,7 @@ mod tests {
         assert!(s.recipe.layers[0].inverted);
 
         // AI Subject mask generation adds a valid 512×512 RasterMask layer
-        const MASK_DIM: u32 = rune_editor_core::LAYER_MASK_TILE_SIZE as u32;
+        const MASK_DIM: u32 = darkrune_core::LAYER_MASK_TILE_SIZE as u32;
         let l1 = s
             .add_ai_subject_layer(false)
             .expect("AI subject layer added");
@@ -9090,7 +9087,7 @@ mod tests {
         }
 
         // Brush dab cap is enforced in begin_canvas_tool_drag as well as update_canvas_tool_drag
-        s.recipe.geometry = rune_editor_core::GeometryParams::default();
+        s.recipe.geometry = darkrune_core::GeometryParams::default();
         s.add_layer_with_shape(
             "Brush Cap".to_owned(),
             Some(MaskShape::BrushStrokes {
@@ -9142,7 +9139,7 @@ mod tests {
 
         // Hot Folder watcher initialization & polling on a temp directory
         let tmp_dir =
-            std::env::temp_dir().join(format!("rune_darkroom_p5_hotfolder_{}", std::process::id()));
+            std::env::temp_dir().join(format!("darkrune_p5_hotfolder_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
         assert!(s.start_hot_folder_watch(tmp_dir.clone()).is_ok());
@@ -9373,7 +9370,7 @@ mod tests {
 
         // 4. Hermetic external `.cube` profile import into temp dir activates user:<slug>
         let tmp_dir =
-            std::env::temp_dir().join(format!("rune_darkroom_p3_profiles_{}", std::process::id()));
+            std::env::temp_dir().join(format!("darkrune_p3_profiles_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let cube_src = tmp_dir.join("Studio_Warm.cube");
@@ -9442,7 +9439,7 @@ LUT_3D_SIZE 2
 
     #[test]
     fn ai_select_tool_points_bbox_invert_and_undo() {
-        const MASK_DIM: u32 = rune_editor_core::LAYER_MASK_TILE_SIZE as u32;
+        const MASK_DIM: u32 = darkrune_core::LAYER_MASK_TILE_SIZE as u32;
         let mut s = AppState {
             viewport_rect_pts: [800.0, 600.0],
             viewport_scale: 1.0,
@@ -9587,17 +9584,15 @@ LUT_3D_SIZE 2
         );
 
         // 4. Hermetic AiModelConfig save/load roundtrip into temp file
-        let tmp_cfg = std::env::temp_dir().join(format!(
-            "rune_darkroom_ai_cfg_test_{}.json",
-            std::process::id()
-        ));
+        let tmp_cfg =
+            std::env::temp_dir().join(format!("darkrune_ai_cfg_test_{}.json", std::process::id()));
         let mut cfg = AiModelConfig {
             active_engine: SegmentationEngine::Sam21Tiny,
             ..AiModelConfig::default()
         };
         cfg.accept_license(ModelId::Sam3TrackerQ4f16);
-        rune_editor_core::save_ai_model_config_to(&tmp_cfg, &cfg).unwrap();
-        let reloaded = rune_editor_core::load_ai_model_config_from(&tmp_cfg).unwrap();
+        darkrune_core::save_ai_model_config_to(&tmp_cfg, &cfg).unwrap();
+        let reloaded = darkrune_core::load_ai_model_config_from(&tmp_cfg).unwrap();
         assert_eq!(reloaded.active_engine, SegmentationEngine::Sam21Tiny);
         assert!(reloaded.is_license_accepted(ModelId::Sam3TrackerQ4f16));
 
@@ -9609,7 +9604,7 @@ LUT_3D_SIZE 2
                 .is_license_accepted(ModelId::Sam3TrackerQ4f16)
         );
         s.persist_preferred_sam3_variant_at(&tmp_cfg, ModelId::Sam3TrackerFp16);
-        let after_variant = rune_editor_core::load_ai_model_config_from(&tmp_cfg).unwrap();
+        let after_variant = darkrune_core::load_ai_model_config_from(&tmp_cfg).unwrap();
         assert_eq!(
             after_variant.preferred_sam3_variant,
             ModelId::Sam3TrackerFp16
@@ -9825,7 +9820,7 @@ LUT_3D_SIZE 2
     fn working_proxy_export_decodes_full_native_and_promotion_guards_generation() {
         // Write a real 64x48 PNG to disk, then attach a 16x12 working proxy in AppState.
         let tmp = std::env::temp_dir().join(format!(
-            "rune_working_proxy_export_{}.png",
+            "darkrune_working_proxy_export_{}.png",
             std::process::id()
         ));
         let full_src = generate_demo_hdr_scene(64, 48);

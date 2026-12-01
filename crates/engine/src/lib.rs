@@ -8,13 +8,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use rune_editor_core::{
+use darkrune_core::{
     ADVANCED_COLOR_SLICE_COUNT, AdjustmentLayer, CURVE_LUT_SIZE, DevelopRecipe, HSL_BAND_COUNT,
     LAYER_MASK_ATLAS_HEIGHT, LAYER_MASK_ATLAS_WIDTH, LayerMaskAtlas, LayerMaskItem,
     MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, MaskShape, PROFILE_LUT_SIZE, ProfileLut3D, ToneCurves,
     ViewportCamera, bake_layer_mask_atlas, canonical_profile_id, resolve_profile_lut,
 };
-use rune_editor_decode::LinearImage;
+use darkrune_decode::LinearImage;
 
 mod creative_gpu;
 pub use creative_gpu::{has_active_creative_layers, hash_creative_state};
@@ -110,14 +110,14 @@ pub struct DevelopUniforms {
     /// Camera Profile / Film Simulation 3D LUT `[profile_active (0/1), profile_strength (0..1), 0.0, 0.0]`.
     pub profile_params: [f32; 4],
     /// Extended NR + Moiré `[nr_details, nr_single_pixel, moire_amount, moire_pattern]`
-    /// (see `rune_editor_core::detail_ext`).
+    /// (see `darkrune_core::detail_ext`).
     pub detail_nr: [f32; 4],
     /// Lens optics `[sharpness_falloff, diffraction, hide_distorted_zoom, keystone_skew]`.
     pub optics_ext: [f32; 4],
     /// Reconstruction & proxy-to-native scale `[highlight_recovery, native_w, native_h, detail_scale]`.
     pub recon_ext: [f32; 4],
     /// Viewer soft proof `[profile (0..4), gamut_warning (0/1), ink_limit (1.5..4), 0.0]`
-    /// (see `rune_editor_core::soft_proof`).
+    /// (see `darkrune_core::soft_proof`).
     pub soft_proof: [f32; 4],
 }
 
@@ -234,12 +234,12 @@ impl DevelopUniforms {
         // Read layers by reference without cloning megabyte base64 RasterMask / BrushStrokes buffers.
         for (i, layer) in recipe.layers.iter().take(MAX_ADJUSTMENT_LAYERS).enumerate() {
             let mut has_spatial = false;
-            let mut luma_spec = rune_editor_core::LayerLumaRangeSpec::default();
+            let mut luma_spec = darkrune_core::LayerLumaRangeSpec::default();
             for item in &layer.masks {
                 if !item.enabled {
                     continue;
                 }
-                if let rune_editor_core::MaskShape::LumaRange {
+                if let darkrune_core::MaskShape::LumaRange {
                     low,
                     high,
                     low_falloff,
@@ -249,7 +249,7 @@ impl DevelopUniforms {
                     if !luma_spec.enabled {
                         let lo = clamp_pos(low, 0.0, 0.0, 1.0);
                         let hi = clamp_pos(high, 1.0, 0.0, 1.0).max(lo);
-                        luma_spec = rune_editor_core::LayerLumaRangeSpec {
+                        luma_spec = darkrune_core::LayerLumaRangeSpec {
                             enabled: true,
                             low: lo,
                             high: hi,
@@ -465,10 +465,10 @@ impl DevelopUniforms {
             film_neg_a,
             film_neg_b,
             profile_params,
-            detail_nr: rune_editor_core::detail_ext::detail_nr_uniform(recipe),
-            optics_ext: rune_editor_core::detail_ext::optics_ext_uniform(recipe, image_size),
+            detail_nr: darkrune_core::detail_ext::detail_nr_uniform(recipe),
+            optics_ext: darkrune_core::detail_ext::optics_ext_uniform(recipe, image_size),
             recon_ext: {
-                let mut r = rune_editor_core::detail_ext::recon_ext_uniform(recipe);
+                let mut r = darkrune_core::detail_ext::recon_ext_uniform(recipe);
                 r[1] = image_size[0].max(1) as f32;
                 r[2] = image_size[1].max(1) as f32;
                 r[3] = 1.0;
@@ -535,12 +535,12 @@ pub struct DevelopGpuResources {
 impl DevelopGpuResources {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rune-editor develop.wgsl"),
+            label: Some("darkrune develop.wgsl"),
             source: wgpu::ShaderSource::Wgsl(DEVELOP_WGSL.into()),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rune-editor develop bgl"),
+            label: Some("darkrune develop bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -602,20 +602,20 @@ impl DevelopGpuResources {
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("rune-editor develop layout"),
+            label: Some("darkrune develop layout"),
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rune-editor develop uniforms"),
+            label: Some("darkrune develop uniforms"),
             size: std::mem::size_of::<DevelopUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("rune-editor photo sampler"),
+            label: Some("darkrune photo sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -626,7 +626,7 @@ impl DevelopGpuResources {
         });
 
         let curve_lut_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor curve lut 256x1 rgba16f"),
+            label: Some("darkrune curve lut 256x1 rgba16f"),
             size: wgpu::Extent3d {
                 width: CURVE_LUT_SIZE as u32,
                 height: 1,
@@ -642,7 +642,7 @@ impl DevelopGpuResources {
         let curve_lut_view = curve_lut_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let layer_mask_dummy_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor layer mask dummy 1x1 r8unorm"),
+            label: Some("darkrune layer mask dummy 1x1 r8unorm"),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -659,7 +659,7 @@ impl DevelopGpuResources {
             layer_mask_dummy_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let profile_lut_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor profile lut 33x33x33 rgba16f"),
+            label: Some("darkrune profile lut 33x33x33 rgba16f"),
             size: wgpu::Extent3d {
                 width: PROFILE_LUT_SIZE as u32,
                 height: PROFILE_LUT_SIZE as u32,
@@ -781,7 +781,7 @@ impl DevelopGpuResources {
         };
         let mask_view = self.active_layer_mask_atlas_view();
         self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rune-editor develop bg"),
+            label: Some("darkrune develop bg"),
             layout: &self.bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -860,7 +860,7 @@ impl DevelopGpuResources {
             let mut allocated = false;
             if self.layer_mask_atlas.is_none() {
                 let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("rune-editor layer mask atlas 2048x2048 r8unorm"),
+                    label: Some("darkrune layer mask atlas 2048x2048 r8unorm"),
                     size: wgpu::Extent3d {
                         width: LAYER_MASK_ATLAS_WIDTH,
                         height: LAYER_MASK_ATLAS_HEIGHT,
@@ -952,7 +952,7 @@ impl DevelopGpuResources {
     }
 
     /// Variant of [`Self::ensure_profile_lut_uploaded`] resolving `"user:<slug>"` camera profiles
-    /// from an explicit `profiles_dir` (or `~/.config/rune-darkroom/profiles` when `None`).
+    /// from an explicit `profiles_dir` (or `~/.config/darkrune/profiles` when `None`).
     pub fn ensure_profile_lut_uploaded_with_dir(
         &mut self,
         queue: &wgpu::Queue,
@@ -1015,7 +1015,7 @@ impl DevelopGpuResources {
         }
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor photo rgba16f"),
+            label: Some("darkrune photo rgba16f"),
             size: wgpu::Extent3d {
                 width: image.width,
                 height: image.height,
@@ -1171,7 +1171,7 @@ impl DevelopGpuResources {
 
         let pipeline = self.pipelines.entry(target_format).or_insert_with(|| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("rune-editor develop pipeline"),
+                label: Some("darkrune develop pipeline"),
                 layout: Some(&self.pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &self.shader,
@@ -1224,7 +1224,7 @@ mod soft_proof_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune_editor_core::{
+    use darkrune_core::{
         BlackAndWhiteParams, ChannelLevels, ClarityMethod, ColorEditorSlice, ColorWheel,
         CompositionGrid, FilmCurve, GeometryParams, GrainType, HslBand, LensParams, LevelsParams,
         SkinToneParams, ToneCurves, VignetteMethod, evaluate_pixel_linear,
@@ -2118,10 +2118,10 @@ mod tests {
                 96,
                 96,
             );
-            let (cw, ch, cpu_srgb) = rune_editor_decode::export::render_developed_srgb_f32(
+            let (cw, ch, cpu_srgb) = darkrune_decode::export::render_developed_srgb_f32(
                 &tex_img,
                 &spatial_recipe,
-                &rune_editor_decode::ExportOptions::default(),
+                &darkrune_decode::ExportOptions::default(),
             )
             .expect("render cpu spatial parity");
             assert_eq!((cw, ch), (40, 40));
@@ -2133,7 +2133,7 @@ mod tests {
                     let gp = gpu_px[((28 + y) * 96 + (28 + x)) as usize];
                     let cp = cpu_srgb[(y * cw + x) as usize];
                     for ch in 0..3 {
-                        let gpu_srgb = rune_editor_core::linear_to_srgb(gp[ch]);
+                        let gpu_srgb = darkrune_core::linear_to_srgb(gp[ch]);
                         let diff = (gpu_srgb - cp[ch]).abs();
                         if diff > max_diff {
                             max_diff = diff;
@@ -2174,10 +2174,10 @@ mod tests {
                 96,
                 96,
             );
-            let (cw, _ch, cpu_grain) = rune_editor_decode::export::render_developed_srgb_f32(
+            let (cw, _ch, cpu_grain) = darkrune_decode::export::render_developed_srgb_f32(
                 &tex_img,
                 &grain_recipe,
-                &rune_editor_decode::ExportOptions::default(),
+                &darkrune_decode::ExportOptions::default(),
             )
             .expect("render cpu grain parity");
             let mut total_px = 0usize;
@@ -2188,7 +2188,7 @@ mod tests {
                     let gp = gpu_grain[((28 + y) * 96 + (28 + x)) as usize];
                     let cp = cpu_grain[(y * cw + x) as usize];
                     let px_ok = (0..3)
-                        .all(|ch| (rune_editor_core::linear_to_srgb(gp[ch]) - cp[ch]).abs() < 2e-3);
+                        .all(|ch| (darkrune_core::linear_to_srgb(gp[ch]) - cp[ch]).abs() < 2e-3);
                     if px_ok {
                         exact_px += 1;
                     }
@@ -2282,7 +2282,7 @@ mod tests {
 
         // Phase 4 GPU <-> CPU (< 2e-3) parity across Linear+Radial combined masks, Luma Range,
         // Brush mask, Local Adjustments (exposure/temp/contrast/sat/dehaze/clarity/sharpen), and Heal/Clone!
-        use rune_editor_core::{
+        use darkrune_core::{
             AdjustmentLayer, BrushDab, HealMode, HealSpot, LayerMaskItem, LocalAdjustments,
             MaskCombineOp, MaskShape,
         };
@@ -2501,8 +2501,8 @@ mod tests {
             (
                 "film_negative_conversion",
                 DevelopRecipe {
-                    processing_mode: rune_editor_core::ProcessingMode::FilmNegative,
-                    film_negative: rune_editor_core::FilmNegativeParams {
+                    processing_mode: darkrune_core::ProcessingMode::FilmNegative,
+                    film_negative: darkrune_core::FilmNegativeParams {
                         base_r: 0.88,
                         base_g: 0.54,
                         base_b: 0.33,
@@ -2528,10 +2528,10 @@ mod tests {
                 96,
                 96,
             );
-            let (cw, ch, cpu_p4) = rune_editor_decode::export::render_developed_srgb_f32(
+            let (cw, ch, cpu_p4) = darkrune_decode::export::render_developed_srgb_f32(
                 &tex_img,
                 p4_recipe,
-                &rune_editor_decode::ExportOptions::default(),
+                &darkrune_decode::ExportOptions::default(),
             )
             .unwrap();
             assert_eq!((cw, ch), (40, 40));
@@ -2541,7 +2541,7 @@ mod tests {
                     let gp = gpu_p4[((28 + y) * 96 + (28 + x)) as usize];
                     let cp = cpu_p4[(y * cw + x) as usize];
                     for ch in 0..3 {
-                        let d = (rune_editor_core::linear_to_srgb(gp[ch]) - cp[ch]).abs();
+                        let d = (darkrune_core::linear_to_srgb(gp[ch]) - cp[ch]).abs();
                         if d > max_diff {
                             max_diff = d;
                         }
@@ -2620,10 +2620,10 @@ mod tests {
                     96,
                     96,
                 );
-                let (cw, ch, cpu_prof) = rune_editor_decode::export::render_developed_srgb_f32(
+                let (cw, ch, cpu_prof) = darkrune_decode::export::render_developed_srgb_f32(
                     &tex_img,
                     &prof_recipe,
-                    &rune_editor_decode::ExportOptions::default(),
+                    &darkrune_decode::ExportOptions::default(),
                 )
                 .expect("render cpu profile parity");
                 assert_eq!((cw, ch), (40, 40));
@@ -2635,7 +2635,7 @@ mod tests {
                         let gp = gpu_prof[((28 + y) * 96 + (28 + x)) as usize];
                         let cp = cpu_prof[(y * cw + x) as usize];
                         for ch in 0..3 {
-                            let gpu_srgb = rune_editor_core::linear_to_srgb(gp[ch]);
+                            let gpu_srgb = darkrune_core::linear_to_srgb(gp[ch]);
                             let diff = (gpu_srgb - cp[ch]).abs();
                             if diff > max_diff {
                                 max_diff = diff;
@@ -2658,7 +2658,7 @@ mod tests {
 
         // Phase 2 External User Camera Profiles (.dcp, .cube, .icc matrix-shaper, .icc A2B0 mft2)
         // GPU <-> CPU < 2e-3 parity + on-disk overwrite cache invalidation test.
-        use rune_editor_core::{
+        use darkrune_core::{
             import_user_profile_in_dir, import_user_profile_in_dir_with_overwrite,
         };
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -2668,11 +2668,11 @@ mod tests {
             .expect("clock")
             .as_nanos();
         let store_dir = std::env::temp_dir().join(format!(
-            "rune_engine_user_profiles_{}_{nanos}",
+            "darkrune_engine_user_profiles_{}_{nanos}",
             std::process::id()
         ));
         let src_dir = std::env::temp_dir().join(format!(
-            "rune_engine_user_profiles_src_{}_{nanos}",
+            "darkrune_engine_user_profiles_src_{}_{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&store_dir).expect("mkdir store");
@@ -2888,10 +2888,10 @@ mod tests {
                     Some(&store_dir),
                 );
                 let (cw, ch, cpu_prof) =
-                    rune_editor_decode::export::render_developed_srgb_f32_with_profiles_dir(
+                    darkrune_decode::export::render_developed_srgb_f32_with_profiles_dir(
                         &tex_img,
                         &prof_recipe,
-                        &rune_editor_decode::ExportOptions::default(),
+                        &darkrune_decode::ExportOptions::default(),
                         Some(&store_dir),
                     )
                     .expect("render cpu user profile parity");
@@ -2904,7 +2904,7 @@ mod tests {
                         let gp = gpu_prof[((28 + y) * 96 + (28 + x)) as usize];
                         let cp = cpu_prof[(y * cw + x) as usize];
                         for ch in 0..3 {
-                            let gpu_srgb = rune_editor_core::linear_to_srgb(gp[ch]);
+                            let gpu_srgb = darkrune_core::linear_to_srgb(gp[ch]);
                             let diff = (gpu_srgb - cp[ch]).abs();
                             if diff > max_diff {
                                 max_diff = diff;
@@ -2960,10 +2960,10 @@ mod tests {
             Some(&store_dir),
         );
         let (_, _, cpu_after) =
-            rune_editor_decode::export::render_developed_srgb_f32_with_profiles_dir(
+            darkrune_decode::export::render_developed_srgb_f32_with_profiles_dir(
                 &tex_img,
                 &cube_recipe,
-                &rune_editor_decode::ExportOptions::default(),
+                &darkrune_decode::ExportOptions::default(),
                 Some(&store_dir),
             )
             .unwrap();
@@ -2975,8 +2975,7 @@ mod tests {
             "GPU must re-upload overwritten user profile: before={center_before:?} after={center_after:?}"
         );
         for ch in 0..3 {
-            let d = (rune_editor_core::linear_to_srgb(center_after[ch])
-                - cpu_after[20 * 40 + 20][ch])
+            let d = (darkrune_core::linear_to_srgb(center_after[ch]) - cpu_after[20 * 40 + 20][ch])
                 .abs();
             assert!(
                 d < 2e-3,
@@ -3010,9 +3009,9 @@ mod tests {
         active.hsl[0].saturation = 0.25;
         active.advanced_color[0].enabled = true;
         active.advanced_color[0].saturation = 0.3;
-        let mut layer = rune_editor_core::AdjustmentLayer::new("layer-1", "Subject");
-        layer.masks.push(rune_editor_core::LayerMaskItem::new(
-            rune_editor_core::MaskShape::LumaRange {
+        let mut layer = darkrune_core::AdjustmentLayer::new("layer-1", "Subject");
+        layer.masks.push(darkrune_core::LayerMaskItem::new(
+            darkrune_core::MaskShape::LumaRange {
                 low: 0.2,
                 high: 0.85,
                 low_falloff: 0.1,

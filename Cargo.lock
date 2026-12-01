@@ -907,6 +907,98 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "darkrune"
+version = "0.3.0"
+dependencies = [
+ "bytemuck",
+ "darkrune-core",
+ "darkrune-decode",
+ "darkrune-engine",
+ "darkrune-mcp",
+ "half",
+ "image",
+ "rune",
+ "rune-kit",
+ "rune-light",
+ "rune-theme-opencode",
+ "wgpu",
+]
+
+[[package]]
+name = "darkrune-cli"
+version = "0.3.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "darkrune-core",
+ "darkrune-decode",
+ "darkrune-mcp",
+ "half",
+ "image",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "darkrune-core"
+version = "0.3.0"
+dependencies = [
+ "half",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "darkrune-decode"
+version = "0.3.0"
+dependencies = [
+ "bytemuck",
+ "darkrune-core",
+ "half",
+ "image",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-image-io",
+ "objc2-vision",
+ "ort",
+ "rawler",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "darkrune-engine"
+version = "0.3.0"
+dependencies = [
+ "bytemuck",
+ "darkrune-core",
+ "darkrune-decode",
+ "half",
+ "wgpu",
+]
+
+[[package]]
+name = "darkrune-mcp"
+version = "0.3.0"
+dependencies = [
+ "darkrune-core",
+ "darkrune-decode",
+ "half",
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dary_heap"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3562,98 +3654,6 @@ dependencies = [
  "serde_json",
  "unicode-segmentation",
  "zeroize",
-]
-
-[[package]]
-name = "rune-editor"
-version = "0.2.1"
-dependencies = [
- "bytemuck",
- "half",
- "image",
- "rune",
- "rune-editor-core",
- "rune-editor-decode",
- "rune-editor-engine",
- "rune-editor-mcp",
- "rune-kit",
- "rune-light",
- "rune-theme-opencode",
- "wgpu",
-]
-
-[[package]]
-name = "rune-editor-cli"
-version = "0.2.1"
-dependencies = [
- "clap",
- "clap_complete",
- "half",
- "image",
- "rayon",
- "rune-editor-core",
- "rune-editor-decode",
- "rune-editor-mcp",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rune-editor-core"
-version = "0.2.1"
-dependencies = [
- "half",
- "miniz_oxide 0.8.9",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rune-editor-decode"
-version = "0.2.1"
-dependencies = [
- "bytemuck",
- "half",
- "image",
- "objc2 0.6.5",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-image 0.3.2",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "objc2-image-io",
- "objc2-vision",
- "ort",
- "rawler",
- "rayon",
- "rune-editor-core",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rune-editor-engine"
-version = "0.2.1"
-dependencies = [
- "bytemuck",
- "half",
- "rune-editor-core",
- "rune-editor-decode",
- "wgpu",
-]
-
-[[package]]
-name = "rune-editor-mcp"
-version = "0.2.1"
-dependencies = [
- "half",
- "image",
- "rune-editor-core",
- "rune-editor-decode",
- "serde",
- "serde_json",
 ]
 
 [[package]]

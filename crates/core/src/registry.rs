@@ -2,8 +2,8 @@
 //!
 //! Every scalar and structured develop parameter lives here with its canonical
 //! dot-path ID, display label, tool group, bounds, default value, and accessors.
-//! Both `crates/app` (GUI), `crates/cli` (`rd edit --set`, `rd schema`,
-//! `rd cli search`), `DevelopRecipe::sanitized()`, and `FieldDiff` consume this
+//! Both `crates/app` (GUI), `crates/cli` (`dr edit --set`, `dr schema`,
+//! `dr cli search`), `DevelopRecipe::sanitized()`, and `FieldDiff` consume this
 //! registry so new darkroom features are automatically exposed to the CLI.
 
 use serde::{Deserialize, Serialize};
@@ -519,7 +519,7 @@ pub const SCALAR_PARAMS: &[ScalarParamSpec] = &[
     },
 ];
 
-/// Serializable descriptor returned by `rd schema` and `rd cli search`.
+/// Serializable descriptor returned by `dr schema` and `dr cli search`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParamDescriptor {
     pub id: String,
@@ -635,7 +635,7 @@ pub fn parse_hsl_band_index(name: &str) -> Option<usize> {
 }
 
 /// Returns every parameter registered across `DevelopRecipe` (scalars + wheels + HSL +
-/// levels + B&W + geometry + curves) for `rd schema` and `rd cli search`.
+/// levels + B&W + geometry + curves) for `dr schema` and `dr cli search`.
 pub fn all_param_descriptors() -> Vec<ParamDescriptor> {
     let mut out = Vec::with_capacity(64);
     for s in SCALAR_PARAMS {
@@ -2975,7 +2975,7 @@ pub fn recipe_field_diffs(before: &DevelopRecipe, after: &DevelopRecipe) -> Vec<
     diffs
 }
 
-/// Emits machine-readable schema for `rd schema recipe`.
+/// Emits machine-readable schema for `dr schema recipe`.
 pub fn recipe_schema_json() -> Value {
     let presets: Vec<Value> = builtin_presets()
         .into_iter()

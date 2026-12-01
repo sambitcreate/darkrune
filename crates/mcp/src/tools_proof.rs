@@ -1,9 +1,9 @@
-//! MCP soft-proof arguments for `rune_preview_photo` (`proof`, `gamut_warning`, `ink_limit_pct`)
-//! and the `rune_edit_photo` `normalize` argument (Capture One Normalize). All inputs are untrusted and bounds-checked.
+//! MCP soft-proof arguments for `darkrune_preview_photo` (`proof`, `gamut_warning`, `ink_limit_pct`)
+//! and the `darkrune_edit_photo` `normalize` argument (Capture One Normalize). All inputs are untrusted and bounds-checked.
 
-use rune_editor_core::soft_proof::{INK_LIMIT_RANGE_PCT, ProofProfile, SoftProofSettings};
-use rune_editor_decode::LinearImage;
-use rune_editor_decode::soft_proof_export::{ProofRenderStats, proofed_preview_jpeg_vec};
+use darkrune_core::soft_proof::{INK_LIMIT_RANGE_PCT, ProofProfile, SoftProofSettings};
+use darkrune_decode::LinearImage;
+use darkrune_decode::soft_proof_export::{ProofRenderStats, proofed_preview_jpeg_vec};
 use serde_json::{Value, json};
 
 use crate::protocol::tool_err;
@@ -42,7 +42,7 @@ pub(crate) fn parse_proof_args(args: &Value) -> Result<Option<SoftProofSettings>
             .ok_or_else(|| invalid("`gamut_warning` must be a boolean"))?,
     };
     let ink_limit_pct = match args.get("ink_limit_pct") {
-        None => rune_editor_core::soft_proof::DEFAULT_INK_LIMIT_PCT,
+        None => darkrune_core::soft_proof::DEFAULT_INK_LIMIT_PCT,
         Some(v) => {
             let n = v
                 .as_f64()
@@ -71,7 +71,7 @@ pub(crate) fn parse_proof_args(args: &Value) -> Result<Option<SoftProofSettings>
 /// Renders the proofed inline JPEG through the shared CPU export path.
 pub(crate) fn render_proofed_jpeg(
     img: &LinearImage,
-    recipe: &rune_editor_core::DevelopRecipe,
+    recipe: &darkrune_core::DevelopRecipe,
     max_edge: u32,
     quality: u8,
     proof: &SoftProofSettings,
@@ -91,7 +91,7 @@ pub(crate) fn proof_json(proof: &SoftProofSettings, stats: &ProofRenderStats) ->
     })
 }
 
-/// Appends the soft-proof properties to the `rune_preview_photo` input schema.
+/// Appends the soft-proof properties to the `darkrune_preview_photo` input schema.
 pub(crate) fn with_proof_properties(mut schema: Value) -> Value {
     if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         for (k, v) in proof_schema_properties() {
@@ -122,7 +122,7 @@ fn proof_schema_properties() -> [(&'static str, Value); 3] {
     ]
 }
 
-/// JSON schema for the `rune_edit_photo` `normalize` argument.
+/// JSON schema for the `darkrune_edit_photo` `normalize` argument.
 pub(crate) fn normalize_schema() -> Value {
     json!({
         "type": "object",
@@ -137,13 +137,13 @@ pub(crate) fn normalize_schema() -> Value {
     })
 }
 
-/// Applies `rune_edit_photo` `normalize` (`{at: [x, y], target?: [r, g, b], radius?: 0..=8}`).
+/// Applies `darkrune_edit_photo` `normalize` (`{at: [x, y], target?: [r, g, b], radius?: 0..=8}`).
 pub(crate) fn apply_mcp_normalize(
     args: &Value,
     img: &LinearImage,
-    recipe: &mut rune_editor_core::DevelopRecipe,
+    recipe: &mut darkrune_core::DevelopRecipe,
 ) -> Result<(), Value> {
-    use rune_editor_core::normalize::{normalize_target_rgb, normalize_white_balance};
+    use darkrune_core::normalize::{normalize_target_rgb, normalize_white_balance};
     let Some(n) = args.get("normalize") else {
         return Ok(());
     };
@@ -185,7 +185,7 @@ pub(crate) fn apply_mcp_normalize(
         }
     };
     let raw =
-        rune_editor_decode::color_pick::sample_raw_patch_at_uv(img, at[0], at[1], recipe, radius)
+        darkrune_decode::color_pick::sample_raw_patch_at_uv(img, at[0], at[1], recipe, radius)
             .ok_or_else(|| err("no image data at `at`"))?;
     let result = normalize_white_balance(raw, recipe, target)
         .ok_or_else(|| err("the sampled colour is too dark (or invalid) to normalise"))?;
@@ -193,7 +193,7 @@ pub(crate) fn apply_mcp_normalize(
         .patch
         .apply_to(recipe, None)
         .map_err(|e| err(&e.to_string()))?;
-    if result.patch != rune_editor_core::RecipePatch::default() {
+    if result.patch != darkrune_core::RecipePatch::default() {
         recipe.preset_name = None;
     }
     Ok(())
@@ -251,14 +251,14 @@ mod tests {
     #[test]
     fn normalize_argument_neutralises_and_validates() {
         let img = cast_image();
-        let mut recipe = rune_editor_core::DevelopRecipe::default();
+        let mut recipe = darkrune_core::DevelopRecipe::default();
         apply_mcp_normalize(&json!({"normalize": {"at": [0.5, 0.5]}}), &img, &mut recipe).unwrap();
         assert!(
             recipe.temperature < -0.05,
             "warm cast cools: {}",
             recipe.temperature
         );
-        let dev = rune_editor_core::normalize::develop_display_linear([0.21, 0.18, 0.15], &recipe);
+        let dev = darkrune_core::normalize::develop_display_linear([0.21, 0.18, 0.15], &recipe);
         assert!((dev[0] - dev[2]).abs() < 0.01, "{dev:?}");
         for bad in [
             json!({"normalize": {"at": [2.0, 0.5]}}),
@@ -268,7 +268,7 @@ mod tests {
             json!({"normalize": {"at": [0.5, 0.5], "bogus": 1}}),
             json!({"normalize": "x"}),
         ] {
-            let mut r = rune_editor_core::DevelopRecipe::default();
+            let mut r = darkrune_core::DevelopRecipe::default();
             assert!(apply_mcp_normalize(&bad, &img, &mut r).is_err(), "{bad}");
         }
     }

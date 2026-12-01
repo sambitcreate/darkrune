@@ -1,4 +1,4 @@
-//! Capture One `.costyle` / `.costylepack` import into regular Rune Darkroom User Styles.
+//! Capture One `.costyle` / `.costylepack` import into regular Darkrune User Styles.
 //!
 //! A `.costyle` is a tiny XML document:
 //!
@@ -24,12 +24,12 @@
 //!
 //! Every `<E K=… V=…/>` key ends up in exactly one bucket of the [`CostyleImportReport`]:
 //! `mapped` (converted into the recipe), `ignored` (metadata or intentionally dropped geometry),
-//! `unsupported` (a known Capture One tool with no faithful Rune mapping) or `unknown`.
+//! `unsupported` (a known Capture One tool with no faithful Darkrune mapping) or `unknown`.
 //! Nothing is dropped silently.
 //!
-//! ## Value-scale conversions (Capture One → Rune)
+//! ## Value-scale conversions (Capture One → Darkrune)
 //!
-//! | Capture One key | C1 range | Rune field | Conversion |
+//! | Capture One key | C1 range | Darkrune field | Conversion |
 //! |---|---|---|---|
 //! | `Exposure` | −4..+4 EV | `exposure` | identity (EV) |
 //! | `Contrast` | −50..+50 | `contrast` | `v / 100` |
@@ -51,7 +51,7 @@
 //! | `UsmHaloSuppression` / `SharpeningHaloSuppression` | 0..100 | `sharpen_halo` | `v / 100` |
 //! | `NoiseReductionLuminance` | 0..100 | `noise_reduction` | `v / 100` |
 //! | `NoiseReductionColor` | 0..100 | `nr_color` | `v / 100` |
-//! | `ColorBalance{Shadow,Midtone,Highlight}`, `ColorBalance` | `r;g;b` linear gains (neutral `1;1;1`) | `{shadows,midtones,highlights,master}_wheel` | exact inverse of Rune's wheel gain model `gain = 2^(0.65·tint + 0.75·luma)`: per-channel `log2(gain)` is projected onto the wheel's red/green/blue chroma axes (`hue_x = (lr − (lg+lb)/2)/(1.5·0.65)`, `hue_y = (lg − lb)/(√3·0.65)`) and the mean onto `luma = mean/0.75` |
+//! | `ColorBalance{Shadow,Midtone,Highlight}`, `ColorBalance` | `r;g;b` linear gains (neutral `1;1;1`) | `{shadows,midtones,highlights,master}_wheel` | exact inverse of Darkrune's wheel gain model `gain = 2^(0.65·tint + 0.75·luma)`: per-channel `log2(gain)` is projected onto the wheel's red/green/blue chroma axes (`hue_x = (lr − (lg+lb)/2)/(1.5·0.65)`, `hue_y = (lg − lb)/(√3·0.65)`) and the mean onto `luma = mean/0.75` |
 //! | `GradationCurve`, `GradationCurve{Red,Green,Blue}`, `GradationCurveY`/`GradationCurveLuma` | `x,y;x,y;…` in `0..1` (or `0..255`) | `curves.{rgb,red,green,blue,luma}` | identity (auto-detects 0..255 and divides by 255); points are also accepted as `x/y` |
 //! | `LevelsShadow` / `LevelsHighlight` / `LevelsMidtone` (optionally `…Rgb`) | `0..255` (`r;g;b` or single value) | `levels.in_black` / `in_white` / `in_mid` | `v / 255` for black/white; midtone gamma `g` → `in_mid = clamp(log2(g), −1, 1)`; a triplet is applied per channel |
 //! | `LevelsTargetShadow` / `LevelsTargetHighlight` | `0..255` | `levels.out_black` / `out_white` | `v / 255` |
@@ -59,7 +59,7 @@
 //! Absolute Kelvin white balance (`WhiteBalance*`, `ColorTemperature`, `Tint`), ICC/film-curve
 //! references, the Color Editor (`ColorCorrections`), keystone/lens data and style layers are
 //! reported as `unsupported`. `Rotation`, `Flip`, `Crop*` and `Orientation` are reported as
-//! `ignored` because Rune Styles never carry geometry by default.
+//! `ignored` because Darkrune Styles never carry geometry by default.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -93,7 +93,7 @@ pub const MAX_CURVE_POINTS: usize = 64;
 pub struct CostyleMappedKey {
     pub key: String,
     pub value: String,
-    /// Rune target field (dot path), e.g. `contrast` or `curves.rgb`.
+    /// Darkrune target field (dot path), e.g. `contrast` or `curves.rgb`.
     pub target: String,
     /// Human readable converted value.
     pub converted: String,
@@ -118,7 +118,7 @@ pub struct CostyleImportReport {
     pub mapped: Vec<CostyleMappedKey>,
     pub ignored: Vec<CostyleKeyNote>,
     pub unsupported: Vec<CostyleKeyNote>,
-    /// Keys Rune does not recognise at all.
+    /// Keys Darkrune does not recognise at all.
     pub unknown: Vec<CostyleKeyNote>,
     pub warnings: Vec<String>,
 }
@@ -463,8 +463,8 @@ pub fn parse_costyle_curve(raw: &str) -> Result<Vec<[f32; 2]>, String> {
     Ok(pts)
 }
 
-/// Converts Capture One linear RGB balance gains into a Rune [`ColorWheel`] by inverting
-/// Rune's `gain = 2^(0.65·tint + 0.75·luma)` wheel model.
+/// Converts Capture One linear RGB balance gains into a Darkrune [`ColorWheel`] by inverting
+/// Darkrune's `gain = 2^(0.65·tint + 0.75·luma)` wheel model.
 pub fn rgb_gains_to_wheel(gains: [f32; 3]) -> ColorWheel {
     let l = gains.map(|g| g.max(1e-4).log2());
     let hue_x = (l[0] - 0.5 * (l[1] + l[2])) / (1.5 * 0.65);
@@ -763,7 +763,7 @@ fn classify(key: &str, value: &str, r: &mut DevelopRecipe) -> KeyClass {
             }
         }
 
-        // Known Capture One tools with no faithful Rune equivalent.
+        // Known Capture One tools with no faithful Darkrune equivalent.
         "WhiteBalance"
         | "WhiteBalanceMode"
         | "ColorTemperature"
@@ -771,7 +771,7 @@ fn classify(key: &str, value: &str, r: &mut DevelopRecipe) -> KeyClass {
         | "Tint"
         | "WhiteBalanceTemperature"
         | "WhiteBalanceTint" => KeyClass::Unsupported(
-            "absolute Kelvin white balance cannot map to Rune's relative temperature/tint",
+            "absolute Kelvin white balance cannot map to Darkrune's relative temperature/tint",
         ),
         "ColorCorrections" | "ColorEditor" | "SkinTone" | "ColorEditorAdvanced" => {
             KeyClass::Unsupported("Capture One Color Editor data is not imported")
@@ -789,7 +789,7 @@ fn classify(key: &str, value: &str, r: &mut DevelopRecipe) -> KeyClass {
         | "Lcc"
         | "LCC" => KeyClass::Unsupported("lens / keystone corrections are lens specific"),
         "ClarityMethod" | "FilmGrainType" | "VignettingMethod" | "SharpeningMethod" => {
-            KeyClass::Unsupported("method selectors have no 1:1 Rune enum mapping")
+            KeyClass::Unsupported("method selectors have no 1:1 Darkrune enum mapping")
         }
         "BlackAndWhite" | "BWEnabled" | "BlackAndWhiteEnabled" => {
             KeyClass::Unsupported("Black & White mixer settings are not imported")

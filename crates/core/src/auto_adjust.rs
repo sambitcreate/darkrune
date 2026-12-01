@@ -2,7 +2,7 @@
 //! (**Auto Rotate / Straighten** and **Auto Keystone**).
 //!
 //! Every tool computes values for *existing* develop parameters and is returned as a sparse
-//! [`RecipePatch`], so GUI, `rd edit --auto …`, and MCP `auto` all mutate recipes through the
+//! [`RecipePatch`], so GUI, `dr edit --auto …`, and MCP `auto` all mutate recipes through the
 //! same validated path.
 //!
 //! Geometric analysis renders a small luminance grid of the **oriented frame** through the real
@@ -133,7 +133,7 @@ fn default_tools() -> Vec<AutoTool> {
     AutoTool::DEFAULT_TOOLS.to_vec()
 }
 
-/// Persisted Auto Adjust checklist (`~/.config/rune-darkroom/settings.json → auto_adjust`).
+/// Persisted Auto Adjust checklist (`~/.config/darkrune/settings.json → auto_adjust`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutoAdjustSettings {
@@ -160,13 +160,13 @@ impl AutoAdjustSettings {
     pub const SETTINGS_KEY: &'static str = "auto_adjust";
     pub const MAX_LEVELS_CLIP_BPS: u16 = 500;
 
-    /// `~/.config/rune-darkroom/settings.json` (shared with the GUI & MCP settings).
+    /// `~/.config/darkrune/settings.json` (shared with the GUI & MCP settings).
     pub fn settings_path() -> Option<PathBuf> {
         let home = std::env::var_os("HOME")?;
         Some(
             PathBuf::from(home)
                 .join(".config")
-                .join("rune-darkroom")
+                .join("darkrune")
                 .join("settings.json"),
         )
     }

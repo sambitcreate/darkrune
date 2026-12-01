@@ -518,7 +518,7 @@ pub struct BuiltinCameraProfileSpec {
     pub camera_match: Option<&'static str>,
 }
 
-/// Serializable descriptor exposed across GUI, `rd schema`, and MCP.
+/// Serializable descriptor exposed across GUI, `dr schema`, and MCP.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameraProfileDescriptor {
     pub id: String,
@@ -553,7 +553,7 @@ pub const BUILTIN_CAMERA_PROFILES: &[BuiltinCameraProfileSpec] = &[
     },
     BuiltinCameraProfileSpec {
         id: "pro_standard",
-        name: "Rune ProStandard",
+        name: "Darkrune ProStandard",
         category: ProfileCategory::Calibration,
         description: "OKLab hue-invariant contrast with skin and foliage gamut protection preventing red-to-orange and blue-to-purple hue drift.",
         camera_match: None,
@@ -1405,7 +1405,7 @@ mod tests {
             );
         }
 
-        // Rune ProStandard must preserve OKLab hue (< 1.5° drift) across red, skin, green, and blue,
+        // Darkrune ProStandard must preserve OKLab hue (< 1.5° drift) across red, skin, green, and blue,
         // and keep neutral grays strictly achromatic across [0.01, 64.0] (channel spread / luma < 0.005).
         let pro = bake_builtin_profile_lut("pro_standard");
         for &g in &[

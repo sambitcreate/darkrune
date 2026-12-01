@@ -1,8 +1,8 @@
 //! AI Assisted Review & Auto Dust Removal GUI (2026-11 parity wave 2).
 //!
 //! - Browser header "AI Review" switch: scores every on-disk session photo in the background
-//!   with the shared `rune_editor_decode::cull_assist` (same numbers as `rd cull --score` and
-//!   MCP `rune_cull_assist`), shows `blur` / `soft` / `motion` / `eyes closed` / `clipped`
+//!   with the shared `darkrune_decode::cull_assist` (same numbers as `dr cull --score` and
+//!   MCP `darkrune_cull_assist`), shows `blur` / `soft` / `motion` / `eyes closed` / `clipped`
 //!   badges on grid & filmstrip cards, offers "Sort: Sharpness", and "Reject blurry < 25"
 //!   (writes Reject flags through the normal catalog flag + sidecar path; "Undo reject"
 //!   restores the previous flags).
@@ -13,11 +13,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use darkrune_core::CullFlag;
+use darkrune_core::cull_score::{CullScore, DEFAULT_REJECT_THRESHOLD, SharpnessVerdict};
+use darkrune_core::dust::{DustOptions, dust_stamps, merge_dust_into_heal_spots};
+use darkrune_decode::cull_assist::{detect_dust_in_image, score_photos};
 use rune::{El, LiveRegion, Tx, row, text};
-use rune_editor_core::CullFlag;
-use rune_editor_core::cull_score::{CullScore, DEFAULT_REJECT_THRESHOLD, SharpnessVerdict};
-use rune_editor_core::dust::{DustOptions, dust_stamps, merge_dust_into_heal_spots};
-use rune_editor_decode::cull_assist::{detect_dust_in_image, score_photos};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::state::AppState;
@@ -65,7 +65,7 @@ pub fn sort_visible(s: &AppState, visible: Vec<usize>) -> Vec<usize> {
                 .and_then(|e| s.assist.scores.get(&e.path))
         })
         .collect();
-    rune_editor_core::cull_score::sort_by_sharpness(&refs)
+    darkrune_core::cull_score::sort_by_sharpness(&refs)
         .into_iter()
         .map(|k| visible[k])
         .collect()
@@ -219,7 +219,7 @@ pub fn dust_row(s: &AppState, k: &Kit) -> El {
 
 /// Headless `--scene ai-review`: seeds display-only scores on the (non-file) demo catalog.
 pub fn seed_demo_scores(s: &mut AppState) {
-    use rune_editor_core::cull_score::{FaceDetection, FaceEyes, NormRect};
+    use darkrune_core::cull_score::{FaceDetection, FaceEyes, NormRect};
     s.assist.enabled = true;
     let demo = [(92.0, None), (31.0, None), (12.0, None), (88.0, Some(true))];
     for (entry, (sharp, closed)) in s.catalog.entries.iter().zip(demo.iter().cycle()) {
@@ -453,13 +453,13 @@ impl AppState {
             let before = entry.meta.recipe.clone();
             let (merged, _) = merge_dust_into_heal_spots(&entry.meta.recipe.heal_spots, &stamps);
             entry.meta.recipe.heal_spots = merged;
-            let diffs = rune_editor_core::recipe_field_diffs(&before, &entry.meta.recipe);
+            let diffs = darkrune_core::recipe_field_diffs(&before, &entry.meta.recipe);
             if diffs.is_empty() {
                 continue;
             }
             entry.meta.recipe.preset_name = None;
             entry.meta.push_history(
-                rune_editor_core::EditActor::Human,
+                darkrune_core::EditActor::Human,
                 "Copy dust spots".to_owned(),
                 diffs,
                 Some(before),
@@ -481,7 +481,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune_editor_core::SessionEntry;
+    use darkrune_core::SessionEntry;
 
     #[test]
     fn scores_sort_and_auto_reject_roundtrip() {
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(s.auto_reject_blurry(), 1);
         assert_eq!(s.catalog.entries[0].meta.flag, CullFlag::Reject);
         assert_eq!(s.catalog.entries[1].meta.flag, CullFlag::None);
-        let on_disk = rune_editor_core::PhotoMeta::load_sidecar(&paths[0])
+        let on_disk = darkrune_core::PhotoMeta::load_sidecar(&paths[0])
             .unwrap()
             .unwrap();
         assert_eq!(on_disk.flag, CullFlag::Reject);
@@ -550,7 +550,7 @@ mod tests {
         .save(&dusty)
         .unwrap();
         let mut s = AppState {
-            image: std::sync::Arc::new(rune_editor_decode::load_file_proxy(&dusty, None).unwrap()),
+            image: std::sync::Arc::new(darkrune_decode::load_file_proxy(&dusty, None).unwrap()),
             ..AppState::default()
         };
         s.recipe.heal_spots.clear();
@@ -572,13 +572,13 @@ mod tests {
         s.demo_mode = false;
         s.catalog.entries = paths
             .iter()
-            .map(|p| rune_editor_core::SessionEntry::new(p.clone(), Default::default()))
+            .map(|p| darkrune_core::SessionEntry::new(p.clone(), Default::default()))
             .collect();
         s.catalog.active_index = Some(0);
         s.remove_dust();
         assert_eq!(s.dust_copy_targets(), vec![1]);
         assert_eq!(s.copy_dust_to_visible(), 1);
-        let b = rune_editor_core::PhotoMeta::load_sidecar(&paths[1])
+        let b = darkrune_core::PhotoMeta::load_sidecar(&paths[1])
             .unwrap()
             .unwrap();
         assert_eq!(b.recipe.heal_spots, s.recipe.heal_spots);

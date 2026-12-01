@@ -1,20 +1,20 @@
-//! `rd` subcommands for the Styles-interop / Viewer / Culling parity wave:
+//! `dr` subcommands for the Styles-interop / Viewer / Culling parity wave:
 //! Capture One `.costyle` / `.costylepack` import and per-tool (Curve / Levels) presets.
 
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use rune_editor_core::costyle::import_style_file_into_dir;
-use rune_editor_core::tool_presets::{
+use darkrune_core::costyle::import_style_file_into_dir;
+use darkrune_core::tool_presets::{
     default_curve_presets_dir, merge_tool_preset_patches, save_user_curve_preset_in_dir,
     tool_presets_json,
 };
-use rune_editor_core::{PhotoMeta, RecipePatch, default_styles_dir};
+use darkrune_core::{PhotoMeta, RecipePatch, default_styles_dir};
 use serde_json::json;
 
 use crate::{CliError, CullArgs, RuntimeOpts, emit_ok, exit_code};
 
-/// `rd cull --group-similar` flags (flattened into `CullArgs`).
+/// `dr cull --group-similar` flags (flattened into `CullArgs`).
 #[derive(Args, Debug, Default, Clone)]
 pub struct GroupSimilarArgs {
     /// Report near-duplicate stacks (perceptual dHash + capture-time proximity) instead of culling.
@@ -31,7 +31,7 @@ pub struct GroupSimilarArgs {
     pub ignore_time: bool,
 }
 
-/// `rd open --slideshow [--interval SECS]` flags (flattened into `Command::Open`).
+/// `dr open --slideshow [--interval SECS]` flags (flattened into `Command::Open`).
 #[derive(Args, Debug, Default, Clone)]
 pub struct SlideshowArgs {
     /// Start a full-screen slideshow (Space pause, ←/→ step, Esc exit).
@@ -42,7 +42,7 @@ pub struct SlideshowArgs {
     pub interval: Option<f32>,
 }
 
-/// GUI launch arguments for `rd open --slideshow`.
+/// GUI launch arguments for `dr open --slideshow`.
 pub fn slideshow_gui_args(args: &SlideshowArgs) -> Result<Vec<String>, CliError> {
     if !args.slideshow {
         return Ok(Vec::new());
@@ -64,8 +64,8 @@ pub fn similarity_options(
     threshold: Option<u32>,
     max_gap: Option<f64>,
     ignore_time: bool,
-) -> Result<rune_editor_core::similarity::SimilarityOptions, CliError> {
-    use rune_editor_core::similarity::{DEFAULT_HASH_THRESHOLD, DEFAULT_MAX_TIME_GAP_SECS};
+) -> Result<darkrune_core::similarity::SimilarityOptions, CliError> {
+    use darkrune_core::similarity::{DEFAULT_HASH_THRESHOLD, DEFAULT_MAX_TIME_GAP_SECS};
     let threshold = threshold.unwrap_or(DEFAULT_HASH_THRESHOLD);
     if threshold > 64 {
         return Err(CliError::validation(format!(
@@ -78,19 +78,19 @@ pub fn similarity_options(
             "--max-gap must be a non-negative number of seconds (got {gap})"
         )));
     }
-    Ok(rune_editor_core::similarity::SimilarityOptions {
+    Ok(darkrune_core::similarity::SimilarityOptions {
         threshold,
         max_time_gap_secs: (!ignore_time).then_some(gap),
     })
 }
 
-/// `rd cull <paths…> --group-similar`: read-only near-duplicate stack report.
+/// `dr cull <paths…> --group-similar`: read-only near-duplicate stack report.
 pub fn cmd_group_similar(
     args: &CullArgs,
     opts: &RuntimeOpts,
     expand: impl Fn(&[PathBuf]) -> Result<Vec<PathBuf>, CliError>,
 ) -> Result<u8, CliError> {
-    use rune_editor_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
+    use darkrune_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
     use std::io::BufRead;
 
     let sim = similarity_options(
@@ -111,7 +111,7 @@ pub fn cmd_group_similar(
     let files = expand(&inputs)?;
     if files.is_empty() {
         return Err(CliError::not_found(
-            "No photo targets supplied to `rd cull --group-similar`.",
+            "No photo targets supplied to `dr cull --group-similar`.",
         ));
     }
     let fps = fingerprint_photos(&files);
@@ -159,12 +159,12 @@ pub fn cmd_group_similar(
     Ok(exit_code::OK)
 }
 
-/// `rd tool-preset …` — Capture One-style per-tool presets (Tone Curve & Levels).
+/// `dr tool-preset …` — Capture One-style per-tool presets (Tone Curve & Levels).
 #[derive(Subcommand, Debug)]
 pub enum ToolPresetCmd {
     /// List built-in Curve & Levels presets plus saved user curve presets.
     List {
-        /// Custom user curve preset directory (default `~/.config/rune-darkroom/curve_presets`).
+        /// Custom user curve preset directory (default `~/.config/darkrune/curve_presets`).
         #[arg(long)]
         dir: Option<PathBuf>,
     },
@@ -181,7 +181,7 @@ pub enum ToolPresetCmd {
     },
 }
 
-/// Merges `rd edit --curve-preset / --levels-preset` into the optional JSON `--patch`.
+/// Merges `dr edit --curve-preset / --levels-preset` into the optional JSON `--patch`.
 pub fn merge_edit_tool_presets(
     patch: Option<RecipePatch>,
     curve_preset: Option<&str>,
@@ -200,7 +200,7 @@ pub fn merge_edit_tool_presets(
     Ok(Some(p))
 }
 
-/// `rd shortcuts` flags.
+/// `dr shortcuts` flags.
 #[derive(Args, Debug, Clone, Default)]
 pub struct ShortcutsArgs {
     /// Write a self-contained HTML cheat sheet here (`.html` / `.htm`).
@@ -209,13 +209,13 @@ pub struct ShortcutsArgs {
     /// Replace an existing `--html` file.
     #[arg(long, requires = "html")]
     pub overwrite: bool,
-    /// Settings file with user overrides (default `~/.config/rune-darkroom/settings.json`).
+    /// Settings file with user overrides (default `~/.config/darkrune/settings.json`).
     #[arg(long, value_name = "FILE")]
     pub settings: Option<PathBuf>,
 }
 
 pub fn cmd_shortcuts(args: ShortcutsArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
-    use rune_editor_core::shortcut_sheet::{
+    use darkrune_core::shortcut_sheet::{
         default_settings_path, load_shortcut_overrides, shortcut_rows, write_shortcuts_html,
     };
     let overrides = args
@@ -318,7 +318,7 @@ pub fn cmd_tool_preset(sub: ToolPresetCmd, opts: &RuntimeOpts) -> Result<u8, Cli
                 .unwrap_or_default()
                 .recipe
                 .curves;
-            let slug = rune_editor_core::sanitize_style_slug(&name)?;
+            let slug = darkrune_core::sanitize_style_slug(&name)?;
             let path = if opts.dry_run {
                 dir.join(format!("{slug}.json"))
             } else {
@@ -335,7 +335,7 @@ pub fn cmd_tool_preset(sub: ToolPresetCmd, opts: &RuntimeOpts) -> Result<u8, Cli
     }
 }
 
-/// `rd style import <file> [--overwrite] [--styles-dir]`.
+/// `dr style import <file> [--overwrite] [--styles-dir]`.
 pub fn cmd_style_import(
     file: &Path,
     overwrite: bool,
@@ -424,8 +424,8 @@ mod tests {
     }
 
     #[test]
-    fn rd_style_import_saves_and_reports_partial_on_rerun() {
-        let root = std::env::temp_dir().join(format!("rd-costyle-cli-{}", std::process::id()));
+    fn dr_style_import_saves_and_reports_partial_on_rerun() {
+        let root = std::env::temp_dir().join(format!("dr-costyle-cli-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("Cli Look.costyle");
@@ -444,7 +444,7 @@ mod tests {
             cmd_style_import(&file, false, Some(dir.clone()), &opts(false)).unwrap(),
             exit_code::OK
         );
-        let style = rune_editor_core::load_user_style_in_dir(&dir, "cli_look").unwrap();
+        let style = darkrune_core::load_user_style_in_dir(&dir, "cli_look").unwrap();
         assert!(style.patch.contrast.is_some());
         // Re-import without --overwrite skips -> partial exit code.
         assert_eq!(
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn tool_preset_list_save_curve_and_edit_merge() {
-        let root = std::env::temp_dir().join(format!("rd-tool-presets-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("dr-tool-presets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let photo = root.join("p.jpg");
@@ -497,7 +497,7 @@ mod tests {
         let merged = merge_edit_tool_presets(None, Some("matte"), Some("expand_range"))
             .unwrap()
             .unwrap();
-        let mut r = rune_editor_core::DevelopRecipe::default();
+        let mut r = darkrune_core::DevelopRecipe::default();
         merged.apply_to(&mut r, None).unwrap();
         assert_eq!(r.curves.rgb[0], [0.0, 0.14]);
         assert!((r.levels.in_black - 0.04).abs() < 1e-6);
@@ -522,9 +522,9 @@ mod tests {
     }
 
     #[test]
-    fn rd_cull_group_similar_reports_stacks() {
+    fn dr_cull_group_similar_reports_stacks() {
         use clap::Parser;
-        let root = std::env::temp_dir().join(format!("rd-group-similar-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("dr-group-similar-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         for (name, bright) in [("a.png", 0u8), ("b.png", 8)] {
@@ -536,7 +536,7 @@ mod tests {
             .unwrap();
         }
         let cli = crate::Cli::try_parse_from([
-            "rd",
+            "dr",
             "cull",
             root.to_str().unwrap(),
             "--group-similar",
@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(code, exit_code::OK);
         // --group-similar conflicts with mutating cull flags.
         assert!(
-            crate::Cli::try_parse_from(["rd", "cull", "x.jpg", "--group-similar", "--pick"])
+            crate::Cli::try_parse_from(["dr", "cull", "x.jpg", "--group-similar", "--pick"])
                 .is_err()
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -587,7 +587,7 @@ mod tests {
         };
         assert!(slideshow_gui_args(&bad).is_err());
         use clap::Parser;
-        assert!(crate::Cli::try_parse_from(["rd", "open", "--interval", "3"]).is_err());
+        assert!(crate::Cli::try_parse_from(["dr", "open", "--interval", "3"]).is_err());
     }
 
     #[test]
@@ -600,7 +600,8 @@ mod tests {
 
     #[test]
     fn shortcuts_html_respects_overwrite_and_settings_overrides() {
-        let dir = std::env::temp_dir().join(format!("rune-cli-shortcuts-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("darkrune-cli-shortcuts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let settings = dir.join("settings.json");

@@ -1,12 +1,12 @@
 //! Golden spiral / golden triangles composition guides: enum parity, orientation algebra, and
 //! registry / RecipePatch round-trips (GUI ↔ CLI ↔ MCP share these paths).
 
-use rune_editor_core::geometry::{
+use darkrune_core::geometry::{
     GRID_ORIENT_FLIP_H, GRID_ORIENT_FLIP_V, GRID_ORIENTATION_MASK, grid_orientation_map,
     rotate_grid_orientation,
 };
-use rune_editor_core::registry::{all_param_descriptors, set_param_by_str};
-use rune_editor_core::{CompositionGrid, DevelopRecipe, RecipePatch, recipe_to_sparse_patch};
+use darkrune_core::registry::{all_param_descriptors, set_param_by_str};
+use darkrune_core::{CompositionGrid, DevelopRecipe, RecipePatch, recipe_to_sparse_patch};
 
 #[test]
 fn grid_slugs_round_trip_and_uniform_packing() {

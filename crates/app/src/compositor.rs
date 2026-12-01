@@ -1,9 +1,9 @@
 //! Rune `Compositor<AppState>` hosting our single-pass linear `Rgba16Float` WGSL develop shader
 //! and real-time image-emitting `rune-light` 2D Radiance Cascades GI + directional bevel lighting.
 
+use darkrune_engine::{DevelopGpuResources, DevelopUniforms};
 use rune::compose::{Compositor, DeviceKey, Frame, is_glyph};
 use rune::render::{Instance, KIND_RECT, Kind};
-use rune_editor_engine::{DevelopGpuResources, DevelopUniforms};
 use rune_light::{LightRenderer, Prim, Scene as LightScene};
 
 use crate::photo_light::PhotoLightRig;
@@ -796,7 +796,7 @@ impl Compositor<AppState> for DarkroomCompositor {
                 layer.inverted.hash(&mut h);
                 layer.masks.len().hash(&mut h);
             }
-            rune_editor_engine::hash_creative_state(&f.rt.state.recipe, &mut h);
+            darkrune_engine::hash_creative_state(&f.rt.state.recipe, &mut h);
             h.finish()
         };
         if light_gpu.last_emission_key != Some(emit_key) {

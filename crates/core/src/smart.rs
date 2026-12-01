@@ -5,7 +5,7 @@
 //! All statistics are measured on the *developed* scene-linear signal
 //! ([`CompiledRecipe::evaluate_pixel_scene_linear`]) of a downscaled linear proxy, i.e. the
 //! same decoded linear data and the same CPU color science the export path uses, so a matched
-//! target renders like the reference in the GUI viewport, `rd export`, and MCP previews.
+//! target renders like the reference in the GUI viewport, `dr export`, and MCP previews.
 //!
 //! - **Brightness:** trimmed mean (`p15..p85`) of `log2` Rec.709 luminance over a midtone mask
 //!   that excludes source-clipped and near-black pixels. A trimmed mean in the log domain is
@@ -16,8 +16,8 @@
 //! - **Solver:** a damped fixed-point iteration re-evaluating the full target recipe, so
 //!   non-linear stages after exposure/WB (contrast, curves, levels, camera profiles) are honoured.
 //!
-//! Results are emitted as a sparse [`RecipePatch`] so every surface (GUI, `rd smart`, MCP
-//! `rune_smart_adjust`) applies them through the normal mutation path.
+//! Results are emitted as a sparse [`RecipePatch`] so every surface (GUI, `dr smart`, MCP
+//! `darkrune_smart_adjust`) applies them through the normal mutation path.
 
 use serde::{Deserialize, Serialize};
 
@@ -272,7 +272,7 @@ pub fn smart_match(
                 residual_balance = Some(d_rg.hypot(d_bg));
                 if d_rg.abs().max(d_bg.abs()) > TOLERANCE {
                     converged = false;
-                    // Inverse of Rune's WB gain model (see `pick_white_balance`):
+                    // Inverse of Darkrune's WB gain model (see `pick_white_balance`):
                     //   Δlog2(R/G) = 0.45·Δtemp + 0.57·Δtint
                     //   Δlog2(B/G) = −0.45·Δtemp + 0.57·Δtint
                     let d_temp = (d_rg - d_bg) / 0.90;

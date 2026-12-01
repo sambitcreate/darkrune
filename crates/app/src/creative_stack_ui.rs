@@ -13,13 +13,13 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use rune::{Cursor, El, Haptic, Spring, Tx, col, el, icon, row, text};
-use rune_editor_core::{
+use darkrune_core::{
     BUILTIN_TEXTURE_SPECS, BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind,
     CreativeLayerOp, CreativeLayerUpdate, CreativeStage, GradientStop, HalftonePattern,
     LightLeakStyle, MAX_CREATIVE_LAYERS, PROCEDURAL_TEXTURE_SPECS, TextureStackMode,
     find_builtin_texture_spec,
 };
+use rune::{Cursor, El, Haptic, Spring, Tx, col, el, icon, row, text};
 use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
@@ -3207,7 +3207,7 @@ pub fn creative_stack_card(s: &AppState, k: &Kit) -> El {
         title: "Effect Layers",
         shortcut: None,
         description: "Non-destructive analog stack combining HDR Linear optics (Halation, Bloom, Lens Blur, Prism) and Display-stage paper textures, grain, film color grades, and borders.",
-        cli_key: "rd fx add / update / reorder  ·  MCP: rune_creative_stack",
+        cli_key: "dr fx add / update / reorder  ·  MCP: darkrune_creative_stack",
         tier: "Studio · Layers",
     };
 

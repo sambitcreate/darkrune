@@ -2,10 +2,10 @@
 //! (`File`, `Edit`, `Image`, `View`, `Window`) with ≤8 scannable top-level items per menu,
 //! clean submenus, and live enabled/checked synchronization.
 
+use darkrune_core::{ALLOWED_PROFILE_EXTENSIONS, ColorTag, InspectorSide};
+use darkrune_decode::SUPPORTED_EXTENSIONS;
 use rune::file_dialog::FileDialogOptions;
 use rune::{MenuItem, Shortcut, Tx};
-use rune_editor_core::{ALLOWED_PROFILE_EXTENSIONS, ColorTag, InspectorSide};
-use rune_editor_decode::SUPPORTED_EXTENSIONS;
 
 use crate::state::{AppState, ProofMargin, ShortcutAction, WorkspaceMode};
 
@@ -192,7 +192,7 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
 
     vec![
         // App menu
-        MenuItem::about("About Rune Darkroom", |s: &mut AppState, _| {
+        MenuItem::about("About Darkrune", |s: &mut AppState, _| {
             s.show_about = true;
         })
         .id("app-about"),

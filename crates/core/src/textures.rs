@@ -1,5 +1,5 @@
 //! Built-in seamless analog texture bank, pure-procedural textures, and safe local user
-//! texture loading (`~/.config/rune-darkroom/textures/`).
+//! texture loading (`~/.config/darkrune/textures/`).
 //!
 //! All 14 built-in tiles follow the `512×512` `R8Unorm` seamless tile contract under
 //! `assets/textures/`. When an asset PNG is present at compile time, `build.rs` embeds it
@@ -27,7 +27,7 @@ pub const MAX_TEXTURE_DIM: u32 = 2048;
 /// Maximum raw PNG file size accepted for user textures (`8 MiB`).
 pub const MAX_USER_TEXTURE_BYTES: usize = 8 * 1024 * 1024;
 
-/// Prefix for user-imported textures stored under `~/.config/rune-darkroom/textures/`.
+/// Prefix for user-imported textures stored under `~/.config/darkrune/textures/`.
 pub const USER_TEXTURE_PREFIX: &str = "user:";
 
 /// Prefix for pure-procedural seamless textures generated analytically.
@@ -438,22 +438,22 @@ pub fn sanitize_texture_slug(name: &str) -> Result<String, CoreError> {
     Ok(slug)
 }
 
-/// Returns the default user textures directory (`~/.config/rune-darkroom/textures`).
+/// Returns the default user textures directory (`~/.config/darkrune/textures`).
 pub fn default_textures_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
-        return PathBuf::from(xdg).join("rune-darkroom").join("textures");
+        return PathBuf::from(xdg).join("darkrune").join("textures");
     }
     if let Some(home) = std::env::var_os("HOME")
         && !home.is_empty()
     {
         return PathBuf::from(home)
             .join(".config")
-            .join("rune-darkroom")
+            .join("darkrune")
             .join("textures");
     }
-    PathBuf::from(".rune-darkroom-textures")
+    PathBuf::from(".darkrune-textures")
 }
 
 /// Returns the static spec for a built-in or procedural texture ID, if recognized.
@@ -798,7 +798,7 @@ impl TextureBank {
     }
 
     fn load_uncached(&self, key: &str, user_dir: Option<&Path>) -> Option<TextureTile> {
-        // 1. User texture under ~/.config/rune-darkroom/textures/<slug>.png
+        // 1. User texture under ~/.config/darkrune/textures/<slug>.png
         if let Some(rest) = key.strip_prefix(USER_TEXTURE_PREFIX) {
             let dir = user_dir
                 .map(PathBuf::from)

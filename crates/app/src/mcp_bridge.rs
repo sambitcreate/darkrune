@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use darkrune_core::{ColorTag, CullFlag, DevelopRecipe, PhotoMeta};
+use darkrune_mcp::{ActiveCanvasSnapshot, McpHostBridge};
 use rune::{AppHandle, Tx};
-use rune_editor_core::{ColorTag, CullFlag, DevelopRecipe, PhotoMeta};
-use rune_editor_mcp::{ActiveCanvasSnapshot, McpHostBridge};
 
 use crate::state::AppState;
 
-/// Host bridge connecting `rune_editor_mcp::LocalMcpServer` to the live `AppState`.
+/// Host bridge connecting `darkrune_mcp::LocalMcpServer` to the live `AppState`.
 pub struct GuiMcpBridge {
     pub handle: AppHandle<AppState>,
     pub shared_canvas: Arc<Mutex<ActiveCanvasSnapshot>>,
@@ -92,8 +92,7 @@ impl McpHostBridge for GuiMcpBridge {
     ) -> Result<bool, String> {
         if !self.allow_live_edits.load(Ordering::Relaxed) {
             return Err(
-                "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP."
-                    .to_owned(),
+                "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.".to_owned(),
             );
         }
 
@@ -267,9 +266,7 @@ impl McpHostBridge for GuiMcpBridge {
                 "The slideshow did not start: no photos match the current catalog filter."
                     .to_owned(),
             ),
-            None => {
-                Err("The Rune Darkroom GUI did not respond to the slideshow request.".to_owned())
-            }
+            None => Err("The Darkrune GUI did not respond to the slideshow request.".to_owned()),
         }
     }
 

@@ -35,10 +35,7 @@ fn resolve_dark_and_window_color_scheme_matrix() {
 
 #[test]
 fn atomic_merge_write_preserves_sibling_keys_and_roundtrips() {
-    let dir = std::env::temp_dir().join(format!(
-        "rune-darkroom-appearance-test-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("darkrune-appearance-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("settings.json");
@@ -107,7 +104,7 @@ fn atomic_merge_write_preserves_sibling_keys_and_roundtrips() {
 
 #[test]
 fn corrupt_missing_and_partial_json_fallback_gracefully() {
-    let missing = std::env::temp_dir().join("rune-darkroom-nonexistent-settings-xyz.json");
+    let missing = std::env::temp_dir().join("darkrune-nonexistent-settings-xyz.json");
     assert_eq!(
         UiAppearanceConfig::load_from(&missing),
         UiAppearanceConfig::default()

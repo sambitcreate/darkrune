@@ -1,9 +1,9 @@
-//! MCP `rune_edit_photo` picker arguments (2026-11 parity wave 3): `curve_pick`
+//! MCP `darkrune_edit_photo` picker arguments (2026-11 parity wave 3): `curve_pick`
 //! (Capture One "Pick Curve Point"). All inputs are untrusted and strictly bounds-checked.
 
-use rune_editor_core::DevelopRecipe;
-use rune_editor_core::curve_pick::{CurvePickChannel, pick_curve_point_for_recipe};
-use rune_editor_decode::{LinearImage, sample_raw_linear_rgb_at_uv};
+use darkrune_core::DevelopRecipe;
+use darkrune_core::curve_pick::{CurvePickChannel, pick_curve_point_for_recipe};
+use darkrune_decode::{LinearImage, sample_raw_linear_rgb_at_uv};
 use serde_json::{Map, Value, json};
 
 use crate::protocol::tool_err;

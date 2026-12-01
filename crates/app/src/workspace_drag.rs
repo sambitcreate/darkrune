@@ -3,8 +3,8 @@
 
 use std::f64::consts::TAU;
 
+use darkrune_core::{ToolbarItemId, WorkspaceLayoutConfig};
 use rune::{Haptic, Tx};
-use rune_editor_core::{ToolbarItemId, WorkspaceLayoutConfig};
 
 use super::{ActiveInspectorPanel, reorder_vec};
 use crate::state::AppState;

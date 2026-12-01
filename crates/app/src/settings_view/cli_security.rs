@@ -1,7 +1,7 @@
 //! Settings Sections 6–7 (`CLI & Agent Skill` and `Security & Storage`).
 
+use darkrune_mcp::McpSettings;
 use rune::{El, col, icon, row, text};
-use rune_editor_mcp::McpSettings;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip};
@@ -12,14 +12,14 @@ use crate::ui::{
 };
 use crate::widgets::info_badge;
 
-use super::{recessed_code_block, resolve_rd_binary_display, section_header, settings_row};
+use super::{recessed_code_block, resolve_dr_binary_display, section_header, settings_row};
 
 pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
     let k = &theme.kit;
-    let rd_path = resolve_rd_binary_display();
-    let param_count = rune_editor_core::all_param_descriptors().len();
+    let dr_path = resolve_dr_binary_display();
+    let param_count = darkrune_core::all_param_descriptors().len();
     let examples = format!(
-        "# Discover all {param_count} GUI-synced develop parameters\n{rd_path} schema recipe\n\n# Analyze tone, Lab cast, skin tones & sharpness\n{rd_path} analyze ./shoot --ndjson\n\n# Apply preset blend + targeted nudges non-destructively\n{rd_path} edit photo.ARW --preset classic_chrome --mix 0.8 --set highlights=-0.35\n\n# Verify CIEDE2000 & highlight clipping guardrails\n{rd_path} diff photo.ARW --assert max_highlight_clip_pct=0.5\n\n# Run headless Streamable HTTP MCP from terminal\n{rd_path} mcp --http --port {}",
+        "# Discover all {param_count} GUI-synced develop parameters\n{dr_path} schema recipe\n\n# Analyze tone, Lab cast, skin tones & sharpness\n{dr_path} analyze ./shoot --ndjson\n\n# Apply preset blend + targeted nudges non-destructively\n{dr_path} edit photo.ARW --preset classic_chrome --mix 0.8 --set highlights=-0.35\n\n# Verify CIEDE2000 & highlight clipping guardrails\n{dr_path} diff photo.ARW --assert max_highlight_clip_pct=0.5\n\n# Run headless Streamable HTTP MCP from terminal\n{dr_path} mcp --http --port {}",
         s.mcp_settings.port
     );
     let copy_examples = examples.clone();
@@ -28,7 +28,7 @@ pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
     let header = section_header(
         theme,
         "CLI & Agent Skill",
-        "1:1 parity between the 120 Hz Metal GUI, `rd` CLI, and local MCP server.",
+        "1:1 parity between the 120 Hz Metal GUI, `dr` CLI, and local MCP server.",
         Some(
             StudioBadge::new(format!("{param_count} synced params"))
                 .tone(StudioBadgeTone::Neutral)
@@ -40,16 +40,16 @@ pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
     let cli_tip = InfoTip {
         title: "1:1 GUI ↔ CLI ↔ MCP Parity",
         shortcut: None,
-        description: "Every slider, preset, geometry option, and layer parameter is registered in `crates/core/src/registry.rs`, keeping GUI, `rd` CLI, and MCP strictly synchronized.",
-        cli_key: "rd schema recipe  ·  rd cli search <query>",
+        description: "Every slider, preset, geometry option, and layer parameter is registered in `crates/core/src/registry.rs`, keeping GUI, `dr` CLI, and MCP strictly synchronized.",
+        cli_key: "dr schema recipe  ·  dr cli search <query>",
         tier: "Settings · CLI",
     };
 
     let skill_tip = InfoTip {
         title: "Agent Skill Discovery",
         shortcut: None,
-        description: "Point Antigravity, Claude Code, OpenCode, or Codex to `skills/rune-darkroom/SKILL.md` for the full Analyze → Edit → Preview → CIEDE2000 Diff → Export loop.",
-        cli_key: "skills/rune-darkroom/SKILL.md",
+        description: "Point Antigravity, Claude Code, OpenCode, or Codex to `skills/darkrune/SKILL.md` for the full Analyze → Edit → Preview → CIEDE2000 Diff → Export loop.",
+        cli_key: "skills/darkrune/SKILL.md",
         tier: "Settings · Skill",
     };
 
@@ -70,7 +70,7 @@ pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
                                 .a11y_hidden(),
                         )
                         .child(
-                            text("Headless CLI (rd)")
+                            text("Headless CLI (dr)")
                                 .font(ty::control_label_medium(k))
                                 .color(theme.ink),
                         )
@@ -110,7 +110,7 @@ pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
             "Official Agent Skill Path",
             skill_tip,
             s.hovered_info,
-            text("skills/rune-darkroom/SKILL.md")
+            text("skills/darkrune/SKILL.md")
                 .font(ty::mono_compact(k))
                 .color(theme.accent),
         ))
@@ -122,12 +122,12 @@ pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
                 .justify_between()
                 .gap(space::CARD_GAP)
                 .child(
-                    text("Resolved `rd` Binary")
+                    text("Resolved `dr` Binary")
                         .font(ty::control_label(k))
                         .color(theme.ink_muted),
                 )
                 .child(
-                    text(rd_path)
+                    text(dr_path)
                         .font(ty::mono_compact(k))
                         .color(theme.ink)
                         .truncate_fade(),
@@ -150,7 +150,7 @@ pub(super) fn security_section(s: &AppState, theme: &StudioTheme) -> El {
     let k = &theme.kit;
     let config_path = McpSettings::config_path()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "~/.config/rune-darkroom/settings.json".to_owned());
+        .unwrap_or_else(|| "~/.config/darkrune/settings.json".to_owned());
 
     let header = section_header(
         theme,
@@ -177,7 +177,7 @@ pub(super) fn security_section(s: &AppState, theme: &StudioTheme) -> El {
         title: "Inviolable Originals & ⌘Z Undo",
         shortcut: Some("⌘Z"),
         description: "Source RAW/raster originals are never overwritten (`guard_not_source`, RAW extension blocklist, atomic temp-dotfile + sync_all + rename sidecars).",
-        cli_key: "guard_not_source  ·  *.rune-edit.json atomic writes",
+        cli_key: "guard_not_source  ·  *.darkrune-edit.json atomic writes",
         tier: "Security · Storage",
     };
 

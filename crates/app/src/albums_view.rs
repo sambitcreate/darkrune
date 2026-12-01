@@ -1,16 +1,16 @@
-//! Meta-tab Smart Albums & faceted filter card (GUI surface of `rd facets` / `rd album` /
-//! MCP `rune_albums`).
+//! Meta-tab Smart Albums & faceted filter card (GUI surface of `dr facets` / `dr album` /
+//! MCP `darkrune_albums`).
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-use rune::{El, TextEdit, Tx, col, row, text};
-use rune_editor_core::albums::{
+use darkrune_core::albums::{
     AlbumRule, Facets, MatchMode, PhotoFacts, SessionSettings, SmartAlbum, compute_facets,
 };
-use rune_editor_core::{CullFilter, ToolCardId};
-use rune_editor_decode::facets::photo_facts_with_meta;
+use darkrune_core::{CullFilter, ToolCardId};
+use darkrune_decode::facets::photo_facts_with_meta;
+use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::state::{AppState, InfoTip};
@@ -90,7 +90,7 @@ pub fn set_album_filter_tx(
     s.sync_window_state(tx);
 }
 
-/// Loads Smart Albums from the session folder's `.rune-session.json`.
+/// Loads Smart Albums from the session folder's `.darkrune-session.json`.
 pub fn reload_albums(s: &mut AppState) {
     let folder = s.catalog.folder.clone();
     s.albums.loaded_for = folder.clone();
@@ -133,7 +133,7 @@ pub fn save_current_filters_tx(s: &mut AppState, tx: &mut Tx) {
     let mut rules = Vec::new();
     match s.catalog.filter {
         CullFilter::All => {}
-        CullFilter::PicksOnly => rules.push(AlbumRule::Flag(rune_editor_core::CullFlag::Pick)),
+        CullFilter::PicksOnly => rules.push(AlbumRule::Flag(darkrune_core::CullFlag::Pick)),
         CullFilter::MinRating(r) => rules.push(AlbumRule::MinRating(r)),
     }
     if let Some(tag) = s.catalog.color_tag_filter {
@@ -388,7 +388,7 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
             title: "Smart Albums & Facets",
             shortcut: None,
             description: "Save live rule-based Smart Albums from your current filters and explore EXIF camera, rating, orientation, and keyword facets.",
-            cli_key: "rd album  ·  rd facets  ·  MCP: rune_albums",
+            cli_key: "dr album  ·  dr facets  ·  MCP: darkrune_albums",
             tier: "Tier 1 · Info",
         },
         None,

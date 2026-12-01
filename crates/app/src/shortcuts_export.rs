@@ -1,12 +1,12 @@
 //! Settings → Keyboard Shortcuts → **Export Shortcuts…**: writes the shared
-//! `rune_editor_core::shortcut_sheet` HTML cheat sheet (same output as
-//! `rd shortcuts --html` and MCP `rune_interop` `shortcuts`) with the live custom bindings.
+//! `darkrune_core::shortcut_sheet` HTML cheat sheet (same output as
+//! `dr shortcuts --html` and MCP `darkrune_interop` `shortcuts`) with the live custom bindings.
 
 use std::path::{Path, PathBuf};
 
+use darkrune_core::shortcut_sheet::{shortcut_rows, write_shortcuts_html};
 use rune::file_dialog::FileDialogOptions;
 use rune::{El, Tx};
-use rune_editor_core::shortcut_sheet::{shortcut_rows, write_shortcuts_html};
 
 use crate::state::{AppState, ShortcutAction};
 use crate::tokens;
@@ -28,7 +28,7 @@ pub fn export_shortcuts_button() -> El {
 pub fn trigger_export_shortcuts_dialog(tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Export Keyboard Shortcuts".into(),
-        file_name: Some("Rune Darkroom Shortcuts.html".to_owned()),
+        file_name: Some("Darkrune Shortcuts.html".to_owned()),
         ..Default::default()
     }
     .filter("HTML Page", &["html", "htm"]);
@@ -120,7 +120,7 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::state::ShortcutAction;
-    use rune_editor_core::shortcut_sheet::CUSTOMIZABLE_SHORTCUTS;
+    use darkrune_core::shortcut_sheet::CUSTOMIZABLE_SHORTCUTS;
 
     #[test]
     fn core_sheet_mirrors_app_shortcut_actions() {

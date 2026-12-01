@@ -2,16 +2,16 @@
 //! Copy / Paste Metadata to the filtered selection, and opt-in `.xmp` sidecar sync.
 //!
 //! The editor buffers text edits in [`MetadataEditor`] and commits them through the same
-//! core `MetaPatch` / `apply_meta_patch` path used by `rd meta` and MCP `rune_metadata`.
+//! core `MetaPatch` / `apply_meta_patch` path used by `dr meta` and MCP `darkrune_metadata`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_editor_core::{
+use darkrune_core::{
     EditActor, IPTC_FIELDS, IptcMeta, MetaCopyOptions, MetaPatch, MetaWriteOptions, PhotoMeta,
     ToolCardId, apply_meta_patch, apply_meta_patch_to_file, copy_patch_from,
 };
+use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 use rune_theme_opencode::icons;
 
@@ -35,7 +35,7 @@ pub struct MetadataEditor {
     /// Cached Batch Rename preview lines (refreshed on template edits / photo switches).
     pub rename_preview: Vec<String>,
     /// The metadata the buffers were loaded from: only fields typed away from it are written,
-    /// so an apply / auto-save never reverts fields an agent or `rd meta` changed meanwhile.
+    /// so an apply / auto-save never reverts fields an agent or `dr meta` changed meanwhile.
     pub baseline: IptcMeta,
 }
 
@@ -143,8 +143,8 @@ pub fn reload_entry_metadata(s: &mut AppState, path: &Path, disk: &PhotoMeta) ->
     changed
 }
 
-/// Metadata-only update of `path`'s sidecar through the same core path as `rd meta` / MCP
-/// `rune_metadata`: the patch is applied to the ON-DISK sidecar (recipe, revision, history and
+/// Metadata-only update of `path`'s sidecar through the same core path as `dr meta` / MCP
+/// `darkrune_metadata`: the patch is applied to the ON-DISK sidecar (recipe, revision, history and
 /// variants preserved), then only `iptc` / `revision` / `history` are merged back into matching
 /// catalog entries, so a dirty, unsaved develop recipe is never persisted as a side effect.
 fn write_meta_patch(s: &mut AppState, path: &Path, patch: &MetaPatch) -> Result<bool, String> {
@@ -504,7 +504,7 @@ fn filtered_paths(s: &AppState) -> Vec<PathBuf> {
 
 /// Renames every photo in the filtered view using the Batch Rename template.
 pub fn batch_rename_filtered_tx(s: &mut AppState, tx: &mut Tx) {
-    use rune_editor_decode::rename::{apply_batch_rename, plan_batch_rename};
+    use darkrune_decode::rename::{apply_batch_rename, plan_batch_rename};
     if s.demo_mode {
         s.meta_editor.status = Some("Batch Rename is unavailable for the demo session".to_owned());
         return;
@@ -539,7 +539,7 @@ pub fn refresh_rename_preview(s: &mut AppState) {
         return;
     }
     let paths = filtered_paths(s);
-    s.meta_editor.rename_preview = match rune_editor_decode::rename::plan_batch_rename(
+    s.meta_editor.rename_preview = match darkrune_decode::rename::plan_batch_rename(
         &paths[..paths.len().min(3)],
         &s.meta_editor.rename_edit.text,
         1,
@@ -604,7 +604,7 @@ pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
             title: "Batch Rename",
             shortcut: None,
             description: "Rename filtered session photos and companion sidecars safely using token templates with live preview.",
-            cli_key: "rd rename --template '{ImageName}_{Counter}'",
+            cli_key: "dr rename --template '{ImageName}_{Counter}'",
             tier: "Tier 1 · Info",
         },
         None,
@@ -761,7 +761,7 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
             title: "IPTC Metadata & Keywords",
             shortcut: None,
             description: "Edit non-destructive IPTC title, creator, copyright, location, and hierarchical keywords with optional .xmp sidecar sync.",
-            cli_key: "rd meta  ·  MCP: rune_metadata",
+            cli_key: "dr meta  ·  MCP: darkrune_metadata",
             tier: "Tier 0 · Info",
         },
         None,
@@ -775,8 +775,8 @@ pub fn scene_metadata(s: &mut AppState) {
     if let Some(meta) = s.catalog.active_meta_mut() {
         meta.iptc.title = "Alpine Twilight".to_owned();
         meta.iptc.headline = "Last light over the ridge".to_owned();
-        meta.iptc.creator = "Rune Studio".to_owned();
-        meta.iptc.copyright = "© 2026 Rune Studio".to_owned();
+        meta.iptc.creator = "Darkrune Studio".to_owned();
+        meta.iptc.copyright = "© 2026 Darkrune Studio".to_owned();
         meta.iptc.city = "Zermatt".to_owned();
         meta.iptc.country = "Switzerland".to_owned();
         meta.iptc.add_keyword("Places|Europe|Switzerland|Zermatt");
@@ -786,10 +786,10 @@ pub fn scene_metadata(s: &mut AppState) {
     on_photo_switch(s);
     s.meta_editor.clipboard = Some(active_iptc(s));
     refresh_rename_preview(s);
-    s.albums.albums = vec![rune_editor_core::albums::SmartAlbum {
+    s.albums.albums = vec![darkrune_core::albums::SmartAlbum {
         name: "Five Stars".to_owned(),
-        match_mode: rune_editor_core::albums::MatchMode::All,
-        rules: vec![rune_editor_core::albums::AlbumRule::MinRating(5)],
+        match_mode: darkrune_core::albums::MatchMode::All,
+        rules: vec![darkrune_core::albums::AlbumRule::MinRating(5)],
     }];
     crate::albums_view::compute_facets_now(s);
 }
@@ -857,7 +857,7 @@ mod tests {
         assert!((entry.recipe.exposure - (saved_exposure + 1.5)).abs() < 1e-6);
 
         // Typed-but-unapplied fields are auto-applied to the outgoing photo on switch, without
-        // reverting a field `rd meta` changed on disk meanwhile.
+        // reverting a field `dr meta` changed on disk meanwhile.
         s.meta_editor.fields[0] = TextEdit::new("Typed, never applied");
         let mut external = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
         external.iptc.city = "Paris".to_owned();
@@ -898,7 +898,7 @@ mod tests {
         s.recipe.exposure += 1.0;
         assert_eq!(s.catalog.entries[0].meta.revision, 0);
 
-        // `rd meta` / `rd cull` write while the GUI holds the photo open.
+        // `dr meta` / `dr cull` write while the GUI holds the photo open.
         let mut external = PhotoMeta::default();
         external.iptc.creator = "CLI".to_owned();
         external.rating = 4;
@@ -907,7 +907,7 @@ mod tests {
 
         s.autosave_dirty_entry_sidecar(0);
         let disk = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
-        assert_eq!(disk.iptc.creator, "CLI", "GUI autosave clobbered rd meta");
+        assert_eq!(disk.iptc.creator, "CLI", "GUI autosave clobbered dr meta");
         assert_eq!(disk.rating, 4);
         assert!((disk.recipe.exposure - s.recipe.exposure).abs() < 1e-6);
         assert!(disk.revision > ext_rev);
@@ -915,7 +915,7 @@ mod tests {
         assert_eq!(s.catalog.entries[0].meta.revision, disk.revision);
         assert!(!s.is_dirty());
 
-        // `rd rename` moved the photo: no orphan sidecar under the old name.
+        // `dr rename` moved the photo: no orphan sidecar under the old name.
         std::fs::rename(&a, dir.join("c.jpg")).unwrap();
         s.recipe.exposure += 0.5;
         s.autosave_dirty_entry_sidecar(0);
@@ -959,7 +959,7 @@ mod tests {
         let mut s = AppState::default();
         s.catalog.entries = ["/tmp/rs-a.jpg", "/tmp/rs-b.jpg"]
             .iter()
-            .map(|p| rune_editor_core::SessionEntry::new(PathBuf::from(p), Default::default()))
+            .map(|p| darkrune_core::SessionEntry::new(PathBuf::from(p), Default::default()))
             .collect();
         s.catalog.active_index = Some(0);
         s.similar.enabled = true;
@@ -988,7 +988,7 @@ mod tests {
         let photo = canon_dir.join("a.jpg");
         std::fs::write(&photo, b"x").unwrap();
         let mut s = AppState::default();
-        s.catalog.entries = vec![rune_editor_core::SessionEntry::new(
+        s.catalog.entries = vec![darkrune_core::SessionEntry::new(
             photo.clone(),
             Default::default(),
         )];

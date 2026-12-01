@@ -1,15 +1,15 @@
-//! Shared "Group Similar" fingerprinting for GUI, `rd cull --group-similar`, and MCP
-//! `rune_interop` `group_similar`: fast 64 px thumbnails → dHash, EXIF `DateTimeOriginal`
+//! Shared "Group Similar" fingerprinting for GUI, `dr cull --group-similar`, and MCP
+//! `darkrune_interop` `group_similar`: fast 64 px thumbnails → dHash, EXIF `DateTimeOriginal`
 //! (falling back to file modification time) → capture seconds, then
-//! [`rune_editor_core::similarity::group_similar`].
+//! [`darkrune_core::similarity::group_similar`].
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use rayon::prelude::*;
-use rune_editor_core::similarity::{
+use darkrune_core::similarity::{
     SimilarityItem, SimilarityOptions, dhash_rgba8, group_similar, parse_exif_datetime,
 };
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::exif::extract_exif_from_path;

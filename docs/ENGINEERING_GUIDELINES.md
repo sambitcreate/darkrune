@@ -1,12 +1,12 @@
-# Rune Darkroom — Engineering & Security Guidelines
+# Darkrune — Engineering & Security Guidelines
 
-This document is the authoritative engineering, color-pipeline, data-integrity, and security standard for **Rune Darkroom** (`rune-editor`). All pull requests and automated agent changes must adhere to these invariants.
+This document is the authoritative engineering, color-pipeline, data-integrity, and security standard for **Darkrune** (`darkrune`). All pull requests and automated agent changes must adhere to these invariants.
 
 ---
 
 ## 1. GUI ↔ CLI ↔ MCP 1:1 Parity Contract
 
-Rune Darkroom exposes the exact same develop engine across three surfaces: the 120Hz desktop GUI (`crates/app`), the `rd` CLI (`crates/cli`), and the local MCP server (`crates/mcp`). Parity is enforced by construction:
+Darkrune exposes the exact same develop engine across three surfaces: the 120Hz desktop GUI (`crates/app`), the `dr` CLI (`crates/cli`), and the local MCP server (`crates/mcp`). Parity is enforced by construction:
 
 - **Single-source parameter registry (`crates/core/src/registry.rs`):**
   - Every top-level scalar develop slider MUST be declared in `SCALAR_PARAMS` with its canonical `id`, bounds (`min`/`max`), default, step, unit, group, and accessors.
@@ -20,7 +20,7 @@ Rune Darkroom exposes the exact same develop engine across three surfaces: the 1
 - **Single choke-point live GUI ↔ MCP sync:**
   - `AppState::sync_window_state` is the single choke point that calls `sync_mcp_canvas_snapshot()`, ensuring every GUI action (sliders, crop/geometry, ratings, cull flags, photo switches) immediately updates the shared MCP snapshot.
 - **Agent skill documentation:**
-  - Any new develop parameter, preset, geometry option, CLI subcommand, or MCP tool/argument MUST be reflected in [`skills/rune-darkroom/SKILL.md`](../skills/rune-darkroom/SKILL.md).
+  - Any new develop parameter, preset, geometry option, CLI subcommand, or MCP tool/argument MUST be reflected in [`skills/darkrune/SKILL.md`](../skills/darkrune/SKILL.md).
 
 ---
 
@@ -35,7 +35,7 @@ What the photographer sees in the 120Hz Metal/`wgpu` viewport MUST match every C
     3. **Step 11 — Vignette** & **Step 12 — Film grain:** compute grain's midtone mask `t` from post-vignette `rgb` in both `develop.wgsl` and `export.rs`.
     4. **Geometry & resampling:** crop, straighten, 90° rotation, flip, and Catmull-Rom / high-quality resampling (never nearest-neighbor point sampling for previews).
 - **Zero duplicated CPU render loops:**
-  - GUI `Export…`, `rd export`, `rd preview`, `rd batch run`, and MCP `rune_preview_photo` (`export_image_to_jpeg_vec`) MUST all route through `crates/decode/src/export.rs`.
+  - GUI `Export…`, `dr export`, `dr preview`, `dr batch run`, and MCP `darkrune_preview_photo` (`export_image_to_jpeg_vec`) MUST all route through `crates/decode/src/export.rs`.
 - **WGSL safety & automated guards:**
   - Never rely on lazy evaluation in WGSL `select(a, b, cond)` — guard denominators (e.g., `w.xy / max(len, 1e-6)` in `clamp_wheel`) and pass `.clamped()` wheels from `DevelopUniforms::build`.
   - Keep automated parity tests passing: `gpu_shader_compiles_and_matches_cpu_color_science` in `crates/engine` plus spatial-detail and JPEG-preview parity tests in `crates/decode`.
@@ -47,17 +47,17 @@ What the photographer sees in the 120Hz Metal/`wgpu` viewport MUST match every C
 Photographers' original RAW and raster files are inviolable.
 
 - **Inviolable originals (`guard_not_source` + RAW blocklist):**
-  - Source files are never modified in place. Every export and preview disk write MUST call the shared `rune_editor_decode::guard_not_source(src, dest)` (which canonicalizes existing parent directories even when `dest` does not exist yet or traverses symlinks) and reject any destination whose extension is in `RAW_EXTENSIONS`.
+  - Source files are never modified in place. Every export and preview disk write MUST call the shared `darkrune_decode::guard_not_source(src, dest)` (which canonicalizes existing parent directories even when `dest` does not exist yet or traverses symlinks) and reject any destination whose extension is in `RAW_EXTENSIONS`.
 - **Collision-free batch exports:**
-  - Multi-photo exports (`rd export`) MUST pre-compute all `(src, dest)` pairs before parallel execution and fail fast (`DUPLICATE_OUTPUT_PATH`) on stem collisions (e.g., `RAW+JPEG` pairs or `--recursive` subfolders with identical filenames).
+  - Multi-photo exports (`dr export`) MUST pre-compute all `(src, dest)` pairs before parallel execution and fail fast (`DUPLICATE_OUTPUT_PATH`) on stem collisions (e.g., `RAW+JPEG` pairs or `--recursive` subfolders with identical filenames).
 - **Atomic writes (`temp dotfile` → `sync_all` → `rename`):**
-  - All `.rune-edit.json` sidecar writes and rendered image exports MUST write to a sibling hidden temporary file, call `sync_all()`, and atomically `rename()` to the final path.
+  - All `.darkrune-edit.json` sidecar writes and rendered image exports MUST write to a sibling hidden temporary file, call `sync_all()`, and atomically `rename()` to the final path.
 - **Monotonic `PhotoMeta.revision` & provenance `history`:**
   - Always advance in-memory `revision` in place on save (`save_sidecar_in_place`, `save_sidecar_checked_in_place`, `SessionCatalog::save_entry_sidecar_mut`).
-  - Live MCP edits targeting a real file (`path` omitted while a disk photo is open in the GUI) MUST load existing `.rune-edit.json` metadata first so prior `revision` and `history` entries are preserved rather than wiped to `revision: 1`, and MUST resync GUI `saved_recipe` and `active_meta` so dirty state stays accurate.
-  - Batch pipelines (`rd batch run`) MUST persist sidecars whenever either develop recipe fields OR photo metadata (`rating` / `flag`) changed.
+  - Live MCP edits targeting a real file (`path` omitted while a disk photo is open in the GUI) MUST load existing `.darkrune-edit.json` metadata first so prior `revision` and `history` entries are preserved rather than wiped to `revision: 1`, and MUST resync GUI `saved_recipe` and `active_meta` so dirty state stays accurate.
+  - Batch pipelines (`dr batch run`) MUST persist sidecars whenever either develop recipe fields OR photo metadata (`rating` / `flag`) changed.
 - **Dirty session auto-save on photo switch:**
-  - In folder sessions (`!demo_mode`), switching photos (`select_next_photo_tx`, `select_prev_photo_tx`, `select_catalog_index_tx`) MUST auto-save dirty `.rune-edit.json` sidecars before loading the next frame so edits are never silently lost across navigation or `⌘W`.
+  - In folder sessions (`!demo_mode`), switching photos (`select_next_photo_tx`, `select_prev_photo_tx`, `select_catalog_index_tx`) MUST auto-save dirty `.darkrune-edit.json` sidecars before loading the next frame so edits are never silently lost across navigation or `⌘W`.
 - **Symlink-safe directory traversal:**
   - Recursive folder scans (`crates/decode/src/folder.rs`) MUST skip directory symlinks (`file_type()?.is_symlink()`) and enforce `MAX_SCAN_DEPTH` (`32`) to prevent symlink-cycle stack overflow or OOM.
 
@@ -84,7 +84,7 @@ The embedded MCP server runs on the user's workstation and handles untrusted/pro
   - Track `sessions_issued` so `DELETE /mcp` removing the last active session never falls into an `is_empty()` bypass — any subsequent request using a deleted session ID MUST return `404 Not Found`.
   - Validate incoming `MCP-Protocol-Version` headers (`400 Bad Request` on unsupported versions) and verify `jsonrpc == "2.0"` (`-32600`).
 - **Prompt-injection safe `out` paths:**
-  - `rune_preview_photo` and `rune_cull_or_export` MUST restrict `out` to safe raster extensions (`.jpg`, `.jpeg`, `.png`, `.tif`, `.tiff`, `.webp`), reject `RAW_EXTENSIONS` and source-file paths via `guard_not_source`, and default to `overwrite: false` (refusing to overwrite existing files unless `overwrite: true` is explicitly provided).
+  - `darkrune_preview_photo` and `darkrune_cull_or_export` MUST restrict `out` to safe raster extensions (`.jpg`, `.jpeg`, `.png`, `.tif`, `.tiff`, `.webp`), reject `RAW_EXTENSIONS` and source-file paths via `guard_not_source`, and default to `overwrite: false` (refusing to overwrite existing files unless `overwrite: true` is explicitly provided).
 
 ---
 
@@ -124,7 +124,7 @@ For any UI, layout, theme, or shader change, also verify headless GPU renders ac
 
 ```bash
 for scene in default color tone-curve split filmstrip; do
-  cargo run --release -p rune-editor -- --chrome --snap "/tmp/rune-${scene}.png" --scene "$scene"
+  cargo run --release -p darkrune -- --chrome --snap "/tmp/darkrune-${scene}.png" --scene "$scene"
 done
-rm -f /tmp/rune-{default,color,tone-curve,split,filmstrip}.png
+rm -f /tmp/darkrune-{default,color,tone-curve,split,filmstrip}.png
 ```

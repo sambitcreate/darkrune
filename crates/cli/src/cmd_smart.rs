@@ -1,10 +1,9 @@
-//! `rd smart` — Capture One-style Smart Adjustments (match exposure / WB to a reference photo).
+//! `dr smart` — Capture One-style Smart Adjustments (match exposure / WB to a reference photo).
 
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use rayon::prelude::*;
-use rune_editor_core::{
+use darkrune_core::{
     DevelopRecipe, EditActor, PhotoMeta, RecipePatch,
     auto_adjust::{
         AnalysisImage, AutoAdjustOutcome, AutoAdjustSettings, AutoTool, LevelsPickChannel,
@@ -14,18 +13,19 @@ use rune_editor_core::{
     smart::{SmartAdjustOptions, SmartReference, smart_match, smart_reference},
     temperature_to_kelvin,
 };
-use rune_editor_decode::{load_file_proxy, sample_raw_linear_rgb_at_uv};
+use darkrune_decode::{load_file_proxy, sample_raw_linear_rgb_at_uv};
+use rayon::prelude::*;
 use serde_json::{Value, json};
 
 use crate::{CliError, RuntimeOpts, emit_ok, exit_code};
 
-/// Runs `rd edit --auto …` modes on `img` (configurable `all` via `--auto-tools` or
+/// Runs `dr edit --auto …` modes on `img` (configurable `all` via `--auto-tools` or
 /// `settings.json → auto_adjust`) and applies the resulting patch to `recipe`.
 pub fn apply_cli_auto(
     recipe: &mut DevelopRecipe,
     modes: &[String],
     auto_tools: &[String],
-    img: &rune_editor_decode::LinearImage,
+    img: &darkrune_decode::LinearImage,
     src_dims: Option<[u32; 2]>,
 ) -> Result<AutoAdjustOutcome, CliError> {
     let settings = AutoAdjustSettings::load();
@@ -54,7 +54,7 @@ pub fn apply_cli_auto(
     Ok(outcome)
 }
 
-/// Maximum number of target photos per `rd smart` invocation (bounds memory & runtime).
+/// Maximum number of target photos per `dr smart` invocation (bounds memory & runtime).
 pub const MAX_SMART_TARGETS: usize = 2000;
 
 #[derive(Args, Debug)]
@@ -81,7 +81,7 @@ pub struct SmartArgs {
     #[arg(long)]
     pub force: bool,
     /// Agent name recorded in sidecar history.
-    #[arg(long, default_value = "rd-smart")]
+    #[arg(long, default_value = "dr-smart")]
     pub agent: String,
 }
 
@@ -115,12 +115,12 @@ pub fn cmd_smart(
         .collect();
     if targets.is_empty() {
         return Err(CliError::not_found(
-            "No supported target photos (other than the reference) for `rd smart`.",
+            "No supported target photos (other than the reference) for `dr smart`.",
         ));
     }
     if targets.len() > MAX_SMART_TARGETS {
         return Err(CliError::validation(format!(
-            "`rd smart` accepts at most {MAX_SMART_TARGETS} targets (got {})",
+            "`dr smart` accepts at most {MAX_SMART_TARGETS} targets (got {})",
             targets.len()
         )));
     }
@@ -223,7 +223,7 @@ fn smart_one(
                 name: args.agent.clone(),
                 job_id: None,
             },
-            format!("rd smart: matched {}", args.reference.display()),
+            format!("dr smart: matched {}", args.reference.display()),
             diffs.clone(),
             Some(before),
         );
@@ -250,7 +250,7 @@ fn smart_one(
     }))
 }
 
-/// `rd levels` — Levels Shadow/Highlight eyedroppers, Target Levels, and configurable Auto Levels.
+/// `dr levels` — Levels Shadow/Highlight eyedroppers, Target Levels, and configurable Auto Levels.
 #[derive(Subcommand, Debug)]
 pub enum LevelsCmd {
     /// Set Levels black/white points by sampling the photo at normalised `x,y` (0..1, cropped
@@ -276,7 +276,7 @@ pub enum LevelsCmd {
         #[arg(long)]
         force: bool,
         /// Agent name recorded in sidecar history.
-        #[arg(long, default_value = "rd-levels")]
+        #[arg(long, default_value = "dr-levels")]
         agent: String,
     },
     /// Auto Levels with a configurable clip threshold (default: `settings.json → auto_adjust`).
@@ -290,7 +290,7 @@ pub enum LevelsCmd {
         #[arg(long)]
         force: bool,
         /// Agent name recorded in sidecar history.
-        #[arg(long, default_value = "rd-levels")]
+        #[arg(long, default_value = "dr-levels")]
         agent: String,
     },
 }
@@ -322,7 +322,7 @@ pub(crate) fn persist_change(
     before: DevelopRecipe,
     summary: String,
     ctx: &PersistCtx,
-) -> Result<Vec<rune_editor_core::FieldDiff>, CliError> {
+) -> Result<Vec<darkrune_core::FieldDiff>, CliError> {
     meta.recipe = meta.recipe.clone().sanitized();
     let diffs = recipe_field_diffs(&before, &meta.recipe);
     if !diffs.is_empty() {
@@ -391,7 +391,7 @@ pub fn cmd_levels(cmd: LevelsCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
             }
             .apply_to(&mut meta.recipe, Some([img.width, img.height]))?;
             let diffs =
-                persist_change(&photo, &mut meta, before, "rd levels pick".to_owned(), &ctx)?;
+                persist_change(&photo, &mut meta, before, "dr levels pick".to_owned(), &ctx)?;
             emit_ok(
                 opts,
                 "levels.pick",
@@ -450,7 +450,7 @@ pub fn cmd_levels(cmd: LevelsCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                 );
                 out.patch.apply_to(&mut meta.recipe, None)?;
                 let summary = format!(
-                    "rd levels auto ({:.2}% clip)",
+                    "dr levels auto ({:.2}% clip)",
                     f32::from(settings.levels_clip_bps) / 100.0
                 );
                 let diffs = persist_change(photo, &mut meta, before, summary, &ctx)?;
@@ -479,10 +479,10 @@ pub fn cmd_levels(cmd: LevelsCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
 mod tests {
     use super::*;
     use crate::{BackendMode, ResolvedFormat};
-    use rune_editor_decode::{ExportFormat, ExportOptions, export_image_with_options};
+    use darkrune_decode::{ExportFormat, ExportOptions, export_image_with_options};
 
     fn write_png(path: &Path, exposure: f32) {
-        let img = rune_editor_decode::generate_demo_hdr_scene(192, 128);
+        let img = darkrune_decode::generate_demo_hdr_scene(192, 128);
         let recipe = DevelopRecipe {
             exposure,
             ..DevelopRecipe::default()
@@ -526,8 +526,8 @@ mod tests {
     }
 
     #[test]
-    fn rd_smart_matches_darker_target_and_respects_dry_run() {
-        let dir = std::env::temp_dir().join(format!("rune_cli_smart_{}", std::process::id()));
+    fn dr_smart_matches_darker_target_and_respects_dry_run() {
+        let dir = std::env::temp_dir().join(format!("darkrune_cli_smart_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let reference = dir.join("ref.png");
         let dark = dir.join("dark.png");
@@ -582,8 +582,8 @@ mod tests {
 #[cfg(test)]
 mod auto_tests {
     use super::*;
+    use darkrune_decode::{ExportFormat, ExportOptions, LinearImage, export_image_with_options};
     use half::f16;
-    use rune_editor_decode::{ExportFormat, ExportOptions, LinearImage, export_image_with_options};
 
     /// Writes a PNG of a building-like line grid rotated counter-clockwise by `deg`.
     fn write_rotated_grid(path: &Path, w: u32, h: u32, deg: f32) {
@@ -633,8 +633,8 @@ mod auto_tests {
     }
 
     #[test]
-    fn rd_edit_auto_rotate_straightens_tilted_photo() {
-        let dir = std::env::temp_dir().join(format!("rune_cli_auto_{}", std::process::id()));
+    fn dr_edit_auto_rotate_straightens_tilted_photo() {
+        let dir = std::env::temp_dir().join(format!("darkrune_cli_auto_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let photo = dir.join("tilted.png");
         write_rotated_grid(&photo, 480, 320, 4.0);
@@ -693,8 +693,8 @@ mod auto_tests {
     }
 
     #[test]
-    fn rd_levels_pick_and_auto_write_levels() {
-        let dir = std::env::temp_dir().join(format!("rune_cli_levels_{}", std::process::id()));
+    fn dr_levels_pick_and_auto_write_levels() {
+        let dir = std::env::temp_dir().join(format!("darkrune_cli_levels_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let photo = dir.join("grid.png");
         // Unrotated grid: a bright vertical line runs through x = 0.5; corners are background.

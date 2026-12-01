@@ -197,12 +197,10 @@ pub fn nr_details_luma_params(details: f32) -> (f32, f32) {
 
 #[inline]
 fn cas(v: &mut [[f32; 3]; 8], a: usize, b: usize) {
-    for ch in 0..3 {
-        let lo = v[a][ch].min(v[b][ch]);
-        let hi = v[a][ch].max(v[b][ch]);
-        v[a][ch] = lo;
-        v[b][ch] = hi;
-    }
+    let va = v[a];
+    let vb = v[b];
+    v[a] = [va[0].min(vb[0]), va[1].min(vb[1]), va[2].min(vb[2])];
+    v[b] = [va[0].max(vb[0]), va[1].max(vb[1]), va[2].max(vb[2])];
 }
 
 /// Optimal 19-comparator sorting network for 8 elements, applied independently per channel
@@ -283,9 +281,9 @@ mod tests {
                 *px = [b, 1.0 - b, b];
             }
             sort8_per_channel(&mut v);
-            for i in 1..8 {
-                for ch in 0..3 {
-                    assert!(v[i - 1][ch] <= v[i][ch], "mask {mask:#x} not sorted");
+            for pair in v.windows(2) {
+                for (&lo, &hi) in pair[0].iter().zip(pair[1].iter()) {
+                    assert!(lo <= hi, "mask {mask:#x} not sorted");
                 }
             }
         }
@@ -397,8 +395,8 @@ mod tests {
     }
 
     /// GUI ↔ CLI ↔ MCP surface check: every new id is discoverable in the descriptor registry,
-    /// settable through `set_param_by_str` (`rd edit --set`, MCP `set`) and through the typed
-    /// `RecipePatch` (`rd edit --patch`, MCP `patch`), and round-trips via `recipe_to_patch`.
+    /// settable through `set_param_by_str` (`dr edit --set`, MCP `set`) and through the typed
+    /// `RecipePatch` (`dr edit --patch`, MCP `patch`), and round-trips via `recipe_to_patch`.
     #[test]
     fn develop_tools_ids_reach_all_surfaces() {
         use crate::registry::{all_param_descriptors, get_scalar_by_path, set_param_by_str};
@@ -418,7 +416,7 @@ mod tests {
         for (id, v) in ids {
             assert!(
                 descriptors.iter().any(|d| d.id == *id),
-                "`{id}` missing from rd schema / MCP descriptors"
+                "`{id}` missing from dr schema / MCP descriptors"
             );
             set_param_by_str(&mut r, id, v, false, None).unwrap();
             let got = get_scalar_by_path(&r, id).unwrap();

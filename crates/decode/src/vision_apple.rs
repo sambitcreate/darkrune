@@ -10,6 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr;
 
+use darkrune_core::{
+    LAYER_MASK_TILE_SIZE, MaskShape, PromptBox, PromptPoint, SmartMaskPrompt, linear_to_srgb,
+};
 use half::f16;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject};
@@ -33,9 +36,6 @@ use objc2_vision::{
     VNGenerateForegroundInstanceMaskRequest, VNGeneratePersonSegmentationRequest,
     VNGeneratePersonSegmentationRequestQualityLevel, VNImageOption, VNImageRequestHandler,
     VNInstanceMaskObservation, VNRequest,
-};
-use rune_editor_core::{
-    LAYER_MASK_TILE_SIZE, MaskShape, PromptBox, PromptPoint, SmartMaskPrompt, linear_to_srgb,
 };
 
 use crate::LinearImage;

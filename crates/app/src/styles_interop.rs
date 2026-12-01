@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use darkrune_core::costyle::{CostyleSaveOutcome, import_style_file_into_dir};
+use darkrune_core::{default_styles_dir, list_user_styles_in_dir};
 use rune::Tx;
 use rune::file_dialog::FileDialogOptions;
-use rune_editor_core::costyle::{CostyleSaveOutcome, import_style_file_into_dir};
-use rune_editor_core::{default_styles_dir, list_user_styles_in_dir};
 
 use crate::state::AppState;
 

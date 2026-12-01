@@ -5,11 +5,11 @@
 //! diagnostic overlays plus quick Appearance/Canvas Mat controls tucked inside a crisp
 //! frosted `Overlays ▾` popover.
 
+use darkrune_core::CompositionGrid;
 use rune::{
     Align, ChromeInsets, Color, Curve, Easing, El, Side, Transition, Tx, Vec2, col, el, icon, row,
     text,
 };
-use rune_editor_core::CompositionGrid;
 use rune_kit::{Kit, scrim_tx};
 use rune_theme_opencode::icons;
 
@@ -40,7 +40,7 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .h(size::ACTION_PILL_H)
         .radius(theme.pill_radius)
         .hover(theme.recessed_hover)
-        .help("Rune Darkroom — Open Command Palette (⌘K)")
+        .help("Darkrune — Open Command Palette (⌘K)")
         .child(
             icon(&icons::PHOTO, size::ICON_LG)
                 .color(theme.ink)
@@ -49,11 +49,7 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .on_press_tx(|s: &mut AppState, tx| s.open_command_palette_tx(tx));
 
     if !edit_mode {
-        brand_btn = brand_btn.child(
-            text("Rune Darkroom")
-                .font(ty::brand_title(k))
-                .color(theme.ink),
-        );
+        brand_btn = brand_btn.child(text("Darkrune").font(ty::brand_title(k)).color(theme.ink));
     }
 
     let mut left = row()

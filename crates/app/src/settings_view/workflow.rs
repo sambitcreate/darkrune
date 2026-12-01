@@ -1,7 +1,7 @@
 //! Settings Section 2 (`Workflow & Capture`).
 
+use darkrune_core::auto_adjust::AutoTool;
 use rune::{Color, El, Haptic, col, el, row, text};
-use rune_editor_core::auto_adjust::AutoTool;
 use rune_theme_opencode::icons;
 
 use crate::menu::trigger_watch_hot_folder;
@@ -226,7 +226,7 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
     let auto_tip = InfoTip {
         title: "Auto Adjust Scope",
         shortcut: Some("⌘L"),
-        description: "Controls which tone, color, and geometry tools execute when running Auto Adjust (⌘L), `rd edit --auto`, or MCP auto-tone. Persisted atomically to settings.json.",
+        description: "Controls which tone, color, and geometry tools execute when running Auto Adjust (⌘L), `dr edit --auto`, or MCP auto-tone. Persisted atomically to settings.json.",
         cli_key: "settings.json → auto_adjust.tools",
         tier: "Settings · Auto",
     };

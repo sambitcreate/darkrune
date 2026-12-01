@@ -1,5 +1,5 @@
 //! UI/GPU-agnostic Capture One "Process Recipe" output options shared by the export engine
-//! (`rune-editor-decode`), `rd export` / `rd batch`, MCP, and the GUI Export view:
+//! (`darkrune-decode`), `dr export` / `dr batch`, MCP, and the GUI Export view:
 //!
 //! - [`OutputScale`]: Fixed %, Width, Height, Long Edge, Short Edge, and Dimensions (fit box)
 //!   scaling, never upscaling unless explicitly allowed.

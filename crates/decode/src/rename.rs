@@ -9,7 +9,7 @@
 //! - Files only ever move within their own directory; expanded stems are sanitized (no
 //!   separators, `..`, control characters, or leading dots).
 //! - RAW+JPEG (same-stem) siblings are renamed together, keeping their own extensions, along
-//!   with each photo's `.rune-edit.json` sidecar and the shared `<stem>.xmp` sidecar.
+//!   with each photo's `.darkrune-edit.json` sidecar and the shared `<stem>.xmp` sidecar.
 //! - Planning fails on any collision (existing destination or two sources mapping to one
 //!   name); execution never overwrites (hard-link + unlink no-clobber move) and rolls back
 //!   the group on failure.
@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rune_editor_core::{DevelopRecipe, PhotoMeta, metadata::IPTC_FIELDS};
+use darkrune_core::{DevelopRecipe, PhotoMeta, metadata::IPTC_FIELDS};
 use serde::Serialize;
 
 use crate::export::{NamingContext, expand_naming_template};
@@ -97,7 +97,7 @@ pub fn expand_iptc_tokens(template: &str, meta: &PhotoMeta) -> String {
         .iptc
         .keywords
         .first()
-        .map(|k| strip_braces(rune_editor_core::metadata::keyword_leaf(k)))
+        .map(|k| strip_braces(darkrune_core::metadata::keyword_leaf(k)))
         .unwrap_or_else(|| "NoKeyword".to_owned());
     map.insert("keyword".to_owned(), first_kw);
     map.insert("rating".to_owned(), format!("{}star", meta.rating.min(5)));
@@ -251,10 +251,10 @@ pub fn plan_batch_rename(
             .iter()
             .find_map(|m| PhotoMeta::load_sidecar(m).ok().flatten())
             .or_else(|| {
-                rune_editor_core::xmp::load_xmp_sidecar(rep)
+                darkrune_core::xmp::load_xmp_sidecar(rep)
                     .ok()
                     .flatten()
-                    .map(rune_editor_core::xmp::photo_meta_from_xmp)
+                    .map(darkrune_core::xmp::photo_meta_from_xmp)
             })
             .unwrap_or_default();
         let new_stem = expand_rename_template(template, rep, &meta, start_counter + i);
@@ -280,7 +280,7 @@ pub fn plan_batch_rename(
                 });
             }
         }
-        let xmp = rune_editor_core::xmp::xmp_sidecar_path_for(rep);
+        let xmp = darkrune_core::xmp::xmp_sidecar_path_for(rep);
         if xmp.is_file() {
             moves.push(RenameMove {
                 to: xmp.with_file_name(format!("{new_stem}.xmp")),
@@ -441,7 +441,7 @@ mod tests {
         meta.iptc.creator = "Ada {Counter}/..".into();
         meta.iptc.add_keyword("Places|Paris");
         meta.save_sidecar_in_place(&raw).unwrap();
-        rune_editor_core::xmp::write_xmp_sidecar(&raw, &meta, false).unwrap();
+        darkrune_core::xmp::write_xmp_sidecar(&raw, &meta, false).unwrap();
 
         // Passing only the RAW still pulls in its JPEG sibling.
         let plan = plan_batch_rename(

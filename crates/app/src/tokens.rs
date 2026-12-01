@@ -1,4 +1,4 @@
-//! Centralized Anomaly OpenCode & Studio dual Light/Dark design tokens for Rune Darkroom.
+//! Centralized Anomaly OpenCode & Studio dual Light/Dark design tokens for Darkrune.
 //!
 //! All UI modules (`main.rs`, `toolbar.rs`, `widgets.rs`, `filmstrip.rs`,
 //! `color_wheel_tex.rs`, `settings_view.rs`, `ui/*`) pull surfaces, hairlines, radii,

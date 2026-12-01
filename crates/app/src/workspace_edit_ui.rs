@@ -1,4 +1,4 @@
-//! Floating frosted Edit Mode overlays for Rune Darkroom:
+//! Floating frosted Edit Mode overlays for Darkrune:
 //! 1. Top-center `"Editing Workspace"` frosted HUD bar (`Done`, `New Panel`, `Left/Right`, `Reset`).
 //! 2. Add Tool & Action Picker modal (33 tools grouped by category + Quick Actions & Built-In Presets).
 //! 3. Create / Edit Custom Panel modal (`TextInput` name + 16-icon visual `WorkspaceIconId` grid).
@@ -7,11 +7,11 @@
 
 use std::collections::HashSet;
 
+use darkrune_core::{
+    BuiltInTabId, CustomButtonAction, CustomPanelItem, InspectorSide, ToolCardId, WorkspaceIconId,
+};
 use rune::{
     Color, Cursor, El, Haptic, Key, KeyEvent, Transition, col, el, icon, row, text, text_input,
-};
-use rune_editor_core::{
-    BuiltInTabId, CustomButtonAction, CustomPanelItem, InspectorSide, ToolCardId, WorkspaceIconId,
 };
 use rune_kit::Kit;
 use rune_theme_opencode::icons;

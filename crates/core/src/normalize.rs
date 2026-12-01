@@ -5,12 +5,12 @@
 //! ([`CompiledRecipe::evaluate_pixel_scene_linear`] followed by the recipe's film-curve tone
 //! map — the same math as exports and the GPU viewer), measures the chromaticity
 //! `log2(R/G)`, `log2(B/G)` of the developed display-linear colour and runs a damped fixed-point
-//! iteration with the inverse of Rune's WB gain model (see [`crate::pick_white_balance`]), so
+//! iteration with the inverse of Darkrune's WB gain model (see [`crate::pick_white_balance`]), so
 //! non-linear stages after WB (contrast, curves, levels, colour balance, camera profiles) are
 //! honoured. Only the colour is normalised — luminance is left to exposure tools.
 //!
 //! Results are a sparse [`RecipePatch`] (`temperature`, `tint`, `wb_preset: Custom`) so the GUI
-//! eyedropper, `rd normalize` and MCP `rune_normalize_color` share one mutation path.
+//! eyedropper, `dr normalize` and MCP `darkrune_normalize_color` share one mutation path.
 
 use serde::{Deserialize, Serialize};
 

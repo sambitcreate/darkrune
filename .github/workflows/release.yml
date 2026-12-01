@@ -16,7 +16,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUNE_ALLOW_NO_GPU: "1"
+  DARKRUNE_ALLOW_NO_GPU: "1"
 
 jobs:
   release-macos-arm64:
@@ -60,7 +60,7 @@ jobs:
         run: cargo test --workspace --release
 
       - name: Build release binaries
-        run: cargo build --release -p rune-editor -p rune-editor-cli
+        run: cargo build --release -p darkrune -p darkrune-cli
 
       - name: Import Developer ID certificate & App Store Connect key
         id: signing
@@ -148,13 +148,13 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
-          DMG="dist/Rune-Darkroom-${TAG}-macos-arm64.dmg"
-          ARCHIVE="dist/rune-darkroom-${TAG}-macos-arm64.tar.gz"
+          DMG="dist/Darkrune-${TAG}-macos-arm64.dmg"
+          ARCHIVE="dist/darkrune-${TAG}-macos-arm64.tar.gz"
           SUMS="dist/SHA256SUMS.txt"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${DMG}" "${ARCHIVE}" "${SUMS}" --clobber
           else
             gh release create "${TAG}" "${DMG}" "${ARCHIVE}" "${SUMS}" \
-              --title "Rune Darkroom ${TAG}" \
+              --title "Darkrune ${TAG}" \
               --generate-notes
           fi

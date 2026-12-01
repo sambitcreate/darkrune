@@ -278,7 +278,7 @@ pub fn slideshow_view(s: &AppState, k: &Kit, viewport: El) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune_editor_core::SessionEntry;
+    use darkrune_core::SessionEntry;
 
     #[test]
     fn launch_args_and_interval_sanitizing() {

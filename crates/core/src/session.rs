@@ -16,7 +16,7 @@ use crate::{
 /// Current `PhotoMeta` sidecar schema version (`3` adds `color_tag`, `active_variant_index`, and `variants`).
 pub const META_SCHEMA_VERSION: u32 = 3;
 
-/// Maximum provenance history entries retained in a `.rune-edit.json` sidecar.
+/// Maximum provenance history entries retained in a `.darkrune-edit.json` sidecar.
 pub const MAX_SIDECAR_HISTORY: usize = 64;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -123,7 +123,7 @@ impl ColorTag {
     }
 }
 
-/// Non-destructive Capture One-style virtual variant stored inside a `.rune-edit.json` sidecar.
+/// Non-destructive Capture One-style virtual variant stored inside a `.darkrune-edit.json` sidecar.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PhotoVariant {
     pub id: String,
@@ -140,7 +140,7 @@ pub struct PhotoVariant {
     pub created_at: Option<String>,
 }
 
-/// Per-photo catalog metadata persisted alongside the photo in `.rune-edit.json`.
+/// Per-photo catalog metadata persisted alongside the photo in `.darkrune-edit.json`.
 ///
 /// Backward-compatible with v1/v2 `PhotoMeta` files and legacy bare `DevelopRecipe` files.
 /// Top-level `recipe`, `rating`, `flag`, and `color_tag` always mirror the active variant.
@@ -353,7 +353,7 @@ impl PhotoMeta {
         }
     }
 
-    /// Atomically serializes `PhotoMeta` to `.rune-edit.json` next to `photo_path`
+    /// Atomically serializes `PhotoMeta` to `.darkrune-edit.json` next to `photo_path`
     /// via a same-directory dot-prefixed temp file + `sync_all` + `rename`.
     ///
     /// Note: This immutable variant does not update `self.revision` in memory.
@@ -434,7 +434,7 @@ impl PhotoMeta {
         Ok(sidecar)
     }
 
-    /// Loads `PhotoMeta` from the `.rune-edit.json` sidecar next to `photo_path`.
+    /// Loads `PhotoMeta` from the `.darkrune-edit.json` sidecar next to `photo_path`.
     ///
     /// Backward-compatible with legacy sidecars containing a bare `DevelopRecipe` JSON object.
     pub fn load_sidecar(photo_path: &Path) -> Result<Option<Self>, CoreError> {
@@ -484,10 +484,10 @@ impl PhotoMeta {
     }
 }
 
-/// Returns a stable lockfile path inside `std::env::temp_dir()/rune-darkroom-locks/`
+/// Returns a stable lockfile path inside `std::env::temp_dir()/darkrune-locks/`
 /// keyed by the canonicalized target path so photo folders never accumulate `.lock` files.
 fn lock_file_path_for(target: &Path) -> Result<PathBuf, CoreError> {
-    let lock_dir = std::env::temp_dir().join("rune-darkroom-locks");
+    let lock_dir = std::env::temp_dir().join("darkrune-locks");
     std::fs::create_dir_all(&lock_dir)?;
     let canon = if let Ok(c) = std::fs::canonicalize(target) {
         c
@@ -643,7 +643,7 @@ pub struct SessionEntry {
     pub camera_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens_label: Option<String>,
-    /// True when the on-disk `.rune-edit.json` sidecar failed to parse on load; prevents
+    /// True when the on-disk `.darkrune-edit.json` sidecar failed to parse on load; prevents
     /// accidental silent overwriting of a corrupt sidecar.
     #[serde(skip)]
     pub sidecar_corrupt: bool,
@@ -694,7 +694,7 @@ impl SessionCatalog {
     }
 
     /// Builds a session catalog from a list of photo paths, automatically loading
-    /// any existing `.rune-edit.json` sidecars.
+    /// any existing `.darkrune-edit.json` sidecars.
     pub fn from_paths(folder: Option<PathBuf>, paths: Vec<PathBuf>) -> Self {
         let mut catalog = Self::new();
         catalog.load_paths(folder, paths);
@@ -710,7 +710,7 @@ impl SessionCatalog {
                 Ok(Some(meta)) => SessionEntry::new(path, meta),
                 Ok(None) => {
                     // Import rating / label / keywords / IPTC from a `<stem>.xmp` sidecar
-                    // written by another application when no `.rune-edit.json` exists yet.
+                    // written by another application when no `.darkrune-edit.json` exists yet.
                     let meta = match crate::xmp::load_xmp_sidecar(&path) {
                         Ok(Some(data)) => crate::xmp::photo_meta_from_xmp(data),
                         _ => PhotoMeta::default(),
@@ -1058,7 +1058,7 @@ impl SessionCatalog {
         self.clipboard.is_some()
     }
 
-    /// Saves the `.rune-edit.json` sidecar for the entry at `index`.
+    /// Saves the `.darkrune-edit.json` sidecar for the entry at `index`.
     pub fn save_entry_sidecar(&self, index: usize) -> Result<Option<PathBuf>, CoreError> {
         let Some(entry) = self.entries.get(index) else {
             return Ok(None);
@@ -1066,7 +1066,7 @@ impl SessionCatalog {
         entry.meta.save_sidecar(&entry.path).map(Some)
     }
 
-    /// Saves the `.rune-edit.json` sidecar for the entry at `index`, advancing its
+    /// Saves the `.darkrune-edit.json` sidecar for the entry at `index`, advancing its
     /// in-memory `meta.revision` on success.
     pub fn save_entry_sidecar_mut(&mut self, index: usize) -> Result<Option<PathBuf>, CoreError> {
         let Some(entry) = self.entries.get_mut(index) else {
@@ -1075,7 +1075,7 @@ impl SessionCatalog {
         entry.meta.save_sidecar_in_place(&entry.path).map(Some)
     }
 
-    /// Saves the `.rune-edit.json` sidecar for the currently active photograph.
+    /// Saves the `.darkrune-edit.json` sidecar for the currently active photograph.
     pub fn save_active_sidecar(&self) -> Result<Option<PathBuf>, CoreError> {
         let Some(idx) = self.active_index else {
             return Ok(None);
@@ -1083,7 +1083,7 @@ impl SessionCatalog {
         self.save_entry_sidecar(idx)
     }
 
-    /// Saves the `.rune-edit.json` sidecar for the currently active photograph,
+    /// Saves the `.darkrune-edit.json` sidecar for the currently active photograph,
     /// advancing its in-memory `meta.revision` on success.
     pub fn save_active_sidecar_mut(&mut self) -> Result<Option<PathBuf>, CoreError> {
         let Some(idx) = self.active_index else {
@@ -1141,7 +1141,7 @@ pub fn create_capture_one_session(root: &Path) -> Result<SessionFolderLayout, Co
     })
 }
 
-/// Safely moves `photo` (and its sibling `.rune-edit.json` sidecar if present) into `dest_dir`
+/// Safely moves `photo` (and its sibling `.darkrune-edit.json` sidecar if present) into `dest_dir`
 /// (e.g. `Selects/` or `Trash/`), strictly refusing to clobber any existing file or symlink in
 /// `dest_dir`.
 pub fn move_photo_with_sidecar(photo: &Path, dest_dir: &Path) -> Result<PathBuf, CoreError> {

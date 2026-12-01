@@ -1,18 +1,18 @@
 //! Layers-tab hooks for the 2026-11 wave-2 masking tools: **Magic Brush** canvas tool
 //! (click = add, ⌥Click = subtract), per-mask **Feather** + **Refine**, and **Copy Mask From**.
-//! Every edit routes through [`rune_editor_core::mask_ops::apply_mask_op`] (shared with
-//! `rd layer …` and MCP `rune_edit_layers`) and lands as one undoable recipe change.
+//! Every edit routes through [`darkrune_core::mask_ops::apply_mask_op`] (shared with
+//! `dr layer …` and MCP `darkrune_edit_layers`) and lands as one undoable recipe change.
 
 use std::sync::Arc;
 
-use rune::{El, Tx, col, row, text};
-use rune_editor_core::{
+use darkrune_core::{
     DevelopRecipe, LayerMaskItem, MAX_ADJUSTMENT_LAYERS, MaskShape,
     magic_mask::{MAGIC_DEFAULT_TOLERANCE, MagicMaskParams, MaskGuide},
     mask_ops::{MaskOp, apply_mask_op},
     mask_refine::{MAX_MASK_FEATHER, RefineParams},
 };
-use rune_editor_decode::mask_guide_from_image;
+use darkrune_decode::mask_guide_from_image;
+use rune::{El, Tx, col, row, text};
 use rune_kit::Kit;
 
 use crate::layers_panel::tool_param_capsule;
@@ -32,7 +32,7 @@ pub struct MasksUiState {
     /// Keyed by a `Weak` to the decoded image (not a raw address), so a later photo that is
     /// allocated at the same address can never be served the previous photo's guide.
     guide_cache: Option<(
-        std::sync::Weak<rune_editor_decode::LinearImage>,
+        std::sync::Weak<darkrune_decode::LinearImage>,
         Arc<MaskGuide>,
     )>,
 }
@@ -490,7 +490,7 @@ pub fn scene_layers_magic_masks(s: &mut AppState) {
         let n = s.recipe.layers.len() + 1;
         s.recipe
             .layers
-            .push(rune_editor_core::AdjustmentLayer::new_filled(
+            .push(darkrune_core::AdjustmentLayer::new_filled(
                 format!("layer-{n}"),
                 format!("Layer {n}"),
             ));
@@ -538,7 +538,7 @@ mod tests {
         s.current_mods.alt = false;
         assert_eq!(
             s.recipe.layers[idx].masks[1].op,
-            rune_editor_core::MaskCombineOp::Subtract
+            darkrune_core::MaskCombineOp::Subtract
         );
 
         s.apply_mask_op_live(MaskOp::Refine {
@@ -572,7 +572,7 @@ mod tests {
         s.recipe.layers[idx]
             .masks
             .push(LayerMaskItem::new(MaskShape::BrushStrokes {
-                strokes: vec![rune_editor_core::BrushDab::default()],
+                strokes: vec![darkrune_core::BrushDab::default()],
             }));
         let mi = s.recipe.layers[idx].masks.len() - 1;
         s.layer_drag = Some(crate::state::LayerDragState::Brush {

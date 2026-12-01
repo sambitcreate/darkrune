@@ -1,10 +1,10 @@
 use super::scroll_tests::find_rect;
 use super::*;
-use rune::{ChromeInsets, Env, Runtime, ScrollBars};
-use rune_editor_core::{
+use darkrune_core::{
     BuiltInTabId, CustomButtonAction, CustomButtonSpec, CustomPanelItem, InspectorSide, ToolCardId,
     ToolbarItemId, WorkspaceIconId, WorkspaceLayoutConfig,
 };
+use rune::{ChromeInsets, Env, Runtime, ScrollBars};
 
 use crate::state::PersistedAppSettings;
 use crate::workspace_state::{ActiveInspectorPanel, WorkspaceDragTarget};
@@ -638,7 +638,7 @@ fn studio_mode_default_switching_looks_remix_creative_stack_and_layout() {
 
     // Apply Look, Reroll Seed, Remix, Save Look, Suggest for Photo, and Reset with unified undo + MCP sync
     rt.update(|s, tx| {
-        let look = rune_editor_core::resolve_look("portra_400_cotton", None).unwrap();
+        let look = darkrune_core::resolve_look("portra_400_cotton", None).unwrap();
         s.apply_creative_look_tx(&look, 1.0, tx);
         assert_eq!(
             s.recipe.active_look.as_ref().map(|m| m.id.as_str()),
@@ -701,7 +701,7 @@ fn studio_mode_default_switching_looks_remix_creative_stack_and_layout() {
 #[test]
 fn studio_p0_intensity_roundtrip_preserve_develop_reset_rehydrate_remix_save_and_hash() {
     use crate::studio_panel::MacroAction;
-    use rune_editor_core::{
+    use darkrune_core::{
         AdjustmentLayer, CreativeLayerKind, HealMode, HealSpot, LayerMaskItem, LookMacroTarget,
         MaskShape, WbPreset,
     };
@@ -730,7 +730,7 @@ fn studio_p0_intensity_roundtrip_preserve_develop_reset_rehydrate_remix_save_and
 
     // 1. P0-1 & P0-2: Look apply preserves base develop + WB; macro tweak + Intensity 100->50->100 round-trips cleanly.
     rt.update(|s, tx| {
-        let look = rune_editor_core::resolve_look("portra_400_cotton", None).unwrap();
+        let look = darkrune_core::resolve_look("portra_400_cotton", None).unwrap();
         s.apply_creative_look_tx(&look, 1.0, tx);
 
         assert!((s.recipe.exposure - 0.85).abs() < 1e-4);
@@ -806,7 +806,7 @@ fn studio_p0_intensity_roundtrip_preserve_develop_reset_rehydrate_remix_save_and
     rt.update(|s, tx| {
         // Ensure catalog has >= 2 demo photos
         assert!(s.catalog.entries.len() >= 2);
-        let look = rune_editor_core::resolve_look("cinestill_800t_halation", None).unwrap();
+        let look = darkrune_core::resolve_look("cinestill_800t_halation", None).unwrap();
         s.apply_creative_look_tx(&look, 1.0, tx);
         assert_eq!(
             s.studio.active_look_def.as_ref().map(|l| l.id.as_str()),
@@ -835,14 +835,14 @@ fn studio_p0_intensity_roundtrip_preserve_develop_reset_rehydrate_remix_save_and
 
         // MCP live edit applying a different look rehydrates active_look_def & UI hash
         let mut mcp_recipe = s.recipe.clone();
-        let polaroid = rune_editor_core::resolve_look("polaroid_sx70_instant", None).unwrap();
-        rune_editor_core::apply_look_with_seed(
+        let polaroid = darkrune_core::resolve_look("polaroid_sx70_instant", None).unwrap();
+        darkrune_core::apply_look_with_seed(
             &mut mcp_recipe,
             &polaroid,
             1.0,
             Some("demo"),
             true,
-            rune_editor_core::SeedOverride::UsePolicy,
+            darkrune_core::SeedOverride::UsePolicy,
         )
         .unwrap();
         s.apply_external_mcp_recipe_tx(mcp_recipe, "MCP Apply Polaroid".to_owned(), tx);

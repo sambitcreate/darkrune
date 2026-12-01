@@ -4,15 +4,15 @@
 //! folder names (`Capture`/`Selects`/`Output`/`Trash`), up to [`MAX_EXTRA_FOLDERS`] extra
 //! subfolders, an optional default User Style to auto-apply on import / hot-folder ingest, a
 //! default export recipe name + naming template, Smart Album definitions to seed
-//! `.rune-session.json`, and default IPTC fields (creator / copyright / …) to stamp on import.
+//! `.darkrune-session.json`, and default IPTC fields (creator / copyright / …) to stamp on import.
 //!
-//! Templates are stored as JSON under `~/.config/rune-darkroom/session_templates/<slug>.json`
+//! Templates are stored as JSON under `~/.config/darkrune/session_templates/<slug>.json`
 //! (atomic temp-dotfile + `sync_all` + `rename`, size-capped reads, slug-validated names).
-//! A read-only built-in `Default` template matches today's `rd session init` layout.
+//! A read-only built-in `Default` template matches today's `dr session init` layout.
 //!
 //! Creating a session from a template **never overwrites** existing folders or files: existing
 //! real directories are reused, symlinks / files in their place are rejected, and the session
-//! files (`.rune-session.json`, `.rune-session-template.json`) are written atomically with
+//! files (`.darkrune-session.json`, `.darkrune-session-template.json`) are written atomically with
 //! no-clobber semantics (temp file + `hard_link`).
 
 use std::path::{Component, Path, PathBuf};
@@ -39,9 +39,9 @@ pub const MAX_TEMPLATES: usize = 256;
 /// Name of the built-in, read-only template.
 pub const DEFAULT_TEMPLATE_NAME: &str = "Default";
 /// Per-session file recording the template defaults applied at creation time.
-pub const SESSION_TEMPLATE_DEFAULTS_FILE: &str = ".rune-session-template.json";
+pub const SESSION_TEMPLATE_DEFAULTS_FILE: &str = ".darkrune-session-template.json";
 /// Environment variable overriding the templates directory.
-pub const RUNE_SESSION_TEMPLATES_DIR_ENV: &str = "RUNE_SESSION_TEMPLATES_DIR";
+pub const DARKRUNE_SESSION_TEMPLATES_DIR_ENV: &str = "DARKRUNE_SESSION_TEMPLATES_DIR";
 
 const MAX_TEXT_LEN: usize = 256;
 const MAX_DESCRIPTION_LEN: usize = 1024;
@@ -89,7 +89,7 @@ pub struct SessionTemplate {
     pub default_export_recipe: Option<String>,
     /// Default output naming template (e.g. `{name}_{counter:4}`).
     pub naming_template: Option<String>,
-    /// Smart Albums seeded into `.rune-session.json`.
+    /// Smart Albums seeded into `.darkrune-session.json`.
     pub smart_albums: Vec<SmartAlbum>,
     /// IPTC fields stamped onto imported photos when the photo's field is empty.
     pub default_iptc: IptcMeta,
@@ -113,7 +113,7 @@ impl Default for SessionTemplate {
     }
 }
 
-/// Returns the built-in, read-only `Default` template (identical to `rd session init`).
+/// Returns the built-in, read-only `Default` template (identical to `dr session init`).
 pub fn builtin_default_template() -> SessionTemplate {
     SessionTemplate::default()
 }
@@ -304,10 +304,10 @@ impl SessionTemplate {
 }
 
 /// Returns the user session templates directory
-/// (`$RUNE_SESSION_TEMPLATES_DIR`, `$XDG_CONFIG_HOME/rune-darkroom/session_templates`, or
-/// `~/.config/rune-darkroom/session_templates`).
+/// (`$DARKRUNE_SESSION_TEMPLATES_DIR`, `$XDG_CONFIG_HOME/darkrune/session_templates`, or
+/// `~/.config/darkrune/session_templates`).
 pub fn default_session_templates_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os(RUNE_SESSION_TEMPLATES_DIR_ENV)
+    if let Some(dir) = std::env::var_os(DARKRUNE_SESSION_TEMPLATES_DIR_ENV)
         && !dir.is_empty()
     {
         return PathBuf::from(dir);
@@ -316,7 +316,7 @@ pub fn default_session_templates_dir() -> PathBuf {
         && !xdg.is_empty()
     {
         return PathBuf::from(xdg)
-            .join("rune-darkroom")
+            .join("darkrune")
             .join("session_templates");
     }
     if let Some(home) = std::env::var_os("HOME")
@@ -324,10 +324,10 @@ pub fn default_session_templates_dir() -> PathBuf {
     {
         return PathBuf::from(home)
             .join(".config")
-            .join("rune-darkroom")
+            .join("darkrune")
             .join("session_templates");
     }
-    PathBuf::from(".rune-darkroom-session-templates")
+    PathBuf::from(".darkrune-session-templates")
 }
 
 fn template_path_in_dir(dir: &Path, name_or_slug: &str) -> Result<PathBuf, CoreError> {
@@ -494,7 +494,7 @@ pub fn delete_session_template(name_or_slug: &str) -> Result<bool, CoreError> {
     delete_session_template_in_dir(&default_session_templates_dir(), name_or_slug)
 }
 
-/// Template defaults recorded in `<session>/.rune-session-template.json` at creation time, so
+/// Template defaults recorded in `<session>/.darkrune-session-template.json` at creation time, so
 /// import / hot-folder ingest can auto-apply the default style and IPTC stamp.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -540,7 +540,7 @@ impl SessionTemplateDefaults {
         .validated()
     }
 
-    /// Loads `<root>/.rune-session-template.json` (missing → `Ok(None)`).
+    /// Loads `<root>/.darkrune-session-template.json` (missing → `Ok(None)`).
     pub fn load(root: &Path) -> Result<Option<Self>, CoreError> {
         let path = root.join(SESSION_TEMPLATE_DEFAULTS_FILE);
         if std::fs::symlink_metadata(&path).is_err() {
@@ -590,11 +590,11 @@ pub struct TemplateSessionReport {
     pub created: Vec<PathBuf>,
     /// Folders that already existed and were reused untouched.
     pub existing: Vec<PathBuf>,
-    /// Smart Albums written into a new `.rune-session.json`.
+    /// Smart Albums written into a new `.darkrune-session.json`.
     pub smart_albums_seeded: usize,
-    /// `.rune-session.json` already existed and was left untouched.
+    /// `.darkrune-session.json` already existed and was left untouched.
     pub session_file_preserved: bool,
-    /// `.rune-session-template.json` already existed and was left untouched.
+    /// `.darkrune-session-template.json` already existed and was left untouched.
     pub defaults_file_preserved: bool,
     pub dry_run: bool,
 }
@@ -783,9 +783,9 @@ pub fn create_session_from_template(
 }
 
 /// Captures the structure and settings of an existing session folder as a named template:
-/// folder names / defaults from `.rune-session-template.json` when present (else the standard
+/// folder names / defaults from `.darkrune-session-template.json` when present (else the standard
 /// four folders), extra real subfolders (up to [`MAX_EXTRA_FOLDERS`], hidden and unsafe names
-/// skipped), and Smart Albums from `.rune-session.json`.
+/// skipped), and Smart Albums from `.darkrune-session.json`.
 pub fn save_template_from_session(folder: &Path, name: &str) -> Result<SessionTemplate, CoreError> {
     let md = std::fs::symlink_metadata(folder).map_err(|e| {
         CoreError::Validation(format!(
@@ -846,7 +846,7 @@ pub fn save_template_from_session(folder: &Path, name: &str) -> Result<SessionTe
     tpl.validated()
 }
 
-/// JSON schema describing a session template (for `rd schema` / MCP discovery).
+/// JSON schema describing a session template (for `dr schema` / MCP discovery).
 pub fn session_template_schema_json() -> Value {
     json!({
         "type": "object",
@@ -952,7 +952,7 @@ mod tests {
         ] {
             assert!(validate_folder_name(bad).is_err(), "folder {bad:?}");
         }
-        assert!(validate_folder_name(".rune-session.json").is_err());
+        assert!(validate_folder_name(".darkrune-session.json").is_err());
         for bad in ["", "../evil", "a/b", ".x", "!!!"] {
             assert!(session_template_slug(bad).is_err(), "name {bad:?}");
         }

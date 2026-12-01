@@ -1,7 +1,7 @@
 //! IPTC / descriptive metadata model (Capture One Metadata & Keywords tool parity).
 //!
-//! `IptcMeta` lives inside the `.rune-edit.json` sidecar (`PhotoMeta.iptc`) and is the single
-//! source of truth for the GUI Metadata inspector, `rd meta`, MCP `rune_metadata`, XMP sidecar
+//! `IptcMeta` lives inside the `.darkrune-edit.json` sidecar (`PhotoMeta.iptc`) and is the single
+//! source of truth for the GUI Metadata inspector, `dr meta`, MCP `darkrune_metadata`, XMP sidecar
 //! sync (`crate::xmp`), and metadata embedding on export.
 //!
 //! Every text field is registered once in [`IPTC_FIELDS`] (id, label, XMP property, length cap),
@@ -28,7 +28,7 @@ pub const MAX_KEYWORD_DEPTH: usize = 8;
 /// Hierarchy separator used for stored keywords.
 pub const KEYWORD_SEPARATOR: char = '|';
 
-/// Descriptive IPTC Core / Extension metadata stored in the `.rune-edit.json` sidecar.
+/// Descriptive IPTC Core / Extension metadata stored in the `.darkrune-edit.json` sidecar.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IptcMeta {
@@ -503,7 +503,7 @@ fn unknown_field(id: &str) -> CoreError {
     ))
 }
 
-/// Sparse metadata mutation shared by GUI, `rd meta set`, and MCP `rune_metadata`.
+/// Sparse metadata mutation shared by GUI, `dr meta set`, and MCP `darkrune_metadata`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetaPatch {
@@ -640,7 +640,7 @@ pub struct MetaFileResult {
     pub xmp: Option<std::path::PathBuf>,
 }
 
-/// Loads the `.rune-edit.json` sidecar next to `photo` (refusing to clobber a corrupt one),
+/// Loads the `.darkrune-edit.json` sidecar next to `photo` (refusing to clobber a corrupt one),
 /// applies `patch`, records history, and atomically saves (advancing `revision`) when anything
 /// changed. Optionally syncs the `<stem>.xmp` sidecar. Never touches the photo itself.
 pub fn apply_meta_patch_to_file(
@@ -731,7 +731,7 @@ pub fn copy_patch_from(src: &IptcMeta, opts: &MetaCopyOptions) -> Result<MetaPat
     Ok(patch)
 }
 
-/// JSON descriptor of the metadata schema (`rd schema meta`, MCP tool docs).
+/// JSON descriptor of the metadata schema (`dr schema meta`, MCP tool docs).
 pub fn iptc_schema_json() -> Value {
     let fields: Vec<Value> = IPTC_FIELDS
         .iter()

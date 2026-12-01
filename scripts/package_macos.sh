@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Package, sign (Developer ID + Hardened Runtime), notarize (Apple Notary API),
-# staple, and checksum Rune Darkroom for macOS Apple Silicon.
+# staple, and checksum Darkrune for macOS Apple Silicon.
 #
 # Usage:
 #   scripts/package_macos.sh <tag> [out_dir]
@@ -16,11 +16,11 @@ set -euo pipefail
 TAG="${1:?Usage: scripts/package_macos.sh <tag> [out_dir]}"
 OUT_DIR="${2:-dist}"
 VERSION="${TAG#v}"
-BUNDLE_ID="${MACOS_BUNDLE_ID:-com.sambitcreate.rune-darkroom}"
-APP_NAME="Rune Darkroom"
+BUNDLE_ID="${MACOS_BUNDLE_ID:-com.sambitcreate.darkrune}"
+APP_NAME="Darkrune"
 
-GUI_BIN="target/release/rune-editor"
-CLI_BIN="target/release/rd"
+GUI_BIN="target/release/darkrune"
+CLI_BIN="target/release/dr"
 
 if [[ ! -x "${GUI_BIN}" || ! -x "${CLI_BIN}" ]]; then
   echo "error: expected release binaries at ${GUI_BIN} and ${CLI_BIN}" >&2
@@ -30,19 +30,19 @@ fi
 rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}"
 
-STAGE_DIR="${OUT_DIR}/rune-darkroom-${TAG}-macos-arm64"
+STAGE_DIR="${OUT_DIR}/darkrune-${TAG}-macos-arm64"
 APP_BUNDLE="${STAGE_DIR}/${APP_NAME}.app"
 DMG_STAGE="${OUT_DIR}/dmg-stage"
-DMG_PATH="${OUT_DIR}/Rune-Darkroom-${TAG}-macos-arm64.dmg"
-TAR_PATH="${OUT_DIR}/rune-darkroom-${TAG}-macos-arm64.tar.gz"
+DMG_PATH="${OUT_DIR}/Darkrune-${TAG}-macos-arm64.dmg"
+TAR_PATH="${OUT_DIR}/darkrune-${TAG}-macos-arm64.tar.gz"
 
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources" "${STAGE_DIR}/skills/rune-darkroom"
+mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources" "${STAGE_DIR}/skills/darkrune"
 
-cp "${GUI_BIN}" "${APP_BUNDLE}/Contents/MacOS/rune-editor"
-cp "${CLI_BIN}" "${STAGE_DIR}/rd"
+cp "${GUI_BIN}" "${APP_BUNDLE}/Contents/MacOS/darkrune"
+cp "${CLI_BIN}" "${STAGE_DIR}/dr"
 cp README.md LICENSE "${STAGE_DIR}/"
-cp skills/rune-darkroom/SKILL.md "${STAGE_DIR}/skills/rune-darkroom/SKILL.md"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/rune-editor" "${STAGE_DIR}/rd"
+cp skills/darkrune/SKILL.md "${STAGE_DIR}/skills/darkrune/SKILL.md"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/darkrune" "${STAGE_DIR}/dr"
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -54,7 +54,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key>
     <string>${APP_NAME}</string>
     <key>CFBundleExecutable</key>
-    <string>rune-editor</string>
+    <string>darkrune</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -104,18 +104,18 @@ if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   echo "==> Code signing binaries and app bundle with Developer ID + Hardened Runtime"
   codesign --force --options runtime --timestamp \
     --sign "${APPLE_SIGNING_IDENTITY}" \
-    "${STAGE_DIR}/rd"
+    "${STAGE_DIR}/dr"
 
   codesign --force --options runtime --timestamp \
     --sign "${APPLE_SIGNING_IDENTITY}" \
-    "${APP_BUNDLE}/Contents/MacOS/rune-editor"
+    "${APP_BUNDLE}/Contents/MacOS/darkrune"
 
   codesign --force --options runtime --timestamp \
     --sign "${APPLE_SIGNING_IDENTITY}" \
     "${APP_BUNDLE}"
 
   echo "==> Verifying signatures"
-  codesign --verify --strict --verbose=2 "${STAGE_DIR}/rd"
+  codesign --verify --strict --verbose=2 "${STAGE_DIR}/dr"
   codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
   SIGNED=1
 else
@@ -147,7 +147,7 @@ build_dmg() {
 
 if [[ "${SIGNED}" -eq 1 && -n "${ASC_KEY_ID:-}" && -n "${ASC_ISSUER_ID:-}" && -n "${ASC_PRIVATE_KEY_PATH:-}" ]]; then
   echo "==> Submitting ${APP_NAME}.app zip for Apple notarization"
-  APP_ZIP="${OUT_DIR}/rune-darkroom-app-notarize.zip"
+  APP_ZIP="${OUT_DIR}/darkrune-app-notarize.zip"
   ditto -c -k --keepParent "${APP_BUNDLE}" "${APP_ZIP}"
   xcrun notarytool submit "${APP_ZIP}" \
     --key "${ASC_PRIVATE_KEY_PATH}" \
@@ -160,15 +160,15 @@ if [[ "${SIGNED}" -eq 1 && -n "${ASC_KEY_ID:-}" && -n "${ASC_ISSUER_ID:-}" && -n
   xcrun stapler staple "${APP_BUNDLE}"
   xcrun stapler validate "${APP_BUNDLE}"
 
-  echo "==> Submitting standalone rd CLI zip for Apple notarization"
-  RD_ZIP="${OUT_DIR}/rd-cli-notarize.zip"
-  ditto -c -k "${STAGE_DIR}/rd" "${RD_ZIP}"
-  xcrun notarytool submit "${RD_ZIP}" \
+  echo "==> Submitting standalone dr CLI zip for Apple notarization"
+  DR_ZIP="${OUT_DIR}/dr-cli-notarize.zip"
+  ditto -c -k "${STAGE_DIR}/dr" "${DR_ZIP}"
+  xcrun notarytool submit "${DR_ZIP}" \
     --key "${ASC_PRIVATE_KEY_PATH}" \
     --key-id "${ASC_KEY_ID}" \
     --issuer "${ASC_ISSUER_ID}" \
     --wait
-  rm -f "${RD_ZIP}"
+  rm -f "${DR_ZIP}"
 
   echo "==> Building signed DMG with stapled ${APP_NAME}.app and notarizing DMG"
   build_dmg
@@ -191,7 +191,7 @@ else
 fi
 
 echo "==> Building tarball archive"
-tar -czf "${TAR_PATH}" -C "${OUT_DIR}" "rune-darkroom-${TAG}-macos-arm64"
+tar -czf "${TAR_PATH}" -C "${OUT_DIR}" "darkrune-${TAG}-macos-arm64"
 
 echo "==> Writing SHA256SUMS.txt"
 (

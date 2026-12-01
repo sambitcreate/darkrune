@@ -466,8 +466,8 @@ mod tests {
         use crate::export::export_image_with_options;
         use crate::export::{ExportColorSpace, ExportFormat, ExportOptions};
         use crate::export_output::test_support::{gradient_image, temp_dir};
+        use darkrune_core::{DevelopRecipe, PhotoMeta};
         use image::GenericImageView;
-        use rune_editor_core::{DevelopRecipe, PhotoMeta};
 
         let dir = temp_dir("psd_e2e");
         // Source with descriptive metadata so the XMP resource is written.
@@ -519,7 +519,7 @@ mod tests {
                 crate::icc_embed::output_icc_profile(ExportColorSpace::AdobeRgb)
             );
             let xmp = crate::xmp::extract_xmp_bytes(bytes).expect("XMP 1060");
-            let parsed = rune_editor_core::xmp::parse_xmp(&xmp).unwrap();
+            let parsed = darkrune_core::xmp::parse_xmp(&xmp).unwrap();
             assert_eq!(parsed.iptc.title, "Layered");
             assert_eq!(
                 psd_find_image_resource(bytes, PSD_RESOURCE_XMP).map(|x| x.len()),

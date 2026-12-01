@@ -1,23 +1,23 @@
-//! MCP `rune_cull_assist` — AI-assisted culling (sharpness / motion / clipping / closed eyes,
+//! MCP `darkrune_cull_assist` — AI-assisted culling (sharpness / motion / clipping / closed eyes,
 //! sort and dry-run-by-default auto-reject) and Auto Dust Removal (`detect_dust`, `copy_dust`)
 //! as `dust-*` Spot Heal stamps. Child module of `tools` so it shares target resolution (live
 //! GUI canvas aware) and sidecar provenance rules.
 
-use rune_editor_core::cull_score::{CullScore, DEFAULT_REJECT_THRESHOLD, sort_by_sharpness};
-use rune_editor_core::dust::{
+use darkrune_core::cull_score::{CullScore, DEFAULT_REJECT_THRESHOLD, sort_by_sharpness};
+use darkrune_core::dust::{
     DEFAULT_SENSITIVITY, DUST_EDGE, DustOptions, dust_stamps, merge_dust_into_heal_spots,
 };
-use rune_editor_decode::cull_assist::{detect_dust_in_image, score_image, score_photo};
+use darkrune_decode::cull_assist::{detect_dust_in_image, score_image, score_photo};
 use serde_json::{Value, json};
 
 use super::*;
 
-/// Maximum photos per `rune_cull_assist` call (untrusted-input bound).
+/// Maximum photos per `darkrune_cull_assist` call (untrusted-input bound).
 pub(crate) const MAX_ASSIST_TARGETS: usize = 64;
 
 pub(crate) fn assist_tool_definition() -> ToolDef {
     ToolDef {
-        name: "rune_cull_assist",
+        name: "darkrune_cull_assist",
         title: "AI Assisted Review & Auto Dust Removal",
         description: "Capture One-style AI culling and dust removal. `action: \"score\"` returns per-photo focus sharpness (0–100, peak-tile variance of Laplacian on a 768 px preview), subject sharpness inside Apple Vision face boxes, motion-blur hint, clipped highlight/shadow %, and closed-eyes detection (eye aspect ratio from Vision face landmarks; `face_detection: \"unavailable\"` off macOS). `sort: \"sharpness\"` orders sharpest first. `action: \"auto_reject\"` flags frames below `threshold` (default 25; `include_eyes_closed` optional) as Reject — DRY RUN unless `dry_run: false`. `action: \"detect_dust\"` finds sensor-dust spots and adds them as `dust-*` Spot Heal stamps (replacing previous `dust-*` stamps, keeping manual ones; `dry_run: true` only reports). `action: \"copy_dust\"` copies `from`'s `dust-*` stamps to `targets`. Omit `path`/`paths`/`from` to use the active GUI photo (live canvas, Cmd+Z undo).",
         input_schema: json!({
@@ -131,7 +131,7 @@ impl McpService {
                 if !ALLOWED.contains(&key.as_str()) {
                     return tool_err(
                         "UNKNOWN_ARGUMENT",
-                        format!("Unknown argument '{key}' on rune_cull_assist."),
+                        format!("Unknown argument '{key}' on darkrune_cull_assist."),
                         None,
                     );
                 }
@@ -250,7 +250,7 @@ impl McpService {
                 candidates.push(json!(path));
                 if !dry_run {
                     // Already-rejected sidecars are left untouched (no revision bump, not
-                    // counted), matching `rd cull --score --auto-reject-below --apply`.
+                    // counted), matching `dr cull --score --auto-reject-below --apply`.
                     let mut already = false;
                     if let Some(p) = path {
                         match PhotoMeta::load_sidecar(p) {
@@ -309,7 +309,7 @@ impl McpService {
             "ok": failed == 0,
             "action": if reject { "auto_reject" } else { "score" },
             "sort": if sort_sharp { "sharpness" } else { "input" },
-            "face_detector_available": rune_editor_decode::vision_faces::is_available(),
+            "face_detector_available": darkrune_decode::vision_faces::is_available(),
             "total": items.len(),
             "failed": failed,
             "items": items,
@@ -553,14 +553,14 @@ mod tests {
 
     use crate::protocol::JsonRpcRequest;
     use crate::{HeadlessHostBridge, McpService};
-    use rune_editor_core::PhotoMeta;
+    use darkrune_core::PhotoMeta;
 
     fn call(svc: &McpService, args: Value) -> Value {
         svc.handle_request(&JsonRpcRequest {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(1)),
             method: "tools/call".to_owned(),
-            params: Some(json!({ "name": "rune_cull_assist", "arguments": args })),
+            params: Some(json!({ "name": "darkrune_cull_assist", "arguments": args })),
         })
         .expect("response")["result"]
             .clone()
@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn score_dust_and_copy_roundtrip_with_safe_defaults() {
-        let dir = std::env::temp_dir().join(format!("rune-mcp-assist-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("darkrune-mcp-assist-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (a, b) = (dir.join("a.png"), dir.join("b.png"));
@@ -645,10 +645,10 @@ mod tests {
     #[test]
     fn auto_reject_pathless_canvas_counts_only_when_live_update_applies() {
         use crate::{ActiveCanvasSnapshot, McpHostBridge};
-        use rune_editor_core::{ColorTag, CullFlag, DevelopRecipe};
+        use darkrune_core::{ColorTag, CullFlag, DevelopRecipe};
 
         struct PathlessHost {
-            image: Arc<rune_editor_decode::LinearImage>,
+            image: Arc<darkrune_decode::LinearImage>,
             live: Result<bool, String>,
         }
         impl McpHostBridge for PathlessHost {
@@ -679,12 +679,13 @@ mod tests {
             }
         }
 
-        let dir = std::env::temp_dir().join(format!("rune-mcp-pathless-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("darkrune-mcp-pathless-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sky = dir.join("sky.png");
         write_sky(&sky, false);
-        let image = Arc::new(rune_editor_decode::load_file(&sky).unwrap());
+        let image = Arc::new(darkrune_decode::load_file(&sky).unwrap());
         let args = json!({ "action": "auto_reject", "dry_run": false });
 
         for live in [Err("bridge closed".to_owned()), Ok(false)] {
@@ -717,8 +718,8 @@ mod tests {
     }
 
     #[test]
-    fn auto_reject_is_idempotent_like_rd_cull() {
-        let dir = std::env::temp_dir().join(format!("rune-mcp-reject-{}", std::process::id()));
+    fn auto_reject_is_idempotent_like_dr_cull() {
+        let dir = std::env::temp_dir().join(format!("darkrune-mcp-reject-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("a.png");
@@ -729,9 +730,9 @@ mod tests {
         let r = call(&svc, args.clone());
         assert_eq!(r["structuredContent"]["auto_reject"]["rejected"], 1, "{r}");
         let m1 = PhotoMeta::load_sidecar(&a).unwrap().unwrap();
-        assert_eq!(m1.flag, rune_editor_core::CullFlag::Reject);
+        assert_eq!(m1.flag, darkrune_core::CullFlag::Reject);
 
-        // Already rejected: nothing to write, nothing counted (matches `rd cull --apply`).
+        // Already rejected: nothing to write, nothing counted (matches `dr cull --apply`).
         let r = call(&svc, args);
         assert_eq!(r["structuredContent"]["auto_reject"]["rejected"], 0, "{r}");
         let m2 = PhotoMeta::load_sidecar(&a).unwrap().unwrap();

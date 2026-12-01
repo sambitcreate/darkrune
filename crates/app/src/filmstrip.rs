@@ -8,8 +8,8 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
+use darkrune_core::{ColorTag, CullFilter, CullFlag};
 use rune::{Color, El, ScrollPos, ScrollSource, SurfaceFit, TextStyle, col, el, icon, row, text};
-use rune_editor_core::{ColorTag, CullFilter, CullFlag};
 use rune_kit::Kit;
 use rune_theme_opencode::icons;
 

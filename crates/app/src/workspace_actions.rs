@@ -3,10 +3,10 @@
 
 use std::sync::OnceLock;
 
-use rune::{Icon, Tx};
-use rune_editor_core::{
+use darkrune_core::{
     CustomButtonAction, InspectorSide, MaskShape, StylePreset, WorkspaceIconId, builtin_presets,
 };
+use rune::{Icon, Tx};
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, CanvasTool, InspectorTab};

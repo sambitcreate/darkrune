@@ -1,13 +1,13 @@
 //! GUI Tone Curve eyedropper (Capture One "Pick Curve Point", 2026-11 parity wave 3).
 //!
 //! One-shot picker armed from the TONE CURVE card: a click on the photo samples a 3×3 raw
-//! patch, evaluates it to the tone-curve stage through `rune_editor_core::curve_pick` (the same
-//! math as `rd curve pick` and MCP `rune_edit_photo` `curve_pick`), and adds — or selects — a
+//! patch, evaluates it to the tone-curve stage through `darkrune_core::curve_pick` (the same
+//! math as `dr curve pick` and MCP `darkrune_edit_photo` `curve_pick`), and adds — or selects — a
 //! point on the active curve tab. The new point is then dragged in the curve widget as usual.
 //! Edits go through `commit_recipe_change` (undo history, dirty tracking, MCP sync).
 
+use darkrune_core::curve_pick::{CurvePickChannel, pick_curve_point};
 use rune::{El, Tx, row, text};
-use rune_editor_core::curve_pick::{CurvePickChannel, pick_curve_point};
 use rune_kit::Kit;
 
 use crate::state::{AppState, CurveChannel};

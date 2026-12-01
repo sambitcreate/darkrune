@@ -1,9 +1,9 @@
-//! Soft-proofed previews through the shared CPU export path (`rd preview --proof`, MCP
-//! `rune_preview_photo` `proof`).
+//! Soft-proofed previews through the shared CPU export path (`dr preview --proof`, MCP
+//! `darkrune_preview_photo` `proof`).
 //!
 //! The develop render is produced by [`crate::export::render_developed_srgb_f32`] (the same
 //! pipeline as every export), then the viewer-only proof stage
-//! [`rune_editor_core::soft_proof::apply_soft_proof`] — the CPU twin of `apply_soft_proof` in
+//! [`darkrune_core::soft_proof::apply_soft_proof`] — the CPU twin of `apply_soft_proof` in
 //! `shaders/develop.wgsl` — is applied per pixel at `f32` precision before 8/16-bit encoding.
 //! The result is always written as an **sRGB display simulation** of the proof target: the file
 //! shows what the GUI viewer shows with View → Proof Profile enabled. Proofing never changes the
@@ -11,10 +11,10 @@
 
 use std::path::Path;
 
+use darkrune_core::DevelopRecipe;
+use darkrune_core::soft_proof::{SoftProofSettings, apply_soft_proof_srgb_buffer};
 use image::ExtendedColorType;
 use image::codecs::jpeg::JpegEncoder;
-use rune_editor_core::DevelopRecipe;
-use rune_editor_core::soft_proof::{SoftProofSettings, apply_soft_proof_srgb_buffer};
 
 use crate::export::{ExportColorSpace, ExportFormat, ExportOptions};
 use crate::{DecodeError, LinearImage};
@@ -112,7 +112,7 @@ pub fn proofed_preview_jpeg_vec(
 mod tests {
     use super::*;
     use crate::export_output::test_support::{gradient_image, temp_dir};
-    use rune_editor_core::soft_proof::ProofProfile;
+    use darkrune_core::soft_proof::ProofProfile;
 
     fn cmyk(warn: bool) -> SoftProofSettings {
         SoftProofSettings {
@@ -139,7 +139,7 @@ mod tests {
         assert_ne!(proofed, plain);
         assert_eq!((st.width, st.height), (48, 32));
         // Paper white: nothing in a print proof is brighter than the simulated paper.
-        let paper = rune_editor_core::soft_proof::PAPER_WHITE;
+        let paper = darkrune_core::soft_proof::PAPER_WHITE;
         assert!(proofed.iter().all(|p| p[0] <= paper[0] + 1e-4));
     }
 

@@ -1,4 +1,4 @@
-//! `rune_manage_workflow` Session Template actions (`session_template_list|show|save|delete`)
+//! `darkrune_manage_workflow` Session Template actions (`session_template_list|show|save|delete`)
 //! and `session_init` with a `template` argument.
 //!
 //! All inputs are untrusted: argument keys are allow-listed per action, strings are size-capped,
@@ -8,7 +8,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use rune_editor_core::session_template::{
+use darkrune_core::session_template::{
     SessionTemplate, create_session_from_template_at, delete_session_template_in_dir,
     list_session_templates_in_dir, load_session_template_in_dir, save_session_template_in_dir,
     save_template_from_session,
@@ -20,7 +20,7 @@ use crate::protocol::{tool_err, tool_ok};
 const MAX_ARG_BYTES: usize = 4096;
 
 /// Returns `Some(result)` when `args` is a Session Template request handled here, else `None`
-/// so the caller continues with its existing `rune_manage_workflow` handling.
+/// so the caller continues with its existing `darkrune_manage_workflow` handling.
 pub fn maybe_handle(args: &Value, templates_dir: &Path) -> Option<Value> {
     let action = args.get("action").and_then(Value::as_str)?;
     let is_tpl_init = action == "session_init" && args.get("template").is_some();
@@ -113,15 +113,15 @@ fn validate_dir(args: &Value, must_exist: bool) -> Result<PathBuf, Value> {
     }
 }
 
-fn core_err(e: rune_editor_core::CoreError) -> Value {
+fn core_err(e: darkrune_core::CoreError) -> Value {
     match e {
-        rune_editor_core::CoreError::Validation(m) => tool_err("VALIDATION_ERROR", m, None),
-        rune_editor_core::CoreError::UnknownPreset(m) => tool_err(
+        darkrune_core::CoreError::Validation(m) => tool_err("VALIDATION_ERROR", m, None),
+        darkrune_core::CoreError::UnknownPreset(m) => tool_err(
             "INPUT_NOT_FOUND",
             format!("Unknown {m}"),
             Some("Use `action: \"session_template_list\"` to list templates."),
         ),
-        rune_editor_core::CoreError::Json(e) => tool_err(
+        darkrune_core::CoreError::Json(e) => tool_err(
             "VALIDATION_ERROR",
             format!("Invalid template JSON: {e}"),
             None,
@@ -147,7 +147,7 @@ fn handle(action: &str, args: &Value, templates_dir: &Path) -> Value {
         if !allowed.contains(&key.as_str()) {
             return tool_err(
                 "UNKNOWN_ARGUMENT",
-                format!("Unknown argument '{key}' for `{action}` on rune_manage_workflow."),
+                format!("Unknown argument '{key}' for `{action}` on darkrune_manage_workflow."),
                 None,
             );
         }
@@ -221,7 +221,7 @@ fn run(action: &str, args: &Value, templates_dir: &Path) -> Result<Value, Value>
             match args.get("extra_folders") {
                 None | Some(Value::Null) => {}
                 Some(Value::Array(items)) => {
-                    if items.len() > rune_editor_core::session_template::MAX_EXTRA_FOLDERS {
+                    if items.len() > darkrune_core::session_template::MAX_EXTRA_FOLDERS {
                         return Err(tool_err(
                             "VALIDATION_ERROR",
                             "Too many `extra_folders` (max 16).",
@@ -286,8 +286,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let p =
-            std::env::temp_dir().join(format!("rune_mcp_tpl_{tag}_{}_{nanos}", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "darkrune_mcp_tpl_{tag}_{}_{nanos}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&p).unwrap();
         p
     }
@@ -311,12 +313,12 @@ mod tests {
         );
         assert_eq!(r["isError"], false, "{r}");
         std::fs::create_dir(src.join("Retouch")).unwrap();
-        let mut settings = rune_editor_core::albums::SessionSettings::default();
+        let mut settings = darkrune_core::albums::SessionSettings::default();
         settings
-            .upsert(&rune_editor_core::albums::SmartAlbum {
+            .upsert(&darkrune_core::albums::SmartAlbum {
                 name: "Five Stars".into(),
-                match_mode: rune_editor_core::albums::MatchMode::All,
-                rules: vec![rune_editor_core::albums::AlbumRule::MinRating(5)],
+                match_mode: darkrune_core::albums::MatchMode::All,
+                rules: vec![darkrune_core::albums::AlbumRule::MinRating(5)],
             })
             .unwrap();
         settings.save(&src).unwrap();
@@ -428,7 +430,7 @@ mod tests {
         let r = call(
             2,
             "tools/call",
-            json!({ "name": "rune_manage_workflow",
+            json!({ "name": "darkrune_manage_workflow",
                     "arguments": { "action": "session_init", "dir": sess, "template": "Default" } }),
         );
         assert_eq!(r["result"]["isError"], false, "{r}");
@@ -438,7 +440,7 @@ mod tests {
         let r = call(
             3,
             "tools/call",
-            json!({ "name": "rune_manage_workflow",
+            json!({ "name": "darkrune_manage_workflow",
                     "arguments": { "action": "session_init", "dir": "/tmp/../escape", "template": "Default" } }),
         );
         assert_eq!(r["result"]["isError"], true);
@@ -446,7 +448,7 @@ mod tests {
         let r = call(
             4,
             "tools/call",
-            json!({ "name": "rune_manage_workflow",
+            json!({ "name": "darkrune_manage_workflow",
                     "arguments": { "action": "session_init", "dir": plain } }),
         );
         assert_eq!(r["result"]["isError"], false, "{r}");

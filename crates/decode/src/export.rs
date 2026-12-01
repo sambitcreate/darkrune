@@ -1,7 +1,7 @@
 //! Full-resolution and web-sized multi-core photo export (JPEG, PNG8, PNG16, TIFF16, WebP).
 //!
 //! Evaluates scene-referred linear `Rgba16Float` pixels through optional geometry/crop,
-//! high-quality linear-light Catmull-Rom downscaling, `rune_editor_core::CompiledRecipe`
+//! high-quality linear-light Catmull-Rom downscaling, `darkrune_core::CompiledRecipe`
 //! plus optical vignette and subtle film grain matching `shaders/develop.wgsl`, filmic
 //! tonemapping, optional screen output sharpening, and sRGB 8-bit/16-bit encoding.
 
@@ -13,23 +13,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static EXPORT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-use half::f16;
-use image::codecs::jpeg::JpegEncoder;
-use image::codecs::webp::WebPEncoder;
-use image::{ExtendedColorType, ImageBuffer, ImageFormat, Rgb};
-use rayon::prelude::*;
-use rune_editor_core::creative::{
+use darkrune_core::creative::{
     CreativeLayer, CreativeLayerKind, CreativeStage, MAX_CREATIVE_LAYERS,
 };
-use rune_editor_core::creative_math::{
+use darkrune_core::creative_math::{
     PreparedPostCreativeStack, PreparedPreCreativeLayer, evaluate_creative_pre_tonemap_rows,
 };
-use rune_editor_core::{
+use darkrune_core::{
     AdjustmentLayer, ClarityMethod, CompiledRecipe, DevelopRecipe, GrainType, HealMode, HealSpot,
     LayerMaskAtlas, MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, TextureBank, VignetteMethod,
     apply_local_adjustments_linear, bake_layer_mask_atlas, filmic_tonemap_with_curve,
     linear_to_srgb, srgb_to_linear,
 };
+use half::f16;
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::webp::WebPEncoder;
+use image::{ExtendedColorType, ImageBuffer, ImageFormat, Rgb};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::raw::is_raw_extension;
@@ -146,7 +146,7 @@ pub fn linear_srgb_to_display_p3(rgb: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-pub use rune_editor_core::export_output::{
+pub use darkrune_core::export_output::{
     ImageWatermark, OutputScale, OutputSharpenMode, WatermarkPosition,
 };
 
@@ -250,11 +250,11 @@ pub struct ExportOptions {
 }
 
 const fn default_print_distance_cm() -> f32 {
-    rune_editor_core::export_output::DEFAULT_PRINT_DISTANCE_CM
+    darkrune_core::export_output::DEFAULT_PRINT_DISTANCE_CM
 }
 
 const fn default_print_ppi() -> u32 {
-    rune_editor_core::export_output::DEFAULT_PRINT_PPI
+    darkrune_core::export_output::DEFAULT_PRINT_PPI
 }
 
 impl Default for ExportOptions {
@@ -823,7 +823,7 @@ pub fn render_developed_srgb_f32(
 }
 
 /// Variant of [`render_developed_srgb_f32`] resolving `"user:<slug>"` camera profiles from an
-/// explicit `profiles_dir` (or `~/.config/rune-darkroom/profiles` when `None`).
+/// explicit `profiles_dir` (or `~/.config/darkrune/profiles` when `None`).
 pub fn render_developed_srgb_f32_with_profiles_dir(
     image: &LinearImage,
     recipe: &DevelopRecipe,
@@ -1277,7 +1277,7 @@ struct ExportFrameMeta {
     geo_or_lens_active: bool,
     /// Sanitized lens params + their precomputed `Hide Distorted Areas` zoom, hoisted out of
     /// the per-pixel source-UV reconstruction.
-    lens: rune_editor_core::geometry::LensParams,
+    lens: darkrune_core::geometry::LensParams,
     hide_zoom: f32,
 }
 
@@ -1865,7 +1865,7 @@ fn apply_spatial_detail_pixel(
 
     // -1. RAW highlight reconstruction of clipped channels (ratio-preserving)
     if detail.highlight_recovery > 0.001 {
-        let r = rune_editor_core::detail_ext::HIGHLIGHT_RECON_RADIUS_PX;
+        let r = darkrune_core::detail_ext::HIGHLIGHT_RECON_RADIUS_PX;
         let hrx = (r * sx).max(1.0);
         let hry = (r * sy).max(1.0);
         // Exact-texel ring at full resolution: cardinal 3px, diagonal (2px, 2px).
@@ -1881,11 +1881,8 @@ fn apply_spatial_detail_pixel(
             src.sample_bilinear_px(width, height, xf + hdx, yf - hdy),
             src.sample_bilinear_px(width, height, xf - hdx, yf - hdy),
         ];
-        rgb = rune_editor_core::detail_ext::highlight_reconstruct(
-            rgb,
-            &ring,
-            detail.highlight_recovery,
-        );
+        rgb =
+            darkrune_core::detail_ext::highlight_reconstruct(rgb, &ring, detail.highlight_recovery);
     }
 
     // 0. NR Single Pixel: hot/dead impulse suppression (median of the 8 exact neighbours)
@@ -1900,7 +1897,7 @@ fn apply_spatial_detail_pixel(
             src.sample_clamped_px(width, height, xi - 1, yi + 1),
             src.sample_clamped_px(width, height, xi + 1, yi + 1),
         ];
-        rgb = rune_editor_core::detail_ext::single_pixel_suppress(rgb, nb, detail.nr_single_pixel);
+        rgb = darkrune_core::detail_ext::single_pixel_suppress(rgb, nb, detail.nr_single_pixel);
     }
 
     // 1. Edge-aware bilateral Chroma + Luma Noise Reduction
@@ -1919,7 +1916,7 @@ fn apply_spatial_detail_pixel(
 
         // NR Details: tighter luminance range kernel + eased luma blend preserve fine texture.
         let (sigma_scale, luma_mix_scale) =
-            rune_editor_core::detail_ext::nr_details_luma_params(detail.nr_details);
+            darkrune_core::detail_ext::nr_details_luma_params(detail.nr_details);
         let sigma_l = sigma * sigma_scale;
         let inv_2s2_l = 0.5 / (sigma_l * sigma_l);
 
@@ -1961,7 +1958,7 @@ fn apply_spatial_detail_pixel(
 
     // 1b. Moiré: chroma-only bilateral low-pass on high-frequency colour aliasing (luma untouched)
     if detail.moire_amount > 0.001 {
-        let r = rune_editor_core::detail_ext::moire_radius_px(detail.moire_pattern);
+        let r = darkrune_core::detail_ext::moire_radius_px(detail.moire_pattern);
         let mrx = (r * sx).max(1.0);
         let mry = (r * sy).max(1.0);
         let mdx = mrx * std::f32::consts::FRAC_1_SQRT_2;
@@ -1976,7 +1973,7 @@ fn apply_spatial_detail_pixel(
             src.sample_bilinear_px(width, height, xf + mdx, yf - mdy),
             src.sample_bilinear_px(width, height, xf - mdx, yf - mdy),
         ];
-        rgb = rune_editor_core::detail_ext::moire_suppress(rgb, &ring, detail.moire_amount);
+        rgb = darkrune_core::detail_ext::moire_suppress(rgb, &ring, detail.moire_amount);
     }
 
     // 2. Spatial Clarity (broad-radius local contrast with Natural / Punch / Neutral / Classic)
@@ -2126,7 +2123,7 @@ fn apply_spatial_detail_pixel(
 
     // 4b. Lens sharpening: radial Sharpness Falloff + Diffraction Correction (two-scale deconvolution)
     if detail.sharpness_falloff > 0.001 || detail.diffraction > 0.001 {
-        let (fine_amt, mid_amt) = rune_editor_core::detail_ext::lens_sharpen_amounts(
+        let (fine_amt, mid_amt) = darkrune_core::detail_ext::lens_sharpen_amounts(
             detail.sharpness_falloff,
             detail.diffraction,
             ori_uv,
@@ -2147,9 +2144,7 @@ fn apply_spatial_detail_pixel(
                 ),
             );
             let y_b2 = luma709([b2[0] * 0.25, b2[1] * 0.25, b2[2] * 0.25]);
-            rgb = rune_editor_core::detail_ext::lens_sharpen_apply(
-                rgb, y_b1, y_b2, fine_amt, mid_amt,
-            );
+            rgb = darkrune_core::detail_ext::lens_sharpen_apply(rgb, y_b1, y_b2, fine_amt, mid_amt);
         }
     }
 
@@ -2164,7 +2159,7 @@ fn apply_spatial_detail_pixel(
         let min_n = y_up.min(y_dn).min(y_lt.min(y_rt));
         let edge_contrast = smoothstep(0.06, 0.30, max_n.max(y_c) - min_n.min(y_c));
         if edge_contrast > 1e-4 {
-            let (h_deg, s, _) = rune_editor_core::sample_color_slice_from_rgb(rgb);
+            let (h_deg, s, _) = darkrune_core::sample_color_slice_from_rgb(rgb);
             let diff_p = ((h_deg - 295.0 + 540.0).rem_euclid(360.0) - 180.0).abs();
             let purple_w = (1.0 - smoothstep(22.0, 52.0, diff_p)) * smoothstep(0.18, 0.45, s);
             let fringe_mask = (purple_w * edge_contrast * detail.purple_fringing).clamp(0.0, 1.0);
@@ -3487,11 +3482,11 @@ fn hash12(px: f32, py: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune_editor_core::creative::{BorderStyle, CreativeLayer, CreativeLayerKind};
-    use rune_editor_core::creative_math::{
+    use darkrune_core::creative::{BorderStyle, CreativeLayer, CreativeLayerKind};
+    use darkrune_core::creative_math::{
         evaluate_creative_post_tonemap_cpu, evaluate_creative_pre_tonemap_cpu,
     };
-    use rune_editor_core::{LayerMaskItem, MaskShape};
+    use darkrune_core::{LayerMaskItem, MaskShape};
 
     fn synthetic_rect_image(w: u32, h: u32) -> LinearImage {
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);

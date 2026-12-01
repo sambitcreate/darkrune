@@ -2,14 +2,14 @@
 //! thumbnail, file name, responsive camera · lens, interactive star rating, flag, color tag,
 //! edited tool groups and variant count. Virtualized via `El::virtual_rows` with a crisp fixed
 //! column header above the scroll viewport and native macOS right-click context menus. Same
-//! filters / search / Group Similar stacks as the grid; CLI / MCP equivalent is `rd session scan`.
+//! filters / search / Group Similar stacks as the grid; CLI / MCP equivalent is `dr session scan`.
 
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use darkrune_core::registry::modified_recipe_group_count;
+use darkrune_core::{ColorTag, CullFlag};
 use rune::{El, GrowthSpec, SurfaceFit, col, el, row, text};
-use rune_editor_core::registry::modified_recipe_group_count;
-use rune_editor_core::{ColorTag, CullFlag};
 use rune_kit::Kit;
 
 use crate::context_menu::{open_photo_context_menu_by_path, resolve_catalog_index};

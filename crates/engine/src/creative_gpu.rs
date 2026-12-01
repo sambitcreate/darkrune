@@ -10,21 +10,21 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use half::f16;
-use rune_editor_core::creative::{
+use darkrune_core::creative::{
     CreativeLayer, CreativeLayerKind, CreativeStage, MAX_CREATIVE_LAYERS, MAX_GRADIENT_MAP_STOPS,
     MAX_TEXTURE_PASSES, TextureStackMode,
 };
-use rune_editor_core::creative_math::{
+use darkrune_core::creative_math::{
     PassUvTransform, derive_pass_uv_transform, derive_seed_u32, resolve_texture_stack_passes,
     spatial_pyramid_dims,
 };
-use rune_editor_core::{
+use darkrune_core::{
     BUILTIN_TEXTURE_SIZE, BUILTIN_TEXTURE_SPECS, DevelopRecipe, LAYER_MASK_TILE_SIZE,
     LayerMaskItem, MAX_MASKS_PER_LAYER, MaskShape, PROCEDURAL_TEXTURE_SPECS, PROFILE_LUT_SIZE,
     ProfileLut3D, TextureBank, TextureTile, canonical_profile_id, evaluate_spatial_mask_shape,
     resolve_profile_lut, sample_tile_repeat_bilinear,
 };
+use half::f16;
 
 use crate::DevelopUniforms;
 
@@ -713,7 +713,7 @@ impl CreativeGpuState {
     ) -> Self {
         // Pass 1 pipeline (`vs_fullscreen` + `fs_develop_hdr` in `develop.wgsl`)
         let hdr_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("rune-editor develop hdr pipeline"),
+            label: Some("darkrune develop hdr pipeline"),
             layout: Some(develop_pipeline_layout),
             vertex: wgpu::VertexState {
                 module: develop_shader,
@@ -742,7 +742,7 @@ impl CreativeGpuState {
         });
 
         let hdr_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rune-editor develop hdr uniforms"),
+            label: Some("darkrune develop hdr uniforms"),
             size: std::mem::size_of::<DevelopUniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -750,7 +750,7 @@ impl CreativeGpuState {
 
         // Pass 2 (`shaders/creative_spatial.wgsl`)
         let spatial_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rune-editor creative_spatial.wgsl"),
+            label: Some("darkrune creative_spatial.wgsl"),
             source: wgpu::ShaderSource::Wgsl(CREATIVE_SPATIAL_WGSL.into()),
         });
         let align = device.limits().min_uniform_buffer_offset_alignment.max(256);
@@ -758,7 +758,7 @@ impl CreativeGpuState {
         let spatial_stride = u_size.div_ceil(align) * align;
 
         let spatial_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rune-editor creative spatial uniforms"),
+            label: Some("darkrune creative spatial uniforms"),
             size: u64::from(spatial_stride) * (MAX_SPATIAL_STEPS as u64),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -887,7 +887,7 @@ impl CreativeGpuState {
 
         // Pass 3 (`shaders/creative_compose.wgsl`)
         let compose_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rune-editor creative_compose.wgsl"),
+            label: Some("darkrune creative_compose.wgsl"),
             source: wgpu::ShaderSource::Wgsl(CREATIVE_COMPOSE_WGSL.into()),
         });
 
@@ -970,14 +970,14 @@ impl CreativeGpuState {
             });
 
         let creative_stack_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rune-editor creative stack storage"),
+            label: Some("darkrune creative stack storage"),
             size: std::mem::size_of::<CreativeStackBuffer>() as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
         let repeat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("rune-editor creative repeat sampler"),
+            label: Some("darkrune creative repeat sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
             address_mode_w: wgpu::AddressMode::Repeat,
@@ -989,7 +989,7 @@ impl CreativeGpuState {
 
         // 512x512 R8Unorm texture_2d_array for 14 built-in + 6 proc:* + 4 user:* seamless tiles
         let creative_tex_array = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor creative textures 512x512x24 r8unorm"),
+            label: Some("darkrune creative textures 512x512x24 r8unorm"),
             size: wgpu::Extent3d {
                 width: BUILTIN_TEXTURE_SIZE,
                 height: BUILTIN_TEXTURE_SIZE,
@@ -1024,7 +1024,7 @@ impl CreativeGpuState {
         // The real compact 512x512xN Rgba16Float array (N = active spatial layers only, 2 MiB/slice vs
         // 24 MiB eager 12-slice allocation) is allocated lazily to eliminate 8-bit feather banding.
         let creative_mask_dummy_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor creative mask dummy 1x1x1 rgba16f"),
+            label: Some("darkrune creative mask dummy 1x1x1 rgba16f"),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -1046,7 +1046,7 @@ impl CreativeGpuState {
         // Stacked 33x33x(33*4) Rgba16Float 3D LUT texture for up to 4 simultaneous FilmLut layers
         let lut_sz = PROFILE_LUT_SIZE as u32;
         let creative_lut_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("rune-editor creative film lut 33x33x132 rgba16f"),
+            label: Some("darkrune creative film lut 33x33x132 rgba16f"),
             size: wgpu::Extent3d {
                 width: lut_sz,
                 height: lut_sz,
@@ -1216,7 +1216,7 @@ impl CreativeGpuState {
                 }
                 let tile_sz = LAYER_MASK_TILE_SIZE as u32;
                 let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("rune-editor creative mask array rgba16f"),
+                    label: Some("darkrune creative mask array rgba16f"),
                     size: wgpu::Extent3d {
                         width: tile_sz,
                         height: tile_sz,
@@ -1383,7 +1383,7 @@ impl CreativeGpuState {
         let want_hdr_bg_key = (photo_generation, adj_mask_atlas_gen);
         if self.hdr_bind_group.is_none() || self.hdr_bind_group_key != Some(want_hdr_bg_key) {
             self.hdr_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("rune-editor develop hdr bg"),
+                label: Some("darkrune develop hdr bg"),
                 layout: develop_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -1927,7 +1927,7 @@ impl CreativeGpuState {
                 ActiveHdrSource::OpticsA => &self.optics_a.as_ref().unwrap().view,
             };
             self.compose_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("rune-editor creative compose bg"),
+                label: Some("darkrune creative compose bg"),
                 layout: &self.compose_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -2116,7 +2116,7 @@ impl CreativeGpuState {
             .entry(target_format)
             .or_insert_with(|| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("rune-editor creative compose pipeline"),
+                    label: Some("darkrune creative compose pipeline"),
                     layout: Some(&self.compose_pipeline_layout),
                     vertex: wgpu::VertexState {
                         module: &self.compose_shader,

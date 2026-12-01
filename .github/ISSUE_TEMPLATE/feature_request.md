@@ -11,7 +11,7 @@ labels: enhancement
 
 ## Proposed Solution
 
-<!-- How would you expect this to work in Rune Darkroom? -->
+<!-- How would you expect this to work in Darkrune? -->
 
 ## Additional Context
 

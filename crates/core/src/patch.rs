@@ -1721,7 +1721,7 @@ pub enum EditOp {
     },
 }
 
-/// Provenance actor recorded in `.rune-edit.json` sidecar history.
+/// Provenance actor recorded in `.darkrune-edit.json` sidecar history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EditActor {
@@ -1757,7 +1757,7 @@ pub struct EditHistoryEntry {
     pub recipe_before: Option<DevelopRecipe>,
 }
 
-/// Declarative batch manifest schema (`rd batch run <job.json>`).
+/// Declarative batch manifest schema (`dr batch run <job.json>`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BatchJob {

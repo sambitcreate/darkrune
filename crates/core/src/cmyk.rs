@@ -1,5 +1,5 @@
-//! CMYK color readout for the color probe (GUI histogram probe, `rd inspect --sample`, MCP
-//! `rune_interop` `color_readout`).
+//! CMYK color readout for the color probe (GUI histogram probe, `dr inspect --sample`, MCP
+//! `darkrune_interop` `color_readout`).
 //!
 //! This is a **device-independent, naive full-GCR** conversion from display sRGB — not an ICC
 //! press profile. It is a quick "how much ink-ish" readout for photographers, matching the

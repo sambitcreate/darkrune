@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use darkrune_core::PhotoMeta;
+use darkrune_core::albums::{PhotoFacts, SmartAlbum, orientation_label};
+use darkrune_core::metadata::IPTC_FIELDS;
 use rayon::prelude::*;
-use rune_editor_core::PhotoMeta;
-use rune_editor_core::albums::{PhotoFacts, SmartAlbum, orientation_label};
-use rune_editor_core::metadata::IPTC_FIELDS;
 
 use crate::{extract_exif_from_path, probe_image_dimensions};
 
@@ -65,14 +65,14 @@ pub fn photo_facts_with_meta(path: &Path, meta: &PhotoMeta) -> PhotoFacts {
     }
 }
 
-/// Builds facts for one photo, loading its `.rune-edit.json` (or `.xmp`) metadata.
+/// Builds facts for one photo, loading its `.darkrune-edit.json` (or `.xmp`) metadata.
 pub fn photo_facts(path: &Path) -> PhotoFacts {
     let meta = match PhotoMeta::load_sidecar(path) {
         Ok(Some(m)) => m,
-        _ => rune_editor_core::xmp::load_xmp_sidecar(path)
+        _ => darkrune_core::xmp::load_xmp_sidecar(path)
             .ok()
             .flatten()
-            .map(rune_editor_core::xmp::photo_meta_from_xmp)
+            .map(darkrune_core::xmp::photo_meta_from_xmp)
             .unwrap_or_default(),
     };
     photo_facts_with_meta(path, &meta)
@@ -133,8 +133,8 @@ mod tests {
             name: "p".into(),
             match_mode: Default::default(),
             rules: vec![
-                rune_editor_core::albums::parse_rule_expr("keyword=Paris").unwrap(),
-                rune_editor_core::albums::parse_rule_expr("orientation=portrait").unwrap(),
+                darkrune_core::albums::parse_rule_expr("keyword=Paris").unwrap(),
+                darkrune_core::albums::parse_rule_expr("orientation=portrait").unwrap(),
             ],
         };
         assert_eq!(album_members(&album, &[f]), vec![p.clone()]);

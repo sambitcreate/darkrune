@@ -1,14 +1,14 @@
 //! Browser "Group Similar" (Capture One culling): near-duplicate stacks computed by the shared
-//! `rune_editor_decode::similarity_scan` (dHash + capture-time proximity), shown as stack badges
+//! `darkrune_decode::similarity_scan` (dHash + capture-time proximity), shown as stack badges
 //! on grid / filmstrip cards. Collapsed stacks show only their first frame; clicking the badge
 //! expands or collapses the stack.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
+use darkrune_core::similarity::SimilarityOptions;
+use darkrune_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
 use rune::{El, Tx, row, text};
-use rune_editor_core::similarity::SimilarityOptions;
-use rune_editor_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
 use rune_kit::Kit;
 
 use crate::state::AppState;
@@ -224,7 +224,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune_editor_core::SessionEntry;
+    use darkrune_core::SessionEntry;
 
     #[test]
     fn stacks_collapse_and_expand_in_visible_list() {

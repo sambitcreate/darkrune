@@ -10,9 +10,8 @@ use std::f32::consts::FRAC_PI_2;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use rune::{Color, Cursor, El, Haptic, Icon, Spring, TextEdit, Tx, col, el, icon, row, text};
-use rune_editor_core::looks::builtin_looks_ref;
-use rune_editor_core::{
+use darkrune_core::looks::builtin_looks_ref;
+use darkrune_core::{
     ActiveLookMeta, CreativeLayer, CreativeLayerKind, CreativeLayerOp, CreativeLook, DevelopRecipe,
     LookMacro, LookMacroTarget, LookSuggestion, MAX_CREATIVE_LAYERS, SeedOverride,
     TextureDescriptor, VariationMode, analyze_linear_proxy, apply_creative_ops, apply_look_macro,
@@ -22,6 +21,7 @@ use rune_editor_core::{
     reset_creative_look, resolve_look, sanitize_look_slug, save_user_look,
     suggest_looks_for_analysis, temperature_to_kelvin, unique_user_look_id_in_dir,
 };
+use rune::{Color, Cursor, El, Haptic, Icon, Spring, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, TextInput};
 use rune_theme_opencode::icons;
 
@@ -449,7 +449,7 @@ fn format_macro_value(slot: &ResolvedMacroSlot) -> String {
 }
 
 impl AppState {
-    /// Canonical, path-independent photo seed key shared 1:1 with `rd` CLI & MCP.
+    /// Canonical, path-independent photo seed key shared 1:1 with `dr` CLI & MCP.
     pub(crate) fn studio_photo_key(&self) -> String {
         if let Some(ref p) = self.image.source_path {
             photo_seed_key(p)
@@ -691,8 +691,8 @@ impl AppState {
         let varied = randomize_look_variation(&base, VariationMode::SeedOnly, seed_in);
         let mut next = self.recipe.clone();
         next.look_seed = match varied.seed_policy {
-            rune_editor_core::SeedPolicy::Locked { seed } => seed,
-            rune_editor_core::SeedPolicy::PerPhotoDeterministic { salt } => salt,
+            darkrune_core::SeedPolicy::Locked { seed } => seed,
+            darkrune_core::SeedPolicy::PerPhotoDeterministic { salt } => salt,
         };
         next.creative_layers = varied.creative_layers.clone();
         // Update layer seeds in `macro_base_layers` & `active_look_def` without overwriting
@@ -793,7 +793,7 @@ impl AppState {
         self.remix_with_look_tx(&builtins[0], tx);
     }
 
-    /// Atomically saves the current Studio recipe + creative stack as a repeatable `.rlook.json`
+    /// Atomically saves the current Studio recipe + creative stack as a repeatable `.drlook.json`
     /// with collision-safe ID generation (`unique_user_look_id_in_dir`) and full `⌘Z` undo.
     pub fn save_current_look_tx(&mut self, raw_name: Option<&str>, tx: &mut Tx) {
         let typed = raw_name
@@ -846,7 +846,7 @@ impl AppState {
         let Ok(mut look) = extract_look_from_recipe(
             &unique_id,
             &typed,
-            "Saved from Rune Darkroom Studio",
+            "Saved from Darkrune Studio",
             &self.recipe,
         ) else {
             self.push_toast(
@@ -908,10 +908,10 @@ impl AppState {
             .collect();
         next.active_look = Some(meta);
 
-        self.commit_studio_recipe_change(next, format!("Saved Look · {}.rlook.json", look.id));
+        self.commit_studio_recipe_change(next, format!("Saved Look · {}.drlook.json", look.id));
         self.push_toast(
             format!("Saved Look \"{}\"", look.name),
-            Some(format!("{}.rlook.json", look.id)),
+            Some(format!("{}.drlook.json", look.id)),
             ToastTone::Success,
             None,
         );
@@ -1384,8 +1384,8 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
     let dna_tip = InfoTip {
         title: "Active Look",
         shortcut: Some("⌘1"),
-        description: "Controls the active repeatable Look intensity and fine-tune macros. Use the … menu to remix Looks, roll a new analog texture variation, save as a .rlook.json, or reset.",
-        cli_key: "rd look apply / remix / randomize  ·  MCP: rune_looks",
+        description: "Controls the active repeatable Look intensity and fine-tune macros. Use the … menu to remix Looks, roll a new analog texture variation, save as a .drlook.json, or reset.",
+        cli_key: "dr look apply / remix / randomize  ·  MCP: darkrune_looks",
         tier: "Studio · Active Look",
     };
 
@@ -1585,7 +1585,7 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                 "btn-studio-save-look",
                 "Save as Look…".to_owned(),
                 &ICON_SAVE_LOOK,
-                "Save repeatable .rlook.json to user Looks directory",
+                "Save repeatable .drlook.json to user Looks directory",
                 false,
                 |s, tx| {
                     s.studio.show_look_actions_menu = false;
@@ -1830,7 +1830,7 @@ pub fn quick_tune_card(s: &AppState, k: &Kit) -> El {
         title: "Quick Tune",
         shortcut: Some("⌘2"),
         description: "Essential pre-conditioning adjustments (Exposure, Temperature, Contrast, Saturation) using the same Develop recipe parameters. Switch to Develop (⌘2) for curves, color wheels, masks, and lens tools.",
-        cli_key: "rd edit --set exposure=0.2 temperature=0.1",
+        cli_key: "dr edit --set exposure=0.2 temperature=0.1",
         tier: "Studio · Pre-Condition",
     };
 
@@ -1869,7 +1869,7 @@ pub fn quick_tune_card(s: &AppState, k: &Kit) -> El {
             .coalesce_recipe_undo(true)
             .on_change(|s: &mut AppState, v, done, tx| {
                 s.update_slider_tx(done, tx, |r| {
-                    r.wb_preset = rune_editor_core::WbPreset::Custom;
+                    r.wb_preset = darkrune_core::WbPreset::Custom;
                     r.temperature = v;
                 });
             })

@@ -170,8 +170,8 @@ pub fn film_negative_accent() -> Color {
 
 /// Converts a Capture One `ColorTag` to a linear `rune::Color` swatch.
 #[inline]
-pub fn color_tag_swatch(tag: rune_editor_core::ColorTag, k: &Kit) -> Color {
-    if tag == rune_editor_core::ColorTag::None {
+pub fn color_tag_swatch(tag: darkrune_core::ColorTag, k: &Kit) -> Color {
+    if tag == darkrune_core::ColorTag::None {
         return k.c.border_strong;
     }
     let [r, g, b] = tag.srgb_u8();

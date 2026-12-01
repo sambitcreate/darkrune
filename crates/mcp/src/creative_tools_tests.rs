@@ -1,14 +1,14 @@
 //! Hermetic end-to-end MCP tests for Creative Knowledge Base, Creative Layer Stack,
-//! Repeatable Looks (`.rlook.json`), MCP resources, live GUI bridge sync, and security invariants.
+//! Repeatable Looks (`.drlook.json`), MCP resources, live GUI bridge sync, and security invariants.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rune_editor_core::{
+use darkrune_core::{
     CropAspect, CullFlag, DevelopRecipe, EditActor, MAX_CREATIVE_LAYERS, MAX_LOOK_BYTES, PhotoMeta,
 };
-use rune_editor_decode::generate_demo_hdr_scene;
+use darkrune_decode::generate_demo_hdr_scene;
 use serde_json::{Value, json};
 
 use crate::{ActiveCanvasSnapshot, McpHostBridge, McpService, protocol};
@@ -19,7 +19,7 @@ fn unique_temp_dir(tag: &str) -> PathBuf {
         .unwrap_or_default()
         .as_nanos();
     let dir = std::env::temp_dir().join(format!(
-        "rune-mcp-creative-{tag}-{}-{nanos}",
+        "darkrune-mcp-creative-{tag}-{}-{nanos}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).expect("create temp dir");
@@ -91,7 +91,7 @@ fn mcp_creative_resources_and_kb_tools() {
             recipe: DevelopRecipe::default(),
             rating: 0,
             flag: CullFlag::None,
-            color_tag: rune_editor_core::ColorTag::None,
+            color_tag: darkrune_core::ColorTag::None,
             demo_mode: true,
             folder: None,
             catalog_len: 1,
@@ -103,7 +103,7 @@ fn mcp_creative_resources_and_kb_tools() {
         .with_looks_dir(looks_dir)
         .with_textures_dir(textures_dir);
 
-    // 1. resources/list includes all 4 creative resources (incl. rune://creative/schema)
+    // 1. resources/list includes all 4 creative resources (incl. darkrune://creative/schema)
     let res_list = call_rpc(&svc, 1, "resources/list", json!({}));
     let uris: Vec<&str> = res_list["result"]["resources"]
         .as_array()
@@ -112,10 +112,10 @@ fn mcp_creative_resources_and_kb_tools() {
         .filter_map(|r| r["uri"].as_str())
         .collect();
     for uri in [
-        "rune://creative/knowledge",
-        "rune://creative/textures",
-        "rune://creative/looks",
-        "rune://creative/schema",
+        "darkrune://creative/knowledge",
+        "darkrune://creative/textures",
+        "darkrune://creative/looks",
+        "darkrune://creative/schema",
     ] {
         assert!(uris.contains(&uri), "missing resource {uri}: {uris:?}");
         let read = call_rpc(&svc, 2, "resources/read", json!({ "uri": uri }));
@@ -124,7 +124,7 @@ fn mcp_creative_resources_and_kb_tools() {
             .expect("resource text");
         let parsed: Value = serde_json::from_str(text).expect("valid resource JSON");
         assert!(parsed.is_object(), "resource {uri} should be JSON object");
-        if uri == "rune://creative/schema" {
+        if uri == "darkrune://creative/schema" {
             assert_eq!(parsed["kinds"].as_array().unwrap().len(), 14);
             assert_eq!(parsed["blend_modes"].as_array().unwrap().len(), 17);
         }
@@ -138,15 +138,19 @@ fn mcp_creative_resources_and_kb_tools() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    for name in ["rune_creative_kb", "rune_creative_stack", "rune_looks"] {
+    for name in [
+        "darkrune_creative_kb",
+        "darkrune_creative_stack",
+        "darkrune_looks",
+    ] {
         assert!(names.contains(&name), "missing tool {name}");
     }
 
-    // 3. rune_creative_kb actions
+    // 3. darkrune_creative_kb actions
     let search = call_tool(
         &svc,
         4,
-        "rune_creative_kb",
+        "darkrune_creative_kb",
         json!({ "action": "search", "query": "special-8", "category": "rule" }),
     );
     assert_eq!(search["result"]["isError"], false, "{search}");
@@ -160,7 +164,7 @@ fn mcp_creative_resources_and_kb_tools() {
     let stocks = call_tool(
         &svc,
         5,
-        "rune_creative_kb",
+        "darkrune_creative_kb",
         json!({ "action": "list_stocks" }),
     );
     assert_eq!(stocks["result"]["structuredContent"]["count"], 20);
@@ -168,7 +172,7 @@ fn mcp_creative_resources_and_kb_tools() {
     let papers = call_tool(
         &svc,
         6,
-        "rune_creative_kb",
+        "darkrune_creative_kb",
         json!({ "action": "list_papers" }),
     );
     assert_eq!(papers["result"]["structuredContent"]["count"], 12);
@@ -176,7 +180,7 @@ fn mcp_creative_resources_and_kb_tools() {
     let procs = call_tool(
         &svc,
         7,
-        "rune_creative_kb",
+        "darkrune_creative_kb",
         json!({ "action": "list_processes" }),
     );
     assert_eq!(procs["result"]["structuredContent"]["count"], 12);
@@ -184,7 +188,7 @@ fn mcp_creative_resources_and_kb_tools() {
     let rules = call_tool(
         &svc,
         8,
-        "rune_creative_kb",
+        "darkrune_creative_kb",
         json!({ "action": "list_rules" }),
     );
     assert_eq!(rules["result"]["structuredContent"]["count"], 15);
@@ -192,7 +196,7 @@ fn mcp_creative_resources_and_kb_tools() {
     let textures = call_tool(
         &svc,
         9,
-        "rune_creative_kb",
+        "darkrune_creative_kb",
         json!({ "action": "list_textures", "category": "paper" }),
     );
     assert_eq!(textures["result"]["structuredContent"]["count"], 4);
@@ -200,7 +204,7 @@ fn mcp_creative_resources_and_kb_tools() {
     let entry = call_tool(
         &svc,
         10,
-        "rune_creative_kb",
+        "darkrune_creative_kb",
         json!({ "action": "get_entry", "id": "portra_400" }),
     );
     assert_eq!(entry["result"]["isError"], false);
@@ -212,7 +216,7 @@ fn mcp_creative_resources_and_kb_tools() {
     let suggest = call_tool(
         &svc,
         11,
-        "rune_creative_kb",
+        "darkrune_creative_kb",
         json!({ "action": "suggest_for_photo" }),
     );
     assert_eq!(suggest["result"]["isError"], false, "{suggest}");
@@ -265,7 +269,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
             recipe: seed_meta.recipe.clone(),
             rating: 0,
             flag: CullFlag::None,
-            color_tag: rune_editor_core::ColorTag::None,
+            color_tag: darkrune_core::ColorTag::None,
             demo_mode: false,
             folder: Some(tmp.clone()),
             catalog_len: 1,
@@ -281,7 +285,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
     let add1 = call_tool(
         &svc,
         1,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({
             "action": "add",
             "id": "hal_1",
@@ -308,7 +312,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
     let add2 = call_tool(
         &svc,
         2,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({
             "action": "add",
             "id": "tex_1",
@@ -326,7 +330,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
     let upd = call_tool(
         &svc,
         3,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({ "action": "update", "id": "tex_1", "fill_opacity": 0.42 }),
     );
     assert_eq!(upd["result"]["isError"], false, "{upd}");
@@ -334,7 +338,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
     let reord = call_tool(
         &svc,
         4,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({ "action": "reorder", "from": 1, "to": 0 }),
     );
     assert_eq!(reord["result"]["isError"], false, "{reord}");
@@ -346,7 +350,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
     let tog = call_tool(
         &svc,
         5,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({ "action": "toggle", "index": 0 }),
     );
     assert_eq!(tog["result"]["isError"], false, "{tog}");
@@ -355,7 +359,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
     let mask = call_tool(
         &svc,
         6,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({ "action": "set_mask", "index": 0, "mask_kind": "radial", "mask_op": "subtract", "mask_inverted": true }),
     );
     assert_eq!(mask["result"]["isError"], false, "{mask}");
@@ -369,7 +373,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
     let reroll = call_tool(
         &svc,
         7,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({ "action": "reroll_seed", "seed": 7777 }),
     );
     assert_eq!(reroll["result"]["isError"], false, "{reroll}");
@@ -383,7 +387,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
         json!({ "action": "add", "opacity": 2.5, "kind": "halation" }),
         json!({ "action": "list", "untrusted_dir": "/tmp" }),
     ] {
-        let r = call_tool(&svc, 8, "rune_creative_stack", bad.clone());
+        let r = call_tool(&svc, 8, "darkrune_creative_stack", bad.clone());
         assert_eq!(r["result"]["isError"], true, "should reject {bad}: {r}");
     }
 
@@ -392,7 +396,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
         let r = call_tool(
             &svc,
             100 + i as u64,
-            "rune_creative_stack",
+            "darkrune_creative_stack",
             json!({ "action": "add", "kind": "analog_grain" }),
         );
         assert_eq!(r["result"]["isError"], false, "layer {i}: {r}");
@@ -400,7 +404,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
     let overflow = call_tool(
         &svc,
         200,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({ "action": "add", "kind": "analog_grain" }),
     );
     assert_eq!(overflow["result"]["isError"], true, "13th layer must fail");
@@ -408,7 +412,7 @@ fn mcp_creative_stack_live_sync_sidecar_revision_and_bounds() {
     let clear = call_tool(
         &svc,
         201,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({ "action": "clear" }),
     );
     assert_eq!(clear["result"]["isError"], false);
@@ -438,7 +442,7 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
             recipe: initial.clone(),
             rating: 0,
             flag: CullFlag::None,
-            color_tag: rune_editor_core::ColorTag::None,
+            color_tag: darkrune_core::ColorTag::None,
             demo_mode: true,
             folder: None,
             catalog_len: 1,
@@ -450,11 +454,11 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
         .with_looks_dir(looks_dir.clone())
         .with_textures_dir(tmp.join("textures"));
 
-    // 1. Apply built-in Look via rune_looks and confirm crop/geometry preserved!
+    // 1. Apply built-in Look via darkrune_looks and confirm crop/geometry preserved!
     let applied = call_tool(
         &svc,
         1,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "apply", "id": "portra_400_cotton", "intensity": 0.9, "seed": 4242 }),
     );
     assert_eq!(applied["result"]["isError"], false, "{applied}");
@@ -468,7 +472,7 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
     let saved = call_tool(
         &svc,
         2,
-        "rune_looks",
+        "darkrune_looks",
         json!({
             "action": "save",
             "name": "My Studio Print",
@@ -487,7 +491,7 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
     let dup_save = call_tool(
         &svc,
         3,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "save", "name": "My Studio Print" }),
     );
     assert_eq!(
@@ -498,7 +502,7 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
     let overwrite_save = call_tool(
         &svc,
         4,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "save", "name": "My Studio Print", "overwrite": true }),
     );
     assert_eq!(
@@ -506,24 +510,24 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
         "{overwrite_save}"
     );
 
-    // 3. Export & Import with strict .rlook.json extension + overwrite: false + 1 MiB cap
+    // 3. Export & Import with strict .drlook.json extension + overwrite: false + 1 MiB cap
     let bad_ext = export_dir.join("bad.json");
     let r_bad_ext = call_tool(
         &svc,
         5,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "export_look", "id": "my_studio_print", "out": bad_ext }),
     );
     assert_eq!(
         r_bad_ext["result"]["isError"], true,
-        "non-.rlook.json export must fail"
+        "non-.drlook.json export must fail"
     );
 
     let raw_ext = export_dir.join("evil.ARW");
     let r_raw_ext = call_tool(
         &svc,
         6,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "export_look", "id": "my_studio_print", "out": raw_ext }),
     );
     assert_eq!(
@@ -531,11 +535,11 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
         "RAW extension export must fail"
     );
 
-    let good_out = export_dir.join("studio.rlook.json");
+    let good_out = export_dir.join("studio.drlook.json");
     let r_export = call_tool(
         &svc,
         7,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "export_look", "id": "my_studio_print", "out": good_out }),
     );
     assert_eq!(r_export["result"]["isError"], false, "{r_export}");
@@ -545,7 +549,7 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
     let r_export_dup = call_tool(
         &svc,
         8,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "export_look", "id": "my_studio_print", "out": good_out }),
     );
     assert_eq!(
@@ -557,7 +561,7 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
     let r_import = call_tool(
         &svc,
         9,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "import_look", "file": good_out, "name": "Imported Studio" }),
     );
     assert_eq!(r_import["result"]["isError"], false, "{r_import}");
@@ -566,13 +570,13 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
         "imported_studio"
     );
 
-    // Oversized (> 1 MiB) .rlook.json import must be rejected
-    let huge_file = export_dir.join("huge.rlook.json");
+    // Oversized (> 1 MiB) .drlook.json import must be rejected
+    let huge_file = export_dir.join("huge.drlook.json");
     std::fs::write(&huge_file, vec![b' '; MAX_LOOK_BYTES + 16]).unwrap();
     let r_huge = call_tool(
         &svc,
         10,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "import_look", "file": huge_file }),
     );
     assert_eq!(
@@ -588,7 +592,7 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
         json!({ "action": "delete", "id": "portra_400_cotton" }),
         json!({ "action": "list", "looks_dir": "/tmp" }),
     ] {
-        let r = call_tool(&svc, 11, "rune_looks", bad.clone());
+        let r = call_tool(&svc, 11, "darkrune_looks", bad.clone());
         assert_eq!(r["result"]["isError"], true, "must reject {bad}: {r}");
     }
 
@@ -596,7 +600,7 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
     let remix = call_tool(
         &svc,
         12,
-        "rune_looks",
+        "darkrune_looks",
         json!({
             "action": "remix",
             "look_a": "portra_400_cotton",
@@ -610,16 +614,16 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
     let rand = call_tool(
         &svc,
         13,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "randomize", "scope": "subtle", "seed": 9001 }),
     );
     assert_eq!(rand["result"]["isError"], false, "{rand}");
 
-    // 6. rune_edit_photo with optional `look` alongside `patch`
+    // 6. darkrune_edit_photo with optional `look` alongside `patch`
     let edit_with_look = call_tool(
         &svc,
         14,
-        "rune_edit_photo",
+        "darkrune_edit_photo",
         json!({
             "look": { "id": "ilford_hp5_baryta", "intensity": 0.85, "seed": 555 },
             "patch": { "exposure": "+0.25", "look_seed": 556 }
@@ -637,7 +641,7 @@ fn mcp_looks_workflow_edit_photo_look_and_security_guards() {
     let del = call_tool(
         &svc,
         15,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "delete", "id": "imported_studio" }),
     );
     assert_eq!(del["result"]["isError"], false, "{del}");
@@ -692,7 +696,7 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
             recipe: seed_meta.recipe.clone(),
             rating: 0,
             flag: CullFlag::None,
-            color_tag: rune_editor_core::ColorTag::None,
+            color_tag: darkrune_core::ColorTag::None,
             demo_mode: false,
             folder: Some(dir_a.clone()),
             catalog_len: 1,
@@ -708,7 +712,7 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
     let live_apply = call_tool(
         &svc,
         1,
-        "rune_looks",
+        "darkrune_looks",
         json!({
             "action": "apply",
             "id": "portra_400_cotton",
@@ -729,7 +733,7 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
     let disk_apply = call_tool(
         &svc,
         2,
-        "rune_looks",
+        "darkrune_looks",
         json!({
             "action": "apply",
             "id": "portra_400_cotton",
@@ -747,11 +751,11 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
         "live GUI canvas and photo in another folder with same filename must produce identical seed"
     );
 
-    // 2. rune_looks { action: "macro" } syncs live GUI, pushes undo summary, preserves sidecar rev/history
+    // 2. darkrune_looks { action: "macro" } syncs live GUI, pushes undo summary, preserves sidecar rev/history
     let macro_grain = call_tool(
         &svc,
         3,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "macro", "target": "grain", "value": 1.5 }),
     );
     assert_eq!(macro_grain["result"]["isError"], false, "{macro_grain}");
@@ -767,7 +771,7 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
     let macro_intensity = call_tool(
         &svc,
         4,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "macro", "target": "look-intensity", "value": 0.65 }),
     );
     assert_eq!(
@@ -796,11 +800,11 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
             .any(|s| s.contains("macro"))
     );
 
-    // 3. Built-in ID collision rejection in rune_looks { action: "save" }
+    // 3. Built-in ID collision rejection in darkrune_looks { action: "save" }
     let builtin_coll = call_tool(
         &svc,
         5,
-        "rune_looks",
+        "darkrune_looks",
         json!({
             "action": "save",
             "name": "Portra 400 Cotton",
@@ -818,7 +822,7 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
     let add_s8 = call_tool(
         &svc,
         6,
-        "rune_creative_stack",
+        "darkrune_creative_stack",
         json!({
             "action": "add",
             "id": "s8_custom",
@@ -838,7 +842,7 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
             .find(|l| l.id == "s8_custom")
             .unwrap();
         assert_eq!(l.seed, u64::MAX);
-        assert_eq!(l.blend_mode, rune_editor_core::BlendMode::HardMix);
+        assert_eq!(l.blend_mode, darkrune_core::BlendMode::HardMix);
         assert!(l.blend_if_underlying.is_some());
     }
 
@@ -846,19 +850,19 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
     let save_custom = call_tool(
         &svc,
         7,
-        "rune_looks",
+        "darkrune_looks",
         json!({ "action": "save", "name": "Studio Rag Special" }),
     );
     assert_eq!(save_custom["result"]["isError"], false, "{save_custom}");
-    let out_rlook = export_dir.join("studio_rag.rlook.json");
+    let out_drlook = export_dir.join("studio_rag.drlook.json");
     let exp = call_tool(
         &svc,
         8,
-        "rune_looks",
+        "darkrune_looks",
         json!({
             "action": "export_look",
             "id": "studio_rag_special",
-            "out": out_rlook
+            "out": out_drlook
         }),
     );
     assert_eq!(exp["result"]["isError"], false, "{exp}");
@@ -867,11 +871,11 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
         json!(["user:studio_rag"])
     );
 
-    // 6. rune_edit_photo: clear `blend_if_underlying: null` via patch.creative_ops + string u64 seed
+    // 6. darkrune_edit_photo: clear `blend_if_underlying: null` via patch.creative_ops + string u64 seed
     let edit_clear = call_tool(
         &svc,
         9,
-        "rune_edit_photo",
+        "darkrune_edit_photo",
         json!({
             "patch": {
                 "look_seed": big_seed,
@@ -898,14 +902,14 @@ fn mcp_p1_p2_macro_canonical_seed_blend_if_null_strict_keys_and_user_deps() {
             l.blend_if_underlying.is_none(),
             "patch.creative_ops blend_if_underlying: null must clear Blend-If"
         );
-        assert_eq!(l.blend_mode, rune_editor_core::BlendMode::VividLight);
+        assert_eq!(l.blend_mode, darkrune_core::BlendMode::VividLight);
     }
 
-    // 7. Strict raw-key guard on rune_edit_photo patch.creative_ops rejects unknown keys
+    // 7. Strict raw-key guard on darkrune_edit_photo patch.creative_ops rejects unknown keys
     let bad_op = call_tool(
         &svc,
         10,
-        "rune_edit_photo",
+        "darkrune_edit_photo",
         json!({
             "patch": {
                 "creative_ops": [

@@ -3,9 +3,9 @@
 //! `xmp:Label`).
 //!
 //! Used for `<stem>.xmp` sidecar sync (opt-in) and for embedding packets into exported
-//! JPEG / PNG / TIFF files (`rune_editor_decode::xmp`). The reader is intentionally a small,
+//! JPEG / PNG / TIFF files (`darkrune_decode::xmp`). The reader is intentionally a small,
 //! hand-rolled scanner rather than a general XML parser: it refuses DTDs / entity declarations
-//! (XXE / billion-laughs), caps input size, and only extracts the properties Rune understands.
+//! (XXE / billion-laughs), caps input size, and only extracts the properties Darkrune understands.
 
 use std::path::{Path, PathBuf};
 
@@ -16,8 +16,8 @@ use crate::session::{ColorTag, CullFlag, PhotoMeta, atomic_write_bytes};
 /// Hard cap on XMP input accepted by the reader (sidecars & embedded packets).
 pub const MAX_XMP_BYTES: usize = 1024 * 1024;
 
-/// Marker namespace identifying sidecars written by Rune Darkroom (safe to overwrite).
-pub const RUNE_XMP_NS: &str = "https://rune-darkroom.app/ns/xmp/1.0/";
+/// Marker namespace identifying sidecars written by Darkrune (safe to overwrite).
+pub const DARKRUNE_XMP_NS: &str = "https://darkrune.app/ns/xmp/1.0/";
 
 const NS_DECLS: &[(&str, &str)] = &[
     ("dc", "http://purl.org/dc/elements/1.1/"),
@@ -29,7 +29,7 @@ const NS_DECLS: &[(&str, &str)] = &[
     ),
     ("xmpRights", "http://ns.adobe.com/xap/1.0/rights/"),
     ("lr", "http://ns.adobe.com/lightroom/1.0/"),
-    ("rune", RUNE_XMP_NS),
+    ("darkrune", DARKRUNE_XMP_NS),
 ];
 
 /// Descriptive + culling metadata carried by an XMP packet.
@@ -130,13 +130,13 @@ pub fn build_xmp_packet(data: &XmpData, padding: usize) -> String {
     let iptc = data.iptc.sanitized();
     let mut s = String::with_capacity(2048 + padding);
     s.push_str("<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
-    s.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Rune Darkroom\">\n");
+    s.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Darkrune\">\n");
     s.push_str(" <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
     s.push_str("  <rdf:Description rdf:about=\"\"");
     for (prefix, uri) in NS_DECLS {
         s.push_str(&format!("\n    xmlns:{prefix}=\"{uri}\""));
     }
-    s.push_str("\n    xmp:CreatorTool=\"Rune Darkroom\"");
+    s.push_str("\n    xmp:CreatorTool=\"Darkrune\"");
     let rating: i32 = if data.flag == CullFlag::Reject {
         -1
     } else {
@@ -147,7 +147,7 @@ pub fn build_xmp_packet(data: &XmpData, padding: usize) -> String {
         s.push_str(&format!("\n    xmp:Label=\"{}\"", xml_escape(label)));
     }
     if data.flag == CullFlag::Pick {
-        s.push_str("\n    rune:Pick=\"True\"");
+        s.push_str("\n    darkrune:Pick=\"True\"");
     }
     s.push_str(">\n");
 
@@ -328,7 +328,7 @@ pub fn parse_xmp(xml: &str) -> Result<XmpData, CoreError> {
         data.color_tag = ColorTag::from_cli_str(&label).unwrap_or_default();
     }
     if data.flag == CullFlag::None
-        && property_text(xml, "rune:Pick").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        && property_text(xml, "darkrune:Pick").is_some_and(|v| v.eq_ignore_ascii_case("true"))
     {
         data.flag = CullFlag::Pick;
     }
@@ -392,7 +392,7 @@ pub fn load_xmp_sidecar(photo: &Path) -> Result<Option<XmpData>, CoreError> {
 }
 
 /// Builds a `PhotoMeta` seeded from an XMP sidecar (used on folder scan when no
-/// `.rune-edit.json` exists yet).
+/// `.darkrune-edit.json` exists yet).
 pub fn photo_meta_from_xmp(data: XmpData) -> PhotoMeta {
     PhotoMeta {
         rating: data.rating,
@@ -405,7 +405,7 @@ pub fn photo_meta_from_xmp(data: XmpData) -> PhotoMeta {
 
 /// Atomically writes `<stem>.xmp` next to `photo` from `meta`.
 ///
-/// Never touches the photo itself. Refuses to replace a foreign (non-Rune) `.xmp` sidecar —
+/// Never touches the photo itself. Refuses to replace a foreign (non-Darkrune) `.xmp` sidecar —
 /// which may carry another application's develop settings — unless `overwrite_foreign` is set.
 pub fn write_xmp_sidecar(
     photo: &Path,
@@ -436,7 +436,7 @@ pub fn write_xmp_sidecar(
                     .read_to_end(&mut existing)?;
             }
             let text = String::from_utf8_lossy(&existing);
-            if !text.contains(RUNE_XMP_NS) {
+            if !text.contains(DARKRUNE_XMP_NS) {
                 return Err(CoreError::Validation(format!(
                     "Existing XMP sidecar '{}' was written by another application; refusing to overwrite (pass --xmp-overwrite / overwrite_foreign: true)",
                     path.display()
@@ -596,7 +596,7 @@ mod tests {
         assert!(write_xmp_sidecar(&photo, &meta, false).is_err());
         write_xmp_sidecar(&photo, &meta, true).unwrap();
         assert_eq!(std::fs::read(&photo).unwrap(), b"raw");
-        // Folder scan imports the XMP when no `.rune-edit.json` exists, and IPTC is searchable.
+        // Folder scan imports the XMP when no `.darkrune-edit.json` exists, and IPTC is searchable.
         let mut cat = crate::session::SessionCatalog::from_paths(None, vec![photo.clone()]);
         assert_eq!(cat.entries[0].meta.iptc.title, "Hello");
         assert_eq!(cat.entries[0].meta.rating, 2);

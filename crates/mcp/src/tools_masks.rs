@@ -1,15 +1,15 @@
-//! MCP `rune_edit_layers` wave-2 mask actions: `magic_brush`, `refine_mask`, `copy_mask`,
+//! MCP `darkrune_edit_layers` wave-2 mask actions: `magic_brush`, `refine_mask`, `copy_mask`,
 //! `mask_feather`. Child module of `tools` (shares target resolution, bounded-argument parsing
 //! and the commit/live-canvas path). Inputs are untrusted: every number is range-checked and
 //! every index bounds-checked before reaching [`apply_mask_op`].
 
-use rune_editor_core::magic_mask::{MAGIC_DEFAULT_TOLERANCE, MagicMaskParams};
-use rune_editor_core::mask_ops::MaskOp;
-use rune_editor_core::mask_refine::{MAX_MASK_FEATHER, RefineParams};
+use darkrune_core::magic_mask::{MAGIC_DEFAULT_TOLERANCE, MagicMaskParams};
+use darkrune_core::mask_ops::MaskOp;
+use darkrune_core::mask_refine::{MAX_MASK_FEATHER, RefineParams};
 use serde_json::Value;
 
 use super::*;
-use rune_editor_core::BrushDab;
+use darkrune_core::BrushDab;
 
 /// Actions handled by this module.
 pub(crate) const MASK_OP_ACTIONS: [&str; 5] = [
@@ -53,7 +53,7 @@ fn xy(args: &Value, field: &str) -> Result<[f32; 2], Value> {
     })
 }
 
-/// Merges the wave-2 mask-op argument schemas into `rune_edit_layers`' `input_schema`
+/// Merges the wave-2 mask-op argument schemas into `darkrune_edit_layers`' `input_schema`
 /// (kept out of the main `json!` literal to stay under the macro recursion limit).
 pub(crate) fn with_mask_op_props(mut schema: Value) -> Value {
     let extra = serde_json::json!({
@@ -177,7 +177,7 @@ pub(crate) fn parse_mask_op(
                         None,
                     )
                 })?;
-            rune_editor_core::magic_mask::validate_auto_brush_budget(&dabs)
+            darkrune_core::magic_mask::validate_auto_brush_budget(&dabs)
                 .map_err(|e| tool_err("VALIDATION_ERROR", e.to_string(), None))?;
             Ok(MaskOp::AutoBrush {
                 layer,
@@ -272,18 +272,18 @@ mod tests {
     }
 
     #[test]
-    fn rune_edit_layers_magic_refine_copy_feather_live_canvas() {
+    fn darkrune_edit_layers_magic_refine_copy_feather_live_canvas() {
         let host = Arc::new(LiveHost {
             snap: std::sync::Mutex::new(crate::ActiveCanvasSnapshot {
                 display_name: "masks.dng".to_owned(),
                 source_path: None,
-                image: Arc::new(rune_editor_decode::generate_demo_hdr_scene(120, 80)),
+                image: Arc::new(darkrune_decode::generate_demo_hdr_scene(120, 80)),
                 is_working_proxy: false,
                 native_dims: None,
                 recipe: DevelopRecipe::default(),
                 rating: 0,
-                flag: rune_editor_core::CullFlag::None,
-                color_tag: rune_editor_core::ColorTag::None,
+                flag: darkrune_core::CullFlag::None,
+                color_tag: darkrune_core::ColorTag::None,
                 demo_mode: true,
                 folder: None,
                 catalog_len: 1,
@@ -295,7 +295,7 @@ mod tests {
                 jsonrpc: "2.0".to_owned(),
                 id: Some(json!(id)),
                 method: "tools/call".to_owned(),
-                params: Some(json!({ "name": "rune_edit_layers", "arguments": arguments })),
+                params: Some(json!({ "name": "darkrune_edit_layers", "arguments": arguments })),
             })
             .unwrap()["result"]["structuredContent"]
                 .clone()

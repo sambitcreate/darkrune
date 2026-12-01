@@ -1,23 +1,23 @@
 //! MCP argument parsing + validation for Process Recipe output options on
-//! `rune_cull_or_export` (`action: "export"`): ICC embedding, output scaling, output sharpening,
+//! `darkrune_cull_or_export` (`action: "export"`): ICC embedding, output scaling, output sharpening,
 //! and image/logo watermarks. All inputs are treated as untrusted and bounds-checked.
 
 use std::path::PathBuf;
 
-use rune_editor_core::export_output::{
+use darkrune_core::export_output::{
     ImageWatermark, OutputScale, OutputSharpenMode, PRINT_DISTANCE_RANGE_CM, PRINT_PPI_RANGE,
     WatermarkPosition,
 };
-use rune_editor_decode::ExportOptions;
-use rune_editor_decode::contact_sheet::{
+use darkrune_decode::ExportOptions;
+use darkrune_decode::contact_sheet::{
     ContactSheetEntry, ContactSheetOptions, SheetCaption, export_contact_sheet,
 };
-use rune_editor_decode::export_output::validate_logo_path;
+use darkrune_decode::export_output::validate_logo_path;
 use serde_json::{Value, json};
 
 use crate::protocol::tool_err;
 
-/// Extra top-level argument keys accepted by `rune_cull_or_export`.
+/// Extra top-level argument keys accepted by `darkrune_cull_or_export`.
 pub(crate) const OUTPUT_ARG_KEYS: &[&str] = &[
     "embed_icc",
     "resize",
@@ -164,14 +164,14 @@ fn build_contact_sheet(
             .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains('\0'))
             .map(PathBuf::from)
             .ok_or_else(|| invalid("`contact_sheet.paths` entries must be non-empty strings."))?;
-        if !p.is_file() || !rune_editor_decode::is_supported_photo(&p) {
+        if !p.is_file() || !darkrune_decode::is_supported_photo(&p) {
             return Err(tool_err(
                 "INPUT_NOT_FOUND",
                 format!("Not a supported photo file: {}", p.display()),
                 None,
             ));
         }
-        let meta = rune_editor_core::PhotoMeta::load_sidecar(&p)
+        let meta = darkrune_core::PhotoMeta::load_sidecar(&p)
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -213,9 +213,9 @@ fn build_contact_sheet(
     crate::tools::validate_mcp_output_path(dest, None, overwrite)?;
     let res = export_contact_sheet(&entries, dest, &layout, opts, overwrite).map_err(|e| {
         let code = match e {
-            rune_editor_decode::DecodeError::DestinationExists(_) => "FILE_EXISTS",
-            rune_editor_decode::DecodeError::SourceOverwrite(_) => "SOURCE_OVERWRITE",
-            rune_editor_decode::DecodeError::RawDestination(_) => "VALIDATION_ERROR",
+            darkrune_decode::DecodeError::DestinationExists(_) => "FILE_EXISTS",
+            darkrune_decode::DecodeError::SourceOverwrite(_) => "SOURCE_OVERWRITE",
+            darkrune_decode::DecodeError::RawDestination(_) => "VALIDATION_ERROR",
             _ => "EXPORT_FAILED",
         };
         tool_err(code, e.to_string(), None)
@@ -306,7 +306,7 @@ pub(crate) fn apply_mcp_output_args(args: &Value, opts: &mut ExportOptions) -> R
     Ok(())
 }
 
-/// JSON-schema properties for the output arguments (merged into `rune_cull_or_export`).
+/// JSON-schema properties for the output arguments (merged into `darkrune_cull_or_export`).
 pub(crate) fn output_schema_properties() -> Value {
     json!({
         "embed_icc": { "type": "boolean", "default": true, "description": "Embed the ICC output profile (kept even with `strip_metadata`, since it is color data)." },
@@ -350,9 +350,12 @@ pub(crate) fn output_schema_properties() -> Value {
     })
 }
 
-/// Merges [`output_schema_properties`] into the `rune_cull_or_export` input schema.
+/// Merges [`output_schema_properties`] into the `darkrune_cull_or_export` input schema.
 pub(crate) fn extend_export_schema(defs: &mut [crate::protocol::ToolDef]) {
-    let Some(def) = defs.iter_mut().find(|d| d.name == "rune_cull_or_export") else {
+    let Some(def) = defs
+        .iter_mut()
+        .find(|d| d.name == "darkrune_cull_or_export")
+    else {
         return;
     };
     let (Some(props), Value::Object(extra)) = (
@@ -407,7 +410,7 @@ mod tests {
             );
         }
         // Logo watermark validation (untrusted paths).
-        let dir = std::env::temp_dir().join(format!("rune_mcp_logo_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("darkrune_mcp_logo_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let logo = dir.join("logo.png");
         image::RgbaImage::new(4, 4).save(&logo).unwrap();
@@ -445,7 +448,7 @@ mod tests {
         let defs = crate::tools::tool_definitions();
         let export = defs
             .iter()
-            .find(|d| d.name == "rune_cull_or_export")
+            .find(|d| d.name == "darkrune_cull_or_export")
             .unwrap();
         for key in OUTPUT_ARG_KEYS {
             assert!(
@@ -457,7 +460,7 @@ mod tests {
 
     #[test]
     fn mcp_contact_sheet_validates_and_writes() {
-        let dir = std::env::temp_dir().join(format!("rune_mcp_sheet_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("darkrune_mcp_sheet_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("a.png");
         let b = dir.join("b.png");
@@ -511,7 +514,7 @@ mod tests {
             &a,
             true,
             &ExportOptions {
-                format: rune_editor_decode::ExportFormat::Png8,
+                format: darkrune_decode::ExportFormat::Png8,
                 ..ExportOptions::default()
             },
         );

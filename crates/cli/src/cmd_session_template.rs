@@ -1,10 +1,10 @@
-//! `rd session template save|list|delete|show` and `rd session init <dir> --template NAME`
+//! `dr session template save|list|delete|show` and `dr session init <dir> --template NAME`
 //! (Capture One Session Templates).
 
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use rune_editor_core::session_template::{
+use darkrune_core::session_template::{
     SessionTemplate, SessionTemplateDefaults, create_session_from_template_at,
     delete_session_template_in_dir, list_session_templates_in_dir, load_session_template_in_dir,
     save_session_template_in_dir, save_template_from_session, session_template_schema_json,
@@ -54,7 +54,7 @@ pub enum SessionTemplateCmd {
     Schema,
 }
 
-/// Dispatches `rd session template …` against `templates_dir`.
+/// Dispatches `dr session template …` against `templates_dir`.
 pub fn cmd_session_template(
     sub: SessionTemplateCmd,
     templates_dir: &Path,
@@ -179,7 +179,7 @@ pub fn cmd_session_template(
     Ok(exit_code::OK)
 }
 
-/// `rd session init <dir> --template NAME`.
+/// `dr session init <dir> --template NAME`.
 pub fn cmd_session_init_with_template(
     dir: &Path,
     template: &str,
@@ -238,7 +238,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let p =
-            std::env::temp_dir().join(format!("rd_cli_tpl_{tag}_{}_{nanos}", std::process::id()));
+            std::env::temp_dir().join(format!("dr_cli_tpl_{tag}_{}_{nanos}", std::process::id()));
         std::fs::create_dir_all(&p).unwrap();
         p
     }
@@ -252,13 +252,13 @@ mod tests {
         // Build a source session with an extra folder and a Smart Album.
         cmd_session_init_with_template(&src, "Default", &tdir, &o).unwrap();
         std::fs::create_dir(src.join("Retouch")).unwrap();
-        let mut settings = rune_editor_core::albums::SessionSettings::default();
+        let mut settings = darkrune_core::albums::SessionSettings::default();
         settings
-            .upsert(&rune_editor_core::albums::SmartAlbum {
+            .upsert(&darkrune_core::albums::SmartAlbum {
                 name: "Picks".into(),
-                match_mode: rune_editor_core::albums::MatchMode::All,
-                rules: vec![rune_editor_core::albums::AlbumRule::Flag(
-                    rune_editor_core::CullFlag::Pick,
+                match_mode: darkrune_core::albums::MatchMode::All,
+                rules: vec![darkrune_core::albums::AlbumRule::Flag(
+                    darkrune_core::CullFlag::Pick,
                 )],
             })
             .unwrap();
@@ -300,7 +300,7 @@ mod tests {
         for d in ["Capture", "Selects", "Output", "Trash", "Retouch", "Proofs"] {
             assert!(dst.join(d).is_dir(), "{d}");
         }
-        let seeded = rune_editor_core::albums::SessionSettings::load(&dst).unwrap();
+        let seeded = darkrune_core::albums::SessionSettings::load(&dst).unwrap();
         assert_eq!(seeded.smart_albums.len(), 1);
         assert_eq!(
             template_default_style_for(&dst.join("Capture")).as_deref(),

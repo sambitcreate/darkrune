@@ -1,4 +1,4 @@
-//! Subcommand implementations for `rd` (Rune Darkroom CLI).
+//! Subcommand implementations for `dr` (Darkrune CLI).
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Read};
@@ -7,8 +7,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Instant;
 
 use clap::CommandFactory;
-use rayon::prelude::*;
-use rune_editor_core::{
+use darkrune_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALLOWED_PROFILE_EXTENSIONS, AdjustmentLayer, BatchJob,
     CameraProfileDescriptor, ColorTag, CullFlag, DevelopRecipe, EditActor, EditOp, HealMode,
     HealSpot, LayerMaskItem, LocalAdjustments, MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS,
@@ -28,7 +27,7 @@ use rune_editor_core::{
     sanitize_profile_slug, save_user_style_in_dir, search_params, set_param_by_str,
     stack_style_onto_recipe, temperature_to_kelvin, update_ai_model_config,
 };
-use rune_editor_decode::{
+use darkrune_decode::{
     ExportColorSpace, ExportFormat, ExportOptions, ExportRecipeSpec, HotFolderWatcher,
     NamingContext, RASTER_EXTENSIONS, RAW_EXTENSIONS, ScanOptions, SmartMaskResult, TextWatermark,
     WatermarkPosition, active_engine_summary, builtin_export_recipes, download_model,
@@ -39,6 +38,7 @@ use rune_editor_decode::{
     probe_image_dimensions, remove_model, sample_linear_rgb_at_uv, sample_raw_linear_rgb_at_uv,
     scan_photo_folder_with_options, setup_model_from_local_dir,
 };
+use rayon::prelude::*;
 use serde_json::{Value, json};
 
 use crate::{
@@ -91,12 +91,12 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
             } => crate::cmd_session_template::cmd_session_init_with_template(
                 &dir,
                 &t,
-                &rune_editor_core::session_template::default_session_templates_dir(),
+                &darkrune_core::session_template::default_session_templates_dir(),
                 opts,
             ),
             SessionCmd::Template { sub } => crate::cmd_session_template::cmd_session_template(
                 sub,
-                &rune_editor_core::session_template::default_session_templates_dir(),
+                &darkrune_core::session_template::default_session_templates_dir(),
                 opts,
             ),
             SessionCmd::Watch {
@@ -135,7 +135,7 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
         }
         Command::Completions { shell } => {
             let mut cmd = Cli::command();
-            clap_complete::generate(shell, &mut cmd, "rd", &mut io::stdout());
+            clap_complete::generate(shell, &mut cmd, "dr", &mut io::stdout());
             Ok(exit_code::OK)
         }
         Command::Mcp { http, port } => cmd_mcp(http, port),
@@ -146,48 +146,48 @@ pub fn dispatch(command: Command, opts: &RuntimeOpts) -> Result<u8, CliError> {
 
 fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
     let commands_meta = json!([
-        { "command": "rd schema [target]", "summary": "Emit parameter bounds, enums, and JSON schemas" },
-        { "command": "rd capabilities", "summary": "Report platform decode/export capabilities and presets" },
-        { "command": "rd cli search <query>", "summary": "Find matching commands, recipe parameters, and presets" },
-        { "command": "rd inspect <photo>", "summary": "Fast metadata, EXIF, and sidecar inspection" },
-        { "command": "rd analyze <paths...>", "summary": "Quantitative tonal, color cast, skin, palette, sharpness, and auto suggestions" },
-        { "command": "rd edit <paths...>", "summary": "Non-destructively update `.rune-edit.json` sidecars (`--set`, `--preset`, `--profile`, `--profile-strength`, `--wb-preset`, `--film-curve`, `--processing-mode`, `--pick-film-base`, `--vignette-method`, `--pick-skin`, `--pick-color-slice`, `--auto`, `--patch`, `--reset`)" },
-        { "command": "rd cull <paths...>", "summary": "Batch-set star ratings, Pick/Reject flags, and 7 Color Tags (`--color-tag`); `--group-similar [--threshold N] [--max-gap SECS|--ignore-time]` reports near-duplicate stacks" },
-        { "command": "rd variant list|new|clone|select|delete <photo>", "summary": "Manage non-destructive Virtual Variants inside `.rune-edit.json`" },
-        { "command": "rd style list|save|apply|delete|import", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`); import Capture One `.costyle`/`.costylepack` (`--overwrite`)" },
-        { "command": "rd copy-look <src> <dst...>", "summary": "Selective Adjustments Clipboard (`--groups` or `--autoselect-adjusted`)" },
-        { "command": "rd levels pick|auto <photo>", "summary": "Levels Shadow/Highlight eyedroppers (`--black x,y`, `--white x,y`, `--channel master|rgb`), Target Levels (`--target-black`, `--target-white`), and Auto Levels (`--clip-pct`)" },
-        { "command": "rd curve pick <photo>", "summary": "Tone Curve eyedropper (Pick Curve Point): add/select a point at the curve-stage input of `--at x,y` on `--channel rgb|luma|r|g|b`, mapped to `--output 0..1` (default: on the curve)" },
-        { "command": "rd smart --reference <ref> <targets...>", "summary": "Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo (`--no-exposure`, `--max-delta`)" },
-        { "command": "rd layer list|add|update|mask-add|mask-clear|remove <photo>", "summary": "Manage Adjustment Layers, Combine Masks (`add`/`subtract`/`intersect`), Linear/Radial/Luma, AI Subject/Background, and interactive AI Select (`--kind ai-select --point --box --engine --invert`) masks" },
-        { "command": "rd layer magic|refine|copy-mask|feather|auto-brush <photo>", "summary": "Magic Brush colour select (`--at x,y --tolerance --global --subtract`), Refine Mask guided filter (`--radius --epsilon`), Copy Mask From (`--from --to --invert`), mask Feather (`--amount`), edge-aware Auto Mask brush (`--dab x,y --radius --tolerance --erase`)" },
-        { "command": "rd model list|status|setup|use|remove", "summary": "Manage AI segmentation engines (Apple Vision ANE built-in, SAM 2.1, SAM 3 ONNX): list, status, download/setup (`--accept-license`, `--from-dir`), select active engine, or remove weights" },
-        { "command": "rd heal list|add|remove|clear <photo>", "summary": "Manage Spot Heal & Clone retouching stamps" },
-        { "command": "rd session scan <dir>", "summary": "Scan and filter a photo directory (`--picks`, `--min-rating`, `--color-tag`, `--search`)" },
-        { "command": "rd session init <dir>", "summary": "Initialize a Capture One 4-folder session (`Capture/`, `Selects/`, `Output/`, `Trash/`)" },
-        { "command": "rd session watch <dir>", "summary": "Watch a hot folder for incoming photos (`--style`, `--once`, `--interval-ms`)" },
-        { "command": "rd session template save|list|show|delete|schema", "summary": "Session Templates: save a session's folders, Smart Albums, default style/export/naming & IPTC as a named template; `rd session init <dir> --template NAME` creates sessions from it" },
-        { "command": "rd preset list|show|apply|save", "summary": "Manage built-in and custom style presets" },
-        { "command": "rd profile list|import|delete", "summary": "List bundled Calibration/Film Simulation & user profiles (`--camera`, `--make`), import `.dcp`/`.icc`/`.icm`/`.cube` (`--name`, `--overwrite`), or delete user profiles" },
-        { "command": "rd preview <photo> -o <out.jpg>", "summary": "Render fast vision-agent preview (default 1280px JPEG q=85; `--proof cmyk --gamut-warning --ink-limit` soft proof)" },
-        { "command": "rd normalize <photo> --at x,y", "summary": "Normalize: neutralise (or match `--target r,g,b`) the picked colour via WB temperature/tint (`--radius`)" },
-        { "command": "rd diff <photo> [baseline]", "summary": "Compute CIEDE2000, EV shift, clipping delta, and `--assert` guardrails" },
-        { "command": "rd export <paths...> -o <dest>", "summary": "Full-res, resized, watermarked, Display P3, or simultaneous Multi-Recipe export (`--recipes`, `--naming-template`, `--watermark`, `--color-space`, `--to psd8|psd16`, `--resize`, `--sharpen-mode`, `--logo`, `--contact-sheet`)" },
-        { "command": "rd batch run <job.json|->", "summary": "Execute declarative conditional batch rules + multi-target exports" },
-        { "command": "rd meta get|set|keyword|copy|xmp|fields <paths...>", "summary": "IPTC metadata & hierarchical keywords (`--set title=…`, `keyword add -k \"Places|Paris\"`, `copy <src> <dst...>`, `--xmp` sidecar sync, `xmp import`)" },
-        { "command": "rd rename <paths...> -t <template> [--start N] [--apply]", "summary": "Batch Rename with naming + IPTC tokens (`{Creator}`, `{Title}`, `{Keyword}`…); dry-run by default, collision-checked, moves sidecars & RAW+JPEG pairs" },
-        { "command": "rd facets <dir> [--album NAME]", "summary": "Faceted counts: camera, lens, ISO bucket, month, orientation, rating, flag, color tag, keyword" },
-        { "command": "rd album list|show|save|delete|schema <dir>", "summary": "Persisted Smart Albums in `.rune-session.json` (`--rule min_rating=4 --rule keyword=Places|Paris [--any]`)" },
-        { "command": "rd open [path]", "summary": "Open photo or folder in Rune Darkroom GUI (`--slideshow [--interval SECS]` starts a full-screen slideshow)" },
-        { "command": "rd tool-preset list|save-curve", "summary": "Per-tool Tone Curve & Levels presets (`rd edit --curve-preset/--levels-preset`), save current curve as `user:<slug>`" },
-        { "command": "rd shortcuts [--html out.html]", "summary": "Keyboard-shortcut cheat sheet (JSON rows incl. custom bindings, or a self-contained HTML page; `--overwrite`, `--settings`)" },
-        { "command": "rd cull <paths...> --score [--sort sharpness] [--auto-reject-below T [--reject-eyes-closed] [--apply]]", "summary": "AI Assisted Review: sharpness, subject (face) sharpness, motion-blur hint, clipping, closed eyes; auto-reject is a dry run unless `--apply`" },
-        { "command": "rd heal auto-dust <photo> [--sensitivity 0..1] [--max-spots N]", "summary": "Auto Dust Removal: detect sensor dust and add `dust-*` Spot Heal stamps (honours `--dry-run`)" },
-        { "command": "rd heal copy-dust --from <photo> <targets...>", "summary": "Copy `dust-*` heal stamps to other photos shot with the same sensor dust" },
-        { "command": "rd creative kb list|search|show|suggest", "summary": "Query the Analog Creative Knowledge Base (20 film stocks, 12 paper substrates, 12 analog processes, 15 coupled recipe rules) and get photo-tailored Look suggestions" },
-        { "command": "rd creative textures list|show|import", "summary": "Inspect the 14 seamless built-in analog textures + 6 procedural tiles and import custom PNG textures as `user:<slug>`" },
-        { "command": "rd fx schema|list|add|update|reorder|mask-add|reroll|remove|clear <photo>", "summary": "Inspect creative parameter schema and compose non-destructive Creative Layer Stacks (halation, bloom, lens_blur, chromatic_dispersion, tonal_headroom, base_substrate, texture_stack, analog_grain, dust_and_scratches, light_leak, film_lut, gradient_map, halftone, border_frame) with Blend-If, Special-8 fill (incl. vivid-light, linear-light, hard-mix), and composable masks" },
-        { "command": "rd look list|show|save|apply|macro|remix|randomize|export|import|delete", "summary": "Manage repeatable `.rlook.json` Creative Looks: apply with canonical per-photo deterministic seeding (`--seed` locked vs `--per-photo-seed [--salt]`, `--dry-run`), adjust macros (`rd look macro`), remix two looks, randomize (`seed`/`subtle`/`wild`), and share portable `.rlook.json` files" }
+        { "command": "dr schema [target]", "summary": "Emit parameter bounds, enums, and JSON schemas" },
+        { "command": "dr capabilities", "summary": "Report platform decode/export capabilities and presets" },
+        { "command": "dr cli search <query>", "summary": "Find matching commands, recipe parameters, and presets" },
+        { "command": "dr inspect <photo>", "summary": "Fast metadata, EXIF, and sidecar inspection" },
+        { "command": "dr analyze <paths...>", "summary": "Quantitative tonal, color cast, skin, palette, sharpness, and auto suggestions" },
+        { "command": "dr edit <paths...>", "summary": "Non-destructively update `.darkrune-edit.json` sidecars (`--set`, `--preset`, `--profile`, `--profile-strength`, `--wb-preset`, `--film-curve`, `--processing-mode`, `--pick-film-base`, `--vignette-method`, `--pick-skin`, `--pick-color-slice`, `--auto`, `--patch`, `--reset`)" },
+        { "command": "dr cull <paths...>", "summary": "Batch-set star ratings, Pick/Reject flags, and 7 Color Tags (`--color-tag`); `--group-similar [--threshold N] [--max-gap SECS|--ignore-time]` reports near-duplicate stacks" },
+        { "command": "dr variant list|new|clone|select|delete <photo>", "summary": "Manage non-destructive Virtual Variants inside `.darkrune-edit.json`" },
+        { "command": "dr style list|save|apply|delete|import", "summary": "Save, apply, or stack reusable User Styles (`--autoselect-adjusted`, `--stack`, `--strength`); import Capture One `.costyle`/`.costylepack` (`--overwrite`)" },
+        { "command": "dr copy-look <src> <dst...>", "summary": "Selective Adjustments Clipboard (`--groups` or `--autoselect-adjusted`)" },
+        { "command": "dr levels pick|auto <photo>", "summary": "Levels Shadow/Highlight eyedroppers (`--black x,y`, `--white x,y`, `--channel master|rgb`), Target Levels (`--target-black`, `--target-white`), and Auto Levels (`--clip-pct`)" },
+        { "command": "dr curve pick <photo>", "summary": "Tone Curve eyedropper (Pick Curve Point): add/select a point at the curve-stage input of `--at x,y` on `--channel rgb|luma|r|g|b`, mapped to `--output 0..1` (default: on the curve)" },
+        { "command": "dr smart --reference <ref> <targets...>", "summary": "Smart Adjustments: match exposure (and `--wb` white balance) of targets to a reference photo (`--no-exposure`, `--max-delta`)" },
+        { "command": "dr layer list|add|update|mask-add|mask-clear|remove <photo>", "summary": "Manage Adjustment Layers, Combine Masks (`add`/`subtract`/`intersect`), Linear/Radial/Luma, AI Subject/Background, and interactive AI Select (`--kind ai-select --point --box --engine --invert`) masks" },
+        { "command": "dr layer magic|refine|copy-mask|feather|auto-brush <photo>", "summary": "Magic Brush colour select (`--at x,y --tolerance --global --subtract`), Refine Mask guided filter (`--radius --epsilon`), Copy Mask From (`--from --to --invert`), mask Feather (`--amount`), edge-aware Auto Mask brush (`--dab x,y --radius --tolerance --erase`)" },
+        { "command": "dr model list|status|setup|use|remove", "summary": "Manage AI segmentation engines (Apple Vision ANE built-in, SAM 2.1, SAM 3 ONNX): list, status, download/setup (`--accept-license`, `--from-dir`), select active engine, or remove weights" },
+        { "command": "dr heal list|add|remove|clear <photo>", "summary": "Manage Spot Heal & Clone retouching stamps" },
+        { "command": "dr session scan <dir>", "summary": "Scan and filter a photo directory (`--picks`, `--min-rating`, `--color-tag`, `--search`)" },
+        { "command": "dr session init <dir>", "summary": "Initialize a Capture One 4-folder session (`Capture/`, `Selects/`, `Output/`, `Trash/`)" },
+        { "command": "dr session watch <dir>", "summary": "Watch a hot folder for incoming photos (`--style`, `--once`, `--interval-ms`)" },
+        { "command": "dr session template save|list|show|delete|schema", "summary": "Session Templates: save a session's folders, Smart Albums, default style/export/naming & IPTC as a named template; `dr session init <dir> --template NAME` creates sessions from it" },
+        { "command": "dr preset list|show|apply|save", "summary": "Manage built-in and custom style presets" },
+        { "command": "dr profile list|import|delete", "summary": "List bundled Calibration/Film Simulation & user profiles (`--camera`, `--make`), import `.dcp`/`.icc`/`.icm`/`.cube` (`--name`, `--overwrite`), or delete user profiles" },
+        { "command": "dr preview <photo> -o <out.jpg>", "summary": "Render fast vision-agent preview (default 1280px JPEG q=85; `--proof cmyk --gamut-warning --ink-limit` soft proof)" },
+        { "command": "dr normalize <photo> --at x,y", "summary": "Normalize: neutralise (or match `--target r,g,b`) the picked colour via WB temperature/tint (`--radius`)" },
+        { "command": "dr diff <photo> [baseline]", "summary": "Compute CIEDE2000, EV shift, clipping delta, and `--assert` guardrails" },
+        { "command": "dr export <paths...> -o <dest>", "summary": "Full-res, resized, watermarked, Display P3, or simultaneous Multi-Recipe export (`--recipes`, `--naming-template`, `--watermark`, `--color-space`, `--to psd8|psd16`, `--resize`, `--sharpen-mode`, `--logo`, `--contact-sheet`)" },
+        { "command": "dr batch run <job.json|->", "summary": "Execute declarative conditional batch rules + multi-target exports" },
+        { "command": "dr meta get|set|keyword|copy|xmp|fields <paths...>", "summary": "IPTC metadata & hierarchical keywords (`--set title=…`, `keyword add -k \"Places|Paris\"`, `copy <src> <dst...>`, `--xmp` sidecar sync, `xmp import`)" },
+        { "command": "dr rename <paths...> -t <template> [--start N] [--apply]", "summary": "Batch Rename with naming + IPTC tokens (`{Creator}`, `{Title}`, `{Keyword}`…); dry-run by default, collision-checked, moves sidecars & RAW+JPEG pairs" },
+        { "command": "dr facets <dir> [--album NAME]", "summary": "Faceted counts: camera, lens, ISO bucket, month, orientation, rating, flag, color tag, keyword" },
+        { "command": "dr album list|show|save|delete|schema <dir>", "summary": "Persisted Smart Albums in `.darkrune-session.json` (`--rule min_rating=4 --rule keyword=Places|Paris [--any]`)" },
+        { "command": "dr open [path]", "summary": "Open photo or folder in Darkrune GUI (`--slideshow [--interval SECS]` starts a full-screen slideshow)" },
+        { "command": "dr tool-preset list|save-curve", "summary": "Per-tool Tone Curve & Levels presets (`dr edit --curve-preset/--levels-preset`), save current curve as `user:<slug>`" },
+        { "command": "dr shortcuts [--html out.html]", "summary": "Keyboard-shortcut cheat sheet (JSON rows incl. custom bindings, or a self-contained HTML page; `--overwrite`, `--settings`)" },
+        { "command": "dr cull <paths...> --score [--sort sharpness] [--auto-reject-below T [--reject-eyes-closed] [--apply]]", "summary": "AI Assisted Review: sharpness, subject (face) sharpness, motion-blur hint, clipping, closed eyes; auto-reject is a dry run unless `--apply`" },
+        { "command": "dr heal auto-dust <photo> [--sensitivity 0..1] [--max-spots N]", "summary": "Auto Dust Removal: detect sensor dust and add `dust-*` Spot Heal stamps (honours `--dry-run`)" },
+        { "command": "dr heal copy-dust --from <photo> <targets...>", "summary": "Copy `dust-*` heal stamps to other photos shot with the same sensor dust" },
+        { "command": "dr creative kb list|search|show|suggest", "summary": "Query the Analog Creative Knowledge Base (20 film stocks, 12 paper substrates, 12 analog processes, 15 coupled recipe rules) and get photo-tailored Look suggestions" },
+        { "command": "dr creative textures list|show|import", "summary": "Inspect the 14 seamless built-in analog textures + 6 procedural tiles and import custom PNG textures as `user:<slug>`" },
+        { "command": "dr fx schema|list|add|update|reorder|mask-add|reroll|remove|clear <photo>", "summary": "Inspect creative parameter schema and compose non-destructive Creative Layer Stacks (halation, bloom, lens_blur, chromatic_dispersion, tonal_headroom, base_substrate, texture_stack, analog_grain, dust_and_scratches, light_leak, film_lut, gradient_map, halftone, border_frame) with Blend-If, Special-8 fill (incl. vivid-light, linear-light, hard-mix), and composable masks" },
+        { "command": "dr look list|show|save|apply|macro|remix|randomize|export|import|delete", "summary": "Manage repeatable `.drlook.json` Creative Looks: apply with canonical per-photo deterministic seeding (`--seed` locked vs `--per-photo-seed [--salt]`, `--dry-run`), adjust macros (`dr look macro`), remix two looks, randomize (`seed`/`subtle`/`wild`), and share portable `.drlook.json` files" }
     ]);
 
     let patch_meta = json!({
@@ -224,13 +224,13 @@ fn cmd_schema(target: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         "recipe" => recipe_schema_json(),
         "patch" => patch_meta,
         "batch" => batch_meta,
-        "creative" => rune_editor_core::creative_kind_param_schema(),
+        "creative" => darkrune_core::creative_kind_param_schema(),
         "commands" => commands_meta,
         "all" => json!({
             "recipe": recipe_schema_json(),
             "patch": patch_meta,
             "batch": batch_meta,
-            "creative": rune_editor_core::creative_kind_param_schema(),
+            "creative": darkrune_core::creative_kind_param_schema(),
             "commands": commands_meta,
             "exit_codes": {
                 "0": "ok",
@@ -260,13 +260,13 @@ fn cmd_capabilities(opts: &RuntimeOpts) -> Result<u8, CliError> {
         .into_iter()
         .map(|p| p.id)
         .collect();
-    let looks: Vec<String> = rune_editor_core::builtin_looks()
+    let looks: Vec<String> = darkrune_core::builtin_looks()
         .into_iter()
         .map(|l| l.id)
         .collect();
-    let textures: Vec<&str> = rune_editor_core::BUILTIN_TEXTURE_SPECS
+    let textures: Vec<&str> = darkrune_core::BUILTIN_TEXTURE_SPECS
         .iter()
-        .chain(rune_editor_core::PROCEDURAL_TEXTURE_SPECS.iter())
+        .chain(darkrune_core::PROCEDURAL_TEXTURE_SPECS.iter())
         .map(|t| t.id)
         .collect();
     let decode_tier = if cfg!(target_os = "macos") {
@@ -288,10 +288,10 @@ fn cmd_capabilities(opts: &RuntimeOpts) -> Result<u8, CliError> {
         "builtin_looks": looks,
         "builtin_textures": textures,
         "profile_import_extensions": ALLOWED_PROFILE_EXTENSIONS,
-        "registered_params_count": rune_editor_core::all_param_descriptors().len(),
+        "registered_params_count": darkrune_core::all_param_descriptors().len(),
     });
     let human = format!(
-        "Rune Darkroom CLI v{} ({}/{})\nDecode: {}\nFormats: jpeg, png8, png16, tiff16, webp, psd8, psd16\nPresets: {}\nCamera Profiles: {} ({} bundled; import .dcp/.icc/.icm/.cube)\nCreative Looks: {} ({} bundled)\nTextures: {} built-in + procedural\nRegistered params: {}",
+        "Darkrune CLI v{} ({}/{})\nDecode: {}\nFormats: jpeg, png8, png16, tiff16, webp, psd8, psd16\nPresets: {}\nCamera Profiles: {} ({} bundled; import .dcp/.icc/.icm/.cube)\nCreative Looks: {} ({} bundled)\nTextures: {} built-in + procedural\nRegistered params: {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -302,7 +302,7 @@ fn cmd_capabilities(opts: &RuntimeOpts) -> Result<u8, CliError> {
         looks.join(", "),
         looks.len(),
         textures.len(),
-        rune_editor_core::all_param_descriptors().len(),
+        darkrune_core::all_param_descriptors().len(),
     );
     emit_ok(opts, "capabilities", data, &human);
     Ok(exit_code::OK)
@@ -337,160 +337,160 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
 
     let all_cmds = [
         (
-            "rd inspect <photo>",
+            "dr inspect <photo>",
             "Read EXIF, dimensions, and sidecar state",
         ),
         (
-            "rd analyze <paths...>",
+            "dr analyze <paths...>",
             "Perceptual tone, color cast, skin, palette, sharpness, auto tone/WB",
         ),
         (
-            "rd edit <paths...>",
-            "Modify `.rune-edit.json` via --set, --preset, --profile, --profile-strength, --wb-preset, --film-curve, --processing-mode, --pick-film-base, --vignette-method, --pick-skin, --pick-color-slice, --auto, --patch, --reset",
+            "dr edit <paths...>",
+            "Modify `.darkrune-edit.json` via --set, --preset, --profile, --profile-strength, --wb-preset, --film-curve, --processing-mode, --pick-film-base, --vignette-method, --pick-skin, --pick-color-slice, --auto, --patch, --reset",
         ),
         (
-            "rd cull <paths...>",
+            "dr cull <paths...>",
             "Batch star rating, Pick/Reject culling, and 7 Color Tags (--color-tag)",
         ),
         (
-            "rd variant list|new|clone|select|delete <photo>",
+            "dr variant list|new|clone|select|delete <photo>",
             "Manage Virtual Variants on a photo sidecar",
         ),
         (
-            "rd style list|save|apply|delete|import",
+            "dr style list|save|apply|delete|import",
             "Save, apply, or additively stack reusable User Styles; import Capture One .costyle/.costylepack",
         ),
         (
-            "rd copy-look <src> <dst...>",
+            "dr copy-look <src> <dst...>",
             "Selective Adjustments Clipboard (--groups, --autoselect-adjusted)",
         ),
         (
-            "rd levels pick|auto <photo>",
+            "dr levels pick|auto <photo>",
             "Levels eyedroppers (--black/--white x,y, --channel), Target Levels, Auto Levels --clip-pct",
         ),
         (
-            "rd curve pick <photo>",
+            "dr curve pick <photo>",
             "Tone Curve eyedropper: add/select a curve point at --at x,y (--channel, --output)",
         ),
         (
-            "rd smart --reference <ref> <targets...>",
+            "dr smart --reference <ref> <targets...>",
             "Smart Adjustments: match exposure / white balance (--wb) to a reference photo",
         ),
         (
-            "rd layer list|add|update|mask-add|mask-clear|remove <photo>",
+            "dr layer list|add|update|mask-add|mask-clear|remove <photo>",
             "Adjustment Layers, Combine Masks (Linear/Radial/Luma), AI Subject/Background, and interactive AI Select (--kind ai-select --point --box --engine --invert)",
         ),
         (
-            "rd layer magic|refine|copy-mask|feather|auto-brush <photo>",
+            "dr layer magic|refine|copy-mask|feather|auto-brush <photo>",
             "Magic Brush (--at x,y --tolerance --global --subtract), Refine Mask (--radius --epsilon), Copy Mask From (--from --to --invert), mask Feather (--amount), Auto Mask brush (--dab x,y --tolerance --erase)",
         ),
         (
-            "rd model list|status|setup|use|remove",
+            "dr model list|status|setup|use|remove",
             "Manage AI segmentation models & engines (Apple Vision ANE, SAM 2.1, SAM 3 ONNX; --accept-license, --from-dir)",
         ),
         (
-            "rd heal list|add|remove|clear <photo>",
+            "dr heal list|add|remove|clear <photo>",
             "Spot Heal and Clone retouching stamps",
         ),
         (
-            "rd session scan <dir>",
+            "dr session scan <dir>",
             "Scan and filter a photo directory (--color-tag, --search, --picks, --min-rating)",
         ),
         (
-            "rd session init <dir>",
+            "dr session init <dir>",
             "Create a Capture One 4-folder session (Capture/Selects/Output/Trash)",
         ),
         (
-            "rd session watch <dir>",
+            "dr session watch <dir>",
             "Hot-folder auto-ingest watcher (--style, --once, --interval-ms)",
         ),
         (
-            "rd session template save|list|show|delete",
+            "dr session template save|list|show|delete",
             "Session Templates (folders, Smart Albums, default style/export/IPTC); init with --template",
         ),
         (
-            "rd preset list|show|apply|save",
+            "dr preset list|show|apply|save",
             "Manage built-in and custom styles",
         ),
         (
-            "rd profile list|import|delete",
+            "dr profile list|import|delete",
             "List Camera Calibration/Film Simulation & user profiles (--camera, --make), import .dcp/.icc/.icm/.cube, or delete user profiles",
         ),
         (
-            "rd preview <photo> -o <out.jpg>",
+            "dr preview <photo> -o <out.jpg>",
             "Render fast 1280px preview for visual inspection (--proof srgb|display-p3|adobe-rgb|cmyk soft proof, --gamut-warning, --ink-limit)",
         ),
         (
-            "rd normalize <photo> --at x,y",
+            "dr normalize <photo> --at x,y",
             "Normalize: neutralise (or match --target r,g,b) the picked colour via WB temperature/tint (--radius)",
         ),
         (
-            "rd diff <photo> [baseline]",
+            "dr diff <photo> [baseline]",
             "CIEDE2000 perceptual diff + --assert guardrails",
         ),
         (
-            "rd export <paths...> -o <dest>",
+            "dr export <paths...> -o <dest>",
             "Full-resolution or resized export (--to jpeg|png8|png16|tiff16|webp|psd8|psd16, --resize, --sharpen-mode screen|print, --color-space, --logo watermark, --contact-sheet)",
         ),
         (
-            "rd batch run <job.json|->",
+            "dr batch run <job.json|->",
             "Conditional batch rules and multi-target exports",
         ),
         (
-            "rd meta get|set|keyword|copy|xmp|fields <paths...>",
+            "dr meta get|set|keyword|copy|xmp|fields <paths...>",
             "IPTC metadata, hierarchical keywords, Copy Metadata, and XMP sidecar sync",
         ),
         (
-            "rd rename <paths...> -t <template> [--start N] [--apply]",
+            "dr rename <paths...> -t <template> [--start N] [--apply]",
             "Batch Rename with naming + IPTC tokens (dry-run by default, collision-checked)",
         ),
         (
-            "rd facets <dir> [--album NAME]",
+            "dr facets <dir> [--album NAME]",
             "Faceted counts: camera, lens, ISO, month, orientation, rating, flag, color tag, keyword",
         ),
         (
-            "rd album list|show|save|delete|schema <dir>",
-            "Persisted Smart Albums (rules over rating, keyword, camera, lens, ISO, date) in .rune-session.json",
+            "dr album list|show|save|delete|schema <dir>",
+            "Persisted Smart Albums (rules over rating, keyword, camera, lens, ISO, date) in .darkrune-session.json",
         ),
         (
-            "rd open [path]",
-            "Launch Rune Darkroom GUI on a photo or folder (--slideshow [--interval SECS])",
+            "dr open [path]",
+            "Launch Darkrune GUI on a photo or folder (--slideshow [--interval SECS])",
         ),
         (
-            "rd tool-preset list|save-curve",
-            "Tone Curve & Levels presets (rd edit --curve-preset/--levels-preset), save current curve",
+            "dr tool-preset list|save-curve",
+            "Tone Curve & Levels presets (dr edit --curve-preset/--levels-preset), save current curve",
         ),
         (
-            "rd shortcuts [--html out.html]",
+            "dr shortcuts [--html out.html]",
             "Keyboard shortcut cheat sheet (JSON rows or print-friendly HTML export)",
         ),
         (
-            "rd cull <paths...> --score [--sort sharpness] [--auto-reject-below T --apply]",
+            "dr cull <paths...> --score [--sort sharpness] [--auto-reject-below T --apply]",
             "AI assisted review: focus sharpness, blur, motion, clipping, closed eyes, auto-reject blurry",
         ),
         (
-            "rd heal auto-dust <photo> [--sensitivity 0..1]",
+            "dr heal auto-dust <photo> [--sensitivity 0..1]",
             "Auto remove sensor dust spots as Spot Heal stamps",
         ),
         (
-            "rd heal copy-dust --from <photo> <targets...>",
+            "dr heal copy-dust --from <photo> <targets...>",
             "Copy dust spot heal stamps to other photos",
         ),
         (
-            "rd creative kb list|search|show|suggest",
+            "dr creative kb list|search|show|suggest",
             "Analog Creative Knowledge Base: film stocks, paper substrates, darkroom processes, coupled rules, and photo look suggestions",
         ),
         (
-            "rd creative textures list|show|import",
+            "dr creative textures list|show|import",
             "Seamless analog paper, fiber, grain, grit, and procedural textures (import user PNG textures)",
         ),
         (
-            "rd fx schema|list|add|update|reorder|mask-add|reroll|remove|clear <photo>",
+            "dr fx schema|list|add|update|reorder|mask-add|reroll|remove|clear <photo>",
             "Creative Layer Stack schema & composer: halation, bloom, lens_blur, chromatic_dispersion, tonal_headroom, base_substrate, texture_stack, analog_grain, dust_and_scratches, light_leak, film_lut, gradient_map, halftone, border_frame (Blend-If & Special-8 fill incl. vivid-light, linear-light, hard-mix)",
         ),
         (
-            "rd look list|show|save|apply|macro|remix|randomize|export|import|delete",
-            "Repeatable .rlook.json Creative Looks: save, apply with canonical per-photo seed (--seed locked vs --per-photo-seed [--salt], --dry-run), adjust macros (look-intensity, texture, grain, matte, halation, border, color), remix two looks, randomize (seed/subtle/wild), export/import",
+            "dr look list|show|save|apply|macro|remix|randomize|export|import|delete",
+            "Repeatable .drlook.json Creative Looks: save, apply with canonical per-photo seed (--seed locked vs --per-photo-seed [--salt], --dry-run), adjust macros (look-intensity, texture, grain, matte, halation, border, color), remix two looks, randomize (seed/subtle/wild), export/import",
         ),
     ];
     let commands: Vec<Value> = all_cmds
@@ -546,7 +546,7 @@ fn cmd_cli_search(query: &str, opts: &RuntimeOpts) -> Result<u8, CliError> {
         }
     }
 
-    let creative_looks: Vec<Value> = rune_editor_core::builtin_looks()
+    let creative_looks: Vec<Value> = darkrune_core::builtin_looks()
         .into_iter()
         .filter(|l| {
             q.is_empty()
@@ -880,7 +880,7 @@ fn analyze_single_photo(
             "graded_srgb": graded_srgb,
             "hsl": hsl,
             "lab": lab,
-            "cmyk": rune_editor_core::cmyk::srgb_to_cmyk_percent(graded_srgb),
+            "cmyk": darkrune_core::cmyk::srgb_to_cmyk_percent(graded_srgb),
             "wb_neutralizer": {
                 "temperature": wb_temp,
                 "tint": wb_tint,
@@ -994,7 +994,7 @@ fn cmd_edit(args: EditArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
 
     // Merge typed shorthand flags into `--set` expressions (`--wb-preset`, `--film-curve`,
     // `--vignette-method`, `--pick-skin`, and `--pick-color-slice` are applied in
-    // `edit_single_photo` before `--patch` to match MCP `rune_edit_photo` 1:1).
+    // `edit_single_photo` before `--patch` to match MCP `darkrune_edit_photo` 1:1).
     let mut all_sets = args.sets.clone();
     for (key, opt) in [
         ("exposure", &args.exposure),
@@ -1269,7 +1269,7 @@ fn edit_single_photo(
     let sidecar_path = DevelopRecipe::sidecar_path_for(path);
 
     if !opts.dry_run && !diffs.is_empty() {
-        let summary = format!("rd edit ({}): {} field(s)", args.agent, diffs.len());
+        let summary = format!("dr edit ({}): {} field(s)", args.agent, diffs.len());
         meta.push_history(
             EditActor::Agent {
                 name: args.agent.clone(),
@@ -1343,7 +1343,7 @@ fn cmd_cull(args: CullArgs, opts: &RuntimeOpts) -> Result<u8, CliError> {
     let files = expand_input_paths(&inputs, false, &[])?;
     if files.is_empty() {
         return Err(CliError::not_found(
-            "No photo targets supplied to `rd cull`.",
+            "No photo targets supplied to `dr cull`.",
         ));
     }
 
@@ -1646,7 +1646,7 @@ fn cmd_style(sub: StyleCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                             job_id: None,
                         },
                         format!(
-                            "rd style {mode_label} '{}' ({:.0}%)",
+                            "dr style {mode_label} '{}' ({:.0}%)",
                             style.name,
                             strength * 100.0
                         ),
@@ -1683,7 +1683,7 @@ fn cmd_style(sub: StyleCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
         }
         StyleCmd::Delete { name, styles_dir } => {
             let dir = styles_dir.unwrap_or_else(default_styles_dir);
-            let slug = rune_editor_core::sanitize_style_slug(&name)?;
+            let slug = darkrune_core::sanitize_style_slug(&name)?;
             let deleted = if opts.dry_run {
                 dir.join(format!("{slug}.json")).exists()
             } else {
@@ -1730,7 +1730,7 @@ fn cmd_copy_look(args: CopyLookArgs, opts: &RuntimeOpts) -> Result<u8, CliError>
     let targets = expand_input_paths(&args.dst, args.recursive, &[])?;
     if targets.is_empty() {
         return Err(CliError::not_found(
-            "No supported destination photos found for `rd copy-look`.",
+            "No supported destination photos found for `dr copy-look`.",
         ));
     }
 
@@ -1751,7 +1751,7 @@ fn cmd_copy_look(args: CopyLookArgs, opts: &RuntimeOpts) -> Result<u8, CliError>
                     name: "copy-look".to_owned(),
                     job_id: None,
                 },
-                format!("rd copy-look ({} group(s))", groups.len()),
+                format!("dr copy-look ({} group(s))", groups.len()),
                 diffs.clone(),
                 Some(before),
             );
@@ -2003,7 +2003,7 @@ fn ingest_hot_folder_photo(
     let mut iptc_stamped = false;
     if let Some(defaults) = path
         .parent()
-        .and_then(rune_editor_core::session_template::SessionTemplateDefaults::find_for)
+        .and_then(darkrune_core::session_template::SessionTemplateDefaults::find_for)
     {
         let mut iptc = meta.iptc.clone();
         if defaults.stamp_iptc(&mut iptc) {
@@ -2045,7 +2045,7 @@ fn cmd_session_init(dir: &Path, opts: &RuntimeOpts) -> Result<u8, CliError> {
         ));
     }
     let layout = if opts.dry_run {
-        rune_editor_core::SessionFolderLayout {
+        darkrune_core::SessionFolderLayout {
             root: dir.to_path_buf(),
             capture: dir.join("Capture"),
             selects: dir.join("Selects"),
@@ -2584,7 +2584,7 @@ fn cmd_preset(sub: PresetCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
             if !opts.dry_run {
                 let text = serde_json::to_string_pretty(&recipe)
                     .map_err(|e| CliError::io(e.to_string()))?;
-                rune_editor_core::session::atomic_write_bytes(&out, text.as_bytes())?;
+                darkrune_core::session::atomic_write_bytes(&out, text.as_bytes())?;
             }
             let human = format!("Saved preset to {}", out.display());
             emit_ok(
@@ -3190,9 +3190,9 @@ fn cmd_batch_run(manifest_arg: &str, jobs: usize, opts: &RuntimeOpts) -> Result<
     Ok(code)
 }
 
-/// Builds the full [`ExportOptions`] for one `rd batch run` export target and photo.
+/// Builds the full [`ExportOptions`] for one `dr batch run` export target and photo.
 fn batch_target_export_options(
-    target: &rune_editor_core::patch::ExportTargetSpec,
+    target: &darkrune_core::patch::ExportTargetSpec,
     format: ExportFormat,
     src: &Path,
 ) -> Result<ExportOptions, CliError> {
@@ -3252,7 +3252,7 @@ fn run_batch_item(
 
     if !opts.dry_run && (!diffs.is_empty() || meta_changed) {
         match job.sidecar_mode {
-            rune_editor_core::patch::SidecarWriteMode::Update => {
+            darkrune_core::patch::SidecarWriteMode::Update => {
                 meta.push_history(
                     EditActor::Agent {
                         name: actor_name.to_owned(),
@@ -3264,7 +3264,7 @@ fn run_batch_item(
                 );
                 meta.save_sidecar_in_place(src)?;
             }
-            rune_editor_core::patch::SidecarWriteMode::CreateIfMissing if !had_sidecar => {
+            darkrune_core::patch::SidecarWriteMode::CreateIfMissing if !had_sidecar => {
                 meta.save_sidecar_in_place(src)?;
             }
             _ => {}
@@ -3318,13 +3318,13 @@ fn run_batch_item(
 }
 
 fn eval_condition(
-    expr: &rune_editor_core::patch::ConditionExpr,
+    expr: &darkrune_core::patch::ConditionExpr,
     src: &Path,
     meta: &PhotoMeta,
-    exif: Option<&rune_editor_decode::PhotoExif>,
-    proxy_cache: &mut Option<rune_editor_decode::LinearImage>,
+    exif: Option<&darkrune_decode::PhotoExif>,
+    proxy_cache: &mut Option<darkrune_decode::LinearImage>,
 ) -> Result<bool, CliError> {
-    use rune_editor_core::patch::ConditionExpr;
+    use darkrune_core::patch::ConditionExpr;
     match expr {
         ConditionExpr::All(list) => {
             for c in list {
@@ -3364,7 +3364,7 @@ fn apply_edit_op(
     op: &EditOp,
     src: &Path,
     meta: &mut PhotoMeta,
-    proxy_cache: &mut Option<rune_editor_decode::LinearImage>,
+    proxy_cache: &mut Option<darkrune_decode::LinearImage>,
     dims_cache: &mut Option<[u32; 2]>,
 ) -> Result<(), CliError> {
     match op {
@@ -3404,12 +3404,12 @@ fn apply_edit_op(
             seed,
         } => {
             let look = crate::cmd_look::resolve_look_or_file(id)?;
-            let photo_key = rune_editor_core::photo_seed_key(src);
+            let photo_key = darkrune_core::photo_seed_key(src);
             let seed_override = match seed {
-                Some(explicit_seed) => rune_editor_core::SeedOverride::Locked(*explicit_seed),
-                None => rune_editor_core::SeedOverride::UsePolicy,
+                Some(explicit_seed) => darkrune_core::SeedOverride::Locked(*explicit_seed),
+                None => darkrune_core::SeedOverride::UsePolicy,
             };
-            rune_editor_core::apply_look_with_seed(
+            darkrune_core::apply_look_with_seed(
                 &mut meta.recipe,
                 &look,
                 *intensity,
@@ -3429,13 +3429,13 @@ fn apply_edit_op(
         } => {
             let a = crate::cmd_look::resolve_look_or_file(look_a)?;
             let b = crate::cmd_look::resolve_look_or_file(look_b)?;
-            let mixed = rune_editor_core::remix_looks(&a, &b, *mix, None, None);
-            let photo_key = rune_editor_core::photo_seed_key(src);
+            let mixed = darkrune_core::remix_looks(&a, &b, *mix, None, None);
+            let photo_key = darkrune_core::photo_seed_key(src);
             let seed_override = match seed {
-                Some(explicit_seed) => rune_editor_core::SeedOverride::Locked(*explicit_seed),
-                None => rune_editor_core::SeedOverride::UsePolicy,
+                Some(explicit_seed) => darkrune_core::SeedOverride::Locked(*explicit_seed),
+                None => darkrune_core::SeedOverride::UsePolicy,
             };
-            rune_editor_core::apply_look_with_seed(
+            darkrune_core::apply_look_with_seed(
                 &mut meta.recipe,
                 &mixed,
                 *intensity,
@@ -3524,8 +3524,8 @@ fn apply_edit_op(
 
 fn ensure_proxy<'a>(
     src: &Path,
-    cache: &'a mut Option<rune_editor_decode::LinearImage>,
-) -> Result<&'a rune_editor_decode::LinearImage, CliError> {
+    cache: &'a mut Option<darkrune_decode::LinearImage>,
+) -> Result<&'a darkrune_decode::LinearImage, CliError> {
     if cache.is_none() {
         *cache = Some(load_file_proxy(src, Some(320))?);
     }
@@ -3533,14 +3533,14 @@ fn ensure_proxy<'a>(
 }
 
 fn cmd_mcp(http: bool, port: u16) -> Result<u8, CliError> {
-    let service = std::sync::Arc::new(rune_editor_mcp::McpService::new(std::sync::Arc::new(
-        rune_editor_mcp::HeadlessHostBridge,
+    let service = std::sync::Arc::new(darkrune_mcp::McpService::new(std::sync::Arc::new(
+        darkrune_mcp::HeadlessHostBridge,
     )));
     if http {
-        let server = rune_editor_mcp::LocalMcpServer::start(port, service).map_err(CliError::io)?;
+        let server = darkrune_mcp::LocalMcpServer::start(port, service).map_err(CliError::io)?;
         eprintln!(
-            "Rune Darkroom MCP {} listening on {} (127.0.0.1 only, Ctrl+C to stop)",
-            rune_editor_mcp::MCP_PROTOCOL_LATEST,
+            "Darkrune MCP {} listening on {} (127.0.0.1 only, Ctrl+C to stop)",
+            darkrune_mcp::MCP_PROTOCOL_LATEST,
             server.endpoint_url()
         );
         loop {
@@ -3549,7 +3549,7 @@ fn cmd_mcp(http: bool, port: u16) -> Result<u8, CliError> {
     } else {
         let stdin = io::stdin();
         let stdout = io::stdout();
-        rune_editor_mcp::serve_stdio(&service, stdin.lock(), stdout.lock())
+        darkrune_mcp::serve_stdio(&service, stdin.lock(), stdout.lock())
             .map_err(|e| CliError::io(e.to_string()))?;
         Ok(exit_code::OK)
     }
@@ -3569,13 +3569,13 @@ fn cmd_open(
     };
     let sibling_gui = std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(|dir| dir.join("rune-editor")))
+        .and_then(|e| e.parent().map(|dir| dir.join("darkrune")))
         .filter(|p| p.exists());
 
     let (launched, mut cmd) = if let Some(bin) = sibling_gui {
         (bin.display().to_string(), ProcessCommand::new(&bin))
     } else {
-        ("rune-editor".to_owned(), ProcessCommand::new("rune-editor"))
+        ("darkrune".to_owned(), ProcessCommand::new("darkrune"))
     };
     if let Some(p) = &canonical_path {
         cmd.arg(p);
@@ -3705,7 +3705,7 @@ fn parse_color_slice_pick(raw: &str) -> Result<(usize, [f32; 2]), CliError> {
     Ok((idx, xy))
 }
 
-fn sample_patch_3x3(img: &rune_editor_decode::LinearImage, nx: f32, ny: f32) -> [f32; 3] {
+fn sample_patch_3x3(img: &darkrune_decode::LinearImage, nx: f32, ny: f32) -> [f32; 3] {
     let w = img.width.max(1) as i32;
     let h = img.height.max(1) as i32;
     let cx = ((nx.clamp(0.0, 1.0) * (w - 1) as f32).round() as i32).clamp(0, w - 1);
@@ -3742,7 +3742,7 @@ fn load_preset_or_file(id_or_path: &str) -> Result<DevelopRecipe, CliError> {
         let meta = PhotoMeta::from_sidecar_json(&text)?;
         return Ok(meta.recipe);
     }
-    Err(CliError::from(rune_editor_core::CoreError::UnknownPreset(
+    Err(CliError::from(darkrune_core::CoreError::UnknownPreset(
         id_or_path.to_owned(),
     )))
 }
@@ -4083,7 +4083,7 @@ fn model_install_state_str(state: ModelInstallState) -> &'static str {
     }
 }
 
-fn model_status_to_json(status: &rune_editor_core::ModelStatus) -> Value {
+fn model_status_to_json(status: &darkrune_core::ModelStatus) -> Value {
     json!({
         "id": status.id.id(),
         "display_name": status.display_name,
@@ -4327,7 +4327,7 @@ fn cmd_model(sub: ModelCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
             let model_id = parse_cli_model_id(&model)?;
             let spec = model_id.spec();
             if spec.requires_license_acceptance && !accept_license {
-                return Err(rune_editor_decode::ModelError::LicenseRequired {
+                return Err(darkrune_decode::ModelError::LicenseRequired {
                     model_id,
                     license: spec.license.to_owned(),
                     license_url: spec.license_url.to_owned(),
@@ -4682,7 +4682,7 @@ fn cmd_layer(sub: LayerCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         name: "layer".to_owned(),
                         job_id: None,
                     },
-                    format!("rd layer add '{}' ({kind})", name),
+                    format!("dr layer add '{}' ({kind})", name),
                     diffs,
                     Some(before),
                 );
@@ -4753,7 +4753,7 @@ fn cmd_layer(sub: LayerCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         name: "layer".to_owned(),
                         job_id: None,
                     },
-                    format!("rd layer update #{idx}"),
+                    format!("dr layer update #{idx}"),
                     diffs,
                     Some(before),
                 );
@@ -4972,7 +4972,7 @@ fn cmd_layer(sub: LayerCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         name: "layer".to_owned(),
                         job_id: None,
                     },
-                    format!("rd layer mask-add #{idx} ({kind}, {op})"),
+                    format!("dr layer mask-add #{idx} ({kind}, {op})"),
                     diffs,
                     Some(before),
                 );
@@ -5011,7 +5011,7 @@ fn cmd_layer(sub: LayerCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         name: "layer".to_owned(),
                         job_id: None,
                     },
-                    format!("rd layer mask-clear #{idx}"),
+                    format!("dr layer mask-clear #{idx}"),
                     diffs,
                     Some(before),
                 );
@@ -5041,7 +5041,7 @@ fn cmd_layer(sub: LayerCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         name: "layer".to_owned(),
                         job_id: None,
                     },
-                    format!("rd layer remove '{}'", removed.name),
+                    format!("dr layer remove '{}'", removed.name),
                     diffs,
                     Some(before),
                 );
@@ -5144,7 +5144,7 @@ fn cmd_heal(sub: HealCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         name: "heal".to_owned(),
                         job_id: None,
                     },
-                    format!("rd heal add ({mode})"),
+                    format!("dr heal add ({mode})"),
                     diffs,
                     Some(before),
                 );
@@ -5178,7 +5178,7 @@ fn cmd_heal(sub: HealCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         name: "heal".to_owned(),
                         job_id: None,
                     },
-                    format!("rd heal remove '{}'", removed.id),
+                    format!("dr heal remove '{}'", removed.id),
                     diffs,
                     Some(before),
                 );
@@ -5207,7 +5207,7 @@ fn cmd_heal(sub: HealCmd, opts: &RuntimeOpts) -> Result<u8, CliError> {
                         name: "heal".to_owned(),
                         job_id: None,
                     },
-                    format!("rd heal clear ({cleared} spots)"),
+                    format!("dr heal clear ({cleared} spots)"),
                     diffs,
                     Some(before),
                 );
@@ -5358,7 +5358,7 @@ fn parse_export_recipes_arg(
         if !base_opts.respect_crop {
             r.options.respect_crop = false;
         }
-        rune_editor_decode::export_output::inherit_output_options(base_opts, &mut r.options);
+        darkrune_decode::export_output::inherit_output_options(base_opts, &mut r.options);
     }
     Ok(specs)
 }
@@ -5468,11 +5468,9 @@ mod tests {
 
     #[test]
     fn hot_folder_ingest_stamps_session_template_iptc_defaults() {
-        use rune_editor_core::session_template::{
-            SessionTemplate, create_session_from_template_at,
-        };
+        use darkrune_core::session_template::{SessionTemplate, create_session_from_template_at};
         let root = std::env::temp_dir().join(format!(
-            "rd_tpl_iptc_{}_{}",
+            "dr_tpl_iptc_{}_{}",
             std::process::id(),
             TEST_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
@@ -5578,13 +5576,14 @@ mod tests {
 
     fn temp_test_dir(tag: &str) -> PathBuf {
         let id = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("rune_cli_{tag}_{}_{id}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("darkrune_cli_{tag}_{}_{id}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         dir
     }
 
     fn write_test_png(path: &Path, width: u32, height: u32) {
-        let img = rune_editor_decode::generate_demo_hdr_scene(width, height);
+        let img = darkrune_decode::generate_demo_hdr_scene(width, height);
         export_image_with_options(
             &img,
             &DevelopRecipe::default(),
@@ -5719,7 +5718,7 @@ mod tests {
             .expect("sidecar should exist");
         assert_eq!(
             meta.recipe.geometry.aspect_preset,
-            rune_editor_core::CropAspect::FourFive
+            darkrune_core::CropAspect::FourFive
         );
         assert_ne!(
             meta.recipe.geometry.crop,
@@ -5788,7 +5787,7 @@ mod tests {
 
     #[test]
     fn phase1_cli_edit_inspect_schema_search_and_batch_end_to_end() {
-        use rune_editor_core::{ClarityMethod, FilmCurve, GrainType, WbPreset};
+        use darkrune_core::{ClarityMethod, FilmCurve, GrainType, WbPreset};
 
         let dir = temp_test_dir("phase1_e2e");
         let photo = dir.join("scene.png");
@@ -5809,7 +5808,7 @@ mod tests {
         assert_eq!(insp0["film_curve"], "film_standard");
         assert!(human0.contains("5500 K"));
 
-        // 2. `rd edit` shorthand `--wb-preset`, `--film-curve`, and Phase 1 `--set` dot-paths.
+        // 2. `dr edit` shorthand `--wb-preset`, `--film-curve`, and Phase 1 `--set` dot-paths.
         let mut edit_args = default_edit_args(photo.clone());
         edit_args.wb_preset = Some("tungsten".to_owned());
         edit_args.film_curve = Some("film_extra_shadow".to_owned());
@@ -5877,7 +5876,7 @@ mod tests {
         assert_eq!(insp1["film_curve"], "film_extra_shadow");
         assert!(human1.contains(&format!("{tungsten_k} K")));
 
-        // 4. `rd edit --patch` and `rd batch run` with Phase 1 RecipePatch fields.
+        // 4. `dr edit --patch` and `dr batch run` with Phase 1 RecipePatch fields.
         let job: BatchJob = serde_json::from_value(json!({
             "schema_version": 1,
             "inputs": { "paths": [photo] },
@@ -5938,11 +5937,11 @@ mod tests {
             let hits = search_params(needle);
             assert!(
                 hits.iter().any(|d| d.id == needle),
-                "rd cli search missing Phase 1 parameter '{needle}'"
+                "dr cli search missing Phase 1 parameter '{needle}'"
             );
         }
 
-        // 6. Verify `--wb-preset` and `--film-curve` run BEFORE `--patch` (1:1 with MCP `rune_edit_photo`).
+        // 6. Verify `--wb-preset` and `--film-curve` run BEFORE `--patch` (1:1 with MCP `darkrune_edit_photo`).
         let mut prec_args = default_edit_args(photo.clone());
         prec_args.wb_preset = Some("daylight".to_owned());
         prec_args.film_curve = Some("linear_response".to_owned());
@@ -5967,7 +5966,7 @@ mod tests {
 
     #[test]
     fn phase2_cli_color_editor_skin_lens_keystone_end_to_end() {
-        use rune_editor_core::VignetteMethod;
+        use darkrune_core::VignetteMethod;
 
         let dir = temp_test_dir("phase2_e2e");
         let photo = dir.join("architecture.png");
@@ -5983,7 +5982,7 @@ mod tests {
         bad_vm.vignette_method = Some("square_crop".to_owned());
         assert!(cmd_edit(bad_vm, &opts).is_err());
 
-        // 2. `rd edit` with `--pick-skin`, `--pick-color-slice`, `--vignette-method`,
+        // 2. `dr edit` with `--pick-skin`, `--pick-color-slice`, `--vignette-method`,
         //    plus `--patch` (running AFTER picks/presets, matching MCP 1:1) and `--set`.
         let mut edit_args = default_edit_args(photo.clone());
         edit_args.pick_skin = Some("0.55,0.45".to_owned());
@@ -6050,7 +6049,7 @@ mod tests {
         assert!((meta.recipe.geometry.keystone_aspect - 0.15).abs() < 1e-4);
         assert!((meta.recipe.geometry.keystone_amount - 0.9).abs() < 1e-4);
 
-        // 3. `rd inspect` surfaces Phase 2 overrides cleanly.
+        // 3. `dr inspect` surfaces Phase 2 overrides cleanly.
         let (insp, _) = inspect_photo_payload(
             &InspectArgs {
                 path: photo.clone(),
@@ -6072,7 +6071,7 @@ mod tests {
         assert_eq!(overrides["skin_tone"]["enabled"], true);
         assert_eq!(overrides["advanced_color"]["0"]["enabled"], true);
 
-        // 4. `rd batch run` applies Phase 2 RecipePatch fields cleanly.
+        // 4. `dr batch run` applies Phase 2 RecipePatch fields cleanly.
         let job: BatchJob = serde_json::from_value(json!({
             "schema_version": 1,
             "inputs": { "paths": [photo] },
@@ -6100,7 +6099,7 @@ mod tests {
         assert!((meta2.recipe.lens.purple_fringing - 0.6).abs() < 1e-4);
         assert!((meta2.recipe.geometry.keystone_vertical - (-0.2)).abs() < 1e-4);
 
-        // 5. `rd cli search` (`search_params`) discovers all Phase 2 parameter keys.
+        // 5. `dr cli search` (`search_params`) discovers all Phase 2 parameter keys.
         for needle in [
             "advanced_color.0.enabled",
             "advanced_color.0.uniformity",
@@ -6121,7 +6120,7 @@ mod tests {
             let hits = search_params(needle);
             assert!(
                 hits.iter().any(|d| d.id == needle),
-                "rd cli search missing Phase 2 parameter '{needle}'"
+                "dr cli search missing Phase 2 parameter '{needle}'"
             );
         }
 
@@ -6139,7 +6138,7 @@ mod tests {
         write_test_png(&photo_b, 96, 64);
         let opts = test_runtime_opts();
 
-        // 1. `rd cull --color-tag` + `rd inspect` color_tag & variants summary.
+        // 1. `dr cull --color-tag` + `dr inspect` color_tag & variants summary.
         assert_eq!(
             cmd_cull(
                 CullArgs {
@@ -6172,7 +6171,7 @@ mod tests {
         assert!(human.contains("Tag: Purple"));
         assert!(human.contains("Variant: V1/1"));
 
-        // 2. `rd session scan --color-tag purple --search studio_a` filters accurately.
+        // 2. `dr session scan --color-tag purple --search studio_a` filters accurately.
         assert_eq!(
             cmd_session_scan(
                 &dir,
@@ -6189,7 +6188,7 @@ mod tests {
             0
         );
 
-        // 3. `rd variant new / clone / select / delete` lifecycle.
+        // 3. `dr variant new / clone / select / delete` lifecycle.
         let mut edit_a = default_edit_args(photo_a.clone());
         edit_a.sets = vec!["exposure=0.5".to_owned(), "contrast=0.2".to_owned()];
         assert_eq!(cmd_edit(edit_a, &opts).expect("edit v1"), 0);
@@ -6255,7 +6254,7 @@ mod tests {
             2
         );
 
-        // 4. `rd style save / list / apply --stack / delete` + traversal rejection.
+        // 4. `dr style save / list / apply --stack / delete` + traversal rejection.
         assert!(
             cmd_style(
                 StyleCmd::Save {
@@ -6337,7 +6336,7 @@ mod tests {
             0
         );
 
-        // 5. `rd copy-look --autoselect-adjusted` selective clipboard copy.
+        // 5. `dr copy-look --autoselect-adjusted` selective clipboard copy.
         let mut edit_a_wb = default_edit_args(photo_a.clone());
         edit_a_wb.sets = vec!["tint=-0.12".to_owned()];
         assert_eq!(cmd_edit(edit_a_wb, &opts).expect("add tint on a"), 0);
@@ -6362,7 +6361,7 @@ mod tests {
             "wb-only copy-look must not overwrite tone exposure"
         );
 
-        // 6. `rd export` with `--recipes`, `--naming-template`, `--watermark`, `--strip-metadata`, `--color-space display-p3`.
+        // 6. `dr export` with `--recipes`, `--naming-template`, `--watermark`, `--strip-metadata`, `--color-space display-p3`.
         assert_eq!(
             cmd_export(
                 ExportArgs {
@@ -6375,7 +6374,7 @@ mod tests {
                     no_crop: false,
                     naming: "{stem}.{ext}".to_owned(),
                     naming_template: Some("{ImageName}_{Recipe}_{Variant}".to_owned()),
-                    watermark: Some("© Rune Studio".to_owned()),
+                    watermark: Some("© Darkrune Studio".to_owned()),
                     watermark_opacity: 0.5,
                     watermark_position: "bottom_right".to_owned(),
                     watermark_scale: 1.0,
@@ -6439,7 +6438,7 @@ mod tests {
 
     #[test]
     fn phase4_cli_layers_masks_ai_subject_and_heal_end_to_end() {
-        use rune_editor_core::{HealMode, MaskCombineOp};
+        use darkrune_core::{HealMode, MaskCombineOp};
 
         let dir = temp_test_dir("phase4_e2e");
         let photo = dir.join("portrait.png");
@@ -6614,7 +6613,7 @@ mod tests {
             0
         );
 
-        // 6. Verify persisted sidecar state & `rd inspect` summary.
+        // 6. Verify persisted sidecar state & `dr inspect` summary.
         let meta = PhotoMeta::load_sidecar(&photo).unwrap().unwrap();
         assert_eq!(meta.recipe.layers.len(), 3);
         assert_eq!(meta.recipe.layers[0].name, "Sky Burn v2");
@@ -6696,7 +6695,7 @@ mod tests {
     #[test]
     fn phase5_cli_film_negative_session_init_and_hot_folder_end_to_end() {
         let dir = std::env::temp_dir().join(format!(
-            "rune_cli_phase5_film_neg_session_hot_{}",
+            "darkrune_cli_phase5_film_neg_session_hot_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6705,7 +6704,7 @@ mod tests {
         write_test_png(&photo, 64, 48);
         let opts = test_runtime_opts();
 
-        // 1. `rd edit` with `--processing-mode`, `--pick-film-base` BEFORE `--patch` & `--set`!
+        // 1. `dr edit` with `--processing-mode`, `--pick-film-base` BEFORE `--patch` & `--set`!
         let mut args = default_edit_args(photo.clone());
         args.processing_mode = Some("film_negative".to_owned());
         args.pick_film_base = Some("0.5,0.5".to_owned());
@@ -6724,7 +6723,7 @@ mod tests {
                 || (meta.recipe.film_negative.base_b - 0.34).abs() > 1e-3
         );
 
-        // 2. `rd inspect` exposes `processing_mode` and `film_negative` in JSON & TTY text.
+        // 2. `dr inspect` exposes `processing_mode` and `film_negative` in JSON & TTY text.
         let (insp, human) = inspect_photo_payload(
             &InspectArgs {
                 path: photo.clone(),
@@ -6738,7 +6737,7 @@ mod tests {
         assert!(human.contains("Mode: Film Negative"));
         assert!(human.contains("Film Negative: base="));
 
-        // 3. `rd session init <dir>` creates Capture One 4-folder session layout.
+        // 3. `dr session init <dir>` creates Capture One 4-folder session layout.
         let session_dir = dir.join("studio_session");
         assert_eq!(
             cmd_session_init(&session_dir, &opts).expect("session init"),
@@ -6749,7 +6748,7 @@ mod tests {
         assert!(session_dir.join("Output").is_dir());
         assert!(session_dir.join("Trash").is_dir());
 
-        // 4. `rd session watch <dir> --once --style warm_film` ingests photos & persists sidecars.
+        // 4. `dr session watch <dir> --once --style warm_film` ingests photos & persists sidecars.
         let hot_photo = session_dir.join("Capture").join("incoming_01.png");
         write_test_png(&hot_photo, 64, 48);
         assert!(!DevelopRecipe::sidecar_path_for(&hot_photo).exists());
@@ -6802,7 +6801,7 @@ DOMAIN_MAX 1.0 1.0 1.0
 ";
         std::fs::write(&cube_path, cube_text).expect("write synthetic .cube");
 
-        // 1. `rd profile import` rejects unsupported extensions & traversal names cleanly.
+        // 1. `dr profile import` rejects unsupported extensions & traversal names cleanly.
         let bad_ext = dir.join("evil.txt");
         std::fs::write(&bad_ext, b"not a profile").expect("write bad ext");
         assert!(
@@ -6873,7 +6872,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             0
         );
 
-        // 3. `rd profile list` returns all 14 bundled MIT profiles + imported user profile.
+        // 3. `dr profile list` returns all 14 bundled MIT profiles + imported user profile.
         let listed = list_all_camera_profiles(
             Some("Apple"),
             Some("iPhone 16 Pro"),
@@ -6918,7 +6917,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             0
         );
 
-        // 4. `rd edit --profile` and `--profile-strength` validation & precedence (applied BEFORE `--patch`/`--set`).
+        // 4. `dr edit --profile` and `--profile-strength` validation & precedence (applied BEFORE `--patch`/`--set`).
         let mut bad_prof = default_edit_args(photo.clone());
         bad_prof.profile = Some("nonexistent_profile".to_owned());
         assert!(
@@ -6944,7 +6943,7 @@ DOMAIN_MAX 1.0 1.0 1.0
         assert_eq!(meta.recipe.camera_profile, "classic_chrome");
         assert!((meta.recipe.profile_strength - 0.75).abs() < 1e-4);
 
-        // 5. `rd inspect` exposes `camera_profile` and `profile_strength` in JSON & TTY text.
+        // 5. `dr inspect` exposes `camera_profile` and `profile_strength` in JSON & TTY text.
         let (insp, human) = inspect_photo_payload(
             &InspectArgs {
                 path: photo.clone(),
@@ -6960,7 +6959,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             "TTY inspect must expose camera_profile and strength, got: {human}"
         );
 
-        // 6. `rd schema`, `rd cli search`, and `rd batch run` all support camera profiles.
+        // 6. `dr schema`, `dr cli search`, and `dr batch run` all support camera profiles.
         assert_eq!(cmd_schema("all", &opts).expect("schema all"), 0);
         assert_eq!(
             cmd_cli_search("pro_standard", &opts).expect("cli search"),
@@ -6980,7 +6979,7 @@ DOMAIN_MAX 1.0 1.0 1.0
         assert_eq!(meta_batch.recipe.camera_profile, "pro_standard");
         assert!((meta_batch.recipe.profile_strength - 0.9).abs() < 1e-4);
 
-        // 7. `rd export` with `classic_chrome` vs `pro_standard` produces valid distinct developed outputs!
+        // 7. `dr export` with `classic_chrome` vs `pro_standard` produces valid distinct developed outputs!
         let out_pro = dir.join("out_pro_standard.png");
         let out_chrome = dir.join("out_classic_chrome.png");
         assert_eq!(
@@ -7062,7 +7061,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             "pro_standard and classic_chrome exports must render distinct pixels"
         );
 
-        // 8. `rd profile delete` removes user profile cleanly and returns NOT_FOUND on second call.
+        // 8. `dr profile delete` removes user profile cleanly and returns NOT_FOUND on second call.
         assert_eq!(
             cmd_profile(
                 ProfileCmd::Delete {
@@ -7094,8 +7093,8 @@ DOMAIN_MAX 1.0 1.0 1.0
         use std::sync::Mutex;
 
         use clap::Parser;
-        use rune_editor_core::{
-            LAYER_MASK_TILE_SIZE, MaskCombineOp, MaskShape, RUNE_MODELS_DIR_ENV,
+        use darkrune_core::{
+            DARKRUNE_MODELS_DIR_ENV, LAYER_MASK_TILE_SIZE, MaskCombineOp, MaskShape,
             inspect_model_install,
         };
 
@@ -7106,8 +7105,8 @@ DOMAIN_MAX 1.0 1.0 1.0
         impl Drop for ModelsDirGuard {
             fn drop(&mut self) {
                 match &self.prev {
-                    Some(v) => unsafe { std::env::set_var(RUNE_MODELS_DIR_ENV, v) },
-                    None => unsafe { std::env::remove_var(RUNE_MODELS_DIR_ENV) },
+                    Some(v) => unsafe { std::env::set_var(DARKRUNE_MODELS_DIR_ENV, v) },
+                    None => unsafe { std::env::remove_var(DARKRUNE_MODELS_DIR_ENV) },
                 }
             }
         }
@@ -7117,15 +7116,15 @@ DOMAIN_MAX 1.0 1.0 1.0
         let models_dir = dir.join("models");
         std::fs::create_dir_all(&models_dir).expect("create models dir");
         let _env_guard = ModelsDirGuard {
-            prev: std::env::var_os(RUNE_MODELS_DIR_ENV),
+            prev: std::env::var_os(DARKRUNE_MODELS_DIR_ENV),
         };
-        unsafe { std::env::set_var(RUNE_MODELS_DIR_ENV, &models_dir) };
+        unsafe { std::env::set_var(DARKRUNE_MODELS_DIR_ENV, &models_dir) };
 
         let opts = test_runtime_opts();
 
-        // 1. Verify Clap parsing for `rd model` (incl. `download` alias) & `rd layer --kind ai-select`.
+        // 1. Verify Clap parsing for `dr model` (incl. `download` alias) & `dr layer --kind ai-select`.
         let parsed_dl = Cli::try_parse_from([
-            "rd",
+            "dr",
             "model",
             "download",
             "sam3",
@@ -7133,7 +7132,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             "--from-dir",
             "/tmp/fake-sam3",
         ])
-        .expect("clap parse rd model download alias");
+        .expect("clap parse dr model download alias");
         assert!(matches!(
             parsed_dl.command,
             Command::Model {
@@ -7145,7 +7144,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             }
         ));
         let parsed_layer = Cli::try_parse_from([
-            "rd",
+            "dr",
             "layer",
             "add",
             "photo.jpg",
@@ -7163,7 +7162,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             "0.2,0.2,0.8,0.8",
             "--invert",
         ])
-        .expect("clap parse rd layer add ai-select");
+        .expect("clap parse dr layer add ai-select");
         assert!(matches!(
             parsed_layer.command,
             Command::Layer {
@@ -7171,7 +7170,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             }
         ));
 
-        // 2. `rd model list`, `rd model status`, `rd model use`.
+        // 2. `dr model list`, `dr model status`, `dr model use`.
         assert_eq!(cmd_model(ModelCmd::List, &opts).expect("model list"), 0);
         assert_eq!(cmd_model(ModelCmd::Status, &opts).expect("model status"), 0);
         assert_eq!(
@@ -7289,7 +7288,7 @@ DOMAIN_MAX 1.0 1.0 1.0
                 .is_license_accepted(ModelId::Sam3TrackerQ4f16)
         );
 
-        // 5. `rd model remove` removes installed weights cleanly.
+        // 5. `dr model remove` removes installed weights cleanly.
         assert_eq!(
             cmd_model(
                 ModelCmd::Remove {
@@ -7325,7 +7324,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             0
         );
 
-        // 6. `rd schema` & `rd cli search` include `rd model` and `ai-select`.
+        // 6. `dr schema` & `dr cli search` include `dr model` and `ai-select`.
         assert_eq!(cmd_schema("commands", &opts).expect("schema commands"), 0);
         assert_eq!(cmd_cli_search("model", &opts).expect("cli search model"), 0);
         assert_eq!(
@@ -7333,7 +7332,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             0
         );
 
-        // 7. `rd layer add --kind ai-select` & `rd layer mask-add --kind ai-select`.
+        // 7. `dr layer add --kind ai-select` & `dr layer mask-add --kind ai-select`.
         let photo = dir.join("smart_select.png");
         write_test_png(&photo, 96, 64);
 
@@ -7375,7 +7374,7 @@ DOMAIN_MAX 1.0 1.0 1.0
         .expect_err("uninstalled sam2.1 engine override must fail");
         assert_eq!(uninst_err.code, "MODEL_NOT_INSTALLED");
 
-        // Valid `rd layer add --kind ai-select --point 0.5,0.4,+ --point 0.1,0.1,- --box 0.2,0.2,0.8,0.8`
+        // Valid `dr layer add --kind ai-select --point 0.5,0.4,+ --point 0.1,0.1,- --box 0.2,0.2,0.8,0.8`
         assert_eq!(
             cmd_layer(
                 LayerCmd::Add {
@@ -7395,7 +7394,7 @@ DOMAIN_MAX 1.0 1.0 1.0
             0
         );
 
-        // Valid `rd layer mask-add --kind ai-select --op subtract --point 0.5,0.5 --invert`
+        // Valid `dr layer mask-add --kind ai-select --op subtract --point 0.5,0.5 --invert`
         assert_eq!(
             cmd_layer(
                 LayerCmd::MaskAdd {
@@ -7443,28 +7442,23 @@ DOMAIN_MAX 1.0 1.0 1.0
     #[test]
     fn batch_run_invalid_second_target_writes_nothing() {
         let dir = std::env::temp_dir().join(format!(
-            "rune_cli_batch_atomic_targets_{}",
+            "darkrune_cli_batch_atomic_targets_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let photo = dir.join("IMG_0001.jpg");
         let logo = dir.join("logo.png");
-        let img = rune_editor_decode::generate_demo_hdr_scene(64, 48);
-        rune_editor_decode::export_image(
+        let img = darkrune_decode::generate_demo_hdr_scene(64, 48);
+        darkrune_decode::export_image(
             &img,
             &DevelopRecipe::default(),
             &photo,
             ExportFormat::Jpeg { quality: 85 },
         )
         .unwrap();
-        rune_editor_decode::export_image(
-            &img,
-            &DevelopRecipe::default(),
-            &logo,
-            ExportFormat::Png8,
-        )
-        .unwrap();
+        darkrune_decode::export_image(&img, &DevelopRecipe::default(), &logo, ExportFormat::Png8)
+            .unwrap();
         let out_dir = dir.join("out");
         let manifest = dir.join("job.json");
         std::fs::write(
@@ -7509,21 +7503,21 @@ DOMAIN_MAX 1.0 1.0 1.0
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "rune_cli_batch_safety_{}_{nanos}",
+            "darkrune_cli_batch_safety_{}_{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let photo_a = dir.join("IMG_0001.jpg");
         let photo_b = dir.join("IMG_0001.png");
-        let img = rune_editor_decode::generate_demo_hdr_scene(64, 48);
-        rune_editor_decode::export_image(
+        let img = darkrune_decode::generate_demo_hdr_scene(64, 48);
+        darkrune_decode::export_image(
             &img,
             &DevelopRecipe::default(),
             &photo_a,
             ExportFormat::Jpeg { quality: 85 },
         )
         .unwrap();
-        rune_editor_decode::export_image(
+        darkrune_decode::export_image(
             &img,
             &DevelopRecipe::default(),
             &photo_b,
@@ -7602,7 +7596,7 @@ DOMAIN_MAX 1.0 1.0 1.0
         assert!(cmd_batch_run(existing_manifest.to_str().unwrap(), 1, &opts).is_err());
         assert_eq!(std::fs::read(&existing).unwrap(), b"keep-me");
 
-        // 4. `rd preview` refuses to overwrite an existing file without `--overwrite`.
+        // 4. `dr preview` refuses to overwrite an existing file without `--overwrite`.
         assert!(
             cmd_preview(
                 PreviewArgs {

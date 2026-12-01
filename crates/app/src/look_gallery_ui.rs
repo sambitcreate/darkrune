@@ -9,12 +9,12 @@
 //! - Quiet collapsed **`Film & Paper Guide`** drawer browsing all 20 film stocks, 12 paper
 //!   substrates (`+ Stack`), and 15 darkroom rules from `creative_knowledge_base()`.
 
-use rune::{Color, Cursor, El, Haptic, col, el, icon, row, text};
-use rune_editor_core::looks::builtin_looks_ref;
-use rune_editor_core::{
+use darkrune_core::looks::builtin_looks_ref;
+use darkrune_core::{
     CreativeLayer, CreativeLayerKind, CreativeLayerOp, CreativeLook, TextureStackMode,
     creative_knowledge_base, resolve_look,
 };
+use rune::{Color, Cursor, El, Haptic, col, el, icon, row, text};
 use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
@@ -543,8 +543,8 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
     let gallery_tip = InfoTip {
         title: "Looks",
         shortcut: None,
-        description: "Browse curated repeatable .rlook.json analog Looks, apply in 1 click, tap ✦ Suggest for adaptive photo-aware matches, or open the Film & Paper Guide for stocks, substrates, and darkroom rules.",
-        cli_key: "rd look list / apply  ·  MCP: rune_looks / rune_creative_kb",
+        description: "Browse curated repeatable .drlook.json analog Looks, apply in 1 click, tap ✦ Suggest for adaptive photo-aware matches, or open the Film & Paper Guide for stocks, substrates, and darkroom rules.",
+        cli_key: "dr look list / apply  ·  MCP: darkrune_looks / darkrune_creative_kb",
         tier: "Studio · Gallery",
     };
 

@@ -3,10 +3,7 @@
 
 use std::cell::Cell;
 
-use rune::{
-    Color, Cursor, Drag, El, Haptic, Icon, LineCap, Phase, Shape, Tx, col, el, icon, row, text,
-};
-use rune_editor_core::{
+use darkrune_core::{
     ADVANCED_COLOR_SLICE_COUNT, ALL_CLIPBOARD_GROUPS, BUILTIN_CAMERA_PROFILES, BlackAndWhiteParams,
     ClarityMethod, ColorEditorSlice, ColorWheel, CompositionGrid, CropAspect,
     DEFAULT_CAMERA_PROFILE, DEFAULT_PROFILE_STRENGTH, DevelopRecipe, FilmCurve, FilmNegativeParams,
@@ -14,6 +11,9 @@ use rune_editor_core::{
     LevelsParams, MonotonicSpline, ProcessingMode, ProfileCategory, SkinToneParams, ToneCurves,
     ToolCardId, VignetteMethod, WbPreset, canonical_profile_id, default_curve_points,
     linear_to_srgb, temperature_to_kelvin,
+};
+use rune::{
+    Color, Cursor, Drag, El, Haptic, Icon, LineCap, Phase, Shape, Tx, col, el, icon, row, text,
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch, TextInput,
@@ -333,7 +333,7 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
         title: "RGB & Luma Histogram",
         shortcut: Some("⌘E"),
         description: "Live 16-bit linear tonal distribution with clickable shadow (BLK) and highlight (WHT) clipping warning toggles plus hover RGB/HSL/Lab probe.",
-        cli_key: "rd analyze <photo>  ·  MCP: rune_analyze_photo",
+        cli_key: "dr analyze <photo>  ·  MCP: darkrune_analyze_photo",
         tier: "Tier 0 · Scope",
     };
 
@@ -798,7 +798,7 @@ pub(crate) fn develop_slider_sized(
 }
 
 /// Registry-backed Scrubbable Capsule slider whose bounds and default come directly from
-/// `rune_editor_core::SCALAR_PARAMS`.
+/// `darkrune_core::SCALAR_PARAMS`.
 #[allow(clippy::too_many_arguments)]
 fn develop_scalar_slider(
     k: &Kit,
@@ -1490,7 +1490,7 @@ pub(crate) fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
             title: "5-Tab Tone Curve",
             shortcut: None,
             description: "Fritsch-Carlson monotonic cubic spline across RGB, Luma, and R/G/B channels. Click graph to add a point, drag to shape, double-click to remove.",
-            cli_key: "curves.{rgb,luma,red,green,blue}  ·  MCP: rune_edit_photo",
+            cli_key: "curves.{rgb,luma,red,green,blue}  ·  MCP: darkrune_edit_photo",
             tier: "Tier 1 · Spline",
         },
         Some(reset),
@@ -1840,7 +1840,7 @@ pub(crate) fn color_wheels_section(s: &AppState, k: &Kit) -> El {
             title: "3-Way & Master Color Balance",
             shortcut: None,
             description: "Applies independent hue/chroma tints and luminance offsets across Shadows, Midtones, Highlights, or the Master wheel. Click a wheel title to reset.",
-            cli_key: "{shadows,midtones,highlights,master}_wheel  ·  MCP: rune_edit_photo",
+            cli_key: "{shadows,midtones,highlights,master}_wheel  ·  MCP: darkrune_edit_photo",
             tier: "Tier 0 · Color",
         },
         Some(reset),
@@ -2059,7 +2059,7 @@ fn color_editor_basic_body(s: &AppState, k: &Kit) -> El {
         .justify_between()
         .items_center();
 
-    for i in 0..HSL_BAND_COUNT {
+    for (i, &band_name) in HSL_BAND_NAMES.iter().enumerate().take(HSL_BAND_COUNT) {
         let selected = i == active_idx;
         let modified = !s.recipe.hsl[i].is_neutral();
         let swatch_col = color::hsl_band_swatch(i);
@@ -2067,12 +2067,9 @@ fn color_editor_basic_body(s: &AppState, k: &Kit) -> El {
         let btn = col()
             .key(format!("hsl-swatch-{i}"))
             .role("radio")
-            .label(HSL_BAND_NAMES[i])
+            .label(band_name)
             .checked(selected)
-            .help(format!(
-                "Edit {} hue, saturation and luminance",
-                HSL_BAND_NAMES[i]
-            ))
+            .help(format!("Edit {band_name} hue, saturation and luminance"))
             .focusable(true)
             .items_center()
             .gap(space::TINY)
@@ -2150,7 +2147,7 @@ fn color_editor_basic_body(s: &AppState, k: &Kit) -> El {
             band.is_neutral(),
             move |s, tx| {
                 s.update_slider_tx(true, tx, |r| {
-                    r.hsl[active_idx] = rune_editor_core::HslBand::default();
+                    r.hsl[active_idx] = darkrune_core::HslBand::default();
                 });
             },
         ));
@@ -2754,7 +2751,7 @@ pub(crate) fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
     let reset_btn = mini_reset_btn(k, reset_label, reset_disabled, move |s, tx| {
         s.update_slider_tx(true, tx, |r| match active_mode {
             ColorEditorMode::Basic => {
-                r.hsl = [rune_editor_core::HslBand::default(); HSL_BAND_COUNT];
+                r.hsl = [darkrune_core::HslBand::default(); HSL_BAND_COUNT];
             }
             ColorEditorMode::Advanced => {
                 r.advanced_color = [ColorEditorSlice::default(); ADVANCED_COLOR_SLICE_COUNT];
@@ -4136,10 +4133,7 @@ pub(crate) fn clarity_card(s: &AppState, k: &Kit) -> El {
                     "btn-auto-dehaze",
                     "Auto Dehaze (dark-channel haze estimate)",
                     |s, tx| {
-                        s.run_single_auto_tool_tx(
-                            rune_editor_core::auto_adjust::AutoTool::Dehaze,
-                            tx,
-                        )
+                        s.run_single_auto_tool_tx(darkrune_core::auto_adjust::AutoTool::Dehaze, tx)
                     },
                 ))
                 .child(clarity_reset),
@@ -4651,7 +4645,7 @@ pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
     let custom_label = if custom_active {
         format!(
             "Custom {}",
-            rune_editor_core::format_crop_ratio(geo.sanitized_custom_ratio())
+            darkrune_core::format_crop_ratio(geo.sanitized_custom_ratio())
         )
     } else {
         "Custom W:H".to_owned()
@@ -4809,7 +4803,7 @@ pub(crate) fn rotate_card(s: &AppState, k: &Kit) -> El {
             k,
             "btn-auto-rotate",
             "Auto Rotate (straighten horizon / verticals)",
-            |s, tx| s.run_single_auto_tool_tx(rune_editor_core::auto_adjust::AutoTool::Rotate, tx),
+            |s, tx| s.run_single_auto_tool_tx(darkrune_core::auto_adjust::AutoTool::Rotate, tx),
         )),
         rot_body,
     )
@@ -4932,7 +4926,7 @@ pub(crate) fn keystone_card(s: &AppState, k: &Kit) -> El {
                     "Auto Keystone (detect converging lines)",
                     |s, tx| {
                         s.run_single_auto_tool_tx(
-                            rune_editor_core::auto_adjust::AutoTool::Keystone,
+                            darkrune_core::auto_adjust::AutoTool::Keystone,
                             tx,
                         )
                     },
@@ -5089,9 +5083,7 @@ pub(crate) fn lens_correction_card(s: &AppState, k: &Kit) -> El {
                     k,
                     "btn-auto-ca",
                     "Analyze Chromatic Aberration (align red/blue edges to green)",
-                    |s, tx| {
-                        s.run_single_auto_tool_tx(rune_editor_core::auto_adjust::AutoTool::Ca, tx)
-                    },
+                    |s, tx| s.run_single_auto_tool_tx(darkrune_core::auto_adjust::AutoTool::Ca, tx),
                 ))
                 .child(lens_reset),
         ),
@@ -5199,7 +5191,7 @@ pub(crate) fn virtual_variants_card(s: &AppState, k: &Kit) -> El {
             title: "Virtual Variants",
             shortcut: Some("⌘⏎"),
             description: "Stores multiple independent non-destructive looks inside one photo sidecar. Press ⌘⏎ to pin the active variant as a side-by-side Compare Reference.",
-            cli_key: "MCP: rune_manage_workflow (new/clone/select/compare variant)",
+            cli_key: "MCP: darkrune_manage_workflow (new/clone/select/compare variant)",
             tier: "Tier 1 · Workflow",
         },
         Some(
@@ -5291,7 +5283,7 @@ pub(crate) fn builtin_styles_card(s: &AppState, k: &Kit) -> El {
             title: "Built-In Darkroom Styles",
             shortcut: None,
             description: "Non-destructive calibrated film and editorial looks. Enable Stack Styles under User Styles to blend multiple styles additively.",
-            cli_key: "rd edit <photo> --preset <id> --mix 0.8",
+            cli_key: "dr edit <photo> --preset <id> --mix 0.8",
             tier: "Tier 0 · Styles",
         },
         None,
@@ -5445,8 +5437,8 @@ pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
         InfoTip {
             title: "User Styles & Stacking",
             shortcut: None,
-            description: "Save custom grades as reusable user styles in ~/.config/rune-darkroom/styles and stack them with adjustable blend strength.",
-            cli_key: "MCP: rune_manage_workflow (save/apply/stack user styles)",
+            description: "Save custom grades as reusable user styles in ~/.config/darkrune/styles and stack them with adjustable blend strength.",
+            cli_key: "MCP: darkrune_manage_workflow (save/apply/stack user styles)",
             tier: "Tier 1 · Styles",
         },
         Some(
@@ -5601,7 +5593,7 @@ pub(crate) fn adjustments_clipboard_card(s: &AppState, k: &Kit) -> El {
             title: "Selective Adjustments Clipboard",
             shortcut: Some("⌘⇧C / ⌘⇧V"),
             description: "Copy adjustments from the active photo and paste only selected groups (WB, Tone, Color, Detail, Layers, etc.) onto other shots.",
-            cli_key: "MCP: rune_manage_workflow (copy/apply clipboard)",
+            cli_key: "MCP: darkrune_manage_workflow (copy/apply clipboard)",
             tier: "Tier 1 · Batch",
         },
         Some(
@@ -5852,10 +5844,10 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
 
     let pin_look_dna = is_studio
         && !s.workspace.edit_mode
-        && s.active_panel_contains(rune_editor_core::ToolCardId::LookDna);
+        && s.active_panel_contains(darkrune_core::ToolCardId::LookDna);
     let pin_histogram = !is_studio
         && s.workspace.config.pin_histogram
-        && !s.active_panel_contains(rune_editor_core::ToolCardId::Histogram);
+        && !s.active_panel_contains(darkrune_core::ToolCardId::Histogram);
     let has_pinned_header = pin_look_dna || pin_histogram || (!is_studio && !use_rail);
     let pinned_header = if has_pinned_header {
         let mut hdr = col()

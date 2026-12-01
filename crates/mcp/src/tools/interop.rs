@@ -1,15 +1,15 @@
-//! `rune_interop` MCP tool: Capture One `.costyle` / `.costylepack` import (Styles interop,
+//! `darkrune_interop` MCP tool: Capture One `.costyle` / `.costylepack` import (Styles interop,
 //! Viewer & Culling parity wave). Kept in its own child module so `tools.rs` only carries a
 //! dispatch line and a tool-definition registration.
 
 use std::path::{Component, Path, PathBuf};
 
-use rune_editor_core::costyle::{import_style_file_into_dir, is_costyle_path};
-use rune_editor_core::tool_presets::{
+use darkrune_core::costyle::{import_style_file_into_dir, is_costyle_path};
+use darkrune_core::tool_presets::{
     BUILTIN_CURVE_PRESETS, BUILTIN_LEVELS_PRESETS, merge_tool_preset_patches,
     save_user_curve_preset_in_dir, tool_presets_json,
 };
-use rune_editor_core::{EditActor, RecipePatch, default_styles_dir, recipe_field_diffs};
+use darkrune_core::{EditActor, RecipePatch, default_styles_dir, recipe_field_diffs};
 use serde_json::{Value, json};
 
 use super::McpService;
@@ -28,7 +28,7 @@ const ACTIONS: &[&str] = &[
 ];
 /// Maximum explicit `paths` accepted by `group_similar`.
 const MAX_GROUP_SIMILAR_PATHS: usize = 5000;
-/// Every argument accepted by `rune_interop` (unknown keys fail loudly, mirroring `deny_unknown_fields`).
+/// Every argument accepted by `darkrune_interop` (unknown keys fail loudly, mirroring `deny_unknown_fields`).
 const ALLOWED_KEYS: &[&str] = &[
     "action",
     "path",
@@ -100,7 +100,7 @@ impl McpService {
         {
             return tool_err(
                 "VALIDATION_ERROR",
-                format!("Unknown rune_interop argument `{bad}`."),
+                format!("Unknown darkrune_interop argument `{bad}`."),
                 None,
             );
         }
@@ -120,7 +120,7 @@ impl McpService {
         let Some(action) = args.get("action").and_then(Value::as_str) else {
             return tool_err(
                 "VALIDATION_ERROR",
-                "Missing required `action` on rune_interop.",
+                "Missing required `action` on darkrune_interop.",
                 Some(&hint),
             );
         };
@@ -139,7 +139,7 @@ impl McpService {
             "shortcuts" => interop_shortcuts(args),
             other => tool_err(
                 "VALIDATION_ERROR",
-                format!("Unknown rune_interop action '{other}'."),
+                format!("Unknown darkrune_interop action '{other}'."),
                 Some(&hint),
             ),
         }
@@ -198,7 +198,7 @@ impl McpService {
 }
 
 impl McpService {
-    /// User curve presets live next to the styles directory (`…/rune-darkroom/curve_presets`).
+    /// User curve presets live next to the styles directory (`…/darkrune/curve_presets`).
     fn curve_presets_dir(&self) -> PathBuf {
         let styles = self
             .styles_dir_override
@@ -207,7 +207,7 @@ impl McpService {
         styles
             .parent()
             .map(|p| p.join("curve_presets"))
-            .unwrap_or_else(|| PathBuf::from(".rune-darkroom-curve-presets"))
+            .unwrap_or_else(|| PathBuf::from(".darkrune-curve-presets"))
     }
 
     fn interop_tool_preset_apply(&self, args: &Value) -> Value {
@@ -242,7 +242,7 @@ impl McpService {
             if is_active && !self.host.allows_live_edits() {
                 return tool_err(
                     "LIVE_CANVAS_DISABLED",
-                    "Live canvas edits are disabled in Rune Darkroom Settings → Agent & MCP.",
+                    "Live canvas edits are disabled in Darkrune Settings → Agent & MCP.",
                     None,
                 );
             }
@@ -311,7 +311,7 @@ impl McpService {
         if self.host.active_canvas().is_none() {
             return tool_err(
                 "NO_GUI",
-                "The slideshow needs the Rune Darkroom GUI (connect via the app's MCP server, or run `rd open <folder> --slideshow`).",
+                "The slideshow needs the Darkrune GUI (connect via the app's MCP server, or run `dr open <folder> --slideshow`).",
                 None,
             );
         }
@@ -349,12 +349,12 @@ impl McpService {
             Ok(v) => v,
             Err(e) => return e,
         };
-        let raw = rune_editor_decode::sample_raw_linear_rgb_at_uv(&img, x, y, &meta.recipe);
+        let raw = darkrune_decode::sample_raw_linear_rgb_at_uv(&img, x, y, &meta.recipe);
         let lin = meta.recipe.compile().evaluate_pixel_linear(raw);
-        let srgb = lin.map(rune_editor_core::linear_to_srgb);
+        let srgb = lin.map(darkrune_core::linear_to_srgb);
         let rgb8 = srgb.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
-        let (hsl, lab) = rune_editor_core::rgb_to_hsl_and_lab(srgb);
-        let cmyk = rune_editor_core::cmyk::srgb_to_cmyk_percent(srgb);
+        let (hsl, lab) = darkrune_core::rgb_to_hsl_and_lab(srgb);
+        let cmyk = darkrune_core::cmyk::srgb_to_cmyk_percent(srgb);
         tool_ok(
             json!({
                 "ok": true,
@@ -373,7 +373,7 @@ impl McpService {
                 rgb8[0],
                 rgb8[1],
                 rgb8[2],
-                rune_editor_core::cmyk::format_cmyk(cmyk)
+                darkrune_core::cmyk::format_cmyk(cmyk)
             )),
             None,
         )
@@ -451,10 +451,10 @@ fn validate_input_dir(raw: &str) -> Result<PathBuf, Value> {
 }
 
 fn interop_group_similar(args: &Value) -> Value {
-    use rune_editor_core::similarity::{
+    use darkrune_core::similarity::{
         DEFAULT_HASH_THRESHOLD, DEFAULT_MAX_TIME_GAP_SECS, SimilarityOptions,
     };
-    use rune_editor_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
+    use darkrune_decode::similarity_scan::{fingerprint_photos, group_fingerprints};
 
     let threshold = match args.get("threshold") {
         None | Some(Value::Null) => DEFAULT_HASH_THRESHOLD,
@@ -500,7 +500,7 @@ fn interop_group_similar(args: &Value) -> Value {
                 Ok(d) => d,
                 Err(e) => return e,
             };
-            match rune_editor_decode::scan_photo_folder(&dir) {
+            match darkrune_decode::scan_photo_folder(&dir) {
                 Ok(v) => v,
                 Err(e) => return tool_err("IO_ERROR", e.to_string(), None),
             }
@@ -582,7 +582,7 @@ fn display_name(p: &Path) -> String {
 /// `shortcuts`: keyboard cheat-sheet rows (with the user's settings overrides) and an optional
 /// self-contained HTML file at `out` (`.html` / `.htm`, never overwritten unless `overwrite`).
 fn interop_shortcuts(args: &Value) -> Value {
-    use rune_editor_core::shortcut_sheet::{
+    use darkrune_core::shortcut_sheet::{
         default_settings_path, load_shortcut_overrides, shortcut_rows, write_shortcuts_html,
     };
     let overrides = default_settings_path()
@@ -647,9 +647,9 @@ pub(super) fn tool_definition() -> ToolDef {
     let curve_ids: Vec<&str> = BUILTIN_CURVE_PRESETS.iter().map(|p| p.id).collect();
     let levels_ids: Vec<&str> = BUILTIN_LEVELS_PRESETS.iter().map(|p| p.id).collect();
     ToolDef {
-        name: "rune_interop",
+        name: "darkrune_interop",
         title: "Styles Interop, Tool Presets & Culling Helpers",
-        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `rd edit --curve-preset/--levels-preset`. `group_similar` (read-only; `folder` or `paths`, `threshold` bits 0..=64 default 10, `max_time_gap_secs` default 30, `ignore_time`): Capture One-style Group Similar near-duplicate stacks via perceptual dHash + capture-time proximity. `slideshow_start` (`interval_secs` 1..=60, default 4) / `slideshow_stop`: full-screen GUI slideshow of the filtered photos (GUI-hosted MCP only). `color_readout` (`x`, `y` normalized 0..=1, optional `path`): developed color probe with sRGB/RGB8/HSL/Lab and naive full-GCR CMYK percentages. `shortcuts` (optional `out` `.html` path, `overwrite`): keyboard cheat-sheet rows including the user's custom bindings, optionally written as a self-contained HTML page.",
+        description: "Capture One interoperability helpers. `style_import`: import a Capture One `.costyle` or `.costylepack` (ZIP) as regular User Style(s); returns a per-key report (`mapped`, `ignored`, `unsupported`, `unknown`) so nothing is silently dropped. Existing styles are never replaced unless `overwrite: true`. `tool_preset_list` / `tool_preset_apply` (`curve_preset`, `levels_preset`; omit `path` for the open GUI photo) / `curve_preset_save` (`name`, saves the photo's current 5-channel curve as `user:<slug>`): per-tool Tone Curve & Levels presets shared with the GUI and `dr edit --curve-preset/--levels-preset`. `group_similar` (read-only; `folder` or `paths`, `threshold` bits 0..=64 default 10, `max_time_gap_secs` default 30, `ignore_time`): Capture One-style Group Similar near-duplicate stacks via perceptual dHash + capture-time proximity. `slideshow_start` (`interval_secs` 1..=60, default 4) / `slideshow_stop`: full-screen GUI slideshow of the filtered photos (GUI-hosted MCP only). `color_readout` (`x`, `y` normalized 0..=1, optional `path`): developed color probe with sRGB/RGB8/HSL/Lab and naive full-GCR CMYK percentages. `shortcuts` (optional `out` `.html` path, `overwrite`): keyboard cheat-sheet rows including the user's custom bindings, optionally written as a self-contained HTML page.",
         input_schema: json!({
             "type": "object",
             "required": ["action"],
@@ -753,7 +753,8 @@ mod tests {
 
     #[test]
     fn style_import_validates_paths_and_reports_keys() {
-        let root = std::env::temp_dir().join(format!("rune-mcp-costyle-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("darkrune-mcp-costyle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let styles = root.join("styles");
@@ -804,7 +805,7 @@ mod tests {
     #[test]
     fn tool_presets_list_apply_and_save_curve() {
         let root =
-            std::env::temp_dir().join(format!("rune-mcp-toolpresets-{}", std::process::id()));
+            std::env::temp_dir().join(format!("darkrune-mcp-toolpresets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let svc = service(&root.join("styles"));
@@ -836,7 +837,7 @@ mod tests {
                 .unwrap()
                 > 0
         );
-        let meta = rune_editor_core::PhotoMeta::load_sidecar(&photo)
+        let meta = darkrune_core::PhotoMeta::load_sidecar(&photo)
             .unwrap()
             .unwrap();
         assert_eq!(meta.recipe.curves.rgb[0], [0.0, 0.08]);
@@ -872,7 +873,8 @@ mod tests {
 
     #[test]
     fn group_similar_folder_and_validation() {
-        let root = std::env::temp_dir().join(format!("rune-mcp-similar-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("darkrune-mcp-similar-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let svc = service(&root.join("styles"));
@@ -928,7 +930,7 @@ mod tests {
 
     #[test]
     fn slideshow_requires_gui_and_validates_interval() {
-        let svc = service(&std::env::temp_dir().join("rune-mcp-slideshow-unused"));
+        let svc = service(&std::env::temp_dir().join("darkrune-mcp-slideshow-unused"));
         let r = svc.tool_interop(&json!({ "action": "slideshow_start" }));
         assert!(is_err(&r));
         assert_eq!(r["structuredContent"]["code"], "NO_GUI");
@@ -941,7 +943,7 @@ mod tests {
 
     #[test]
     fn color_readout_reports_cmyk() {
-        let root = std::env::temp_dir().join(format!("rune-mcp-cmyk-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("darkrune-mcp-cmyk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let svc = service(&root.join("styles"));
@@ -966,7 +968,8 @@ mod tests {
 
     #[test]
     fn shortcuts_rows_and_safe_html_output() {
-        let root = std::env::temp_dir().join(format!("rune-mcp-shortcuts-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("darkrune-mcp-shortcuts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let svc = service(&root.join("styles"));

@@ -2,7 +2,7 @@
 version: "1.0"
 status: "Locked v1 — Studio Airy (Applied)"
 preset: "studio_airy"
-name: "Rune Darkroom"
+name: "Darkrune"
 platform: "macOS (Primary, Apple HIG) · Cross-Platform Rust / Rune GPU UI"
 theme_base: "Anomaly OpenCode Dark (rune-theme-opencode v2)"
 description: "Neutral, color-accurate darkroom workspace pairing Anomaly OpenCode monochrome precision with Capture One Pro studio ergonomics, macOS System Settings inheritance, and 3-tier progressive disclosure."
@@ -126,7 +126,7 @@ progressive_disclosure:
 
 navigation:
   titlebar_concept: "Concept A — Minimal Pro Titlebar + Overlays Popover"
-  native_menus: ["File", "Edit", "Image", "View", "Window"] # + Rune Darkroom app menu
+  native_menus: ["File", "Edit", "Image", "View", "Window"] # + Darkrune app menu
   max_top_level_rows_per_menu: 8
 
 settings_inheritance:
@@ -158,10 +158,10 @@ settings_inheritance:
     - "Inviolable Originals"
 ---
 
-# Rune Darkroom — Design System Specification (`DESIGN.md`)
+# Darkrune — Design System Specification (`DESIGN.md`)
 
 > **Status:** `Locked v1 — Studio Airy (Applied)`  
-> **Scope:** Authoritative visual, ergonomic, progressive-disclosure, Settings inheritance, and navigation standard for Rune Darkroom (`crates/app`), grounded in the live codebase (`crates/app/src/{tokens.rs,menu.rs,toolbar.rs,widgets.rs,layers_panel.rs,settings_view.rs,export_view.rs}`) and `rune-theme-opencode`.
+> **Scope:** Authoritative visual, ergonomic, progressive-disclosure, Settings inheritance, and navigation standard for Darkrune (`crates/app`), grounded in the live codebase (`crates/app/src/{tokens.rs,menu.rs,toolbar.rs,widgets.rs,layers_panel.rs,settings_view.rs,export_view.rs}`) and `rune-theme-opencode`.
 
 ### Locked `Studio Airy` Core Metrics
 
@@ -174,13 +174,13 @@ settings_inheritance:
 | `BASE_FONT` / `LINE_HEIGHT` / `SECTION_TRACKING` | **`12.5px`** / **`1.50×`** / **`+0.06em`** | All chrome labels, captions, popovers, and uppercase headers |
 | Hover `ⓘ` Info Mode | **`Reveal on Hover`** (`180ms` intent delay) | Inspector headers/sliders **and** all Settings rows |
 | Titlebar Layout | **Concept A — Minimal Pro Titlebar + `Overlays ▾` Popover** | Main workspace & Settings toggle (`Settings` / `MCP On`) |
-| Native macOS Menu Bar | **5 scannable menus (`≤ 8` rows each)** | `File`, `Edit`, `Image`, `View`, `Window` (+ `Rune Darkroom`) |
+| Native macOS Menu Bar | **5 scannable menus (`≤ 8` rows each)** | `File`, `Edit`, `Image`, `View`, `Window` (+ `Darkrune`) |
 
 ---
 
 ## 1. Visual Theme & Atmosphere
 
-Rune Darkroom is a **neutral, color-calibrated studio darkroom** for photographers and AI-assisted editing workflows. Its visual atmosphere blends three disciplines:
+Darkrune is a **neutral, color-calibrated studio darkroom** for photographers and AI-assisted editing workflows. Its visual atmosphere blends three disciplines:
 
 1. **Anomaly OpenCode Monochrome Restraint:** Chromatic neutrality across every piece of UI chrome (`#080808` → `#161616` → `#242424`) so human eyes judge skin tones, white balance, and shadow roll-off against an unbiased surround.
 2. **Capture One Pro Ergonomics:** Scrubbable capsule sliders without protruding knobs, live RGB/Lab pixel telemetry, warm-amber photographic indicators (`#F58F29`), and direct-manipulation curves, wheels, and masks.
@@ -248,7 +248,7 @@ All UI chrome MUST stay strictly achromatic so it never induces simultaneous con
 
 ## 3. Typography & Line-Height Rules
 
-Rune Darkroom uses **Inter** (variable sans) for UI chrome and **IBM Plex Mono** with OpenType tabular numerals (`'tnum' 1`) for every numeric readout, Kelvin value, percentage, Lab coordinate, and keyboard shortcut so dragging a slider never causes horizontal jitter.
+Darkrune uses **Inter** (variable sans) for UI chrome and **IBM Plex Mono** with OpenType tabular numerals (`'tnum' 1`) for every numeric readout, Kelvin value, percentage, Lab coordinate, and keyboard shortcut so dragging a slider never causes horizontal jitter.
 
 ### Current vs. Recommended Typography Scale
 
@@ -338,7 +338,7 @@ Level 1 — CARD  (12pt vertical gap between cards · 14pt internal padding · #
 
 ## 6. Depth, Elevation & Surfaces
 
-Rune Darkroom relies on **tonal step elevation + `0.5pt` crisp hairlines** rather than heavy drop shadows inside docked panels. Drop shadows are reserved exclusively for **floating layers** above the workspace.
+Darkrune relies on **tonal step elevation + `0.5pt` crisp hairlines** rather than heavy drop shadows inside docked panels. Drop shadows are reserved exclusively for **floating layers** above the workspace.
 
 | Layer | Surface | Border | Shadow | Examples |
 | :--- | :--- | :--- | :--- | :--- |
@@ -376,7 +376,7 @@ Rune Darkroom relies on **tonal step elevation + `0.5pt` crisp hairlines** rathe
 - **Popover Content Structure (Max width `272pt`, `12pt` padding, `8pt` radius, frosted `rgba(30,30,30,0.94)` + `14pt` blur):**
   1. **Header Row:** Control / Tool title (`12.5px`, `530`, `#FAFAFA`) + right-aligned **macOS keycap** if bound (e.g., `⌘E`, `B`, `C`, `Double-click to reset`).
   2. **Plain-English Explanation:** 1–2 concise sentences (`12px / 18px`, `1.50` line-height, `#AEAEAE`) explaining *what it actually does to the image* and when to use it.
-  3. **Agent / CLI Footer Strip (`0.5pt` top divider, `#080808` inset pill):** Monospace `rd` CLI / MCP parameter key + range (e.g., `rd edit --set highlights=-0.35` · `MCP: highlights [-1..1]`), reinforcing Rune Darkroom's **GUI ↔ CLI ↔ MCP 1:1 parity** without cluttering the sidebar!
+  3. **Agent / CLI Footer Strip (`0.5pt` top divider, `#080808` inset pill):** Monospace `dr` CLI / MCP parameter key + range (e.g., `dr edit --set highlights=-0.35` · `MCP: highlights [-1..1]`), reinforcing Darkrune's **GUI ↔ CLI ↔ MCP 1:1 parity** without cluttering the sidebar!
 
 ### 7.3 Complete Tab-by-Tab Progressive Disclosure Matrix (All 6 Tabs · All 28 Cards)
 
@@ -402,12 +402,12 @@ Rune Darkroom relies on **tonal step elevation + `0.5pt` crisp hairlines** rathe
 | **Lens** | `KEYSTONE` | Open | **Collapsed** | Vertical, Horizontal (2) | **`Fine Keystone ▸`** Aspect, Amount (2) | Perspective homography correction & `geometry.keystone_*` |
 | **Lens** | `LENS CORRECTION` | Open | **Collapsed** | Distortion, Chromatic Aberration (2) | **`Edge Cleanup ▸`** Purple Fringing, Light Falloff (2) | Radial Brown-Conrady distortion & `lens.*` keys |
 | **Lens** | `COMPOSITION GRID` | Open | **Merged into Crop Tier 1** | *(Eliminates standalone 1-control card)* | Lives under `CROP & ASPECT → More Ratios & Grid ▸` | Overlay grid options (`geometry.grid`) |
-| **Layers** | `LAYERS` | Open | **Open** | Single `+ Add Layer ▾` menu (replaces 7 pills!), 5-tool strip, Layer stack, Opacity | **`Mask Display & Actions ▸`** Invert, Clear, Display (`Off\|Red\|Gray`) | `M` / `⌥M` overlay shortcuts & `rune_edit_layers` |
+| **Layers** | `LAYERS` | Open | **Open** | Single `+ Add Layer ▾` menu (replaces 7 pills!), 5-tool strip, Layer stack, Opacity | **`Mask Display & Actions ▸`** Invert, Clear, Display (`Off\|Red\|Gray`) | `M` / `⌥M` overlay shortcuts & `darkrune_edit_layers` |
 | **Layers** | `LOCAL ADJUSTMENTS` | Open | **Open** *(when layer selected)* | Exposure, Contrast, Highlights, Shadows, Temp (5) | **`Color & Detail ▸`** Brightness, Tint, Saturation, Clarity, Dehaze, Sharpen (6) | Per-layer masked blend math & `layers[].adjustments` |
 | **Layers** | `COMBINE MASKS` | Open | **Collapsed** *(auto-open on Brush or >1 mask)* | `+ Add Mask ▾` + active mask list (`Add\|Sub\|Int`) + Primary Feather/Range | **`Falloff & Brush ▸`** Luma Low/High Falloff; Brush controls auto-appear when Brush/Eraser active | Boolean mask composition & `layers[].masks` |
 | **Layers** | `HEAL & CLONE` | Open | **Collapsed** *(auto-open on `Q`/`S`)* | Mode (`Heal Q \| Clone S`) + Radius, Feather + Spot list | **`Edge & Opacity ▸`** Opacity + Clear Spots | `"Click photo to place spot • Drag to aim source patch • Esc for Hand"` |
 | **Style** | `STYLES & PRESETS` | Open | **Open** | 2-column built-in preset cards | — | Non-destructive recipe blend & `--preset` CLI flag |
-| **Style** | `USER STYLES` | Open | **Collapsed** | Save Style input + Saved user styles list | **`Blending & Stacking ▸`** Stack Styles toggle + Strength slider | Additive style stacking & `rune_manage_workflow` |
+| **Style** | `USER STYLES` | Open | **Collapsed** | Save Style input + Saved user styles list | **`Blending & Stacking ▸`** Stack Styles toggle + Strength slider | Additive style stacking & `darkrune_manage_workflow` |
 | **Style** | `VIRTUAL VARIANTS` | Open | **Collapsed** *(or compact 1-row strip when >1)* | Active variant pills + `+ New`, `Clone`, `Compare` | — | Multi-look sidecar variants & `⌘⏎` Compare |
 | **Style** | `ADJUSTMENTS CLIPBOARD` | Open | **Collapsed** *(auto-open when clipboard filled)* | `Copy`, `Apply Selected`, `Autoselect Adjusted` | **`Selective Groups ▸`** 10-group checkbox matrix | Selective group copy/paste (`⌘⇧C` / `⌘⇧V`); move `Reset All` out of Clipboard into footer/Edit menu |
 
@@ -427,11 +427,11 @@ Rune Darkroom relies on **tonal step elevation + `0.5pt` crisp hairlines** rathe
    - `Toggle Filmstrip`: `⌘⌥F` in `menu.rs:353` vs. `F` in `toolbar.rs:242`. *(Locked identically across menu & toolbar to `F`.)*
    - `Toggle Inspector`: `⌘⌥I` in `menu.rs:361` vs. `I` in `toolbar.rs:260`. *(Locked identically across menu & toolbar to `I`.)*
 
-**Locked macOS HIG Native Menu Bar (5 primary menus, `≤ 8` visible rows each + `Rune Darkroom` app menu):**
+**Locked macOS HIG Native Menu Bar (5 primary menus, `≤ 8` visible rows each + `Darkrune` app menu):**
 
 | Top-Level Menu | Prior Count | Locked Visible Rows | Locked Grouping & Submenus |
 | :--- | :--- | :--- | :--- |
-| **Rune Darkroom** | 2 (+std) | **2 (+std)** | `About Rune Darkroom` · `Settings & Local MCP… (⌘,)` · *(standard Hide/Quit)* |
+| **Darkrune** | 2 (+std) | **2 (+std)** | `About Darkrune` · `Settings & Local MCP… (⌘,)` · *(standard Hide/Quit)* |
 | **File** | 9 (flat) | **6 + 1 submenu** | `Open Photo… (⌘O)` · `Open Folder… (⌘⇧O)` · **`Session ▸`** (`New Capture One Session…`, `Watch Hot Folder…`, `Move to Selects ⌘J`) — `Save Sidecar (⌘S)` · `Export Recipes… (⌘⇧E)` · `Edit With External Editor… (⌘⇧W)` |
 | **Edit** | 10 (mixed) | **5** | `Undo (⌘Z)` · `Redo (⌘⇧Z)` — `Copy Adjustments (⌘⇧C)` · `Paste Selected Adjustments (⌘⇧V)` — `Reset Adjustments (⌘R)` |
 | **Image** *(New)* | *(none)* | **4 + 3 submenus** | **`Variants ▸`** (`New Variant`, `Clone Variant`, `Next Variant`, `Delete Active Variant`, `Compare Variant ⌘⏎`) · **`Auto Adjust ▸`** (`Auto White Balance`, `Auto Tone`, `Auto Levels`) · **`Color Tag ▸`** (`None` + 7 Capture One tags) — `Auto-Advance on Cull` |
@@ -479,23 +479,23 @@ Permanent 2–3 line explanatory paragraphs below Settings controls create visua
 
 | Setting Label | Category | Popover Explanation (Summary) | Shortcut / CLI / Config Footer |
 | :--- | :--- | :--- | :--- |
-| **`Local MCP Server ⓘ`** | Agent & Local MCP | Runs an embedded MCP (`2025-11-25`) Streamable HTTP server on localhost so AI agents can inspect, analyze, preview, and edit photos non-destructively. | `⌘,` · `rd mcp --http --port 37420` |
+| **`Local MCP Server ⓘ`** | Agent & Local MCP | Runs an embedded MCP (`2025-11-25`) Streamable HTTP server on localhost so AI agents can inspect, analyze, preview, and edit photos non-destructively. | `⌘,` · `dr mcp --http --port 37420` |
 | **`Allow Live Canvas Edits ⓘ`** | Agent & Local MCP | Permits connected agents to update the currently open darkroom viewport in real time; every mutation pushes onto your `⌘Z` undo history. | `⌘Z` · `mcp_settings.allow_live_canvas_edits` |
 | **`Port Binding ⓘ`** | Agent & Local MCP | Selects the local loopback port (`37420`, `37421`, or `38080`). Strictly bound to `127.0.0.1` — never exposed on Wi-Fi or LAN interfaces. | `127.0.0.1` · `http://127.0.0.1:37420/mcp` |
-| **`Agent Snippets ⓘ`** | Agent & Local MCP | Copy-ready connection configs for Streamable HTTP (Antigravity, Claude Code, Cursor, Windsurf), headless Stdio (`rd mcp`), and `SKILL.md`. | `skills/rune-darkroom/SKILL.md` |
-| **`Hot Folder Watch ⓘ`** | Shortcuts & Workflow | Monitors a studio capture folder for newly arriving RAW/JPEG files, auto-ingesting each shot and optionally applying a non-destructive Style sidecar. | `rd session watch <dir> --style <name>` |
+| **`Agent Snippets ⓘ`** | Agent & Local MCP | Copy-ready connection configs for Streamable HTTP (Antigravity, Claude Code, Cursor, Windsurf), headless Stdio (`dr mcp`), and `SKILL.md`. | `skills/darkrune/SKILL.md` |
+| **`Hot Folder Watch ⓘ`** | Shortcuts & Workflow | Monitors a studio capture folder for newly arriving RAW/JPEG files, auto-ingesting each shot and optionally applying a non-destructive Style sidecar. | `dr session watch <dir> --style <name>` |
 | **`Proof Margin ⓘ`** | Shortcuts & Workflow | Surrounds the canvas with a calibrated neutral gallery mat (`Compact 16pt`, `Studio 48pt`, or `Exhibition 84pt`) for print and tonal evaluation. | `⌘⇧M` · `settings.proof_margin` |
-| **`Custom Shortcuts ⓘ`** | Shortcuts & Workflow | Click any keycap pill to record a new binding (highlighted in C-41 amber `#F28F3D`). Stored cleanly alongside MCP preferences. | `~/.config/rune-darkroom/settings.json` |
+| **`Custom Shortcuts ⓘ`** | Shortcuts & Workflow | Click any keycap pill to record a new binding (highlighted in C-41 amber `#F28F3D`). Stored cleanly alongside MCP preferences. | `~/.config/darkrune/settings.json` |
 | **`Inviolable Originals ⓘ`** | Security & Storage | Originals are never overwritten: `guard_not_source`, RAW extension blocklist, atomic `.tmp` + `sync_all` + `rename` sidecars, and `overwrite: false` export defaults. | `PhotoMeta.revision` · `guard_not_source` |
 
 ### 9.3 3-Tier Progressive Disclosure Inside Settings (All 4 Categories)
 
 | Settings Category | Tier 0 — Primary Surface (Always Visible) | Tier 1 — Expandable Inline `▸` Disclosures | Tier 2 — Hover `ⓘ` Popovers |
 | :--- | :--- | :--- | :--- |
-| **Agent & Local MCP** | Master `Local MCP Server` switch + green status pill; `Allow Live Canvas Edits` switch; `Port Binding` presets (`37420 \| 37421 \| 38080`) + `Copy URL`; activity telemetry strip + `127.0.0.1 + Origin Guard` badge; `Streamable HTTP \| Stdio \| SKILL.md` transport picker + `Copy Snippet` CTA. | **`▸ Connection Config Snippets`** (formatted JSON/CLI config block synced to active port & transport); **`▸ Exposed MCP Tools (9)`** (full 9-tool registry-synced table: `rune_get_schema`, `rune_inspect_photo`, `rune_analyze_photo`, `rune_edit_photo`, `rune_preview_photo`, `rune_diff_photo`, `rune_cull_or_export`, `rune_manage_workflow`, `rune_edit_layers`). | `Local MCP Server ⓘ`, `Allow Live Canvas Edits ⓘ`, `Port Binding ⓘ`, `Agent Snippets ⓘ` |
-| **CLI & Agent Skill** | `rd` Binary path + synced parameter count (`74 params`); `SKILL.md` manifest path + Copy button; `GUI ↔ CLI ↔ MCP` 1:1 parity status badge. | **`▸ CLI Workflow Examples (5)`** (`rd schema recipe`, `rd analyze --ndjson`, `rd edit --preset`, `rd diff --assert`, `rd mcp --http`). | `rd Binary Path ⓘ`, `Agent Skill Manifest ⓘ`, `1:1 Parity Contract ⓘ` |
+| **Agent & Local MCP** | Master `Local MCP Server` switch + green status pill; `Allow Live Canvas Edits` switch; `Port Binding` presets (`37420 \| 37421 \| 38080`) + `Copy URL`; activity telemetry strip + `127.0.0.1 + Origin Guard` badge; `Streamable HTTP \| Stdio \| SKILL.md` transport picker + `Copy Snippet` CTA. | **`▸ Connection Config Snippets`** (formatted JSON/CLI config block synced to active port & transport); **`▸ Exposed MCP Tools (9)`** (full 9-tool registry-synced table: `darkrune_get_schema`, `darkrune_inspect_photo`, `darkrune_analyze_photo`, `darkrune_edit_photo`, `darkrune_preview_photo`, `darkrune_diff_photo`, `darkrune_cull_or_export`, `darkrune_manage_workflow`, `darkrune_edit_layers`). | `Local MCP Server ⓘ`, `Allow Live Canvas Edits ⓘ`, `Port Binding ⓘ`, `Agent Snippets ⓘ` |
+| **CLI & Agent Skill** | `dr` Binary path + synced parameter count (`74 params`); `SKILL.md` manifest path + Copy button; `GUI ↔ CLI ↔ MCP` 1:1 parity status badge. | **`▸ CLI Workflow Examples (5)`** (`dr schema recipe`, `dr analyze --ndjson`, `dr edit --preset`, `dr diff --assert`, `dr mcp --http`). | `dr Binary Path ⓘ`, `Agent Skill Manifest ⓘ`, `1:1 Parity Contract ⓘ` |
 | **Shortcuts & Workflow** | `Hot Folder Watch` status + `Watch Folder…` / `Poll Now` / `Stop`; `Auto-Apply Style on Arrival` pills (`None` + top 4 presets); `Proof Margin` segmented selector (`Compact \| Studio \| Exhibition`); primary rebindable `Custom Shortcuts` list + `Reset Defaults`. | **`▸ Workflow & System Shortcuts (5)`** (`⌘⇧M`, `⌘J`, `⌘⏎`, `⌘⇧E`, `⌘⇧W`). | `Hot Folder Watch ⓘ`, `Auto-Apply Style ⓘ`, `Proof Margin ⓘ`, `Custom Shortcuts ⓘ` |
-| **Security & Storage** | Crisp macOS status rows with enforcement badges: `Inviolable Originals` (`Enforced`), `Loopback-Only Binding` (`127.0.0.1 Only`), `Origin & DNS Rebinding Guard` (`RFC 6454 + 403`), and `Settings File` path (`~/.config/rune-darkroom/settings.json`). | **`▸ Security & Sandbox Invariants (6)`** (loopback bind, strict `Host`/`Origin` RFC 6454 + `u16` port check, `/dev/urandom` session IDs without `is_empty()` `DELETE` bypass, bounded body reads/concurrency, atomic sidecar `sync_all` + `rename`, `overwrite: false` export safety). | `Inviolable Originals ⓘ`, `Loopback-Only Binding ⓘ`, `Origin Guard ⓘ`, `Settings Persistence ⓘ` |
+| **Security & Storage** | Crisp macOS status rows with enforcement badges: `Inviolable Originals` (`Enforced`), `Loopback-Only Binding` (`127.0.0.1 Only`), `Origin & DNS Rebinding Guard` (`RFC 6454 + 403`), and `Settings File` path (`~/.config/darkrune/settings.json`). | **`▸ Security & Sandbox Invariants (6)`** (loopback bind, strict `Host`/`Origin` RFC 6454 + `u16` port check, `/dev/urandom` session IDs without `is_empty()` `DELETE` bypass, bounded body reads/concurrency, atomic sidecar `sync_all` + `rename`, `overwrite: false` export safety). | `Inviolable Originals ⓘ`, `Loopback-Only Binding ⓘ`, `Origin Guard ⓘ`, `Settings Persistence ⓘ` |
 
 ---
 
@@ -518,7 +518,7 @@ Permanent 2–3 line explanatory paragraphs below Settings controls create visua
 - **Do** limit expanded Tier 0 controls to **3–5 per card** and **2–3 open cards per tab** by default.
 - **Do** auto-indicate modified Tier 1 controls with a `#A2BCFF` dot or count on the collapsed `Advanced ▸` row so hidden edits are never silent.
 - **Do** inherit `Studio Airy` in `Settings` (`⌘,`): macOS System Settings grouped cards (`14pt` pad, `12pt` card gap, `8pt` row gap, `1px` hairline row dividers), trailing `ⓘ` hover popovers, and inline `▸` disclosures for JSON snippets, MCP tool catalogs, and sandbox invariants.
-- **Do** place plain-English descriptions, keyboard shortcuts, and `rd` CLI / MCP parameter keys inside **Tier 2 hover `ⓘ` popovers** instead of permanent inline prose.
+- **Do** place plain-English descriptions, keyboard shortcuts, and `dr` CLI / MCP parameter keys inside **Tier 2 hover `ⓘ` popovers** instead of permanent inline prose.
 - **Do** verify every macOS menu shortcut matches its toolbar/popover tooltip verbatim.
 - **Do** register every new UI parameter in `crates/core/src/registry.rs` (`SCALAR_PARAMS` + `RecipePatch`) to uphold strict GUI ↔ CLI ↔ MCP 1:1 parity.
 
@@ -535,10 +535,10 @@ Permanent 2–3 line explanatory paragraphs below Settings controls create visua
 
 ## 12. Agent Prompt Guide
 
-When updating Rune Darkroom's UI (`crates/app/src/*`), AI coding agents MUST follow this quick-reference contract:
+When updating Darkrune's UI (`crates/app/src/*`), AI coding agents MUST follow this quick-reference contract:
 
 1. **Source of Truth:** Read `DESIGN.md` (`Locked v1 — Studio Airy`) and `crates/app/src/tokens.rs` before adding or resizing any widget. Never hardcode arbitrary pixel values or raw hex colors outside `tokens.rs`.
 2. **Spatial Formula:** `INSPECTOR_W = 388pt`, outer padding `14pt`, `CARD_PAD = 14pt`, `CARD_INNER_W = 332pt`, `CARD_GAP = 12pt`, `GROUP_GAP = 14pt`, `ROW_GAP = 8pt`, `CAPSULE_SLIDER_H = 32pt`, pill height `28pt` (compact `26pt`).
 3. **Typography Floor:** `BASE_FONT = 12.5px`, `LINE_HEIGHT = 1.50×` (minimum `1.45×`), `SECTION_TRACKING = +0.06em`; minimum `10.5px` mono / `11.5px` section headers / `12px` captions; always `.features("'tnum' 1")` on numbers.
-4. **Progressive Disclosure & Settings Inheritance Check:** Before adding any control to an inspector card or Settings pane, classify it as **Tier 0** (top 3–5 primary), **Tier 1** (inline `▸` disclosure drawer with badge), or **Tier 2** (trailing `ⓘ` hover popover with `180ms` intent delay, explanation, shortcut, and `rd`/MCP/config key). Never add permanent instructional helper paragraphs below sliders, graphs, or Settings toggles.
+4. **Progressive Disclosure & Settings Inheritance Check:** Before adding any control to an inspector card or Settings pane, classify it as **Tier 0** (top 3–5 primary), **Tier 1** (inline `▸` disclosure drawer with badge), or **Tier 2** (trailing `ⓘ` hover popover with `180ms` intent delay, explanation, shortcut, and `dr`/MCP/config key). Never add permanent instructional helper paragraphs below sliders, graphs, or Settings toggles.
 5. **macOS Chrome & Scroll Verification:** Preserve Concept A Minimal Pro Titlebar (`Overlays ▾`), 5 scannable macOS HIG menus (`≤ 8` rows), `insets.leading` traffic-light clearance (`0 overlapping elements`), and bounded flex scroll (`min_h(0.0)` + `grow(1.0)`) on `inspector-scroll`, `settings-scroll`, `export-scroll`, and `grid-scroll`. Verify headless `--chrome --snap` across scenes in `--release` mode.

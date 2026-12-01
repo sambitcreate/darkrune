@@ -1,13 +1,13 @@
-//! `rd facets` (faceted counts) and `rd album` (persisted Smart Albums).
+//! `dr facets` (faceted counts) and `dr album` (persisted Smart Albums).
 
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use rune_editor_core::albums::{
+use darkrune_core::albums::{
     MatchMode, SessionSettings, SmartAlbum, album_rule_schema_json, compute_facets,
     parse_rule_expr, session_file_path,
 };
-use rune_editor_decode::facets::{album_members, photo_facts_many};
+use darkrune_decode::facets::{album_members, photo_facts_many};
 use serde_json::json;
 
 use crate::commands::expand_input_paths;
@@ -26,7 +26,7 @@ pub struct FacetsArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum AlbumCmd {
-    /// List Smart Albums saved in `<dir>/.rune-session.json` with member counts.
+    /// List Smart Albums saved in `<dir>/.darkrune-session.json` with member counts.
     List {
         dir: PathBuf,
         #[arg(short, long)]

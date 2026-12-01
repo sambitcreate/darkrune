@@ -1,5 +1,5 @@
 //! Single shared entry point for the 2026-11 wave-2 mask operations (Magic Brush, Refine Mask,
-//! Copy Mask From, Feather) so the GUI, `rd layer …` CLI and MCP `rune_edit_layers` apply
+//! Copy Mask From, Feather) so the GUI, `dr layer …` CLI and MCP `darkrune_edit_layers` apply
 //! byte-identical edits to a recipe's adjustment layers.
 
 use serde::{Deserialize, Serialize};

@@ -1,4 +1,4 @@
-//! UI- and GPU-agnostic core for Rune Editor.
+//! UI- and GPU-agnostic core for Darkrune.
 //!
 //! Owns the non-destructive photographic develop recipe, sidecar serialization,
 //! Capture One 3-Way Color Balance, Fritsch-Carlson RGB/Luma Tone Curves,
@@ -122,8 +122,8 @@ pub use crate::metadata::{
     iptc_schema_json, normalize_keyword,
 };
 pub use crate::models::{
-    AiModelConfig, MAX_PROMPT_POINTS, MODEL_SPECS, ModelFileSpec, ModelId, ModelInstallState,
-    ModelSpec, ModelStatus, PromptBox, PromptPoint, RUNE_MODELS_DIR_ENV, SegmentationEngine,
+    AiModelConfig, DARKRUNE_MODELS_DIR_ENV, MAX_PROMPT_POINTS, MODEL_SPECS, ModelFileSpec, ModelId,
+    ModelInstallState, ModelSpec, ModelStatus, PromptBox, PromptPoint, SegmentationEngine,
     SmartMaskPrompt, ai_model_config_path, inspect_all_model_statuses,
     inspect_all_model_statuses_in, inspect_model_install, inspect_model_install_in,
     inspect_model_status, inspect_model_status_in, load_ai_model_config, load_ai_model_config_from,
@@ -188,7 +188,7 @@ pub use crate::workspace::{
     InspectorSide, ToolCardId, ToolbarItemId, WorkspaceIconId, WorkspaceLayoutConfig,
 };
 
-/// Version tag embedded in `.rune-edit.json` sidecar files.
+/// Version tag embedded in `.darkrune-edit.json` sidecar files.
 pub const RECIPE_SCHEMA_VERSION: u32 = 1;
 
 /// Number of hue bands in the 8-Band Color Editor (HSL).
@@ -974,11 +974,11 @@ impl DevelopRecipe {
 
     pub fn sidecar_path_for(photo_path: &Path) -> PathBuf {
         let mut s = photo_path.as_os_str().to_os_string();
-        s.push(".rune-edit.json");
+        s.push(".darkrune-edit.json");
         PathBuf::from(s)
     }
 
-    /// Saves this recipe into the photo's `.rune-edit.json` sidecar atomically,
+    /// Saves this recipe into the photo's `.darkrune-edit.json` sidecar atomically,
     /// preserving any existing `PhotoMeta` rating, cull flag, revision, and provenance history.
     pub fn save_sidecar(&self, photo_path: &Path) -> Result<PathBuf, CoreError> {
         let mut meta = PhotoMeta::load_sidecar(photo_path)?.unwrap_or_default();
@@ -986,7 +986,7 @@ impl DevelopRecipe {
         meta.save_sidecar(photo_path)
     }
 
-    /// Loads a `DevelopRecipe` from a `.rune-edit.json` sidecar.
+    /// Loads a `DevelopRecipe` from a `.darkrune-edit.json` sidecar.
     ///
     /// Supports both bare `DevelopRecipe` JSON files and wrapped `PhotoMeta` sidecars.
     pub fn load_sidecar(photo_path: &Path) -> Result<Option<Self>, CoreError> {
@@ -2209,7 +2209,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "rune_core_sidecar_safety_{}_{nanos}",
+            "darkrune_core_sidecar_safety_{}_{nanos}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2580,8 +2580,10 @@ mod tests {
         assert_eq!(parsed_meta.recipe, parsed_recipe);
 
         // Full PhotoMeta sidecar disk roundtrip in a unique temp path
-        let tmp_photo =
-            std::env::temp_dir().join(format!("rune_core_sidecar_test_{}.dng", std::process::id()));
+        let tmp_photo = std::env::temp_dir().join(format!(
+            "darkrune_core_sidecar_test_{}.dng",
+            std::process::id()
+        ));
         let mut meta = PhotoMeta {
             rating: 4,
             flag: CullFlag::Pick,
@@ -2881,8 +2883,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("rune_core_rev_test_{}_{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "darkrune_core_rev_test_{}_{nanos}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let photo = dir.join("frame.dng");
         std::fs::write(&photo, b"").expect("create dummy photo");
@@ -3326,7 +3330,7 @@ mod tests {
             .expect("clock")
             .as_nanos();
         let photo = std::env::temp_dir().join(format!(
-            "rune_core_variants_test_{}_{nanos}.dng",
+            "darkrune_core_variants_test_{}_{nanos}.dng",
             std::process::id()
         ));
         meta.recipe.exposure = 1.1;
@@ -3509,7 +3513,7 @@ mod tests {
             .expect("clock")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "rune_core_session_p5_{}_{nanos}",
+            "darkrune_core_session_p5_{}_{nanos}",
             std::process::id()
         ));
         let layout = create_capture_one_session(&root).expect("create 4-folder session");
