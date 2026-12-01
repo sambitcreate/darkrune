@@ -11,6 +11,7 @@ pub mod analysis;
 pub mod auto_adjust;
 pub mod auto_ca;
 pub mod auto_dehaze;
+pub mod camera;
 pub mod cmyk;
 pub mod color_science;
 pub mod costyle;
@@ -56,6 +57,11 @@ use thiserror::Error;
 
 pub use crate::analysis::{
     ImageAnalysis, RecipeDiff, analyze_linear_proxy, ciede2000, diff_recipes,
+};
+pub use crate::camera::{
+    MAX_ZOOM, MIN_ZOOM, ViewportCamera, ZOOM_DETENT_CAPTURE_LOG, ZOOM_DETENT_HOLD_LOG,
+    ZOOM_DETENT_MATCH_EPS, ZOOM_DETENT_REARM_LOG, ZOOM_DETENTS, ZOOM_STEP_LADDER, ZoomDetentState,
+    ZoomDetentStep, pan_limit_for_zoom,
 };
 pub use crate::color_science::{
     ADVANCED_COLOR_SLICE_COUNT, BlackAndWhiteParams, ChannelLevels, ColorEditorSlice,
@@ -997,133 +1003,6 @@ impl DevelopRecipe {
         let text = std::fs::read_to_string(sidecar)?;
         let meta = PhotoMeta::from_sidecar_json(&text)?;
         Ok(Some(meta.recipe))
-    }
-}
-
-const fn default_loupe_uv() -> [f32; 2] {
-    [0.5, 0.5]
-}
-
-const fn default_loupe_zoom() -> f32 {
-    2.5
-}
-
-const fn default_loupe_radius_px() -> f32 {
-    96.0
-}
-
-const fn default_view_color_range() -> i32 {
-    -1
-}
-
-const fn default_split_pos() -> f32 {
-    0.5
-}
-
-/// Interactive camera/viewport transform state for the central darkroom canvas.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ViewportCamera {
-    /// Zoom multiplier relative to fit-to-viewport (`1.0` = Fit, `0.25..=16.0`).
-    #[serde(default = "default_one")]
-    pub zoom: f32,
-    /// Pan offset in normalized viewport units (`[-2.0, 2.0]`).
-    #[serde(default)]
-    pub pan: [f32; 2],
-    /// View rotation in degrees (`-180.0..=180.0`).
-    #[serde(default)]
-    pub rotation_deg: f32,
-    /// Whether Before/After comparison is enabled.
-    #[serde(default)]
-    pub split_compare: bool,
-    /// Horizontal split divider position in `[0.0, 1.0]` (`0.5` = center).
-    #[serde(default = "default_split_pos")]
-    pub split_pos: f32,
-    /// Momentary full-canvas "Before" preview (hold `\`).
-    #[serde(default)]
-    pub show_original: bool,
-    /// Highlight (red) & shadow (blue) clipping diagnostic overlay.
-    #[serde(default)]
-    pub exposure_warning: bool,
-    /// Real-time green acutance focus mask overlay.
-    #[serde(default)]
-    pub focus_mask: bool,
-    /// Interactive crop framing mode (shows full uncropped frame with dimmed outer mask & grid).
-    #[serde(default)]
-    pub crop_mode: bool,
-    /// Shows the recipe's composition grid overlay even outside Crop mode (toggled from Overlays ▾ or Composition Grid).
-    #[serde(default)]
-    pub grid_overlay_always: bool,
-    /// Transient `View Selected Color Range` mask preview (`-1` = off, `0..=3` = Advanced slice, `4` = Skin Tone).
-    #[serde(default = "default_view_color_range")]
-    pub view_color_range: i32,
-    /// Enables the 120Hz circular GPU Loupe magnifier overlay.
-    #[serde(default)]
-    pub loupe_enabled: bool,
-    /// Loupe center in viewport slot UV coordinates (`[0.0, 1.0]^2`).
-    #[serde(default = "default_loupe_uv")]
-    pub loupe_uv: [f32; 2],
-    /// Optical magnification factor inside the Loupe lens (`1.25..=16.0`, default `2.5`).
-    #[serde(default = "default_loupe_zoom")]
-    pub loupe_zoom: f32,
-    /// Loupe circle radius in viewport device pixels (`24.0..=320.0`, default `96.0`).
-    #[serde(default = "default_loupe_radius_px")]
-    pub loupe_radius_px: f32,
-    /// Mask overlay display mode (`0` = Off, `1` = Red Rubylith overlay, `2` = Grayscale mask).
-    #[serde(default)]
-    pub mask_overlay_mode: i32,
-    /// Active adjustment layer index for mask overlay visualization (`-1` = none, `0..8`).
-    #[serde(default = "default_view_color_range")]
-    pub active_layer_index: i32,
-    /// Viewer-only soft proofing (View → Proof Profile; never affects exports).
-    #[serde(default)]
-    pub soft_proof: crate::soft_proof::SoftProofSettings,
-}
-
-impl Default for ViewportCamera {
-    fn default() -> Self {
-        Self {
-            zoom: 1.0,
-            pan: [0.0, 0.0],
-            rotation_deg: 0.0,
-            split_compare: false,
-            split_pos: 0.5,
-            show_original: false,
-            exposure_warning: false,
-            focus_mask: false,
-            crop_mode: false,
-            grid_overlay_always: false,
-            view_color_range: -1,
-            loupe_enabled: false,
-            loupe_uv: default_loupe_uv(),
-            loupe_zoom: default_loupe_zoom(),
-            loupe_radius_px: default_loupe_radius_px(),
-            mask_overlay_mode: 0,
-            active_layer_index: -1,
-            soft_proof: crate::soft_proof::SoftProofSettings::default(),
-        }
-    }
-}
-
-impl ViewportCamera {
-    pub fn reset(&mut self) {
-        self.zoom = 1.0;
-        self.pan = [0.0, 0.0];
-        self.rotation_deg = 0.0;
-    }
-
-    pub fn zoom_by(&mut self, factor: f32) {
-        self.zoom = (self.zoom * factor).clamp(0.25, 16.0);
-        if (self.zoom - 1.0).abs() < 0.015 {
-            self.zoom = 1.0;
-            self.pan = [0.0, 0.0];
-        }
-    }
-
-    pub fn pan_by(&mut self, dx_norm: f32, dy_norm: f32) {
-        let limit = (self.zoom * 0.85).max(0.5);
-        self.pan[0] = (self.pan[0] + dx_norm).clamp(-limit, limit);
-        self.pan[1] = (self.pan[1] + dy_norm).clamp(-limit, limit);
     }
 }
 
