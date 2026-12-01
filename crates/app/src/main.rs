@@ -3318,6 +3318,9 @@ fn main() {
     let handle = app.handle();
     app.init(move || {
         initial_state.app_handle = Some(handle.clone());
+        initial_state.updater_available =
+            crate::updater::start(headless_snap || has_scene || rune::tooling::is_headless())
+                .is_ok();
         if !headless_snap {
             initial_state.init_mcp_if_enabled();
         }

@@ -196,6 +196,11 @@ pub fn build_menu_items(s: &AppState) -> Vec<MenuItem<AppState>> {
             s.show_about = true;
         })
         .id("app-about"),
+        MenuItem::new("Check for Updates…", |_: &mut AppState, _| {
+            crate::updater::check_for_updates();
+        })
+        .id("app-check-updates")
+        .enabled(s.updater_available),
         MenuItem::new("Settings & Local MCP…", |s: &mut AppState, tx| {
             let next = !s.show_settings;
             s.set_show_settings_tx(next, tx);
@@ -608,5 +613,14 @@ mod tests {
         s.browser_search_edit.focused = false;
         s.albums.name_edit.focused = true;
         assert!(typing(&s));
+    }
+
+    #[test]
+    fn updater_availability_changes_menu_hash() {
+        let mut s = AppState::default();
+        assert!(!s.updater_available);
+        let before = s.menu_state_hash();
+        s.updater_available = true;
+        assert_ne!(before, s.menu_state_hash());
     }
 }

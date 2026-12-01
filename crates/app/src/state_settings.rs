@@ -287,6 +287,7 @@ impl AppState {
         self.show_filmstrip.hash(&mut h);
         self.show_inspector.hash(&mut h);
         self.show_about.hash(&mut h);
+        self.updater_available.hash(&mut h);
         self.camera.split_compare.hash(&mut h);
         self.camera.show_original.hash(&mut h);
         self.camera.crop_mode.hash(&mut h);

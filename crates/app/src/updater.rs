@@ -10,10 +10,15 @@ use std::path::{Path, PathBuf};
 pub enum DisableReason {
     Headless,
     EnvOptOut,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     NotInAppBundle,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     FrameworkMissing,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     LoadFailed,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     NotMainThread,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     UnsupportedPlatform,
 }
 
@@ -32,6 +37,7 @@ pub fn start_decision(headless: bool, env_opt_out: Option<&str>) -> Result<(), D
 }
 
 /// `<X>.app/Contents/Frameworks/Sparkle.framework` when `exe` is `<X>.app/Contents/MacOS/<bin>`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn sparkle_framework_path(exe: &Path) -> Option<PathBuf> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;

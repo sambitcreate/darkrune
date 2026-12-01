@@ -1443,6 +1443,8 @@ pub struct AppState {
     // Status, modal sheets, Settings view, Local MCP server & native menu handle
     pub status_message: Option<String>,
     pub show_about: bool,
+    /// Sparkle started at launch (bundled release build); enables "Check for Updates…".
+    pub updater_available: bool,
     pub confirm_close: bool,
     pub show_settings: bool,
     pub settings_section: SettingsSection,
@@ -1764,6 +1766,7 @@ impl Default for AppState {
             drop_hover: false,
             status_message: Some("Ready — drop a RAW/photo or press ⌘O to open".to_owned()),
             show_about: false,
+            updater_available: false,
             confirm_close: false,
             show_settings: false,
             settings_section: SettingsSection::Appearance,
