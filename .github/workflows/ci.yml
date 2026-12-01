@@ -48,12 +48,13 @@ jobs:
         uses: taiki-e/install-action@nextest
 
       - name: Cache ONNX Runtime binaries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ort.pyke.io
           key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ort-${{ runner.os }}-
+          save-always: true
 
       - name: Cache Cargo registry, git, and target
         uses: Swatinem/rust-cache@v2
@@ -62,8 +63,10 @@ jobs:
 
       - name: Ensure ort-sys re-downloads if ORT cache is absent
         run: |
-          if [ ! -d "$HOME/.cache/ort.pyke.io/dfbin" ]; then
-            rm -rf target/debug/build/ort-sys-* target/debug/.fingerprint/ort-sys-*
+          echo "ORT_CACHE_DIR=$HOME/.cache/ort.pyke.io" >> "$GITHUB_ENV"
+          if ! find "$HOME/.cache/ort.pyke.io" -name 'libonnxruntime.a' 2>/dev/null | grep -q .; then
+            echo "ONNX Runtime static library missing from cache; cleaning ort-sys to trigger download"
+            cargo clean -p ort-sys -v
           fi
 
       - name: Verify seamless analog texture bank
