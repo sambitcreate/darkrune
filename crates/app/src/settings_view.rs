@@ -43,6 +43,12 @@ const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "theme dark light system mode appearance color scheme",
     },
     SearchEntry {
+        title: "App Icon (7 Grainy Studio Palettes)",
+        section_label: "Appearance & UI",
+        section: SettingsSection::Appearance,
+        keywords: "app icon dock logo cobalt ochre carmine viridian aubergine prussian sienna charcoal amber",
+    },
+    SearchEntry {
         title: "Style Lab (Accent, Corners, Cards, Sliders)",
         section_label: "Appearance & UI",
         section: SettingsSection::Appearance,

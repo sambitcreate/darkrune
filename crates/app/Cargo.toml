@@ -12,6 +12,7 @@ categories.workspace = true
 [dependencies]
 bytemuck.workspace = true
 half.workspace = true
+image.workspace = true
 rune.workspace = true
 darkrune-core.workspace = true
 darkrune-decode.workspace = true
@@ -25,7 +26,5 @@ wgpu.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 rune = { workspace = true, features = ["metal-backend"] }
 objc2.workspace = true
+objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
-
-[dev-dependencies]
-image.workspace = true

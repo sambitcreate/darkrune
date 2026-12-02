@@ -213,6 +213,9 @@ pub(super) fn appearance_section(s: &AppState, theme: &StudioTheme) -> El {
                 .child(style_row("Sliders", sliders_seg)),
         );
 
+    // ── Card 1b: App Icon Picker (7 V11 Studio Palettes) ────────────────────
+    let app_icon_card = crate::app_icon::app_icon_card(s, theme);
+
     // ── Card 3: Live Interactive Control Preview ────────────────────────────
     let preview_card = live_control_preview_card(s, theme);
 
@@ -224,6 +227,7 @@ pub(super) fn appearance_section(s: &AppState, theme: &StudioTheme) -> El {
         .gap(space::SETTINGS_CARD_GAP)
         .child(header)
         .child(theme_card)
+        .child(app_icon_card)
         .child(style_lab_card)
         .child(preview_card)
         .child(ergonomics_card)

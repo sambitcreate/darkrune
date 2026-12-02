@@ -341,9 +341,21 @@ impl AppState {
 
     fn finish_appearance_change(&mut self, tx: &mut Tx) {
         tx.set_color_scheme(self.appearance.window_color_scheme());
+        crate::app_icon::sync_dock_icon_if_needed(self.appearance.app_icon);
         self.persist_appearance_if_live();
         self.bump_all_ui_revs();
         self.sync_window_state(tx);
+    }
+
+    pub fn set_app_icon_tx(&mut self, variant: crate::app_icon::AppIconVariant, tx: &mut Tx) {
+        if self.appearance.app_icon == variant {
+            return;
+        }
+        self.appearance.app_icon = variant;
+        if self.appearance.haptics {
+            tx.haptic(Haptic::Selection);
+        }
+        self.finish_appearance_change(tx);
     }
 
     pub fn set_theme_mode_tx(&mut self, mode: ThemeMode, tx: &mut Tx) {

@@ -3,4 +3,6 @@
 .DS_Store
 *.png
 !docs/assets/*.png
+!assets/icons/*.png
+!assets/icons/**/*.png
 STORAGE.md

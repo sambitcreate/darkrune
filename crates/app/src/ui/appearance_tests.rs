@@ -62,6 +62,7 @@ fn atomic_merge_write_preserves_sibling_keys_and_roundtrips() {
     let custom = UiAppearanceConfig {
         theme_mode: ThemeMode::Light,
         accent: AccentPreset::Cobalt,
+        app_icon: AppIconVariant::ViridianPersimmon,
         roundness: CornerRoundness::Slight,
         card_surface: CardSurface::Outline,
         slider_style: SliderStyle::Paddle,
@@ -177,12 +178,15 @@ fn appearance_and_resolved_dark_invalidate_all_five_region_keys() {
     let base_keys = snapshot_keys(&base);
 
     type AppearanceMutation = (&'static str, fn(&mut AppState));
-    let mutations: [AppearanceMutation; 10] = [
+    let mutations: [AppearanceMutation; 11] = [
         ("theme_mode -> Light", |s| {
             s.appearance.theme_mode = ThemeMode::Light;
         }),
         ("accent -> Cobalt", |s| {
             s.appearance.accent = AccentPreset::Cobalt;
+        }),
+        ("app_icon -> CharcoalAmber", |s| {
+            s.appearance.app_icon = AppIconVariant::CharcoalAmber;
         }),
         ("roundness -> Sharp", |s| {
             s.appearance.roundness = CornerRoundness::Sharp;
