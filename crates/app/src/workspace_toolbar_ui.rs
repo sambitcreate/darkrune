@@ -14,9 +14,9 @@ use rune_theme_opencode::icons;
 use crate::scroller::darkroom_vscroll;
 use crate::state::{AppState, ShortcutAction, WorkspaceMode};
 use crate::tokens::{self, POPOVER_OPEN_SECS, border, color, radius, size, space, ty};
-use crate::ui::lighting::MARK_PILL;
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
-    ICON_MINUS, ICON_MOON, ICON_PLUS, ICON_SUN, StudioButton, StudioButtonVariant,
+    CardSurface, ICON_MINUS, ICON_MOON, ICON_PLUS, ICON_SUN, StudioButton, StudioButtonVariant,
     StudioIconButton, StudioSegment, StudioSegmented, StudioTheme, studio_hairline,
     studio_v_divider,
 };
@@ -160,10 +160,11 @@ fn wrap_toolbar_item(
         .cursor(Cursor::Default)
         .size(15.0, 15.0)
         .center()
-        .radius(7.5)
+        .radius(radius::circle(15.0))
         .fill(theme.danger_bg)
         .hover(theme.danger.alpha(0.28))
         .border(border::HAIRLINE, theme.danger.alpha(0.45))
+        .mark(MARK_CONTROL)
         .child(icon(&ICON_MINUS, 8.5).color(theme.danger).a11y_hidden())
         .on_press_tx(move |s: &mut AppState, tx| {
             s.remove_toolbar_item_tx(cluster_right, index, tx);
@@ -246,15 +247,7 @@ fn render_toolbar_item(s: &AppState, k: &Kit, theme: &StudioTheme, item: &Toolba
 }
 
 fn render_zoom_control(s: &AppState, theme: &StudioTheme) -> El {
-    let zoom_sel: Option<u8> = if (s.camera.zoom - 1.0).abs() < 0.03 {
-        Some(0)
-    } else if (s.camera.zoom - 1.5).abs() < 0.15 {
-        Some(1)
-    } else if (s.camera.zoom - 2.0).abs() < 0.15 {
-        Some(2)
-    } else {
-        None
-    };
+    let zoom_sel: Option<u8> = s.camera.active_zoom_detent().map(|i| i as u8);
 
     StudioSegmented::new(
         "toolbar-zoom-seg",
@@ -269,9 +262,15 @@ fn render_zoom_control(s: &AppState, theme: &StudioTheme) -> El {
     .equal_width(false)
     .aria_label("Viewport zoom")
     .on_select(|s: &mut AppState, val, _tx| match val {
-        Some(0) => s.camera.reset(),
-        Some(1) => s.camera.zoom = 1.5,
-        Some(2) => s.camera.zoom = 2.0,
+        Some(0) => s.reset_zoom_to_fit(),
+        Some(1) => {
+            let anchor = s.toolbar_zoom_anchor_uv();
+            s.zoom_to_preset_at(1.5, anchor);
+        }
+        Some(2) => {
+            let anchor = s.toolbar_zoom_anchor_uv();
+            s.zoom_to_preset_at(2.0, anchor);
+        }
         _ => {}
     })
     .build(theme)
@@ -340,17 +339,23 @@ fn render_overlays_btn(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
             theme.accent_soft
         } else {
             theme.recessed_hover
-        })
-        .border(
-            border::HAIRLINE,
-            if overlays_open {
-                theme.accent.alpha(0.45)
-            } else if active_overlays > 0 {
-                color::mask_guide_primary()
-            } else {
-                theme.border
-            },
-        )
+        });
+    if overlays_open {
+        overlays_btn = overlays_btn.border(border::HAIRLINE, theme.accent.alpha(0.38));
+    } else if active_overlays > 0 {
+        overlays_btn = overlays_btn.border(border::HAIRLINE, color::mask_guide_primary());
+    } else {
+        match theme.cfg.card_surface {
+            CardSurface::Shadow => {}
+            CardSurface::Filled => {
+                overlays_btn = overlays_btn.border(border::HAIRLINE, theme.border);
+            }
+            CardSurface::Outline => {
+                overlays_btn = overlays_btn.border(border::REGULAR, theme.border_strong);
+            }
+        }
+    }
+    overlays_btn = overlays_btn
         .child(
             icon(&icons::EYE, size::ICON_MD)
                 .color(if overlays_open {
@@ -380,9 +385,10 @@ fn render_overlays_btn(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                 .center()
                 .radius(radius::circle(16.0))
                 .fill(color::mask_guide_primary().alpha(0.20))
+                .mark(MARK_FLAT)
                 .child(
                     text(format!("{active_overlays}"))
-                        .font(ty::mono_probe(k))
+                        .font(ty::badge_label(k))
                         .color(color::mask_guide_primary()),
                 ),
         );
@@ -406,7 +412,7 @@ fn render_overlays_btn(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
             }
             s.toggle_overlays_popover();
         });
-    if overlays_open {
+    if overlays_open || theme.cfg.card_surface != CardSurface::Shadow {
         overlays_btn.mark(MARK_PILL)
     } else {
         StudioTheme::apply_shadows(overlays_btn, &theme.pill_shadows).mark(MARK_PILL)
@@ -451,15 +457,21 @@ fn render_settings_btn(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
             theme.accent_soft
         } else {
             theme.recessed_hover
-        })
-        .border(
-            border::HAIRLINE,
-            if s.show_settings {
-                theme.accent.alpha(0.45)
-            } else {
-                theme.border
-            },
-        )
+        });
+    if s.show_settings {
+        settings_btn = settings_btn.border(border::HAIRLINE, theme.accent.alpha(0.38));
+    } else {
+        match theme.cfg.card_surface {
+            CardSurface::Shadow => {}
+            CardSurface::Filled => {
+                settings_btn = settings_btn.border(border::HAIRLINE, theme.border);
+            }
+            CardSurface::Outline => {
+                settings_btn = settings_btn.border(border::REGULAR, theme.border_strong);
+            }
+        }
+    }
+    settings_btn = settings_btn
         .child(
             icon(&icons::SETTINGS_GEAR, size::ICON_MD)
                 .color(if s.show_settings {
@@ -486,6 +498,7 @@ fn render_settings_btn(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
             el().size(size::STATUS_DOT, size::STATUS_DOT)
                 .radius(radius::circle(size::STATUS_DOT))
                 .fill(theme.green)
+                .mark(MARK_FLAT)
                 .a11y_hidden(),
         );
     }
@@ -497,7 +510,7 @@ fn render_settings_btn(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
         let next = !s.show_settings;
         s.set_show_settings_tx(next, tx);
     });
-    if s.show_settings {
+    if s.show_settings || theme.cfg.card_surface != CardSurface::Shadow {
         settings_btn.mark(MARK_PILL)
     } else {
         StudioTheme::apply_shadows(settings_btn, &theme.pill_shadows).mark(MARK_PILL)
@@ -564,8 +577,8 @@ pub fn add_toolbar_popover_overlay(s: &AppState, k: &Kit) -> El {
     let mut list = col().w_full().gap(space::XS);
     if !hidden_builtins.is_empty() {
         list = list.child(
-            text("RESTORE BUILT-IN CONTROLS")
-                .font(ty::section_header(k))
+            text("Restore Built-In Controls")
+                .font(ty::group_label(k))
                 .color(theme.ink_faint),
         );
         for item in hidden_builtins {
@@ -605,8 +618,8 @@ pub fn add_toolbar_popover_overlay(s: &AppState, k: &Kit) -> El {
     }
 
     list = list.child(
-        text("QUICK ACTIONS & STYLE PRESETS")
-            .font(ty::section_header(k))
+        text("Quick Actions & Style Presets")
+            .font(ty::group_label(k))
             .color(theme.ink_faint),
     );
     for action in all_catalog_actions() {
@@ -721,9 +734,9 @@ pub fn add_toolbar_popover_overlay(s: &AppState, k: &Kit) -> El {
                     .items_center()
                     .justify_between()
                     .child(
-                        text("ADD TOOLBAR ITEM")
+                        text("Add Toolbar Item")
                             .font(ty::section_header(k))
-                            .color(theme.ink_muted),
+                            .color(theme.ink),
                     )
                     .child(reset_btn),
             )

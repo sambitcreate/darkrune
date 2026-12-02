@@ -11,7 +11,9 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::state::{AppState, InfoTip};
-use crate::tokens::{border, size, space, srgb, ty};
+use crate::tokens::{self, border, size, space, srgb, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
+use crate::widgets::apply_calm_pill_border;
 
 /// Armed Normalize eyedropper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,38 +154,53 @@ fn pill(
     armed: bool,
     on_press: fn(&mut AppState, &mut Tx),
 ) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .help(label)
-        .focusable(true)
-        .grow(1.0)
-        .h(size::PILL_H)
-        .px(space::MD)
-        .items_center()
-        .justify_center()
-        .radius(k.radius.md)
-        .fill(if armed { k.c.layer_03 } else { k.c.layer_01 })
-        .border(
-            border::HAIRLINE,
-            if armed {
-                k.c.text_accent
+    let theme = tokens::active_theme();
+    apply_calm_pill_border(
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .help(label)
+            .focusable(true)
+            .press_scale(0.97)
+            .grow(1.0)
+            .min_w(0.0)
+            .h(size::PILL_H)
+            .px(space::MD)
+            .items_center()
+            .justify_center()
+            .radius(theme.pill_radius)
+            .continuous_corners()
+            .fill(if armed {
+                theme.accent_soft
             } else {
-                k.c.border_muted
-            },
-        )
-        .hover(k.c.layer_02)
-        .child(text(label).font(ty::control_label(k)).color(if armed {
-            k.c.text_base
-        } else {
-            k.c.text_muted
-        }))
-        .on_press_tx(on_press)
+                theme.recessed_bg
+            })
+            .hover(if armed {
+                theme.accent_soft
+            } else {
+                theme.recessed_hover
+            })
+            .mark(if armed { MARK_PILL } else { MARK_CONTROL })
+            .child(
+                text(label)
+                    .font(if armed {
+                        ty::button_compact(k)
+                    } else {
+                        ty::button_compact_rest(k)
+                    })
+                    .color(if armed { theme.accent } else { theme.ink })
+                    .truncate_fade(),
+            )
+            .on_press_tx(on_press),
+        theme,
+        armed,
+    )
 }
 
-/// Color tab → NORMALIZE card.
+/// Color tab → Normalize card.
 pub fn normalize_section(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let picker = s.normalize.picker;
     let (swatch, target_label) = match s.normalize.target {
         Some(t) => (
@@ -204,7 +221,7 @@ pub fn normalize_section(s: &AppState, k: &Kit) -> El {
         .child(
             text("Target")
                 .font(ty::control_label(k))
-                .color(k.c.text_muted),
+                .color(theme.ink_muted),
         )
         .child(
             row()
@@ -212,16 +229,14 @@ pub fn normalize_section(s: &AppState, k: &Kit) -> El {
                 .gap(space::SM)
                 .child(
                     el().size(size::STATUS_DOT * 2.0, size::STATUS_DOT * 2.0)
-                        .radius(k.radius.xs)
+                        .radius(theme.thumb_radius.min(4.0))
+                        .continuous_corners()
                         .fill(swatch)
-                        .border(border::HAIRLINE, k.c.border_strong)
+                        .border(border::HAIRLINE, theme.swatch_rim)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
-                .child(
-                    text(target_label)
-                        .font(ty::mono_probe(k))
-                        .color(k.c.text_base),
-                ),
+                .child(text(target_label).font(ty::mono_probe(k)).color(theme.ink)),
         );
     let mut buttons = row()
         .w_full()
@@ -253,7 +268,7 @@ pub fn normalize_section(s: &AppState, k: &Kit) -> El {
     crate::widgets::collapsible_section_card(
         k,
         "sec-normalize",
-        "NORMALIZE",
+        "Normalize",
         s.normalize.open,
         s.normalize.target.is_some(),
         |s| s.toggle_tool_card_open(darkrune_core::ToolCardId::Normalize),

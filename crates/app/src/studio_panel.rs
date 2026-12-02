@@ -21,15 +21,20 @@ use darkrune_core::{
     reset_creative_look, resolve_look, sanitize_look_slug, save_user_look,
     suggest_looks_for_analysis, temperature_to_kelvin, unique_user_look_id_in_dir,
 };
-use rune::{Color, Cursor, El, Haptic, Icon, Spring, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, TextInput};
+use rune::{
+    Color, Cursor, El, Haptic, Icon, Key, KeyEvent, Spring, TextEdit, Tx, col, el, icon, row, text,
+    text_input,
+};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, ToastTone, WorkspaceMode};
 use crate::tokens::{self, border, radius, size, space, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
-    StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSlider, StudioTheme,
-    collapsible_studio_card, studio_card, studio_hairline,
+    StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioIconButton,
+    StudioSlider, StudioTheme, collapsible_studio_card, studio_card, studio_hairline,
+    studio_text_field_compact,
 };
 use crate::widgets::{active_card_inner_w, info_badge};
 
@@ -1407,6 +1412,7 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
             el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                 .radius(radius::circle(size::MODIFIED_DOT))
                 .fill(theme.accent)
+                .mark(MARK_FLAT)
                 .help("Look modified from preset defaults"),
         );
     }
@@ -1416,53 +1422,18 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
         s.hovered_info.is_some_and(|h| h.title == dna_tip.title),
     ));
 
-    let overflow_btn = row()
+    let overflow_btn = StudioIconButton::new(&ICON_MORE_HORIZONTAL, "Look actions")
         .key("btn-studio-look-menu")
-        .role("button")
-        .label("Look actions")
+        .variant(StudioButtonVariant::Ghost)
+        .compact()
+        .active(menu_open)
         .help("Remix, New Variation, Save as Look, Guide, or Reset")
-        .expanded(menu_open)
-        .cursor(Cursor::Default)
-        .focusable(true)
-        .press_scale(0.94)
-        .size(24.0, 24.0)
-        .center()
-        .radius(theme.pill_radius)
-        .continuous_corners()
-        .fill(if menu_open {
-            theme.accent_soft
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if menu_open {
-            theme.accent.alpha(0.22)
-        } else {
-            theme.recessed_hover
-        })
-        .border(
-            border::HAIRLINE,
-            if menu_open {
-                theme.accent.alpha(0.45)
-            } else {
-                Color::TRANSPARENT
-            },
-        )
-        .child(
-            icon(&ICON_MORE_HORIZONTAL, size::ICON_MD)
-                .color(if menu_open {
-                    theme.accent
-                } else {
-                    theme.ink_muted
-                })
-                .a11y_hidden(),
-        )
-        .on_press_tx(|s: &mut AppState, tx| {
-            if s.appearance.haptics {
-                tx.haptic(Haptic::Selection);
-            }
+        .on_press_tx(|s: &mut AppState, _tx| {
             s.studio.show_look_actions_menu = !s.studio.show_look_actions_menu;
             s.bump_inspector_rev();
-        });
+        })
+        .build(theme)
+        .expanded(menu_open);
 
     let hero_header = col()
         .w_full()
@@ -1535,6 +1506,7 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                 } else {
                     theme.recessed_hover
                 })
+                .mark(MARK_CONTROL)
                 .child(icon(ic, size::ICON_SM).color(ic_col).a11y_hidden())
                 .child(
                     text(label)
@@ -1559,7 +1531,8 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
             .radius(theme.control_radius)
             .continuous_corners()
             .fill(theme.recessed_bg)
-            .border(border::HAIRLINE, theme.border_strong)
+            .border(border::HAIRLINE, theme.border)
+            .mark(MARK_FLAT)
             .child(menu_item(
                 "btn-studio-remix",
                 "Remix Look".to_owned(),
@@ -1642,16 +1615,29 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
             .gap(space::XS)
             .child(
                 el().grow(1.0).min_w(0.0).child(
-                    TextInput::new(&s.studio.save_look_name_edit)
-                        .placeholder("Look name…")
-                        .width(None)
-                        .on_edit(|s: &mut AppState| &mut s.studio.save_look_name_edit)
-                        .on_submit(|s: &mut AppState, tx| {
-                            let name = s.studio.save_look_name_edit.text.clone();
-                            s.save_current_look_tx(Some(&name), tx);
-                        })
-                        .build(k)
-                        .key("studio-save-look-input"),
+                    studio_text_field_compact(theme, "studio-save-look-field").child(
+                        text_input(&s.studio.save_look_name_edit, ty::control_label(k))
+                            .key("studio-save-look-input")
+                            .role("textbox")
+                            .label("Look name")
+                            .single_line()
+                            .truncate_fade()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .color(theme.ink)
+                            .placeholder("Look name…", theme.ink_faint)
+                            .caret(theme.ink, theme.accent_ring)
+                            .on_edit(|s: &mut AppState| &mut s.studio.save_look_name_edit)
+                            .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx| match ev.key {
+                                Key::Enter => {
+                                    let name = s.studio.save_look_name_edit.text.clone();
+                                    s.save_current_look_tx(Some(&name), tx);
+                                    true
+                                }
+                                _ => false,
+                            }),
+                    ),
                 ),
             )
             .child(
@@ -1719,27 +1705,30 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                 .h(18.0)
                 .radius(radius::circle(18.0))
                 .fill(theme.accent_soft)
-                .border(border::HAIRLINE, theme.accent.alpha(0.35))
+                .border(border::HAIRLINE, theme.accent.alpha(0.32))
+                .mark(MARK_FLAT)
                 .child(
                     el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                         .radius(radius::circle(size::MODIFIED_DOT))
                         .fill(theme.accent)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
                 .child(
                     text(format!("{modified_macros}"))
-                        .font(ty::mono_probe(k))
+                        .font(ty::badge_label(k))
                         .color(theme.accent),
                 )
         } else {
             row().items_center().child(
                 text(preview_names)
-                    .font(ty::mono_micro(k))
+                    .font(ty::caption(k))
                     .color(theme.ink_faint)
                     .truncate_fade(),
             )
         };
 
+        let emphasized = fine_open || modified_macros > 0;
         let fine_toggle_base = row()
             .key("studio-fine-tune-toggle")
             .role("button")
@@ -1748,21 +1737,27 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
             .focusable(true)
             .press_scale(0.99)
             .w_full()
-            .h(size::PILL_H)
-            .px(space::MD)
+            .h(30.0)
+            .px(space::LG)
             .items_center()
             .justify_between()
             .gap(space::SM)
             .hover(theme.recessed_hover)
-            .child(row().items_center().gap(space::SM).child(chev).child(
-                text("Fine-Tune").font(ty::control_label(k)).color(
-                    if fine_open || modified_macros > 0 {
-                        theme.ink
-                    } else {
-                        theme.ink_muted
-                    },
+            .child(
+                row().items_center().gap(space::SM).child(chev).child(
+                    text("Fine-Tune")
+                        .font(if emphasized {
+                            ty::control_label_medium(k)
+                        } else {
+                            ty::control_label(k)
+                        })
+                        .color(if emphasized {
+                            theme.ink
+                        } else {
+                            theme.ink_muted
+                        }),
                 ),
-            ))
+            )
             .child(right_meta)
             .on_press_tx(|s: &mut AppState, tx| {
                 if s.appearance.haptics {
@@ -1772,7 +1767,11 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                 s.bump_inspector_rev();
             });
 
-        card = card.child(theme.apply_recessed_field(fine_toggle_base));
+        card = card.child(
+            theme
+                .apply_recessed_field(fine_toggle_base)
+                .mark(MARK_CONTROL),
+        );
 
         if fine_open {
             let mut macro_col = col().key("studio-dna-macros").w_full().gap(space::ROW_GAP);
@@ -1929,13 +1928,15 @@ pub fn quick_tune_card(s: &AppState, k: &Kit) -> El {
             .help("Switch to Precision Develop mode (⌘2)")
             .cursor(Cursor::Default)
             .px(space::SM)
-            .h(20.0)
+            .h(22.0)
             .center()
-            .radius(radius::circle(20.0))
+            .radius(theme.pill_radius)
+            .continuous_corners()
             .hover(theme.recessed_hover)
+            .mark(MARK_CONTROL)
             .child(
                 text("Open Full Develop ▸")
-                    .font(ty::mono_probe(k))
+                    .font(ty::button_compact(k))
                     .color(theme.accent),
             )
             .on_press_tx(|s: &mut AppState, tx| {
@@ -1949,7 +1950,7 @@ pub fn quick_tune_card(s: &AppState, k: &Kit) -> El {
     collapsible_studio_card(
         theme,
         "card-quick-tune",
-        "QUICK ADJUST",
+        "Quick Tune",
         s.studio.quick_tune_open,
         modified,
         |s: &mut AppState| {
@@ -1976,6 +1977,7 @@ pub fn tiny_swatch_dot(theme: &StudioTheme, rgb: [f32; 3], diameter: f32) -> El 
         .radius(radius::circle(diameter))
         .fill(tokens::srgb(rgb[0], rgb[1], rgb[2]))
         .border(border::HAIRLINE, theme.border_strong)
+        .mark(MARK_FLAT)
         .a11y_hidden()
 }
 
@@ -1998,7 +2000,7 @@ pub fn studio_chip(
         .focusable(true)
         .press_scale(0.97)
         .h(24.0)
-        .px(space::SM)
+        .px(space::MD)
         .center()
         .radius(theme.pill_radius)
         .continuous_corners()
@@ -2015,14 +2017,19 @@ pub fn studio_chip(
         .border(
             border::HAIRLINE,
             if active {
-                theme.accent.alpha(0.45)
+                theme.accent.alpha(0.42)
             } else {
                 theme.border
             },
         )
+        .mark(if active { MARK_PILL } else { MARK_CONTROL })
         .child(
             text(lbl)
-                .font(ty::mono_compact(k))
+                .font(if active {
+                    ty::button_compact(k)
+                } else {
+                    ty::button_compact_rest(k)
+                })
                 .color(if active {
                     theme.accent
                 } else {
@@ -2057,6 +2064,7 @@ pub fn layer_row_icon_btn(
         .center()
         .radius(theme.thumb_radius)
         .continuous_corners()
+        .mark(MARK_CONTROL)
         .child(
             icon(ic, size::ICON_XS)
                 .color(if disabled {

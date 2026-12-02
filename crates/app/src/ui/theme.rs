@@ -72,7 +72,9 @@ pub struct StudioTheme {
 
     // Multi-layer box-shadow recipes
     pub card_shadows: Vec<Shadow>,
+    pub card_rim_shadows: Vec<Shadow>,
     pub pill_shadows: Vec<Shadow>,
+    pub pill_rim_shadows: Vec<Shadow>,
     pub inset_shadows: Vec<Shadow>,
     pub thumb_shadows: Vec<Shadow>,
 
@@ -116,53 +118,53 @@ impl StudioTheme {
     pub fn build(cfg: UiAppearanceConfig, dark: bool) -> Self {
         let (card_radius, control_radius, pill_radius, thumb_radius): (f32, f32, f32, f32) =
             match cfg.roundness {
-                CornerRoundness::Sharp => (6.0, 4.0, 4.0, 3.0),
-                CornerRoundness::Slight => (11.0, 7.0, 6.0, 5.0),
-                CornerRoundness::Round => (16.0, 10.0, 9.0, 7.0),
+                CornerRoundness::Sharp => (8.0, 5.0, 4.5, 3.5),
+                CornerRoundness::Slight => (13.0, 8.5, 7.0, 5.5),
+                CornerRoundness::Round => (18.0, 11.0, 9.0, 7.0),
             };
 
         let (accent, accent_fg, accent_soft, accent_ring, switch_on_bg) = match (cfg.accent, dark) {
             (AccentPreset::Cobalt, false) => (
                 srgb_u8(0x2B, 0x6B, 0xF3),
                 srgb_u8(0xFF, 0xFF, 0xFF),
-                srgba_u8(0x2B, 0x6B, 0xF3, 0.12),
-                srgba_u8(0x2B, 0x6B, 0xF3, 0.30),
+                srgba_u8(0x2B, 0x6B, 0xF3, 0.11),
+                srgba_u8(0x2B, 0x6B, 0xF3, 0.28),
                 srgb_u8(0x2B, 0x6B, 0xF3),
             ),
             (AccentPreset::Cobalt, true) => (
                 srgb_u8(0x54, 0x90, 0xFF),
                 srgb_u8(0xFF, 0xFF, 0xFF),
-                srgba_u8(0x54, 0x90, 0xFF, 0.18),
-                srgba_u8(0x54, 0x90, 0xFF, 0.38),
+                srgba_u8(0x54, 0x90, 0xFF, 0.17),
+                srgba_u8(0x54, 0x90, 0xFF, 0.36),
                 srgb_u8(0x54, 0x90, 0xFF),
             ),
             (AccentPreset::Vermilion, false) => (
-                srgb_u8(0xEB, 0x5A, 0x3C),
+                srgb_u8(0xC9, 0x3F, 0x22),
                 srgb_u8(0xFF, 0xFF, 0xFF),
-                srgba_u8(0xEB, 0x5A, 0x3C, 0.12),
-                srgba_u8(0xEB, 0x5A, 0x3C, 0.28),
-                srgb_u8(0xEB, 0x5A, 0x3C),
+                srgba_u8(0xC9, 0x3F, 0x22, 0.11),
+                srgba_u8(0xC9, 0x3F, 0x22, 0.26),
+                srgb_u8(0xC9, 0x3F, 0x22),
             ),
             (AccentPreset::Vermilion, true) => (
                 srgb_u8(0xE8, 0x5B, 0x3E),
                 srgb_u8(0xFF, 0xFF, 0xFF),
-                srgba_u8(0xE8, 0x5B, 0x3E, 0.18),
-                srgba_u8(0xE8, 0x5B, 0x3E, 0.38),
+                srgba_u8(0xE8, 0x5B, 0x3E, 0.17),
+                srgba_u8(0xE8, 0x5B, 0x3E, 0.36),
                 srgb_u8(0xE8, 0x5B, 0x3E),
             ),
             (AccentPreset::Graphite, false) => (
-                srgb_u8(0x18, 0x1A, 0x1F),
+                srgb_u8(0x18, 0x19, 0x1D),
                 srgb_u8(0xFF, 0xFF, 0xFF),
-                srgba_u8(0x18, 0x1A, 0x1F, 0.085),
-                srgba_u8(0x2B, 0x6B, 0xF3, 0.34),
-                srgb_u8(0x18, 0x1A, 0x1F),
+                srgba_u8(0x18, 0x19, 0x1D, 0.075),
+                srgba_u8(0x2B, 0x6B, 0xF3, 0.32),
+                srgb_u8(0x3F, 0x41, 0x47),
             ),
             (AccentPreset::Graphite, true) => (
-                srgb_u8(0xE4, 0xE6, 0xEB),
-                srgb_u8(0x12, 0x14, 0x18),
-                srgba_u8(0xE4, 0xE6, 0xEB, 0.14),
-                srgba_u8(0x82, 0xAE, 0xFF, 0.42),
-                srgb_u8(0x52, 0x58, 0x66),
+                srgb_u8(0xE5, 0xE7, 0xEB),
+                srgb_u8(0x12, 0x13, 0x16),
+                srgba_u8(0xE5, 0xE7, 0xEB, 0.13),
+                srgba_u8(0x82, 0xAE, 0xFF, 0.40),
+                srgb_u8(0x52, 0x57, 0x63),
             ),
         };
 
@@ -198,29 +200,29 @@ impl StudioTheme {
             danger_bg,
         ) = if dark {
             (
-                srgb_u8(0x0E, 0x10, 0x13),
-                srgb_u8(0x13, 0x15, 0x19),
-                srgb_u8(0x1A, 0x1D, 0x22),
-                srgb_u8(0x12, 0x14, 0x18),
-                srgb_u8(0x22, 0x26, 0x2E),
-                srgb_u8(0x27, 0x2B, 0x34),
-                srgba_u8(0xFF, 0xFF, 0xFF, 0.09),
-                srgba_u8(0xFF, 0xFF, 0xFF, 0.17),
-                srgba_u8(0xFF, 0xFF, 0xFF, 0.07),
-                srgb_u8(0xF2, 0xF4, 0xF8),
-                srgb_u8(0x9B, 0xA3, 0xB0),
-                srgb_u8(0x67, 0x70, 0x7E),
+                srgb_u8(0x0D, 0x0E, 0x10),
+                srgb_u8(0x13, 0x14, 0x17),
+                srgb_u8(0x19, 0x1B, 0x1F),
+                srgb_u8(0x12, 0x13, 0x16),
+                srgb_u8(0x21, 0x24, 0x2A),
+                srgb_u8(0x28, 0x2B, 0x32),
+                srgba_u8(0xFF, 0xFF, 0xFF, 0.075),
+                srgba_u8(0xFF, 0xFF, 0xFF, 0.14),
+                srgba_u8(0xFF, 0xFF, 0xFF, 0.055),
                 srgb_u8(0xF3, 0xF4, 0xF6),
-                srgb_u8(0x12, 0x14, 0x18),
+                srgb_u8(0x9A, 0x9F, 0xA8),
+                srgb_u8(0x82, 0x89, 0x95),
+                srgb_u8(0xF3, 0xF4, 0xF6),
+                srgb_u8(0x12, 0x13, 0x16),
                 srgb_u8(0xFF, 0xFF, 0xFF),
-                srgb_u8(0x26, 0x2A, 0x32),
-                srgb_u8(0x3E, 0x45, 0x54),
-                srgba_u8(0x1A, 0x1D, 0x22, 0.96),
-                srgba_u8(0x16, 0x19, 0x1E, 0.84),
-                srgba_u8(0xFF, 0xFF, 0xFF, 0.12),
-                srgba_u8(0xFF, 0xFF, 0xFF, 0.06),
-                srgba_u8(0xFF, 0xFF, 0xFF, 0.24),
-                srgb_u8(0x11, 0x13, 0x17),
+                srgb_u8(0x24, 0x27, 0x2E),
+                srgb_u8(0x3B, 0x40, 0x4C),
+                srgba_u8(0x19, 0x1B, 0x1F, 0.95),
+                srgba_u8(0x15, 0x17, 0x1B, 0.84),
+                srgba_u8(0xFF, 0xFF, 0xFF, 0.11),
+                srgba_u8(0xFF, 0xFF, 0xFF, 0.055),
+                srgba_u8(0xFF, 0xFF, 0xFF, 0.20),
+                srgb_u8(0x10, 0x11, 0x14),
                 srgb_u8(0x42, 0xD3, 0x7A),
                 srgba_u8(0x42, 0xD3, 0x7A, 0.14),
                 srgb_u8(0xF2, 0xB5, 0x44),
@@ -230,35 +232,35 @@ impl StudioTheme {
             )
         } else {
             (
-                srgb_u8(0xEC, 0xEF, 0xF4),
-                srgb_u8(0xF6, 0xF7, 0xFA),
+                srgb_u8(0xF0, 0xF1, 0xF3),
+                srgb_u8(0xF7, 0xF7, 0xF8),
                 srgb_u8(0xFF, 0xFF, 0xFF),
-                srgb_u8(0xEF, 0xF1, 0xF5),
-                srgb_u8(0xE6, 0xE9, 0xF0),
+                srgb_u8(0xF3, 0xF3, 0xF5),
+                srgb_u8(0xEA, 0xEA, 0xEF),
                 srgb_u8(0xFF, 0xFF, 0xFF),
-                srgba_u8(0x11, 0x18, 0x27, 0.09),
-                srgba_u8(0x11, 0x18, 0x27, 0.16),
-                srgba_u8(0x11, 0x18, 0x27, 0.07),
-                srgb_u8(0x16, 0x18, 0x1D),
-                srgb_u8(0x52, 0x59, 0x66),
-                srgb_u8(0x7B, 0x83, 0x92),
-                srgb_u8(0x18, 0x1A, 0x1F),
+                srgba_u8(0x12, 0x12, 0x16, 0.075),
+                srgba_u8(0x12, 0x12, 0x16, 0.14),
+                srgba_u8(0x12, 0x12, 0x16, 0.06),
+                srgb_u8(0x14, 0x14, 0x16),
+                srgb_u8(0x57, 0x58, 0x60),
+                srgb_u8(0x66, 0x69, 0x73),
+                srgb_u8(0x17, 0x17, 0x1A),
                 srgb_u8(0xFF, 0xFF, 0xFF),
-                srgb_u8(0x2A, 0x2D, 0x35),
-                srgb_u8(0xE1, 0xE5, 0xEC),
-                srgb_u8(0xC6, 0xCC, 0xD8),
-                srgba_u8(0xFF, 0xFF, 0xFF, 0.95),
-                srgba_u8(0xFF, 0xFF, 0xFF, 0.84),
-                srgba_u8(0x0F, 0x17, 0x2A, 0.11),
-                srgba_u8(0x0F, 0x17, 0x2A, 0.055),
-                srgba_u8(0x0F, 0x17, 0x2A, 0.22),
-                srgb_u8(0xF3, 0xF5, 0xF9),
-                srgb_u8(0x16, 0x9C, 0x4B),
-                srgba_u8(0x16, 0x9C, 0x4B, 0.11),
-                srgb_u8(0xC9, 0x7A, 0x12),
-                srgba_u8(0xC9, 0x7A, 0x12, 0.12),
+                srgb_u8(0x2A, 0x2A, 0x30),
+                srgb_u8(0xE4, 0xE5, 0xE9),
+                srgb_u8(0xC7, 0xC9, 0xD1),
+                srgba_u8(0xFF, 0xFF, 0xFF, 0.94),
+                srgba_u8(0xFF, 0xFF, 0xFF, 0.86),
+                srgba_u8(0x12, 0x12, 0x16, 0.09),
+                srgba_u8(0x12, 0x12, 0x16, 0.045),
+                srgba_u8(0x12, 0x12, 0x16, 0.18),
+                srgb_u8(0xF5, 0xF5, 0xF7),
+                srgb_u8(0x12, 0x7D, 0x3C),
+                srgba_u8(0x12, 0x7D, 0x3C, 0.10),
+                srgb_u8(0x9E, 0x5D, 0x08),
+                srgba_u8(0x9E, 0x5D, 0x08, 0.11),
                 srgb_u8(0xDC, 0x26, 0x26),
-                srgba_u8(0xDC, 0x26, 0x26, 0.10),
+                srgba_u8(0xDC, 0x26, 0x26, 0.095),
             )
         };
 
@@ -269,7 +271,7 @@ impl StudioTheme {
                     y: 0.5,
                     blur: 0.0,
                     spread: 0.0,
-                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.09),
+                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.08),
                     inset: true,
                 },
                 Shadow {
@@ -277,15 +279,15 @@ impl StudioTheme {
                     y: 0.0,
                     blur: 0.0,
                     spread: 0.5,
-                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.06),
+                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.055),
                     inset: false,
                 },
                 Shadow {
                     x: 0.0,
                     y: 8.0,
                     blur: 24.0,
-                    spread: -4.0,
-                    color: srgba_u8(0x00, 0x00, 0x00, 0.52),
+                    spread: -6.0,
+                    color: srgba_u8(0x00, 0x00, 0x00, 0.48),
                     inset: false,
                 },
             ];
@@ -295,7 +297,7 @@ impl StudioTheme {
                     y: 0.5,
                     blur: 0.0,
                     spread: 0.0,
-                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.14),
+                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.12),
                     inset: true,
                 },
                 Shadow {
@@ -303,7 +305,7 @@ impl StudioTheme {
                     y: 0.0,
                     blur: 0.0,
                     spread: 0.5,
-                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.09),
+                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.07),
                     inset: false,
                 },
                 Shadow {
@@ -311,7 +313,7 @@ impl StudioTheme {
                     y: 2.0,
                     blur: 6.0,
                     spread: 0.0,
-                    color: srgba_u8(0x00, 0x00, 0x00, 0.45),
+                    color: srgba_u8(0x00, 0x00, 0x00, 0.40),
                     inset: false,
                 },
             ];
@@ -321,7 +323,7 @@ impl StudioTheme {
                     y: 1.0,
                     blur: 2.0,
                     spread: 0.0,
-                    color: srgba_u8(0x00, 0x00, 0x00, 0.42),
+                    color: srgba_u8(0x00, 0x00, 0x00, 0.38),
                     inset: true,
                 },
                 Shadow {
@@ -329,7 +331,7 @@ impl StudioTheme {
                     y: 0.0,
                     blur: 0.0,
                     spread: 0.5,
-                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.04),
+                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.035),
                     inset: true,
                 },
             ];
@@ -339,7 +341,7 @@ impl StudioTheme {
                     y: 2.0,
                     blur: 6.0,
                     spread: 0.0,
-                    color: srgba_u8(0x00, 0x00, 0x00, 0.55),
+                    color: srgba_u8(0x00, 0x00, 0x00, 0.50),
                     inset: false,
                 },
                 Shadow {
@@ -347,36 +349,36 @@ impl StudioTheme {
                     y: 0.0,
                     blur: 0.0,
                     spread: 0.5,
-                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.18),
+                    color: srgba_u8(0xFF, 0xFF, 0xFF, 0.16),
                     inset: false,
                 },
             ];
             (card_sh, pill_sh, inset_sh, thumb_sh)
         } else {
-            let slate = |a: f32| srgba_u8(0x0F, 0x17, 0x2A, a);
+            let ink_sh = |a: f32| srgba_u8(0x10, 0x12, 0x18, a);
             let card_sh = vec![
                 Shadow {
                     x: 0.0,
                     y: 0.0,
                     blur: 0.0,
                     spread: 0.5,
-                    color: slate(0.07),
-                    inset: false,
-                },
-                Shadow {
-                    x: 0.0,
-                    y: 4.0,
-                    blur: 14.0,
-                    spread: -2.0,
-                    color: slate(0.06),
+                    color: ink_sh(0.055),
                     inset: false,
                 },
                 Shadow {
                     x: 0.0,
                     y: 1.0,
-                    blur: 3.0,
+                    blur: 2.0,
                     spread: 0.0,
-                    color: slate(0.04),
+                    color: ink_sh(0.035),
+                    inset: false,
+                },
+                Shadow {
+                    x: 0.0,
+                    y: 6.0,
+                    blur: 20.0,
+                    spread: -4.0,
+                    color: ink_sh(0.065),
                     inset: false,
                 },
             ];
@@ -386,7 +388,7 @@ impl StudioTheme {
                     y: 0.0,
                     blur: 0.0,
                     spread: 0.5,
-                    color: slate(0.08),
+                    color: ink_sh(0.06),
                     inset: false,
                 },
                 Shadow {
@@ -394,15 +396,15 @@ impl StudioTheme {
                     y: 1.0,
                     blur: 3.0,
                     spread: 0.0,
-                    color: slate(0.09),
+                    color: ink_sh(0.08),
                     inset: false,
                 },
                 Shadow {
                     x: 0.0,
-                    y: 1.0,
-                    blur: 1.0,
-                    spread: 0.0,
-                    color: slate(0.04),
+                    y: 2.0,
+                    blur: 6.0,
+                    spread: -1.0,
+                    color: ink_sh(0.04),
                     inset: false,
                 },
             ];
@@ -410,9 +412,9 @@ impl StudioTheme {
                 Shadow {
                     x: 0.0,
                     y: 1.0,
-                    blur: 2.0,
+                    blur: 1.5,
                     spread: 0.0,
-                    color: slate(0.06),
+                    color: ink_sh(0.035),
                     inset: true,
                 },
                 Shadow {
@@ -420,7 +422,7 @@ impl StudioTheme {
                     y: 0.0,
                     blur: 0.0,
                     spread: 0.5,
-                    color: slate(0.05),
+                    color: ink_sh(0.045),
                     inset: true,
                 },
             ];
@@ -430,7 +432,7 @@ impl StudioTheme {
                     y: 1.0,
                     blur: 3.0,
                     spread: 0.0,
-                    color: slate(0.22),
+                    color: ink_sh(0.18),
                     inset: false,
                 },
                 Shadow {
@@ -438,12 +440,23 @@ impl StudioTheme {
                     y: 0.0,
                     blur: 0.0,
                     spread: 0.5,
-                    color: slate(0.10),
+                    color: ink_sh(0.08),
                     inset: false,
                 },
             ];
             (card_sh, pill_sh, inset_sh, thumb_sh)
         };
+
+        let card_rim_shadows: Vec<Shadow> = card_shadows
+            .iter()
+            .copied()
+            .filter(|sh| sh.blur <= 0.5)
+            .collect();
+        let pill_rim_shadows: Vec<Shadow> = pill_shadows
+            .iter()
+            .copied()
+            .filter(|sh| sh.blur <= 0.5)
+            .collect();
 
         let viewport_mat_bg = match cfg.canvas_mat {
             CanvasMat::Dark => srgb_u8(0x14, 0x16, 0x19),
@@ -593,6 +606,26 @@ impl StudioTheme {
             lg: control_radius,
             xl: card_radius,
         };
+        kit.ty.ui = rune::TextStyle::new(13.0, 450.0)
+            .lh(19.0)
+            .tracking(-0.08)
+            .features("'cv05' 1, 'case' 1");
+        kit.ty.ui_medium = rune::TextStyle::new(13.0, 550.0)
+            .lh(19.0)
+            .tracking(-0.08)
+            .features("'cv05' 1, 'case' 1");
+        kit.ty.ui_compact = rune::TextStyle::new(12.5, 450.0)
+            .lh(16.0)
+            .tracking(-0.06)
+            .features("'cv05' 1, 'case' 1");
+        kit.ty.small = rune::TextStyle::new(11.5, 430.0)
+            .lh(15.5)
+            .tracking(0.0)
+            .features("'cv05' 1");
+        kit.ty.small_medium = rune::TextStyle::new(11.5, 540.0)
+            .lh(15.5)
+            .tracking(0.0)
+            .features("'cv05' 1, 'case' 1");
         kit.elevation.raised = pill_shadows.clone();
         kit.elevation.floating = card_shadows.clone();
         kit.elevation.md = card_shadows.clone();
@@ -629,7 +662,9 @@ impl StudioTheme {
             pill_radius,
             thumb_radius,
             card_shadows,
+            card_rim_shadows,
             pill_shadows,
+            pill_rim_shadows,
             inset_shadows,
             thumb_shadows,
             popover_bg,
@@ -674,25 +709,45 @@ impl StudioTheme {
         el
     }
 
+    /// Returns the active pill shadow recipe: uses precomputed rim-only shadows (`pill_rim_shadows`)
+    /// whenever `rune-light` ambient lighting is enabled so elevated pills never double-stack baked
+    /// drop shadows over live raytraced shadows (or cast dark baked shadows when `Shadows: Off`).
+    #[inline]
+    pub fn active_pill_shadows(&self) -> &[Shadow] {
+        if self.cfg.ambient_lighting.is_enabled() {
+            &self.pill_rim_shadows
+        } else {
+            &self.pill_shadows
+        }
+    }
+
     /// Styles a card container according to `self.cfg.card_surface` (`Filled | Outline | Shadow`)
     /// and `self.card_radius` with `.continuous_corners()`.
+    ///
+    /// Whenever `rune-light` ambient lighting is enabled (`ambient_lighting != Off`, across
+    /// `Off | Soft | Deep` shadow modes), uses the precomputed zero-allocation `card_rim_shadows`
+    /// so `Shadows: Off` is truly shadow-free (never darker than `Soft`) and `Soft`/`Deep` never
+    /// double-stack baked CSS drop shadows over live raytraced shadows.
     pub fn apply_card_surface(&self, el: El) -> El {
         let base = el
             .radius(self.card_radius)
             .continuous_corners()
             .fill(self.card_bg);
         match self.cfg.card_surface {
-            CardSurface::Filled => base.border(1.0, self.divider),
+            CardSurface::Filled => base.border(0.5, self.border),
             CardSurface::Outline => base.border(1.0, self.border_strong),
+            CardSurface::Shadow if self.cfg.ambient_lighting.is_enabled() => {
+                Self::apply_shadows(base, &self.card_rim_shadows)
+            }
             CardSurface::Shadow => Self::apply_shadows(base, &self.card_shadows),
         }
     }
 
     /// Styles a recessed input/track box according to `self.cfg.card_surface`.
     pub fn apply_recessed_field(&self, el: El) -> El {
-        let base = el.radius(self.pill_radius).continuous_corners();
+        let base = el.radius(self.control_radius).continuous_corners();
         match self.cfg.card_surface {
-            CardSurface::Outline => base.border(1.0, self.border_strong),
+            CardSurface::Outline => base.fill(self.recessed_bg).border(1.0, self.border_strong),
             CardSurface::Filled => base.fill(self.recessed_bg).border(0.5, self.divider),
             CardSurface::Shadow => {
                 Self::apply_shadows(base.fill(self.recessed_bg), &self.inset_shadows)
@@ -706,7 +761,12 @@ impl StudioTheme {
             .radius(radius)
             .continuous_corners()
             .fill(self.elevated_bg);
-        Self::apply_shadows(base, &self.pill_shadows)
+        match self.cfg.card_surface {
+            CardSurface::Outline => base.border(0.5, self.border_strong),
+            CardSurface::Filled | CardSurface::Shadow => {
+                Self::apply_shadows(base, self.active_pill_shadows())
+            }
+        }
     }
 
     /// Swatch dot color for an `AccentPreset` picker.
@@ -714,7 +774,7 @@ impl StudioTheme {
         match (preset, dark) {
             (AccentPreset::Cobalt, false) => srgb_u8(0x2B, 0x6B, 0xF3),
             (AccentPreset::Cobalt, true) => srgb_u8(0x54, 0x90, 0xFF),
-            (AccentPreset::Vermilion, false) => srgb_u8(0xEB, 0x5A, 0x3C),
+            (AccentPreset::Vermilion, false) => srgb_u8(0xC9, 0x3F, 0x22),
             (AccentPreset::Vermilion, true) => srgb_u8(0xF4, 0x6B, 0x4E),
             (AccentPreset::Graphite, false) => srgb_u8(0x4B, 0x4E, 0x57),
             (AccentPreset::Graphite, true) => srgb_u8(0x8C, 0x92, 0xA0),

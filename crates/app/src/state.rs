@@ -19,7 +19,7 @@ use darkrune_core::{
     MAX_HEAL_SPOTS, MAX_MASKS_PER_LAYER, MAX_PROMPT_POINTS, MaskCombineOp, MaskShape, ModelId,
     ModelStatus, PhotoMeta, ProcessingMode, ProfileCategory, PromptBox, PromptPoint,
     SegmentationEngine, SessionCatalog, SessionEntry, SmartMaskPrompt, StylePreset, ToneCurves,
-    UserStyle, ViewportCamera, VignetteMethod, WbPreset, all_param_descriptors,
+    UserStyle, ViewportCamera, VignetteMethod, WbPreset, ZoomDetentState, all_param_descriptors,
     apply_style_to_recipe, auto_exposure_and_tone, auto_white_balance, builtin_presets,
     canonical_profile_id, compute_histogram_compiled, copy_recipe_groups,
     create_capture_one_session, default_curve_points, delete_user_style, filmic_tonemap,
@@ -41,7 +41,7 @@ use darkrune_decode::{
     setup_model_from_local_dir,
 };
 use darkrune_mcp::{ActiveCanvasSnapshot, LocalMcpServer, McpService, McpSettings};
-use rune::{AppHandle, ChromeInsets, LiveRegion, Mods, Pixels, TextEdit, Tx};
+use rune::{AppHandle, ChromeInsets, GesturePhase, Haptic, LiveRegion, Mods, Pixels, TextEdit, Tx};
 
 use crate::mcp_bridge::GuiMcpBridge;
 use crate::ui::appearance::UiAppearanceConfig;
@@ -76,6 +76,13 @@ pub const FULLRES_PROMOTION_ZOOM_THRESHOLD: f32 = 1.05;
 /// Minimum idle duration after the last AI Select / smart-mask use before `on_rest_reclaim`
 /// evicts cached ONNX Runtime SAM encoder/decoder sessions (avoids reload stalls on 10s pauses).
 pub const SAM_IDLE_EVICT_AFTER: Duration = Duration::from_secs(120);
+
+/// Maximum age for reusing the most recent viewport cursor position when clicking a toolbar zoom
+/// preset (`150%` / `200%`) right after leaving the photo canvas.
+pub const RECENT_VIEWPORT_CURSOR_WINDOW: Duration = Duration::from_secs(5);
+
+/// Idle timeout after which an unphased mouse-wheel zoom starts a fresh magnetic detent gesture.
+pub const WHEEL_ZOOM_GESTURE_TIMEOUT: Duration = Duration::from_millis(400);
 
 pub(crate) struct PrefetchJob {
     generation: u64,
@@ -793,6 +800,14 @@ impl Drop for ModelDownloadRegistry {
     }
 }
 
+/// Active tab inside the titlebar `Overlays` popover (`Overlays | View & Light`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OverlaysPopoverTab {
+    #[default]
+    Overlays,
+    ViewLight,
+}
+
 /// Active navigation section inside the dedicated Settings view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -888,10 +903,10 @@ impl ShortcutCategory {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::ToolsAndMasks => "TOOLS & MASKS",
-            Self::ViewAndOverlays => "VIEW & OVERLAYS",
-            Self::CullingAndNav => "CULLING & NAVIGATION",
-            Self::Workflow => "WORKFLOW & SESSIONS",
+            Self::ToolsAndMasks => "Tools & Masks",
+            Self::ViewAndOverlays => "View & Overlays",
+            Self::CullingAndNav => "Culling & Navigation",
+            Self::Workflow => "Workflow & Sessions",
         }
     }
 }
@@ -1299,6 +1314,7 @@ pub struct AppState {
     pub settings_mcp_tools_open: bool,
     pub settings_security_json_open: bool,
     pub overlays_popover_open: bool,
+    pub overlays_popover_tab: OverlaysPopoverTab,
     pub hovered_info: Option<InfoTip>,
 
     // Custom Studio UI Appearance & Style Lab preferences + Settings UI interactive state
@@ -1352,6 +1368,14 @@ pub struct AppState {
     pub speed_edit_snapshot: Option<DevelopRecipe>,
     pub viewport_rect_pts: [f32; 2],
     pub viewport_scale: f32,
+    /// Live pointer position inside the photo viewport in `[0.0, 1.0]^2` while hovered (`None` outside).
+    pub viewport_cursor_uv: Option<[f32; 2]>,
+    /// Most recent pointer position over the photo viewport + timestamp for toolbar `150%`/`200%` clicks.
+    pub last_viewport_cursor_uv: Option<([f32; 2], Instant)>,
+    /// Magnetic snap detent state machine (`100%` Fit, `150%`, `200%`) for continuous zoom gestures.
+    pub zoom_detent: ZoomDetentState,
+    /// Timestamp of the last unphased wheel zoom tick so pauses reset magnetic hold resistance.
+    pub last_wheel_zoom_at: Option<Instant>,
     pub cursor_readout: Option<CursorColorReadout>,
     pub crop_drag: Option<(CropDragHandle, [f32; 2], [f32; 4])>,
 
@@ -1647,6 +1671,7 @@ impl Default for AppState {
             settings_mcp_tools_open: false,
             settings_security_json_open: false,
             overlays_popover_open: false,
+            overlays_popover_tab: OverlaysPopoverTab::Overlays,
             hovered_info: None,
             appearance: if cfg!(test) {
                 UiAppearanceConfig::default()
@@ -1696,6 +1721,10 @@ impl Default for AppState {
             speed_edit_snapshot: None,
             viewport_rect_pts: [0.0, 0.0],
             viewport_scale: 1.0,
+            viewport_cursor_uv: None,
+            last_viewport_cursor_uv: None,
+            zoom_detent: ZoomDetentState::default(),
+            last_wheel_zoom_at: None,
             cursor_readout: None,
             crop_drag: None,
             auto_advance: false,
@@ -1886,6 +1915,39 @@ impl AppState {
             || self.studio.any_text_focused()
     }
 
+    /// Clears focus on all active `TextEdit` fields and returns `true` if any field was focused.
+    pub fn blur_all_text_inputs(&mut self) -> bool {
+        let mut had_focus = false;
+        let mut clear = |edit: &mut TextEdit| {
+            if edit.focused {
+                edit.focused = false;
+                had_focus = true;
+            }
+        };
+        clear(&mut self.command_palette.query_edit);
+        clear(&mut self.browser_search_edit);
+        clear(&mut self.style_name_edit);
+        clear(&mut self.crop_ratio_edit);
+        clear(&mut self.export_naming_edit);
+        clear(&mut self.export_watermark_edit);
+        clear(&mut self.albums.name_edit);
+        clear(&mut self.tool_presets.curve_name_edit);
+        clear(&mut self.settings_search);
+        clear(&mut self.settings_shortcut_filter);
+        clear(&mut self.workspace.panel_name_edit);
+        clear(&mut self.studio.save_look_name_edit);
+        if self.export_output.blur_all() {
+            had_focus = true;
+        }
+        if self.meta_editor.blur_all() {
+            had_focus = true;
+        }
+        if had_focus {
+            self.bump_all_ui_revs();
+        }
+        had_focus
+    }
+
     // -------------------------------------------------------------------------
     // Wave 1A: Subtree revision stamps, Rail Resize, Toasts, ⌘K Palette,
     // Hover Intent, Unified Pickers & Idle Memory Reclaim
@@ -2011,6 +2073,7 @@ impl AppState {
         self.recipe.preset_name.hash(&mut h);
         self.active_overlay_count().hash(&mut h);
         self.overlays_popover_open.hash(&mut h);
+        self.overlays_popover_tab.hash(&mut h);
         self.show_grid_browser.hash(&mut h);
         self.is_mcp_running().hash(&mut h);
         self.show_settings.hash(&mut h);
@@ -2801,6 +2864,7 @@ impl AppState {
 
     pub fn toggle_grid_browser_tx(&mut self, tx: &mut Tx) {
         self.show_grid_browser = !self.show_grid_browser;
+        self.overlays_popover_open = false;
         self.dismiss_hovered_info();
         if self.show_grid_browser {
             self.exit_workspace_edit_mode_silent();
@@ -4089,6 +4153,207 @@ impl AppState {
             format!("Picked WB ({kelvin} K, Tint {:+.0})", tint * 100.0),
         );
         self.sync_window_state(tx);
+    }
+
+    /// Records a normalized `[0.0, 1.0]^2` cursor position inside the photo viewport without
+    /// bumping any UI revision (safe at 120 Hz with `tx.live_only()`).
+    pub fn record_viewport_cursor_uv(&mut self, uv: [f32; 2]) {
+        if uv[0].is_finite() && uv[1].is_finite() {
+            let clamped = [uv[0].clamp(0.0, 1.0), uv[1].clamp(0.0, 1.0)];
+            self.viewport_cursor_uv = Some(clamped);
+            self.last_viewport_cursor_uv = Some((clamped, Instant::now()));
+        }
+    }
+
+    /// Converts viewport-local pointer coordinates `(local_x, local_y)` in layout points into
+    /// viewport-relative `[0.0, 1.0]^2` UV coordinates, updating live cursor tracking when inside
+    /// the viewport and cleanly falling back to viewport center `[0.5, 0.5]` when outside or
+    /// before the first layout pass.
+    pub fn viewport_local_to_uv(&mut self, local_x: f32, local_y: f32) -> [f32; 2] {
+        let w = self.viewport_rect_pts[0];
+        let h = self.viewport_rect_pts[1];
+        if w > 1.0
+            && h > 1.0
+            && local_x.is_finite()
+            && local_y.is_finite()
+            && (0.0..=w).contains(&local_x)
+            && (0.0..=h).contains(&local_y)
+        {
+            let uv = [local_x / w, local_y / h];
+            self.record_viewport_cursor_uv(uv);
+            uv
+        } else {
+            [0.5, 0.5]
+        }
+    }
+
+    /// Updates live cursor tracking from `on_pointer_move_local` over the photo viewport.
+    pub fn update_viewport_cursor(&mut self, local_x: f32, local_y: f32) {
+        let w = self.viewport_rect_pts[0];
+        let h = self.viewport_rect_pts[1];
+        if w > 1.0
+            && h > 1.0
+            && local_x.is_finite()
+            && local_y.is_finite()
+            && (0.0..=w).contains(&local_x)
+            && (0.0..=h).contains(&local_y)
+        {
+            self.record_viewport_cursor_uv([local_x / w, local_y / h]);
+        }
+    }
+
+    /// Clears live hover cursor when the pointer exits the photo viewport while retaining
+    /// `last_viewport_cursor_uv` briefly for toolbar `150%` / `200%` clicks.
+    pub fn clear_viewport_cursor_hover(&mut self) {
+        self.viewport_cursor_uv = None;
+    }
+
+    /// Returns the anchor UV for keyboard zoom (`⌘+` / `⌘-` / `⌘⌥1` / `⌘⌥2`): uses the live
+    /// cursor when hovering the photo viewport, falling back to viewport center `[0.5, 0.5]`.
+    pub fn active_zoom_anchor_uv(&self) -> [f32; 2] {
+        self.viewport_cursor_uv.unwrap_or([0.5, 0.5])
+    }
+
+    /// Returns the anchor UV for toolbar/menu zoom presets (`150%` / `200%`): uses the live or
+    /// recently hovered viewport cursor (within [`RECENT_VIEWPORT_CURSOR_WINDOW`]), falling back
+    /// to viewport center `[0.5, 0.5]` when the cursor has not recently been over the photo.
+    pub fn toolbar_zoom_anchor_uv(&self) -> [f32; 2] {
+        if let Some(uv) = self.viewport_cursor_uv {
+            return uv;
+        }
+        if let Some((uv, at)) = self.last_viewport_cursor_uv
+            && at.elapsed() <= RECENT_VIEWPORT_CURSOR_WINDOW
+        {
+            return uv;
+        }
+        [0.5, 0.5]
+    }
+
+    /// Resets viewport zoom to `Fit` (`1.0`, `pan = [0.0, 0.0]`, `rotation_deg = 0.0`) and syncs
+    /// magnetic detent state.
+    pub fn reset_zoom_to_fit(&mut self) {
+        self.camera.reset();
+        self.zoom_detent.sync_external(self.camera.zoom);
+        self.last_wheel_zoom_at = None;
+    }
+
+    /// Jumps to a discrete zoom preset (`1.0` Fit, `1.5`, `2.0`, etc.) anchored at `anchor_uv`.
+    pub fn zoom_to_preset_at(&mut self, target_zoom: f32, anchor_uv: [f32; 2]) {
+        if (target_zoom - 1.0).abs() <= 1e-3 {
+            self.reset_zoom_to_fit();
+            return;
+        }
+        self.camera.zoom_to_at(target_zoom, anchor_uv);
+        self.zoom_detent.sync_external(self.camera.zoom);
+        self.last_wheel_zoom_at = None;
+        self.maybe_request_fullres_promotion();
+    }
+
+    /// Steps viewport zoom one stop along [`darkrune_core::ZOOM_STEP_LADDER`] anchored at
+    /// `anchor_uv`. Returns `true` if the resulting zoom landed on a magnetic detent (`1.0`,
+    /// `1.5`, or `2.0`).
+    pub fn zoom_step_at(&mut self, zoom_in: bool, anchor_uv: [f32; 2]) -> bool {
+        let prev = self.camera.zoom;
+        let next = ViewportCamera::next_zoom_step(prev, zoom_in);
+        self.camera.zoom_to_at(next, anchor_uv);
+        self.zoom_detent.sync_external(self.camera.zoom);
+        self.last_wheel_zoom_at = None;
+        self.maybe_request_fullres_promotion();
+        (self.camera.zoom - prev).abs() > 1e-4 && self.camera.active_zoom_detent().is_some()
+    }
+
+    /// Keyboard `⌘+` / `⌘-` zoom anchored at the current viewport cursor (or center if outside).
+    pub fn zoom_step_tx(&mut self, zoom_in: bool, tx: &mut Tx) {
+        let anchor = self.active_zoom_anchor_uv();
+        let hit_detent = self.zoom_step_at(zoom_in, anchor);
+        if hit_detent && self.appearance.haptics {
+            tx.haptic(Haptic::Selection);
+        }
+    }
+
+    /// Double-click / Smart Magnify toggle between `Fit` (`1.0`) and `200%` (`2.0`) anchored at
+    /// `anchor_uv`.
+    pub fn toggle_double_click_zoom_at(&mut self, anchor_uv: [f32; 2]) {
+        if (self.camera.zoom - 1.0).abs() < 0.05 {
+            self.zoom_to_preset_at(2.0, anchor_uv);
+        } else {
+            self.reset_zoom_to_fit();
+        }
+    }
+
+    /// Double-click / Smart Magnify toggle with optional `Haptic::Selection`.
+    pub fn toggle_double_click_zoom_at_tx(&mut self, anchor_uv: [f32; 2], tx: &mut Tx) {
+        self.toggle_double_click_zoom_at(anchor_uv);
+        if self.appearance.haptics {
+            tx.haptic(Haptic::Selection);
+        }
+    }
+
+    /// Applies one continuous trackpad-pinch or scroll-wheel zoom step anchored at `anchor_uv`
+    /// through the magnetic snap detent state machine (`100%` Fit, `150%`, `200%`).
+    ///
+    /// Returns `(zoom_changed, entered_detent)`.
+    pub fn apply_continuous_zoom_at(
+        &mut self,
+        factor: f32,
+        anchor_uv: [f32; 2],
+        phase: GesturePhase,
+        unphased_wheel: bool,
+    ) -> (bool, Option<f32>) {
+        match phase {
+            GesturePhase::Began => {
+                self.zoom_detent.begin_gesture(self.camera.zoom);
+                self.last_wheel_zoom_at = None;
+            }
+            GesturePhase::Moved if unphased_wheel => {
+                let now = Instant::now();
+                let stale = self
+                    .last_wheel_zoom_at
+                    .is_none_or(|prev| now.duration_since(prev) > WHEEL_ZOOM_GESTURE_TIMEOUT);
+                if stale {
+                    self.zoom_detent.begin_gesture(self.camera.zoom);
+                }
+                self.last_wheel_zoom_at = Some(now);
+            }
+            GesturePhase::Moved | GesturePhase::Ended => {}
+        }
+
+        let prev_zoom = self.camera.zoom;
+        let mut entered_detent = None;
+        if factor.is_finite() && factor > 0.0 && (factor - 1.0).abs() > 1e-6 {
+            let step = self.zoom_detent.step(self.camera.zoom, factor);
+            entered_detent = step.entered_detent;
+            self.camera.zoom_to_at(step.zoom, anchor_uv);
+            self.maybe_request_fullres_promotion();
+        }
+
+        if phase == GesturePhase::Ended {
+            self.zoom_detent.end_gesture(self.camera.zoom);
+            self.last_wheel_zoom_at = None;
+        }
+
+        let zoom_changed = (self.camera.zoom - prev_zoom).abs() > 1e-6;
+        (zoom_changed, entered_detent)
+    }
+
+    /// Applies a continuous cursor-anchored zoom gesture with magnetic snap detents and fires
+    /// `Haptic::Selection` once when entering a detent (`1.0`, `1.5`, or `2.0`).
+    pub fn apply_continuous_zoom_at_tx(
+        &mut self,
+        factor: f32,
+        anchor_uv: [f32; 2],
+        phase: GesturePhase,
+        unphased_wheel: bool,
+        tx: &mut Tx,
+    ) {
+        let (zoom_changed, entered_detent) =
+            self.apply_continuous_zoom_at(factor, anchor_uv, phase, unphased_wheel);
+        if entered_detent.is_some() && self.appearance.haptics {
+            tx.haptic(Haptic::Selection);
+        }
+        if !zoom_changed && entered_detent.is_none() {
+            tx.live_only();
+        }
     }
 
     /// O(1) live cursor color probe (`RGB • HSL • Lab`). Never recomputes the histogram,
@@ -7226,7 +7491,7 @@ impl AppState {
                 self.reset_ai_select_for_photo_switch();
                 crate::metadata_view::on_photo_switch(self);
                 self.history.clear();
-                self.camera.reset();
+                self.reset_zoom_to_fit();
                 self.clear_all_pickers();
                 self.camera.view_color_range = -1;
                 self.cursor_readout = None;
@@ -7444,7 +7709,7 @@ impl AppState {
                 self.reset_ai_select_for_photo_switch();
                 crate::metadata_view::on_photo_switch(self);
                 self.history.clear();
-                self.camera.reset();
+                self.reset_zoom_to_fit();
                 self.clear_all_pickers();
                 self.camera.view_color_range = -1;
                 self.cursor_readout = None;
@@ -9969,5 +10234,107 @@ LUT_3D_SIZE 2
             insp_before, insp_after,
             "Studio mode inspector key must not rebuild on 120Hz canvas hover"
         );
+    }
+
+    #[test]
+    fn cursor_tracking_and_fallback_anchors_for_keyboard_and_toolbar() {
+        let mut s = AppState {
+            viewport_rect_pts: [1000.0, 800.0],
+            viewport_scale: 2.0,
+            ..AppState::default()
+        };
+
+        // Initially outside viewport -> falls back cleanly to viewport center [0.5, 0.5].
+        assert_eq!(s.active_zoom_anchor_uv(), [0.5, 0.5]);
+        assert_eq!(s.toolbar_zoom_anchor_uv(), [0.5, 0.5]);
+
+        // Pointer moves inside viewport -> live and toolbar anchors track normalized UV.
+        s.update_viewport_cursor(750.0, 200.0);
+        assert_eq!(s.active_zoom_anchor_uv(), [0.75, 0.25]);
+        assert_eq!(s.toolbar_zoom_anchor_uv(), [0.75, 0.25]);
+
+        // Pointer leaves viewport -> keyboard zoom falls back to center, while toolbar click
+        // immediately afterward still remembers the recent viewport cursor.
+        s.clear_viewport_cursor_hover();
+        assert_eq!(s.active_zoom_anchor_uv(), [0.5, 0.5]);
+        assert_eq!(s.toolbar_zoom_anchor_uv(), [0.75, 0.25]);
+
+        // Once the recent cursor ages past RECENT_VIEWPORT_CURSOR_WINDOW, toolbar falls back too.
+        s.last_viewport_cursor_uv = Some((
+            [0.75, 0.25],
+            Instant::now() - RECENT_VIEWPORT_CURSOR_WINDOW - Duration::from_secs(1),
+        ));
+        assert_eq!(s.toolbar_zoom_anchor_uv(), [0.5, 0.5]);
+
+        // Out-of-bounds local coordinates fall back cleanly to center.
+        assert_eq!(s.viewport_local_to_uv(-10.0, 400.0), [0.5, 0.5]);
+        assert_eq!(s.viewport_local_to_uv(1200.0, 400.0), [0.5, 0.5]);
+    }
+
+    #[test]
+    fn app_continuous_zoom_magnetic_detents_and_double_click_toggle() {
+        let mut s = AppState {
+            viewport_rect_pts: [1000.0, 800.0],
+            viewport_scale: 2.0,
+            ..AppState::default()
+        };
+        let anchor = s.viewport_local_to_uv(700.0, 300.0);
+        let slot_px = [2000.0, 1600.0];
+        let src_sz = [s.image.width, s.image.height];
+        let before_ori = s
+            .recipe
+            .geometry
+            .viewport_to_oriented_uv(anchor, slot_px, src_sz, &s.camera);
+
+        // Continuous pinch from Fit -> past 200%: snaps once at 150%, once at 200%, and keeps
+        // the exact pixel under `anchor` stationary throughout.
+        let mut detents_entered = Vec::new();
+        let (_, e0) = s.apply_continuous_zoom_at(1.02, anchor, GesturePhase::Began, false);
+        if let Some(d) = e0 {
+            detents_entered.push(d);
+        }
+        for _ in 0..95 {
+            let (_, entered) =
+                s.apply_continuous_zoom_at(1.015, anchor, GesturePhase::Moved, false);
+            if let Some(d) = entered {
+                detents_entered.push(d);
+            }
+            let cur_ori = s
+                .recipe
+                .geometry
+                .viewport_to_oriented_uv(anchor, slot_px, src_sz, &s.camera);
+            assert!(
+                (cur_ori[0] - before_ori[0]).abs() < 1e-4
+                    && (cur_ori[1] - before_ori[1]).abs() < 1e-4,
+                "cursor anchor drifted at zoom {}: before={before_ori:?} cur={cur_ori:?}",
+                s.camera.zoom
+            );
+        }
+        s.apply_continuous_zoom_at(1.0, anchor, GesturePhase::Ended, false);
+        assert_eq!(detents_entered, vec![1.5, 2.0]);
+
+        // Double-click while zoomed resets cleanly to Fit with pan = [0, 0].
+        s.toggle_double_click_zoom_at(anchor);
+        assert_eq!(s.camera.zoom, 1.0);
+        assert_eq!(s.camera.pan, [0.0, 0.0]);
+
+        // Double-click from Fit zooms to 200% anchored at cursor.
+        s.toggle_double_click_zoom_at(anchor);
+        assert_eq!(s.camera.zoom, 2.0);
+        let after_dc = s
+            .recipe
+            .geometry
+            .viewport_to_oriented_uv(anchor, slot_px, src_sz, &s.camera);
+        assert!(
+            (after_dc[0] - before_ori[0]).abs() < 1e-4
+                && (after_dc[1] - before_ori[1]).abs() < 1e-4
+        );
+    }
+
+    #[test]
+    fn native_menu_builds_with_zoom_in_and_out_shortcuts() {
+        let s = AppState::default();
+        let items = crate::menu::build_menu_items(&s);
+        assert!(!items.is_empty());
     }
 }

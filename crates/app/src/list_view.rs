@@ -143,9 +143,10 @@ pub fn layout_toggle(s: &AppState, _k: &Kit) -> El {
 }
 
 fn header_cell(k: &Kit, label: &str, w: Option<f32>) -> El {
+    let theme = tokens::active_theme();
     let t = text(label.to_owned())
-        .font(ty::mono_micro(k))
-        .color(k.c.text_faint);
+        .font(ty::group_label(k))
+        .color(theme.ink_faint);
     match w {
         Some(w) => row().w(w).child(t),
         None => row().grow(1.0).min_w(0.0).child(t),
@@ -154,6 +155,7 @@ fn header_cell(k: &Kit, label: &str, w: Option<f32>) -> El {
 
 /// Fixed column header rendered directly above the List View scroll viewport (outside `.scroll_edge_fade`).
 pub fn list_header(k: &Kit, layout: ListViewColumns) -> El {
+    let theme = tokens::active_theme();
     let mut header = row()
         .key("list-view-header")
         .w_full()
@@ -164,31 +166,32 @@ pub fn list_header(k: &Kit, layout: ListViewColumns) -> El {
         .pb(space::SM)
         .border_sides(
             [border::NONE, border::NONE, border::HAIRLINE, border::NONE],
-            k.c.border_muted,
+            theme.divider,
         )
         .child(el().w(THUMB_W).a11y_hidden())
-        .child(header_cell(k, "NAME", None));
+        .child(header_cell(k, "Name", None));
     if layout.show_camera {
-        header = header.child(header_cell(k, "CAMERA · LENS", None));
+        header = header.child(header_cell(k, "Camera · Lens", None));
     }
     header = header
-        .child(header_cell(k, "RATING", Some(layout.rating_w)))
-        .child(header_cell(k, "FLAG", Some(layout.flag_w)));
+        .child(header_cell(k, "Rating", Some(layout.rating_w)))
+        .child(header_cell(k, "Flag", Some(layout.flag_w)));
     if layout.show_tag {
-        header = header.child(header_cell(k, "TAG", Some(layout.tag_w)));
+        header = header.child(header_cell(k, "Tag", Some(layout.tag_w)));
     }
     if layout.show_edits {
-        header = header.child(header_cell(k, "EDITS", Some(layout.edits_w)));
+        header = header.child(header_cell(k, "Edits", Some(layout.edits_w)));
     }
     col()
         .key("list-view-header-wrap")
         .w_full()
         .px(space::HUD_X)
-        .fill(k.c.page)
+        .fill(theme.canvas_bg)
         .child(header)
 }
 
 fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
+    let theme = tokens::active_theme();
     let entry = &s.catalog.entries[idx];
     let active = s.catalog.active_index == Some(idx);
     let rating = entry.meta.rating;
@@ -217,9 +220,10 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
     let mut thumb = el()
         .w(THUMB_W)
         .h(THUMB_H)
-        .radius(k.radius.xs)
-        .fill(k.c.layer_01)
-        .border(border::HAIRLINE, k.c.border_muted);
+        .radius(theme.thumb_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.border);
     if let Some(px) = s.thumbnails.get(&entry.path) {
         thumb = thumb.pixels_fit(px, SurfaceFit::Fill);
     }
@@ -262,7 +266,6 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
     let press_path = entry_path.clone();
     let menu_path = entry_path;
 
-    let theme = tokens::active_theme();
     let mut r = row()
         .key(format!("list-row-{idx}"))
         .role("button")
@@ -290,7 +293,8 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
                 theme.divider
             },
         )
-        .child(thumb)
+        .mark(crate::ui::lighting::MARK_CONTROL)
+        .child(thumb.mark(crate::ui::lighting::MARK_FLAT))
         .child(
             row().grow(1.0).min_w(0.0).child(
                 text(&name)

@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 
 use darkrune_core::{ColorTag, CullFilter, CullFlag};
-use rune::{Color, El, ScrollPos, ScrollSource, SurfaceFit, TextStyle, col, el, icon, row, text};
+use rune::{Color, El, ScrollPos, ScrollSource, SurfaceFit, col, el, icon, row, text};
 use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
@@ -51,8 +51,8 @@ fn filmstrip_layout_metrics(bar_h: f32) -> FilmstripLayoutMetrics {
     let show_stars = clamped_h >= FILMSTRIP_STARS_MIN_H;
     let strip_py = if show_stars { space::SM } else { space::XS };
     // Card vertical chrome: padding (2*TIGHT=10) + active border (2*ACTIVE=3) + gap (XS=4) +
-    // filename line (14) + optional (XXS=2 + stars line 14) + 1pt bar top border margin.
-    let card_chrome_h = if show_stars { 50.0 } else { 32.0 };
+    // filename line (caption 16.5) + optional (XXS=2 + stars line mono_micro 14.5) + 1pt bar border.
+    let card_chrome_h = if show_stars { 52.0 } else { 35.0 };
     let preview_h = (body_h - strip_py * 2.0 - card_chrome_h).clamp(36.0, 140.0);
     let empty_h = size::THUMB_EMPTY_H.min((body_h - 16.0).max(40.0));
     FilmstripLayoutMetrics {
@@ -297,6 +297,7 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
                 .label(format!("Color tag {}", tag.label()))
                 .help(format!("Tag active photo: {}", tag.label()))
                 .checked(selected)
+                .focusable(true)
                 .size(size::COLOR_TAG_BTN, size::COLOR_TAG_BTN)
                 .center()
                 .radius(radius::circle(size::COLOR_TAG_BTN))
@@ -317,11 +318,13 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
                         Color::TRANSPARENT
                     },
                 )
+                .mark(crate::ui::lighting::MARK_CONTROL)
                 .child(
                     el().size(size::COLOR_TAG_DOT, size::COLOR_TAG_DOT)
                         .radius(radius::circle(size::COLOR_TAG_DOT))
                         .fill(fill_col)
                         .border(border::HAIRLINE, k.c.border_strong)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
                 .on_press_tx(move |s: &mut AppState, tx| {
@@ -520,6 +523,7 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
 }
 
 fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars: bool) -> El {
+    let theme = tokens::active_theme();
     let entry = &s.catalog.entries[idx];
     let active = s.catalog.active_index == Some(idx);
     let rejected = entry.meta.flag == CullFlag::Reject;
@@ -538,9 +542,10 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
     let mut preview = el()
         .w(size::THUMB_PREVIEW_W)
         .h(preview_h)
-        .radius(k.radius.sm)
-        .fill(k.c.layer_01)
-        .border(border::HAIRLINE, k.c.border_muted);
+        .radius(theme.thumb_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.border);
 
     if let Some(px) = s.thumbnails.get(&entry.path) {
         preview = preview.pixels_fit(px, SurfaceFit::Fill);
@@ -569,7 +574,8 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
                 .pin(Some(space::XS), None, None, Some(space::XS))
                 .px(space::XS)
                 .py(space::MICRO)
-                .radius(k.radius.xs)
+                .radius(theme.thumb_radius)
+                .continuous_corners()
                 .fill(color::hud_surface_strong(k))
                 .child(
                     text(format!("V{variant_count}"))
@@ -579,7 +585,6 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
         );
     }
 
-    let theme = tokens::active_theme();
     if picked || rejected {
         let (bg, glyph, fg) = if picked {
             (theme.green, &icons::CHECK, Color::WHITE)
@@ -597,19 +602,11 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
         );
     }
 
-    let card_caption = TextStyle {
-        line_height: 14.0,
-        ..ty::caption(k)
-    };
     let mut footer = col().w_full().gap(space::XXS).child(
         text(&name)
             .w_full()
-            .font(card_caption)
-            .color(if active {
-                k.c.text_base
-            } else {
-                k.c.text_muted
-            })
+            .font(ty::caption(k))
+            .color(if active { theme.ink } else { theme.ink_muted })
             .truncate_fade(),
     );
     if show_stars {
@@ -621,15 +618,12 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
                 el().key(format!("thumb-{idx}-star-{star}"))
                     .role("button")
                     .label(format!("Rate {name} {star} stars"))
+                    .focusable(true)
                     .px(space::MICRO)
                     .child(
                         text(if filled { "★" } else { "☆" })
-                            .font(card_caption)
-                            .color(if filled {
-                                k.c.warning.fg
-                            } else {
-                                k.c.text_faint
-                            }),
+                            .font(ty::mono_micro(k))
+                            .color(if filled { theme.amber } else { theme.ink_faint }),
                     )
                     .on_press_tx(move |s: &mut AppState, tx| {
                         if let Some(target) = resolve_catalog_index(s, &star_path, idx) {

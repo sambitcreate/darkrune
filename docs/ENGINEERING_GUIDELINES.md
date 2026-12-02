@@ -105,7 +105,29 @@ The embedded MCP server runs on the user's workstation and handles untrusted/pro
 
 ---
 
-## 6. PR Verification Checklist
+## 6. Ambient Image Lighting (`rune-light`) Surface Marking Contract
+
+Darkrune lights its UI chrome physically from the active photograph via `rune-light` (`crates/app/src/compositor.rs` + `crates/app/src/ui/lighting.rs`). Because Rune's `El::mark(u32)` inherits down to unmarked descendants and `instance_to_prim` culls nested `MARK_CARD` rects inside their parent card, **leaving a new slider, button, or input unmarked inside a card causes it to render completely flat (unlit)**.
+
+Every developer and agent adding or modifying chrome/sidebar UI MUST follow these rules:
+
+- **Prefer pre-marked `crate::ui` primitives:** Use `StudioSlider`, `SpectralSlider`, `EyeOpacitySlider`, `StudioButton`, `StudioIconButton`, `StudioSwitch`, `StudioSegmented`, `StudioBadge`, `StudioKeycap`, `HoverActionRow`, and `studio_disclosure_row` — all emit the right lighting marks automatically.
+- **Explicit marks on custom / raw `rune_kit` controls:**
+  - `MARK_CARD` — top-level floating studio cards (`studio_card`, `collapsible_section_card`).
+  - `MARK_CONTROL` — interactive rest-state controls inside cards or chrome: custom sliders, dropdowns, buttons, disclosure rows, segmented tracks, switch tracks, `TextInput`s, `Switch::new`, `Button::new`, `IconButton::new`, and clickable chips.
+  - `MARK_PILL` — elevated/active controls that sit proud of cards or tracks: primary CTAs, active radio/preset pills, sliding segmented thumbs, slider thumbs, switch thumbs, and top toolbar pills.
+  - `MARK_RAIL_TILE` / `MARK_THUMB` — vertical icon rail tiles and filmstrip/grid photo cards.
+  - `MARK_FLAT` — non-interactive inner sub-elements inside a marked control or card: slider progress fills, zero/default detent ticks, leading-edge bars, tiny color dots, recessed sub-panel containers that host lit chips inside them, and preview thumbnails inside cards.
+- **3-tier painter-order elevation (`PrimStack`):**
+  - `instance_to_prim` tracks the enclosing `Card` (`z = 0..7.5s`) and `Control` (`z = 7.5s..10.3s`), automatically elevating `Control` on top of `Card` and overlapping `Pill`/thumbs on top of `Control` (`10.3s..12.7s`) so inner controls never sink below their card or self-shadow.
+  - Gradient-only tracks (like `SpectralSlider`) MUST also carry a base `.fill(...)` behind `.linear_gradient(...)` so `rune-light` receives a single clean rounded-rect primitive rather than segmented slices.
+  - Transparent rest-state `Ghost` buttons (`fill.a < 0.06`) are skipped at rest and automatically catch light on hover/active fill.
+- **Automated CI enforcement:**
+  - `ui::lighting::tests::all_inspector_tabs_interactive_controls_emit_light_prims` renders all 8 inspector tabs (`Studio`, `Light`, `Color`, `Detail`, `Crop`, `Layers`, `Presets`, `Metadata`) with every section card and advanced disclosure expanded, and fails CI if any visible filled interactive control (`slider`, `switch`, `radio`, `checkbox`, `button`, `textbox`) inside a card emits no `Control`/`Pill` primitive or sinks below its card's top z.
+
+---
+
+## 7. PR Verification Checklist
 
 Run and verify all checks before merging:
 
@@ -116,15 +138,15 @@ cargo fmt --all --check
 # 2. Zero-warning lints across all crates & targets (single release profile)
 cargo clippy --workspace --all-targets --release -- -D warnings
 
-# 3. Full workspace test suite (core registry parity, GPU↔CPU parity, decode, MCP security, CLI, app)
+# 3. Full workspace test suite (core registry parity, GPU↔CPU parity, lighting coverage, decode, MCP security, CLI, app)
 cargo test --workspace --release
 ```
 
-For any UI, layout, theme, or shader change, also verify headless GPU renders across all scenes and confirm `0 overlapping elements` on macOS traffic lights (saving snapshots to `/tmp` or a scratch directory and removing them afterward):
+For any UI, layout, theme, or shader change, also verify headless GPU renders across all scenes (including `ambient-studio` and `ambient-light-mode`) and confirm `0 overlapping elements` on macOS traffic lights (saving snapshots to `/tmp` or a scratch directory and removing them afterward):
 
 ```bash
-for scene in default color tone-curve split filmstrip; do
+for scene in default color tone-curve split filmstrip ambient-studio ambient-light-mode; do
   cargo run --release -p darkrune -- --chrome --snap "/tmp/darkrune-${scene}.png" --scene "$scene"
 done
-rm -f /tmp/darkrune-{default,color,tone-curve,split,filmstrip}.png
+rm -f /tmp/darkrune-{default,color,tone-curve,split,filmstrip,ambient-studio,ambient-light-mode}.png
 ```

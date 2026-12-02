@@ -8,12 +8,14 @@ use darkrune_core::tool_presets::{
     curve_preset_patch, default_curve_presets_dir, levels_preset_patch,
     list_user_curve_presets_in_dir, save_user_curve_preset_in_dir,
 };
-use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{border, color, space, ty};
-use crate::widgets::advanced_disclosure_row;
+use crate::tokens::{self, size, space, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_PILL};
+use crate::ui::{StudioButton, StudioButtonVariant, studio_text_field_compact};
+use crate::widgets::{advanced_disclosure_row, apply_calm_pill_border};
 
 /// GUI state for the per-tool preset disclosures (one field on `AppState`).
 pub struct ToolPresetsUi {
@@ -41,30 +43,46 @@ fn pill(
     active: bool,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(format!("Apply preset {label}"))
-        .focusable(true)
-        .grow(1.0)
-        .min_w(0.0)
-        .px(space::MD)
-        .py(space::SM)
-        .radius(k.radius.sm)
-        .fill(color::pill_fill(k, active))
-        .hover(k.c.hover)
-        .border(border::HAIRLINE, color::pill_border(k, active))
-        .child(
-            text(label)
-                .font(ty::control_label_medium(k))
-                .color(if active {
-                    k.c.text_accent
-                } else {
-                    k.c.text_base
-                })
-                .truncate_fade(),
-        )
-        .on_press_tx(on_press)
+    let theme = tokens::active_theme();
+    apply_calm_pill_border(
+        row()
+            .key(key)
+            .role("button")
+            .label(format!("Apply preset {label}"))
+            .focusable(true)
+            .press_scale(0.97)
+            .grow(1.0)
+            .min_w(0.0)
+            .h(size::PILL_H)
+            .px(space::MD)
+            .items_center()
+            .radius(theme.pill_radius)
+            .continuous_corners()
+            .fill(if active {
+                theme.accent_soft
+            } else {
+                theme.recessed_bg
+            })
+            .hover(if active {
+                theme.accent_soft
+            } else {
+                theme.recessed_hover
+            })
+            .mark(if active { MARK_PILL } else { MARK_CONTROL })
+            .child(
+                text(label)
+                    .font(if active {
+                        ty::button_compact(k)
+                    } else {
+                        ty::button_compact_rest(k)
+                    })
+                    .color(if active { theme.accent } else { theme.ink })
+                    .truncate_fade(),
+            )
+            .on_press_tx(on_press),
+        theme,
+        active,
+    )
 }
 
 fn pill_grid(items: Vec<El>) -> El {
@@ -147,26 +165,48 @@ pub fn curve_presets_block(s: &AppState, k: &Kit) -> El {
             move |s, tx| s.apply_curve_preset_tx(&id, tx),
         ));
     }
+    let theme = tokens::active_theme();
     let save_row = row()
         .w_full()
         .items_center()
         .gap(space::XS)
         .child(
-            rune::el().grow(1.0).min_w(0.0).child(
-                TextInput::new(&ui.curve_name_edit)
-                    .placeholder("Save curve as…")
-                    .width(None)
-                    .on_edit(|s: &mut AppState| &mut s.tool_presets.curve_name_edit)
-                    .on_submit(|s: &mut AppState, tx| s.save_curve_preset_tx(tx))
-                    .build(k),
+            el().grow(1.0).min_w(0.0).child(
+                studio_text_field_compact(theme, "field-curve-preset-name").child(
+                    text_input(&ui.curve_name_edit, ty::control_label(k))
+                        .key("input-curve-preset-name")
+                        .role("textbox")
+                        .label("Curve preset name")
+                        .single_line()
+                        .truncate_fade()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .color(theme.ink)
+                        .placeholder("Save curve as…", theme.ink_faint)
+                        .caret(theme.ink, theme.accent_ring)
+                        .on_edit(|s: &mut AppState| &mut s.tool_presets.curve_name_edit)
+                        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx| match ev.key {
+                            Key::Enter => {
+                                s.save_curve_preset_tx(tx);
+                                true
+                            }
+                            Key::Escape => {
+                                s.tool_presets.curve_name_edit.focused = false;
+                                true
+                            }
+                            _ => false,
+                        }),
+                ),
             ),
         )
         .child(
-            Button::new("Save")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Save")
+                .key("btn-save-curve-preset")
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
                 .on_press_tx(|s: &mut AppState, tx| s.save_curve_preset_tx(tx))
-                .build(k),
+                .build(theme),
         );
     body = body.child(pill_grid(pills)).child(save_row);
     body

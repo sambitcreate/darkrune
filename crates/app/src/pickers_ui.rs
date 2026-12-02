@@ -11,7 +11,9 @@ use rune::{El, Tx, row, text};
 use rune_kit::Kit;
 
 use crate::state::{AppState, CurveChannel};
-use crate::tokens::{border, size, ty};
+use crate::tokens::{self, size, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_PILL};
+use crate::widgets::apply_calm_pill_border;
 
 /// Armed wave-3 picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +134,7 @@ pub fn picker_btn(
     target: PickTarget,
     on_press: fn(&mut AppState, &mut Tx),
 ) -> El {
+    let theme = tokens::active_theme();
     let armed = s.pickers.armed == Some(target);
     let (key, help) = match target {
         PickTarget::CurvePoint => (
@@ -139,31 +142,38 @@ pub fn picker_btn(
             "Pick Curve Point — click the photo to add a point on the active curve",
         ),
     };
-    row()
-        .key(key)
-        .role("button")
-        .label(help)
-        .help(help)
-        .focusable(true)
-        .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
-        .center()
-        .radius(k.radius.sm)
-        .fill(if armed { k.c.hover } else { k.c.bg_base })
-        .hover(k.c.hover)
-        .border(
-            border::HAIRLINE,
-            if armed {
-                k.c.border_focus
+    apply_calm_pill_border(
+        row()
+            .key(key)
+            .role("button")
+            .label(help)
+            .help(help)
+            .focusable(true)
+            .press_scale(0.94)
+            .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
+            .center()
+            .radius(theme.thumb_radius)
+            .continuous_corners()
+            .fill(if armed {
+                theme.accent_soft
             } else {
-                k.c.border_base
-            },
-        )
-        .child(text("◎").font(ty::mono_compact(k)).color(if armed {
-            k.c.text_accent
-        } else {
-            k.c.text_muted
-        }))
-        .on_press_tx(on_press)
+                theme.recessed_bg
+            })
+            .hover(if armed {
+                theme.accent_soft
+            } else {
+                theme.recessed_hover
+            })
+            .mark(if armed { MARK_PILL } else { MARK_CONTROL })
+            .child(text("◎").font(ty::mono_compact(k)).color(if armed {
+                theme.accent
+            } else {
+                theme.ink_muted
+            }))
+            .on_press_tx(on_press),
+        theme,
+        armed,
+    )
 }
 
 #[cfg(test)]

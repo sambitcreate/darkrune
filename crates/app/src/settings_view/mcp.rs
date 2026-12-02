@@ -6,14 +6,17 @@ use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, McpClientGuide};
 use crate::tokens::{border, size, space, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT};
 use crate::ui::{
     StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
-    StudioSegmented, StudioSwitch, StudioTheme, studio_card, studio_disclosure_row,
-    studio_hairline,
+    StudioSegmented, StudioSwitch, StudioTheme, studio_disclosure_row, studio_hairline,
 };
 use crate::widgets::info_badge;
 
-use super::{recessed_code_block, resolve_dr_binary_display, section_header};
+use super::{
+    recessed_code_block, resolve_dr_binary_display, section_header, settings_card,
+    soft_recessed_surface,
+};
 
 const PORT_PRESETS: [u16; 3] = [37420, 37421, 38080];
 
@@ -83,10 +86,12 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
         .px(6.0)
         .py(2.0)
         .radius(theme.thumb_radius)
+        .continuous_corners()
         .hover(theme.recessed_hover)
+        .mark(MARK_CONTROL)
         .child(
             text(endpoint)
-                .font(ty::mono_compact(k))
+                .font(ty::code_inline(k))
                 .color(theme.ink_muted),
         )
         .child(
@@ -159,7 +164,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
     };
 
     // Card 1: Hero Status & Controls
-    let mut hero_card = studio_card(theme, "settings-mcp-master").child(
+    let mut hero_card = settings_card(theme, "settings-mcp-master").child(
         row()
             .w_full()
             .items_center()
@@ -171,19 +176,14 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
                     .gap(space::CARD_GAP)
                     .min_w(0.0)
                     .shrink()
-                    .child(
-                        el().size(36.0, 36.0)
-                            .center()
-                            .radius(theme.control_radius)
-                            .continuous_corners()
-                            .fill(theme.recessed_bg)
-                            .border(border::HAIRLINE, theme.divider)
-                            .child(
-                                icon(&icons::MCP, size::ICON_LG)
-                                    .color(theme.ink)
-                                    .a11y_hidden(),
-                            ),
-                    )
+                    .child(soft_recessed_surface(
+                        theme,
+                        el().size(36.0, 36.0).center().child(
+                            icon(&icons::MCP, size::ICON_LG)
+                                .color(theme.ink)
+                                .a11y_hidden(),
+                        ),
+                    ))
                     .child(
                         col()
                             .gap(2.0)
@@ -195,7 +195,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
                                     .gap(space::SM)
                                     .child(
                                         text("Streamable HTTP Bridge")
-                                            .font(ty::control_label_medium(k))
+                                            .font(ty::section_header(k))
                                             .color(theme.ink),
                                     )
                                     .child(info_badge(
@@ -214,15 +214,16 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
         hero_card = hero_card.child(
             row()
                 .w_full()
-                .px(space::MD)
+                .px(space::LG)
                 .py(space::SM)
-                .radius(theme.pill_radius)
+                .radius(theme.control_radius)
                 .continuous_corners()
                 .fill(theme.danger_bg)
-                .border(border::HAIRLINE, theme.danger.alpha(0.45))
+                .border(border::HAIRLINE, theme.danger.alpha(0.28))
+                .mark(MARK_FLAT)
                 .child(
                     text(format!("Server error: {err}"))
-                        .font(ty::mono_compact(k))
+                        .font(ty::caption(k))
                         .color(theme.danger)
                         .wrap(),
                 ),
@@ -388,7 +389,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
         tier: "Settings · Agents",
     };
 
-    let mut connect_card = studio_card(theme, "settings-mcp-connect")
+    let mut connect_card = settings_card(theme, "settings-mcp-connect")
         .child(
             row()
                 .w_full()
@@ -406,7 +407,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
                         )
                         .child(
                             text("Quick Connect")
-                                .font(ty::control_label_medium(k))
+                                .font(ty::section_header(k))
                                 .color(theme.ink),
                         )
                         .child(info_badge(
@@ -440,7 +441,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
 
     col()
         .w_full()
-        .gap(space::CARD_GAP)
+        .gap(space::SETTINGS_CARD_GAP)
         .child(header)
         .child(hero_card)
         .child(connect_card)
@@ -491,28 +492,27 @@ fn tool_grid_summary(theme: &StudioTheme) -> El {
     ];
 
     let tool_tile = |name: &str, desc: &str| {
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .px(10.0)
-            .py(8.0)
-            .gap(2.0)
-            .radius(theme.pill_radius)
-            .continuous_corners()
-            .fill(theme.chrome_bg)
-            .border(border::HAIRLINE, theme.divider)
-            .child(
-                text(name)
-                    .font(ty::mono_compact(k))
-                    .color(theme.ink)
-                    .truncate_fade(),
-            )
-            .child(
-                text(desc)
-                    .font(ty::caption(k))
-                    .color(theme.ink_muted)
-                    .truncate_fade(),
-            )
+        soft_recessed_surface(
+            theme,
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .px(12.0)
+                .py(9.0)
+                .gap(2.0)
+                .child(
+                    text(name)
+                        .font(ty::code_inline(k))
+                        .color(theme.ink)
+                        .truncate_fade(),
+                )
+                .child(
+                    text(desc)
+                        .font(ty::caption(k))
+                        .color(theme.ink_muted)
+                        .truncate_fade(),
+                ),
+        )
     };
 
     let mut grid = col().w_full().gap(space::SM);

@@ -14,12 +14,16 @@ use darkrune_decode::contact_sheet::{
 use darkrune_decode::export_output::validate_logo_path;
 use darkrune_decode::{ExportFormat, ExportOptions};
 use rune::file_dialog::FileDialogOptions;
-use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune::{El, TextEdit, col, el, row, text, text_input};
+use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{self, border, color, size, space, ty, with_disabled_cursor};
-use crate::ui::{StudioSegment, StudioSegmented, StudioSlider, StudioSwitch, studio_hairline};
+use crate::tokens::{self, border, size, space, ty, with_disabled_cursor};
+use crate::ui::lighting::{MARK_CARD, MARK_CONTROL, MARK_PILL};
+use crate::ui::{
+    StudioButton, StudioButtonVariant, StudioSegment, StudioSegmented, StudioSlider, StudioSwitch,
+    studio_hairline, studio_text_field_compact,
+};
 
 /// Scaling segments: index `0` keeps each recipe's own size.
 const SCALE_SEGMENTS: [&str; 7] = [
@@ -124,6 +128,15 @@ impl ExportOutputUi {
             || self.scale_b.focused
             || self.print_distance.focused
             || self.print_ppi.focused
+    }
+
+    pub fn blur_all(&mut self) -> bool {
+        let had = self.any_focused();
+        self.scale_a.focused = false;
+        self.scale_b.focused = false;
+        self.print_distance.focused = false;
+        self.print_ppi.focused = false;
+        had
     }
 
     /// Parses the scaling fields (`None` keeps each recipe's own size).
@@ -251,13 +264,23 @@ fn value_input(
     placeholder: &str,
     pick: fn(&mut AppState) -> &mut TextEdit,
 ) -> El {
+    let theme = tokens::active_theme();
     el().w(96.0).child(
-        TextInput::new(edit)
-            .label(label)
-            .placeholder(placeholder)
-            .width(None)
-            .on_edit(pick)
-            .build(k),
+        studio_text_field_compact(theme, format!("export-input-field-{label}")).child(
+            text_input(edit, ty::mono_compact(k))
+                .key(format!("export-input-{label}"))
+                .role("textbox")
+                .label(label)
+                .single_line()
+                .truncate_fade()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .color(theme.ink)
+                .placeholder(placeholder, theme.ink_faint)
+                .caret(theme.ink, theme.accent_ring)
+                .on_edit(pick),
+        ),
     )
 }
 
@@ -289,14 +312,15 @@ fn scale_value_placeholder(mode: usize) -> (&'static str, &'static str) {
 }
 
 fn export_card(key: &'static str) -> El {
-    tokens::active_theme().apply_card_surface(
-        col()
-            .key(key)
-            .w_full()
-            .px(space::XXL)
-            .py(space::XL)
-            .gap(space::MD),
-    )
+    tokens::active_theme()
+        .apply_card_surface(
+            col()
+                .key(key)
+                .w_full()
+                .padding(space::SETTINGS_CARD_PAD)
+                .gap(space::MD),
+        )
+        .mark(MARK_CARD)
 }
 
 fn indexed_seg(
@@ -560,7 +584,11 @@ pub fn logo_card(s: &AppState, k: &Kit) -> El {
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "No logo selected".to_owned());
-    let mut pos_row = row().w_full().gap(space::XS);
+    let mut pos_row = row()
+        .role("radiogroup")
+        .label("Logo position")
+        .w_full()
+        .gap(space::XS);
     for pos in WatermarkPosition::ALL {
         let active = ui.logo_position == pos;
         pos_row = pos_row.child(
@@ -570,28 +598,39 @@ pub fn logo_card(s: &AppState, k: &Kit) -> El {
                 .label(format!("Logo position {}", pos.label()))
                 .checked(active)
                 .focusable(true)
+                .press_scale(0.97)
                 .grow(1.0)
                 .min_w(0.0)
                 .h(size::PILL_H)
                 .center()
-                .radius(k.radius.sm)
-                .fill(color::pill_fill(k, active))
-                .hover(k.c.hover)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if active {
+                    theme.accent_soft
+                } else {
+                    theme.recessed_bg
+                })
+                .hover(theme.recessed_hover)
                 .border(
+                    border::HAIRLINE,
                     if active {
-                        border::REGULAR
+                        theme.accent.alpha(0.45)
                     } else {
-                        border::HAIRLINE
+                        theme.border
                     },
-                    color::pill_border(k, active),
                 )
+                .mark(if active { MARK_PILL } else { MARK_CONTROL })
                 .child(
                     text(pos.label())
-                        .font(ty::section_header(k))
-                        .color(if active {
-                            k.c.text_accent
+                        .font(if active {
+                            ty::button_compact(k)
                         } else {
-                            k.c.text_muted
+                            ty::button_compact_rest(k)
+                        })
+                        .color(if active {
+                            theme.accent
+                        } else {
+                            theme.ink_muted
                         }),
                 )
                 .on_press(move |s: &mut AppState| {
@@ -607,14 +646,14 @@ pub fn logo_card(s: &AppState, k: &Kit) -> El {
     let mut path_col = col().gap(space::MICRO).min_w(0.0).shrink().child(
         text(path_label)
             .font(ty::mono_compact(k))
-            .color(k.c.text_muted)
+            .color(theme.ink_muted)
             .truncate_fade(),
     );
     if let Some(err) = logo_error {
         path_col = path_col.child(
             text(err)
                 .font(ty::caption(k))
-                .color(k.c.text_faint)
+                .color(theme.ink_faint)
                 .truncate_fade(),
         );
     }
@@ -628,11 +667,11 @@ pub fn logo_card(s: &AppState, k: &Kit) -> El {
                 .gap(space::MD)
                 .child(path_col)
                 .child(
-                    Button::new("Choose Logo…")
-                        .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Small)
+                    StudioButton::new("Choose Logo…")
+                        .variant(StudioButtonVariant::Secondary)
+                        .compact(true)
                         .on_press_tx(|_: &mut AppState, tx| choose_logo(tx))
-                        .build(k),
+                        .build(theme),
                 ),
         )
         .child(
@@ -864,17 +903,18 @@ pub fn contact_sheet_card(s: &AppState, k: &Kit) -> El {
                         ),
                 )
                 .child({
+                    let theme = tokens::active_theme();
                     let disabled = ui.sheet_busy || count == 0;
-                    let btn = Button::new(if ui.sheet_busy {
+                    let btn = StudioButton::new(if ui.sheet_busy {
                         "Rendering…"
                     } else {
                         "Export Contact Sheet…"
                     })
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
+                    .variant(StudioButtonVariant::Secondary)
+                    .compact(true)
                     .disabled(disabled)
                     .on_press_tx(|_: &mut AppState, tx| choose_contact_sheet_dest(tx))
-                    .build(k);
+                    .build(theme);
                     with_disabled_cursor(btn, disabled)
                 }),
         )

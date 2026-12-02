@@ -8,9 +8,13 @@ fn locked_defaults_match_style_lab_preset() {
     assert_eq!(cfg.roundness, CornerRoundness::Round);
     assert_eq!(cfg.card_surface, CardSurface::Shadow);
     assert_eq!(cfg.slider_style, SliderStyle::Capsule);
-    assert_eq!(cfg.canvas_mat, CanvasMat::Dark);
+    assert_eq!(cfg.canvas_mat, CanvasMat::MatchUi);
     assert_eq!(cfg.inspector_nav, InspectorNavStyle::Rail);
     assert_eq!(cfg.ambient_lighting, AmbientLightingMode::Balanced);
+    assert_eq!(cfg.ambient_shadows, AmbientShadowMode::Soft);
+    for mode in AmbientShadowMode::ALL {
+        assert_eq!(AmbientShadowMode::from_slug(mode.slug()), Some(mode));
+    }
     assert!(cfg.haptics);
     assert_eq!(cfg.preset_summary(), "Graphite · Round · Shadow · Capsule");
 }
@@ -64,6 +68,7 @@ fn atomic_merge_write_preserves_sibling_keys_and_roundtrips() {
         canvas_mat: CanvasMat::Neutral18,
         inspector_nav: InspectorNavStyle::Tabs,
         ambient_lighting: AmbientLightingMode::Studio,
+        ambient_shadows: AmbientShadowMode::Off,
         haptics: false,
     };
     custom.save_to(&path).expect("atomic merge save");
@@ -141,8 +146,8 @@ fn appearance_and_resolved_dark_invalidate_all_five_region_keys() {
     use crate::tokens::studio_theme;
     use crate::tokens::{self, size};
     use crate::ui::{
-        AccentPreset, AmbientLightingMode, CanvasMat, CardSurface, CornerRoundness,
-        InspectorNavStyle, SliderStyle, ThemeMode,
+        AccentPreset, AmbientLightingMode, AmbientShadowMode, CanvasMat, CardSurface,
+        CornerRoundness, InspectorNavStyle, SliderStyle, ThemeMode,
     };
     use rune::ChromeInsets;
 
@@ -172,7 +177,7 @@ fn appearance_and_resolved_dark_invalidate_all_five_region_keys() {
     let base_keys = snapshot_keys(&base);
 
     type AppearanceMutation = (&'static str, fn(&mut AppState));
-    let mutations: [AppearanceMutation; 9] = [
+    let mutations: [AppearanceMutation; 10] = [
         ("theme_mode -> Light", |s| {
             s.appearance.theme_mode = ThemeMode::Light;
         }),
@@ -196,6 +201,9 @@ fn appearance_and_resolved_dark_invalidate_all_five_region_keys() {
         }),
         ("ambient_lighting -> Studio", |s| {
             s.appearance.ambient_lighting = AmbientLightingMode::Studio;
+        }),
+        ("ambient_shadows -> Off", |s| {
+            s.appearance.ambient_shadows = AmbientShadowMode::Off;
         }),
         ("haptics -> false", |s| {
             s.appearance.haptics = false;

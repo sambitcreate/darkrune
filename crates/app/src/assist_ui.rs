@@ -18,11 +18,11 @@ use darkrune_core::cull_score::{CullScore, DEFAULT_REJECT_THRESHOLD, SharpnessVe
 use darkrune_core::dust::{DustOptions, dust_stamps, merge_dust_into_heal_spots};
 use darkrune_decode::cull_assist::{detect_dust_in_image, score_photos};
 use rune::{El, LiveRegion, Tx, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{self, border, color, space, ty};
-use crate::ui::StudioSwitch;
+use crate::tokens::{self, border, color, space, ty, with_disabled_cursor};
+use crate::ui::{StudioButton, StudioButtonVariant, StudioSwitch};
 
 /// GUI state for AI Review (one field on `AppState`).
 pub struct AssistUi {
@@ -71,15 +71,16 @@ pub fn sort_visible(s: &AppState, visible: Vec<usize>) -> Vec<usize> {
         .collect()
 }
 
-fn header_btn(label: String, disabled: bool) -> Button {
-    Button::new(label)
-        .variant(ButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
+fn header_btn(label: String, disabled: bool) -> StudioButton {
+    StudioButton::new(label)
+        .variant(StudioButtonVariant::Secondary)
+        .compact(true)
         .disabled(disabled)
 }
 
 /// Grid browser header switch: AI Review on/off.
 pub fn assist_header(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let label = if s.assist.computing {
         "Reviewing…".to_owned()
     } else {
@@ -89,7 +90,7 @@ pub fn assist_header(s: &AppState, k: &Kit) -> El {
         .key("grid-ai-review")
         .items_center()
         .gap(space::SM)
-        .child(text(label).font(ty::caption(k)).color(k.c.text_muted))
+        .child(text(label).font(ty::caption(k)).color(theme.ink_muted))
         .child(
             StudioSwitch::new(
                 "grid-ai-review-switch",
@@ -97,19 +98,21 @@ pub fn assist_header(s: &AppState, k: &Kit) -> El {
                 s.assist.enabled,
             )
             .on_toggle(|s: &mut AppState, tx| s.toggle_ai_review_tx(tx))
-            .build(tokens::active_theme()),
+            .build(theme),
         )
 }
 
 /// Second-row browser controls shown while AI Review is on: sort, auto-reject, undo.
-pub fn assist_actions(s: &AppState, k: &Kit) -> Option<El> {
+pub fn assist_actions(s: &AppState, _k: &Kit) -> Option<El> {
     if !s.assist.enabled {
         return None;
     }
+    let theme = tokens::active_theme();
+    let reject_disabled = s.assist.computing || s.assist.scores.is_empty();
     let mut r = row().key("grid-ai-actions").items_center().gap(space::SM);
     {
         r = r
-            .child(
+            .child(with_disabled_cursor(
                 header_btn(
                     if s.assist.sort_by_sharpness {
                         "Sort: Sharpness".to_owned()
@@ -122,21 +125,23 @@ pub fn assist_actions(s: &AppState, k: &Kit) -> Option<El> {
                     s.assist.sort_by_sharpness = !s.assist.sort_by_sharpness;
                     s.sync_window_state(tx);
                 })
-                .build(k),
-            )
-            .child(
+                .build(theme),
+                s.assist.computing,
+            ))
+            .child(with_disabled_cursor(
                 header_btn(
                     format!("Reject blurry < {:.0}", s.assist.reject_threshold),
-                    s.assist.computing || s.assist.scores.is_empty(),
+                    reject_disabled,
                 )
                 .on_press_tx(|s: &mut AppState, tx| s.auto_reject_blurry_tx(tx))
-                .build(k),
-            );
+                .build(theme),
+                reject_disabled,
+            ));
         if !s.assist.last_auto_reject.is_empty() {
             r = r.child(
                 header_btn("Undo reject".to_owned(), false)
                     .on_press_tx(|s: &mut AppState, tx| s.undo_auto_reject_tx(tx))
-                    .build(k),
+                    .build(theme),
             );
         }
     }
@@ -154,6 +159,7 @@ pub fn score_badge(s: &AppState, k: &Kit, idx: usize) -> Option<El> {
     if badges.is_empty() {
         return None;
     }
+    let theme = tokens::active_theme();
     let eff = score.effective_sharpness();
     let label = badges
         .iter()
@@ -178,43 +184,47 @@ pub fn score_badge(s: &AppState, k: &Kit, idx: usize) -> Option<El> {
             )
             .px(space::TIGHT)
             .py(space::MICRO)
-            .radius(k.radius.xs)
+            .radius(theme.thumb_radius)
+            .continuous_corners()
             .fill(color::hud_surface_strong(k))
             .border(
                 border::HAIRLINE,
                 if severe {
-                    k.c.border_focus
+                    theme.accent
                 } else {
-                    k.c.border_strong
+                    theme.border_strong
                 },
             )
-            .child(text(label).font(ty::mono_micro(k)).color(k.c.text_base)),
+            .child(text(label).font(ty::badge_label(k)).color(theme.ink)),
     )
 }
 
 /// Heal & Clone card row: "Remove Dust (⌥O)" and "Copy Dust → N".
-pub fn dust_row(s: &AppState, k: &Kit) -> El {
+pub fn dust_row(s: &AppState, _k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let dust_count = dust_stamps(&s.recipe.heal_spots).len();
     let targets = s.dust_copy_targets().len();
+    let copy_disabled = dust_count == 0 || targets == 0 || s.demo_mode;
     row()
         .key("heal-dust-row")
         .w_full()
         .gap(space::SM)
         .child(
-            Button::new("Remove Dust (⌥O)")
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Remove Dust (⌥O)")
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
                 .on_press_tx(|s: &mut AppState, tx| s.remove_dust_tx(tx))
-                .build(k),
+                .build(theme),
         )
-        .child(
-            Button::new(format!("Copy Dust → {targets}"))
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .disabled(dust_count == 0 || targets == 0 || s.demo_mode)
+        .child(with_disabled_cursor(
+            StudioButton::new(format!("Copy Dust → {targets}"))
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
+                .disabled(copy_disabled)
                 .on_press_tx(|s: &mut AppState, tx| s.copy_dust_to_visible_tx(tx))
-                .build(k),
-        )
+                .build(theme),
+            copy_disabled,
+        ))
 }
 
 /// Headless `--scene ai-review`: seeds display-only scores on the (non-file) demo catalog.

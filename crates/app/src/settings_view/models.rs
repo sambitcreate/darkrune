@@ -7,13 +7,14 @@ use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, ModelDownloadPhase};
 use crate::tokens::{border, radius, space, ty};
+use crate::ui::lighting::MARK_FLAT;
 use crate::ui::{
     StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
-    StudioSegmented, StudioSwitch, StudioTheme, studio_card, studio_card_padded, studio_hairline,
+    StudioSegmented, StudioSwitch, StudioTheme, studio_card_padded, studio_hairline,
 };
 use crate::widgets::info_badge;
 
-use super::{section_header, with_disabled_cursor};
+use super::{section_header, settings_card, soft_recessed_surface, with_disabled_cursor};
 
 pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
     let k = &theme.kit;
@@ -52,7 +53,7 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
     .on_select(|s, engine, tx| s.set_ai_engine_tx(engine, tx))
     .build(theme);
 
-    let engine_card = studio_card(theme, "settings-ai-engine-card")
+    let engine_card = settings_card(theme, "settings-ai-engine-card")
         .child(
             row()
                 .w_full()
@@ -65,7 +66,7 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
                         .gap(space::SM)
                         .child(
                             text("Active Segmentation Engine")
-                                .font(ty::control_label_medium(k))
+                                .font(ty::section_header(k))
                                 .color(theme.ink),
                         )
                         .child(info_badge(
@@ -116,7 +117,7 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
     let apple_vision_row = row()
         .key("settings-ai-model-apple-vision")
         .w_full()
-        .px(space::CARD_PAD)
+        .px(space::SETTINGS_CARD_PAD)
         .py(space::CARD_PAD)
         .items_center()
         .justify_between()
@@ -148,7 +149,7 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
                 )
                 .child(
                     text(s.ai_engine_summary.apple_vision_label.as_str())
-                        .font(ty::mono_micro(k))
+                        .font(ty::code_inline(k))
                         .color(theme.ink_faint),
                 ),
         )
@@ -160,13 +161,13 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
         .child(
             row()
                 .w_full()
-                .px(space::CARD_PAD)
-                .py(11.0)
+                .px(space::SETTINGS_CARD_PAD)
+                .py(14.0)
                 .items_center()
                 .justify_between()
                 .child(
                     text("Installed & Downloadable Models")
-                        .font(ty::control_label_medium(k))
+                        .font(ty::section_header(k))
                         .color(theme.ink),
                 )
                 .child(
@@ -195,15 +196,16 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
     let footer_bar = row()
         .key("settings-ai-footer-card")
         .w_full()
-        .px(space::CARD_PAD)
-        .py(10.0)
+        .px(space::SETTINGS_CARD_PAD)
+        .py(12.0)
         .items_center()
         .justify_between()
         .gap(space::CARD_GAP)
-        .fill(theme.chrome_bg)
+        .fill(theme.recessed_bg)
+        .mark(MARK_FLAT)
         .child(
             col()
-                .gap(1.0)
+                .gap(2.0)
                 .min_w(0.0)
                 .shrink()
                 .child(
@@ -213,7 +215,7 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
                 )
                 .child(
                     text(models_dir_display)
-                        .font(ty::mono_micro(k))
+                        .font(ty::code_inline(k))
                         .color(theme.ink_muted)
                         .truncate_fade(),
                 ),
@@ -246,7 +248,7 @@ pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
 
     col()
         .w_full()
-        .gap(space::CARD_GAP)
+        .gap(space::SETTINGS_CARD_GAP)
         .child(header)
         .child(engine_card)
         .child(grouped_card)
@@ -443,7 +445,7 @@ fn downloadable_model_row(
     let mut row_col = col()
         .key(row_key)
         .w_full()
-        .px(space::CARD_PAD)
+        .px(space::SETTINGS_CARD_PAD)
         .py(space::CARD_PAD)
         .gap(space::ROW_GAP)
         .child(
@@ -480,7 +482,7 @@ fn downloadable_model_row(
                         )
                         .child(
                             text(spec.hf_repo)
-                                .font(ty::mono_micro(k))
+                                .font(ty::code_inline(k))
                                 .color(theme.ink_faint)
                                 .truncate_fade(),
                         ),
@@ -490,25 +492,15 @@ fn downloadable_model_row(
 
     // Inline Meta SAM License acceptance bar
     if spec.requires_license_acceptance && !is_installed {
-        row_col = row_col.child(
+        let mut license_bar = soft_recessed_surface(
+            theme,
             row()
                 .w_full()
-                .px(space::MD)
-                .py(space::XS)
+                .px(space::LG)
+                .py(space::SM)
                 .items_center()
                 .justify_between()
                 .gap(space::ROW_GAP)
-                .radius(theme.pill_radius)
-                .continuous_corners()
-                .fill(theme.recessed_bg)
-                .border(
-                    border::HAIRLINE,
-                    if license_ok {
-                        theme.green.alpha(0.55)
-                    } else {
-                        theme.border_strong
-                    },
-                )
                 .child(
                     row()
                         .items_center()
@@ -535,10 +527,14 @@ fn downloadable_model_row(
                 )
                 .child(
                     text("facebookresearch/sam3")
-                        .font(ty::mono_micro(k))
+                        .font(ty::code_inline(k))
                         .color(theme.ink_faint),
                 ),
         );
+        if license_ok {
+            license_bar = license_bar.border(border::HAIRLINE, theme.green.alpha(0.45));
+        }
+        row_col = row_col.child(license_bar);
     }
 
     // Live download progress bar
@@ -551,15 +547,19 @@ fn downloadable_model_row(
             .w_full()
             .h(6.0)
             .radius(radius::circle(6.0))
+            .continuous_corners()
             .fill(theme.track_bg)
-            .clip_rounded(radius::circle(6.0));
+            .clip_rounded(radius::circle(6.0))
+            .mark(MARK_FLAT);
         if clamped_frac > 0.001 {
             progress_track = progress_track.child(
                 el().h(6.0)
                     .grow(clamped_frac)
                     .min_w(0.0)
                     .radius(radius::circle(6.0))
+                    .continuous_corners()
                     .fill(theme.accent)
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
@@ -571,15 +571,12 @@ fn downloadable_model_row(
                     .a11y_hidden(),
             );
         }
-        row_col = row_col.child(
+        row_col = row_col.child(soft_recessed_surface(
+            theme,
             col()
                 .w_full()
                 .gap(space::XS)
-                .padding(space::MD)
-                .radius(theme.pill_radius)
-                .continuous_corners()
-                .fill(theme.recessed_bg)
-                .border(border::HAIRLINE, theme.divider)
+                .padding(space::LG)
                 .child(
                     row()
                         .w_full()
@@ -608,11 +605,11 @@ fn downloadable_model_row(
                 .child(progress_track)
                 .child(
                     text(file_name.as_str())
-                        .font(ty::mono_micro(k))
+                        .font(ty::code_inline(k))
                         .color(theme.ink_faint)
                         .truncate_fade(),
                 ),
-        );
+        ));
     }
 
     // Error banner
@@ -620,13 +617,14 @@ fn downloadable_model_row(
         row_col = row_col.child(
             row()
                 .w_full()
-                .px(space::MD)
+                .px(space::LG)
                 .py(space::SM)
-                .radius(theme.pill_radius)
+                .radius(theme.control_radius)
                 .continuous_corners()
                 .fill(theme.danger_bg)
-                .border(border::HAIRLINE, theme.danger.alpha(0.45))
-                .child(text(err).font(ty::mono_micro(k)).color(theme.danger).wrap()),
+                .border(border::HAIRLINE, theme.danger.alpha(0.28))
+                .mark(MARK_FLAT)
+                .child(text(err).font(ty::caption(k)).color(theme.danger).wrap()),
         );
     }
 

@@ -5,7 +5,8 @@ use rune::{El, row, text};
 use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::ty;
+use crate::tokens::{self, space, ty};
+use crate::ui::lighting::MARK_CONTROL;
 
 /// `CMYK C0 M18 Y32 K22` label for an 8-bit sRGB probe sample.
 pub fn cmyk_label(rgb8: [u8; 3]) -> String {
@@ -15,6 +16,7 @@ pub fn cmyk_label(rgb8: [u8; 3]) -> String {
 
 /// Idle-footer toggle between `RGB · HSL · Lab` and `RGB · CMYK` readouts.
 pub fn readout_mode_toggle(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let label = if s.probe_cmyk {
         "RGB · CMYK"
     } else {
@@ -25,7 +27,14 @@ pub fn readout_mode_toggle(s: &AppState, k: &Kit) -> El {
         .role("button")
         .label("Toggle color probe readout between HSL · Lab and CMYK")
         .help("Click to switch the probe readout (HSL · Lab ↔ CMYK)")
-        .child(text(label).font(ty::mono_micro(k)).color(k.c.text_faint))
+        .focusable(true)
+        .px(space::XS)
+        .py(1.0)
+        .radius(theme.thumb_radius)
+        .continuous_corners()
+        .hover(theme.recessed_hover)
+        .mark(MARK_CONTROL)
+        .child(text(label).font(ty::mono_micro(k)).color(theme.ink_faint))
         .on_press(|s: &mut AppState| s.probe_cmyk = !s.probe_cmyk)
 }
 

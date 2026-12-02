@@ -3,12 +3,12 @@
 
 use std::rc::Rc;
 
-use rune::{El, Haptic, Spring, Tx, el, row, text};
+use rune::{Cursor, El, Haptic, Spring, Tx, el, row, text};
 
 use crate::state::AppState;
 use crate::tokens::{space, ty};
 use crate::ui::appearance::CardSurface;
-use crate::ui::lighting::{MARK_FLAT, MARK_PILL};
+use crate::ui::lighting::{MARK_CONTROL, MARK_PILL};
 use crate::ui::theme::StudioTheme;
 
 /// Single option inside a [`StudioSegmented`] control.
@@ -34,6 +34,7 @@ pub struct StudioSegmented<T: Copy + PartialEq + 'static> {
     compact: bool,
     equal_width: bool,
     full_width: bool,
+    disabled: bool,
     role: &'static str,
     aria_label: Option<String>,
     on_select: Option<SegSelectCallback<T>>,
@@ -48,6 +49,7 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
             compact: false,
             equal_width: true,
             full_width: false,
+            disabled: false,
             role: "radiogroup",
             aria_label: None,
             on_select: None,
@@ -72,6 +74,14 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
         self
     }
 
+    /// Disables pointer presses, hover states, and keyboard focus with `Cursor::NotAllowed`
+    /// and dimmed `0.48` opacity.
+    #[allow(dead_code)]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     /// Use `tablist` / `tab` ARIA semantics instead of `radiogroup` / `radio`.
     #[allow(clippy::wrong_self_convention)]
     pub fn as_tablist(mut self) -> Self {
@@ -91,9 +101,9 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
 
     pub fn build(self, theme: &StudioTheme) -> El {
         let k = &theme.kit;
-        let seg_h = if self.compact { 24.0 } else { 28.0 };
-        let px_seg = if self.compact { 8.0 } else { 11.0 };
-        let inner_r = (theme.control_radius - 2.0).max(2.0);
+        let seg_h = if self.compact { 24.0 } else { 30.0 };
+        let px_seg = if self.compact { 9.0 } else { 12.0 };
+        let inner_r = (theme.control_radius - 3.0).max(3.0);
         let pill_match_id = format!("{}-pill", self.group_key);
         let item_role = if self.role == "tablist" {
             "tab"
@@ -109,13 +119,16 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
             .items_center()
             .radius(theme.control_radius)
             .continuous_corners()
-            .mark(MARK_FLAT);
+            .mark(MARK_CONTROL);
 
         if self.full_width {
             track = track.w_full();
         }
         if let Some(lbl) = self.aria_label {
             track = track.label(lbl);
+        }
+        if self.disabled {
+            track = track.cursor(Cursor::NotAllowed).opacity(0.48);
         }
 
         track = match theme.cfg.card_surface {
@@ -128,15 +141,15 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
             }
         };
 
-        let label_font = if self.compact {
-            rune::TextStyle {
-                size: 11.0,
-                line_height: 15.0,
-                weight: 500.0,
-                ..k.ty.small_medium
-            }
+        let active_font = if self.compact {
+            ty::button_compact(k)
         } else {
             ty::control_label_medium(k)
+        };
+        let rest_font = if self.compact {
+            ty::button_compact_rest(k)
+        } else {
+            ty::control_label(k)
         };
 
         for (idx, seg) in self.segments.into_iter().enumerate() {
@@ -153,15 +166,18 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
                 .gap(space::XS)
                 .px(px_seg);
             if !seg.label.is_empty() {
-                label_row = label_row.child(text(seg.label).font(label_font).color(fg));
+                label_row = label_row.child(
+                    text(seg.label)
+                        .font(if is_active { active_font } else { rest_font })
+                        .color(fg),
+                );
             }
 
             let mut seg_el = row()
                 .key(format!("{}-seg-{idx}", self.group_key))
                 .role(item_role)
                 .checked(is_active)
-                .focusable(true)
-                .press_scale(0.98)
+                .focusable(!self.disabled)
                 .h(seg_h)
                 .center()
                 .radius(inner_r)
@@ -173,8 +189,13 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
             if self.equal_width {
                 seg_el = seg_el.grow(1.0).min_w(0.0);
             }
-            if !is_active {
-                seg_el = seg_el.hover(theme.recessed_hover.alpha(0.65));
+            if self.disabled {
+                seg_el = seg_el.cursor(Cursor::NotAllowed);
+            } else {
+                seg_el = seg_el.press_scale(0.98);
+                if !is_active {
+                    seg_el = seg_el.hover(theme.recessed_hover.alpha(0.65));
+                }
             }
 
             if is_active {
@@ -194,7 +215,9 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
 
             seg_el = seg_el.child(label_row);
 
-            if let Some(cb) = self.on_select.clone() {
+            if !self.disabled
+                && let Some(cb) = self.on_select.clone()
+            {
                 let val = seg.value;
                 seg_el = seg_el.on_press_tx(move |s: &mut AppState, tx| {
                     if s.appearance.haptics {

@@ -13,11 +13,10 @@ use darkrune_core::{
     linear_to_srgb, temperature_to_kelvin,
 };
 use rune::{
-    Color, Cursor, Drag, El, Haptic, Icon, LineCap, Phase, Shape, Tx, col, el, icon, row, text,
+    Color, Cursor, Drag, El, Haptic, Icon, Key, KeyEvent, LineCap, Phase, Shape, Tx, col, el, icon,
+    row, text, text_input,
 };
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Switch, TextInput,
-};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::capsule_slider::capsule_slider_el;
@@ -30,10 +29,13 @@ use crate::state::{
     LevelsChannel, descriptor_default, descriptor_range, scalar_default, scalar_range,
 };
 use crate::tokens::{self, border, color, radius, size, space, ty};
+use crate::ui::appearance::CardSurface;
+use crate::ui::lighting::{MARK_CARD, MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
     ICON_EDIT_PENCIL, ICON_PLUS, ICON_SUN, InspectorNavStyle, RailItem, SpectralSlider,
-    StudioSegment, StudioSegmented, StudioSlider, VERTICAL_RAIL_W, VerticalIconRail,
-    collapsible_studio_card, studio_card, studio_disclosure_row,
+    StudioButton, StudioButtonVariant, StudioIconButton, StudioSegment, StudioSegmented,
+    StudioSlider, StudioSwitch, StudioTheme, VERTICAL_RAIL_W, VerticalIconRail,
+    collapsible_studio_card, studio_card, studio_disclosure_row, studio_text_field_compact,
 };
 use crate::workspace_actions::workspace_icon;
 use crate::workspace_state::ActiveInspectorPanel;
@@ -153,6 +155,7 @@ pub fn studio_mini_histogram(s: &AppState, k: &Kit) -> El {
                 )
                 .hover(theme.recessed_hover)
                 .help("Toggle Exposure & Shadow Clipping Warning (⌘E)")
+                .mark(MARK_CONTROL)
                 .child(text(label).font(ty::mono_micro(k)).color(fg))
                 .on_press_tx(|s: &mut AppState, tx| s.toggle_exposure_warning_tx(tx))
         };
@@ -174,7 +177,9 @@ pub fn studio_mini_histogram(s: &AppState, k: &Kit) -> El {
         .items_center()
         .gap(space::XS)
         .radius(theme.thumb_radius)
+        .continuous_corners()
         .hover(theme.recessed_hover)
+        .mark(MARK_CONTROL)
         .help("Click to expand or collapse the live RGB waveform scope")
         .child(
             text(if scope_open { "Scope ▾" } else { "Scope ▸" })
@@ -218,13 +223,9 @@ pub fn studio_mini_histogram(s: &AppState, k: &Kit) -> El {
                 )),
         );
 
-    let mut container = col()
-        .key("studio-mini-histogram")
-        .w_full()
-        .radius(theme.card_radius)
-        .continuous_corners()
-        .fill(theme.card_bg)
-        .border(border::HAIRLINE, theme.border)
+    let mut container = theme
+        .apply_card_surface(col().key("studio-mini-histogram").w_full())
+        .mark(MARK_CARD)
         .child(header_strip);
 
     if scope_open {
@@ -287,6 +288,7 @@ pub fn studio_mini_histogram(s: &AppState, k: &Kit) -> El {
                     .continuous_corners()
                     .fill(theme.recessed_bg)
                     .border(border::HAIRLINE, theme.divider)
+                    .mark(MARK_FLAT)
                     .shape(shape)
             },
         );
@@ -317,17 +319,13 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
         theme.ink_muted
     };
 
-    let pin_btn = IconButton::new(&icons::SELECT_ELEMENT)
-        .variant(if s.readout_picker_active {
-            IconButtonVariant::Contrast
-        } else {
-            IconButtonVariant::GhostMuted
-        })
-        .control_size(ControlSize::Mini)
-        .label("Pin Color Readout Marker")
+    let pin_btn = StudioIconButton::new(&icons::SELECT_ELEMENT, "Pin Color Readout Marker")
+        .variant(StudioButtonVariant::Ghost)
+        .active(s.readout_picker_active)
+        .size_pt(size::MINI_AUTO_BTN, size::ICON_SM)
         .help("Click photo to pin live graded RGB/Lab readout markers (#1–#4)")
         .on_press_tx(|s: &mut AppState, tx| s.toggle_readout_picker_tx(tx))
-        .build(k);
+        .build(theme);
 
     let hist_tip = InfoTip {
         title: "RGB & Luma Histogram",
@@ -345,6 +343,7 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             .px(space::XS)
             .py(1.0)
             .radius(theme.thumb_radius)
+            .continuous_corners()
             .fill(if clip_warn_on {
                 fg.alpha(0.14)
             } else {
@@ -352,6 +351,7 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             })
             .hover(theme.recessed_hover)
             .help("Toggle Exposure & Shadow Clipping Warning (⌘E)")
+            .mark(MARK_CONTROL)
             .child(text(label).font(ty::mono_compact(k)).color(fg))
             .on_press_tx(|s: &mut AppState, tx| s.toggle_exposure_warning_tx(tx))
     };
@@ -365,9 +365,9 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
                 .items_center()
                 .gap(space::SM)
                 .child(
-                    text("HISTOGRAM")
+                    text("Histogram")
                         .font(ty::section_header(k))
-                        .color(theme.ink_muted),
+                        .color(theme.ink),
                 )
                 .child(info_badge(
                     k,
@@ -448,10 +448,11 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             el().key("histogram-canvas")
                 .w_full()
                 .h(h)
-                .radius(theme.pill_radius)
+                .radius(theme.control_radius)
                 .continuous_corners()
                 .fill(theme.recessed_bg)
                 .border(border::HAIRLINE, theme.divider)
+                .mark(MARK_FLAT)
                 .shape(shape)
         },
     );
@@ -461,22 +462,16 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
         let swatch = el()
             .size(size::PROBE_SWATCH, size::PROBE_SWATCH)
             .radius(radius::PROBE_SWATCH)
+            .continuous_corners()
             .fill(tokens::srgb(
                 c.rgb8[0] as f32 / 255.0,
                 c.rgb8[1] as f32 / 255.0,
                 c.rgb8[2] as f32 / 255.0,
             ))
             .border(border::HAIRLINE, theme.border_strong)
+            .mark(MARK_FLAT)
             .a11y_hidden();
-        let probe_font = if w < 305.0 {
-            rune::TextStyle {
-                size: 9.5,
-                line_height: 14.0,
-                ..ty::mono_probe(k)
-            }
-        } else {
-            ty::mono_probe(k)
-        };
+        let probe_font = ty::mono_probe(k);
         let secondary_readout = if s.probe_cmyk {
             crate::color_probe::cmyk_label(c.rgb8)
         } else {
@@ -555,12 +550,14 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             let swatch = el()
                 .size(size::PROBE_SWATCH, size::PROBE_SWATCH)
                 .radius(radius::PROBE_SWATCH)
+                .continuous_corners()
                 .fill(tokens::srgb(
                     live.rgb8[0] as f32 / 255.0,
                     live.rgb8[1] as f32 / 255.0,
                     live.rgb8[2] as f32 / 255.0,
                 ))
-                .border(border::HAIRLINE, k.c.border_strong)
+                .border(border::HAIRLINE, theme.border_strong)
+                .mark(MARK_FLAT)
                 .a11y_hidden();
             let pin_row = row()
                 .key(format!("pin-readout-row-{idx}"))
@@ -689,20 +686,45 @@ pub(crate) fn collapsible_section_card(
     )
 }
 
+/// Applies a calm, surface-aware border to recessed/active inspector pills so Shadow mode
+/// avoids noisy box-in-box hairlines while Outline and Filled modes stay crisp.
+#[inline]
+pub(crate) fn apply_calm_pill_border(el: El, theme: &StudioTheme, active: bool) -> El {
+    let border_spec = if active {
+        match theme.cfg.card_surface {
+            CardSurface::Outline => Some((border::REGULAR, theme.accent.alpha(0.55))),
+            CardSurface::Filled | CardSurface::Shadow => {
+                Some((border::HAIRLINE, theme.accent.alpha(0.38)))
+            }
+        }
+    } else {
+        match theme.cfg.card_surface {
+            CardSurface::Shadow => None,
+            CardSurface::Filled => Some((border::HAIRLINE, theme.divider)),
+            CardSurface::Outline => Some((border::HAIRLINE, theme.border_strong)),
+        }
+    };
+    if let Some((bw, bc)) = border_spec {
+        el.border(bw, bc)
+    } else {
+        el
+    }
+}
+
 pub(crate) fn mini_reset_btn(
-    k: &Kit,
+    _k: &Kit,
     label: &'static str,
     disabled: bool,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    IconButton::new(&icons::OUTLINE_RESET)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Mini)
-        .label(label)
-        .help(label)
+    let theme = tokens::active_theme();
+    StudioIconButton::new(&icons::OUTLINE_RESET, label)
+        .variant(StudioButtonVariant::Ghost)
+        .size_pt(size::MINI_AUTO_BTN, size::ICON_SM)
         .disabled(disabled)
+        .help(label)
         .on_press_tx(on_press)
-        .build(k)
+        .build(theme)
 }
 
 /// Capture One-style compact `A` (Auto) pill button for tool card headers.
@@ -713,27 +735,31 @@ fn mini_auto_btn(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let theme = tokens::active_theme();
-    row()
-        .key(key)
-        .role("button")
-        .label(help)
-        .help(help)
-        .focusable(true)
-        .press_scale(0.94)
-        .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
-        .center()
-        .radius(theme.thumb_radius)
-        .continuous_corners()
-        .fill(theme.recessed_bg)
-        .hover(theme.recessed_hover)
-        .border(border::HAIRLINE, theme.border)
-        .child(text("A").font(ty::mono_compact(k)).color(theme.ink_muted))
-        .on_press_tx(move |s: &mut AppState, tx| {
-            if s.appearance.haptics {
-                tx.haptic(Haptic::Selection);
-            }
-            on_press(s, tx);
-        })
+    apply_calm_pill_border(
+        row()
+            .key(key)
+            .role("button")
+            .label(help)
+            .help(help)
+            .focusable(true)
+            .press_scale(0.94)
+            .size(size::MINI_AUTO_BTN, size::MINI_AUTO_BTN)
+            .center()
+            .radius(theme.thumb_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg)
+            .hover(theme.recessed_hover)
+            .mark(MARK_CONTROL)
+            .child(text("A").font(ty::badge_label(k)).color(theme.ink_muted))
+            .on_press_tx(move |s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(Haptic::Selection);
+                }
+                on_press(s, tx);
+            }),
+        theme,
+        false,
+    )
 }
 
 /// Unified Studio photographic slider adapting live to `SliderStyle` (`Capsule`, `Paddle`, `ThinRing`).
@@ -904,13 +930,16 @@ pub(crate) fn levels_section(s: &AppState, k: &Kit) -> El {
             k.c.text_accent,
         );
 
+    let theme = tokens::active_theme();
     let strip = el()
         .key("levels-strip")
         .w(w)
         .h(h)
-        .radius(k.radius.sm)
-        .fill(k.c.bg_deep)
-        .border(border::HAIRLINE, k.c.border_base)
+        .radius(theme.control_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.divider)
+        .mark(MARK_FLAT)
         .shape(shape);
 
     // Channel switcher (`RGB | R | G | B`) with active dot and per-channel modified cue.
@@ -924,53 +953,62 @@ pub(crate) fn levels_section(s: &AppState, k: &Kit) -> El {
         let active = ch_opt == active_ch;
         let ch_modified = ch_opt.is_modified(&lv_all);
         let dot_col = levels_channel_dot(ch_opt, k);
-        let mut pill = row()
-            .key(format!("lvl-ch-{}", ch_opt.short_label()))
-            .role("radio")
-            .label(format!("{} levels channel", ch_opt.label()))
-            .checked(active)
-            .focusable(true)
-            .grow(1.0)
-            .min_w(0.0)
-            .h(size::PILL_H)
-            .center()
-            .gap(space::TIGHT)
-            .radius(k.radius.sm)
-            .fill(color::pill_fill(k, active))
-            .hover(k.c.hover)
-            .border(
-                if active {
-                    border::REGULAR
+        let mut pill = apply_calm_pill_border(
+            row()
+                .key(format!("lvl-ch-{}", ch_opt.short_label()))
+                .role("radio")
+                .label(format!("{} levels channel", ch_opt.label()))
+                .checked(active)
+                .focusable(true)
+                .press_scale(0.97)
+                .grow(1.0)
+                .min_w(0.0)
+                .h(size::PILL_H)
+                .center()
+                .gap(space::TIGHT)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if active {
+                    theme.accent_soft
                 } else {
-                    border::HAIRLINE
-                },
-                if active {
-                    k.c.border_strong
+                    theme.recessed_bg
+                })
+                .hover(if active {
+                    theme.accent_soft
                 } else {
-                    k.c.border_muted
-                },
-            )
-            .child(
-                el().size(size::CHANNEL_DOT, size::CHANNEL_DOT)
-                    .radius(radius::circle(size::CHANNEL_DOT))
-                    .fill(dot_col)
-                    .a11y_hidden(),
-            )
-            .child(
-                text(ch_opt.short_label())
-                    .font(ty::section_header(k))
-                    .color(if active {
-                        k.c.text_base
-                    } else {
-                        k.c.text_muted
-                    }),
-            );
+                    theme.recessed_hover
+                })
+                .mark(if active { MARK_PILL } else { MARK_CONTROL })
+                .child(
+                    el().size(size::CHANNEL_DOT, size::CHANNEL_DOT)
+                        .radius(radius::circle(size::CHANNEL_DOT))
+                        .fill(dot_col)
+                        .mark(MARK_FLAT)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(ch_opt.short_label())
+                        .font(if active {
+                            ty::button_compact(k)
+                        } else {
+                            ty::button_compact_rest(k)
+                        })
+                        .color(if active {
+                            theme.accent
+                        } else {
+                            theme.ink_muted
+                        }),
+                ),
+            theme,
+            active,
+        );
         if ch_modified {
             pill = pill.child(
                 el().pin(Some(space::XL), None, Some(space::XL), Some(space::MICRO))
                     .h(space::XXS)
                     .radius(space::MICRO)
                     .fill(color::levels_modified_bar())
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
@@ -1087,7 +1125,7 @@ pub(crate) fn levels_section(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-levels",
-        "LEVELS",
+        "Levels",
         s.levels_open,
         !lv_all.is_identity(),
         |s| s.toggle_tool_card_open(ToolCardId::Levels),
@@ -1217,9 +1255,11 @@ pub(crate) fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
         .label(format!("{} tone curve graph", active_ch.label()))
         .w(cw)
         .h(ch)
-        .radius(k.radius.md)
-        .fill(k.c.bg_deep)
-        .border(border::HAIRLINE, k.c.border_base)
+        .radius(theme.control_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.divider)
+        .mark(MARK_FLAT)
         .cursor(Cursor::Crosshair)
         .child(plot_layer)
         .on_drag(move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
@@ -1396,50 +1436,58 @@ pub(crate) fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
     for ch_opt in CurveChannel::ALL {
         let active = ch_opt == active_ch;
         let dot_col = channel_color(ch_opt, k);
-        let pill = row()
-            .key(format!("curve-ch-{}", ch_opt.short_label()))
-            .role("radio")
-            .label(format!("{} curve channel", ch_opt.label()))
-            .checked(active)
-            .focusable(true)
-            .items_center()
-            .gap(space::XS)
-            .h(size::PILL_H)
-            .px(space::SM)
-            .radius(k.radius.sm)
-            .fill(color::pill_fill(k, active))
-            .hover(k.c.hover)
-            .border(
-                if active {
-                    border::REGULAR
+        let pill = apply_calm_pill_border(
+            row()
+                .key(format!("curve-ch-{}", ch_opt.short_label()))
+                .role("radio")
+                .label(format!("{} curve channel", ch_opt.label()))
+                .checked(active)
+                .focusable(true)
+                .press_scale(0.97)
+                .items_center()
+                .gap(space::XS)
+                .h(size::PILL_H)
+                .px(space::SM)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if active {
+                    theme.accent_soft
                 } else {
-                    border::HAIRLINE
-                },
-                if active {
-                    k.c.border_strong
+                    theme.recessed_bg
+                })
+                .hover(if active {
+                    theme.accent_soft
                 } else {
-                    k.c.border_muted
-                },
-            )
-            .child(
-                el().size(size::CHANNEL_DOT, size::CHANNEL_DOT)
-                    .radius(radius::circle(size::CHANNEL_DOT))
-                    .fill(dot_col)
-                    .a11y_hidden(),
-            )
-            .child(
-                text(ch_opt.short_label())
-                    .font(ty::section_header(k))
-                    .color(if active {
-                        k.c.text_base
-                    } else {
-                        k.c.text_muted
-                    }),
-            )
-            .on_press(move |s: &mut AppState| {
-                s.curve_channel = ch_opt;
-                s.dragging_curve_pt = None;
-            });
+                    theme.recessed_hover
+                })
+                .mark(if active { MARK_PILL } else { MARK_CONTROL })
+                .child(
+                    el().size(size::CHANNEL_DOT, size::CHANNEL_DOT)
+                        .radius(radius::circle(size::CHANNEL_DOT))
+                        .fill(dot_col)
+                        .mark(MARK_FLAT)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(ch_opt.short_label())
+                        .font(if active {
+                            ty::button_compact(k)
+                        } else {
+                            ty::button_compact_rest(k)
+                        })
+                        .color(if active {
+                            theme.accent
+                        } else {
+                            theme.ink_muted
+                        }),
+                ),
+            theme,
+            active,
+        )
+        .on_press(move |s: &mut AppState| {
+            s.curve_channel = ch_opt;
+            s.dragging_curve_pt = None;
+        });
         ch_row = ch_row.child(pill);
     }
 
@@ -1481,7 +1529,7 @@ pub(crate) fn tone_curve_editor(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-tone-curve",
-        "TONE CURVE",
+        "Tone Curve",
         s.curve_open,
         any_curve_modified,
         |s| s.toggle_tool_card_open(ToolCardId::ToneCurve),
@@ -1631,6 +1679,7 @@ fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
     let modified = !wheel.is_neutral();
     let disc = color_wheel_disc(k, slot, wheel, diameter);
 
+    let theme = tokens::active_theme();
     let title_btn = row()
         .role("button")
         .label(format!("Reset {} wheel", slot.title()))
@@ -1640,12 +1689,12 @@ fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
         .gap(space::XS)
         .child(
             text(slot.title())
-                .font(ty::section_header(k))
-                .color(if modified {
-                    k.c.text_base
+                .font(if modified {
+                    ty::control_label_medium(k)
                 } else {
-                    k.c.text_muted
+                    ty::group_label(k)
                 })
+                .color(if modified { theme.ink } else { theme.ink_muted })
                 .truncate_fade(),
         )
         .on_press_tx(move |s: &mut AppState, tx| {
@@ -1831,7 +1880,7 @@ pub(crate) fn color_wheels_section(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-color-wheels",
-        "COLOR BALANCE",
+        "Color Balance",
         s.color_balance_open,
         !all_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::ColorBalance),
@@ -1993,17 +2042,17 @@ pub(crate) fn bw_section(s: &AppState, k: &Kit) -> El {
         }
     }
 
-    let enable_sw = Switch::new(bw.enabled)
-        .label("Enable Black & White")
-        .hide_label()
-        .on_toggle_tx(|s: &mut AppState, tx| {
+    let theme = tokens::active_theme();
+    let enable_sw = StudioSwitch::new("sw-bw-enabled", "Enable Black & White", bw.enabled)
+        .compact(true)
+        .on_toggle(|s: &mut AppState, tx| {
             let next_on = !s.recipe.bw.enabled;
             if next_on {
                 s.bw_open = true;
             }
             s.update_slider_tx(true, tx, |rec| rec.bw.enabled = next_on);
         })
-        .build(k);
+        .build(theme);
 
     let reset = mini_reset_btn(k, "Reset Black & White", bw.is_neutral(), |s, tx| {
         s.update_slider_tx(true, tx, |rec| rec.bw = BlackAndWhiteParams::default());
@@ -2018,7 +2067,7 @@ pub(crate) fn bw_section(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-bw",
-        "BLACK & WHITE",
+        "Black & White",
         s.bw_open,
         !bw.is_neutral(),
         |s| s.toggle_tool_card_open(ToolCardId::BlackAndWhite),
@@ -2059,6 +2108,7 @@ fn color_editor_basic_body(s: &AppState, k: &Kit) -> El {
         .justify_between()
         .items_center();
 
+    let theme = tokens::active_theme();
     for (i, &band_name) in HSL_BAND_NAMES.iter().enumerate().take(HSL_BAND_COUNT) {
         let selected = i == active_idx;
         let modified = !s.recipe.hsl[i].is_neutral();
@@ -2079,11 +2129,11 @@ fn color_editor_basic_body(s: &AppState, k: &Kit) -> El {
                     .center()
                     .radius(radius::circle(size::SWATCH_RING))
                     .fill(if selected {
-                        k.c.layer_03
+                        theme.accent_soft
                     } else {
                         Color::TRANSPARENT
                     })
-                    .hover(k.c.hover)
+                    .hover(theme.recessed_hover)
                     .border(
                         if selected {
                             border::ACTIVE
@@ -2091,16 +2141,18 @@ fn color_editor_basic_body(s: &AppState, k: &Kit) -> El {
                             border::HAIRLINE
                         },
                         if selected {
-                            k.c.border_focus
+                            theme.accent.alpha(0.55)
                         } else {
                             Color::TRANSPARENT
                         },
                     )
+                    .mark(if selected { MARK_PILL } else { MARK_CONTROL })
                     .child(
                         el().size(size::SWATCH_DOT, size::SWATCH_DOT)
                             .radius(radius::circle(size::SWATCH_DOT))
                             .fill(swatch_col)
                             .border(border::HAIRLINE, color::swatch_rim(k))
+                            .mark(MARK_FLAT)
                             .a11y_hidden(),
                     ),
             )
@@ -2108,10 +2160,11 @@ fn color_editor_basic_body(s: &AppState, k: &Kit) -> El {
                 el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                     .radius(radius::circle(size::MODIFIED_DOT))
                     .fill(if modified {
-                        k.c.text_accent
+                        theme.accent
                     } else {
                         Color::TRANSPARENT
                     })
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             )
             .on_press(move |s: &mut AppState| {
@@ -2202,6 +2255,7 @@ fn color_editor_basic_body(s: &AppState, k: &Kit) -> El {
 /// Advanced Color Editor body (tab 2: 4 custom slices, eyedropper picker, View Range,
 /// Uniformity, and Hue/Sat/Lightness adjustments).
 fn color_editor_advanced_body(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let idx = s.selected_color_slice.min(ADVANCED_COLOR_SLICE_COUNT - 1);
     let slice = s.recipe.advanced_color[idx].sanitized();
     let viewing_range = s.camera.view_color_range == idx as i32;
@@ -2216,54 +2270,63 @@ fn color_editor_advanced_body(s: &AppState, k: &Kit) -> El {
         let sl = s.recipe.advanced_color[i].sanitized();
         let selected = i == idx;
         let dot_col = target_swatch_color(sl.target_hue, sl.target_sat, 0.90);
-        let mut pill = row()
-            .key(format!("adv-slice-{i}"))
-            .role("radio")
-            .label(format!("Color slice {}", i + 1))
-            .checked(selected)
-            .focusable(true)
-            .grow(1.0)
-            .min_w(0.0)
-            .h(size::PILL_H)
-            .center()
-            .gap(space::TIGHT)
-            .radius(k.radius.sm)
-            .fill(color::pill_fill(k, selected))
-            .hover(k.c.hover)
-            .border(
-                if selected {
-                    border::REGULAR
+        let mut pill = apply_calm_pill_border(
+            row()
+                .key(format!("adv-slice-{i}"))
+                .role("radio")
+                .label(format!("Color slice {}", i + 1))
+                .checked(selected)
+                .focusable(true)
+                .press_scale(0.97)
+                .grow(1.0)
+                .min_w(0.0)
+                .h(size::PILL_H)
+                .center()
+                .gap(space::TIGHT)
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if selected {
+                    theme.accent_soft
                 } else {
-                    border::HAIRLINE
-                },
-                if selected {
-                    k.c.border_strong
+                    theme.recessed_bg
+                })
+                .hover(if selected {
+                    theme.accent_soft
                 } else {
-                    k.c.border_muted
-                },
-            )
-            .child(
-                el().size(size::CHANNEL_DOT, size::CHANNEL_DOT)
-                    .radius(radius::circle(size::CHANNEL_DOT))
-                    .fill(dot_col)
-                    .border(border::HAIRLINE, color::swatch_rim(k))
-                    .a11y_hidden(),
-            )
-            .child(
-                text(format!("{}", i + 1))
-                    .font(ty::section_header(k))
-                    .color(if selected {
-                        k.c.text_base
-                    } else {
-                        k.c.text_muted
-                    }),
-            );
+                    theme.recessed_hover
+                })
+                .mark(if selected { MARK_PILL } else { MARK_CONTROL })
+                .child(
+                    el().size(size::CHANNEL_DOT, size::CHANNEL_DOT)
+                        .radius(radius::circle(size::CHANNEL_DOT))
+                        .fill(dot_col)
+                        .border(border::HAIRLINE, color::swatch_rim(k))
+                        .mark(MARK_FLAT)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(format!("{}", i + 1))
+                        .font(if selected {
+                            ty::button_compact(k)
+                        } else {
+                            ty::button_compact_rest(k)
+                        })
+                        .color(if selected {
+                            theme.accent
+                        } else {
+                            theme.ink_muted
+                        }),
+                ),
+            theme,
+            selected,
+        );
         if sl.enabled {
             pill = pill.child(
                 el().pin(Some(space::XL), None, Some(space::XL), Some(space::MICRO))
                     .h(space::XXS)
                     .radius(space::MICRO)
                     .fill(color::levels_modified_bar())
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
@@ -2273,25 +2336,24 @@ fn color_editor_advanced_body(s: &AppState, k: &Kit) -> El {
     }
 
     let swatch_col = target_swatch_color(slice.target_hue, slice.target_sat, 0.90);
-    let pick_btn = IconButton::new(&icons::SELECT_ELEMENT)
-        .variant(if s.color_slice_picker_active {
-            IconButtonVariant::Contrast
-        } else {
-            IconButtonVariant::GhostMuted
-        })
-        .control_size(ControlSize::Mini)
-        .label("Pick Color Slice Eyedropper")
+    let pick_btn = StudioIconButton::new(&icons::SELECT_ELEMENT, "Pick Color Slice Eyedropper")
+        .variant(StudioButtonVariant::Ghost)
+        .active(s.color_slice_picker_active)
+        .size_pt(size::MINI_AUTO_BTN, size::ICON_SM)
         .help("Click any color on the photo to target this slice")
         .on_press_tx(|s: &mut AppState, tx| s.toggle_color_slice_picker_tx(tx))
-        .build(k);
-    let enable_sw = Switch::new(slice.enabled)
-        .label(format!("Enable Slice {}", idx + 1))
-        .hide_label()
-        .on_toggle_tx(move |s: &mut AppState, tx| {
-            let next_on = !s.recipe.advanced_color[idx].enabled;
-            s.update_slider_tx(true, tx, |r| r.advanced_color[idx].enabled = next_on);
-        })
-        .build(k);
+        .build(theme);
+    let enable_sw = StudioSwitch::new(
+        format!("sw-adv-slice-{idx}-enabled"),
+        format!("Enable Slice {}", idx + 1),
+        slice.enabled,
+    )
+    .compact(true)
+    .on_toggle(move |s: &mut AppState, tx| {
+        let next_on = !s.recipe.advanced_color[idx].enabled;
+        s.update_slider_tx(true, tx, |r| r.advanced_color[idx].enabled = next_on);
+    })
+    .build(theme);
     let reset_slice = mini_reset_btn(
         k,
         "Reset active color slice",
@@ -2313,15 +2375,17 @@ fn color_editor_advanced_body(s: &AppState, k: &Kit) -> El {
                 .gap(space::SM)
                 .child(
                     el().size(size::TARGET_SWATCH, size::TARGET_SWATCH)
-                        .radius(k.radius.xs)
+                        .radius(theme.thumb_radius.min(4.0))
+                        .continuous_corners()
                         .fill(swatch_col)
                         .border(border::HAIRLINE, color::swatch_rim(k))
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
                 .child(
                     text(format!("Slice {} · {:.0}°", idx + 1, slice.target_hue))
                         .font(ty::mono_compact(k))
-                        .color(k.c.text_base),
+                        .color(theme.ink),
                 ),
         )
         .child(
@@ -2343,17 +2407,20 @@ fn color_editor_advanced_body(s: &AppState, k: &Kit) -> El {
                 .color(if viewing_range {
                     color::color_range_hud()
                 } else {
-                    k.c.text_muted
+                    theme.ink_muted
                 }),
         )
         .child(
-            Switch::new(viewing_range)
-                .label("View Selected Color Range")
-                .hide_label()
-                .on_toggle(move |s: &mut AppState| {
-                    s.toggle_view_color_range(idx as i32);
-                })
-                .build(k),
+            StudioSwitch::new(
+                "sw-adv-view-range",
+                "View Selected Color Range",
+                viewing_range,
+            )
+            .compact(true)
+            .on_toggle(move |s: &mut AppState, _tx| {
+                s.toggle_view_color_range(idx as i32);
+            })
+            .build(theme),
         );
 
     let range_mod = usize::from(
@@ -2472,29 +2539,29 @@ fn color_editor_advanced_body(s: &AppState, k: &Kit) -> El {
 
 /// Skin Tone Uniformity body (tab 3 of Capture One's Color Editor).
 fn color_editor_skin_tone_body(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let st = s.recipe.skin_tone.sanitized();
     let viewing_range = s.camera.view_color_range == 4;
     let swatch_col = target_swatch_color(st.target_hue, st.target_sat, st.target_lightness);
 
-    let pick_btn = IconButton::new(&icons::SELECT_ELEMENT)
-        .variant(if s.skin_picker_active {
-            IconButtonVariant::Contrast
-        } else {
-            IconButtonVariant::GhostMuted
-        })
-        .control_size(ControlSize::Mini)
-        .label("Pick Skin Tone Eyedropper")
+    let pick_btn = StudioIconButton::new(&icons::SELECT_ELEMENT, "Pick Skin Tone Eyedropper")
+        .variant(StudioButtonVariant::Ghost)
+        .active(s.skin_picker_active)
+        .size_pt(size::MINI_AUTO_BTN, size::ICON_SM)
         .help("Click skin on the photo to sample target hue, saturation and lightness")
         .on_press_tx(|s: &mut AppState, tx| s.toggle_skin_picker_tx(tx))
-        .build(k);
-    let enable_sw = Switch::new(st.enabled)
-        .label("Enable Skin Tone Uniformity")
-        .hide_label()
-        .on_toggle_tx(|s: &mut AppState, tx| {
-            let next_on = !s.recipe.skin_tone.enabled;
-            s.update_slider_tx(true, tx, |r| r.skin_tone.enabled = next_on);
-        })
-        .build(k);
+        .build(theme);
+    let enable_sw = StudioSwitch::new(
+        "sw-skin-tone-enabled",
+        "Enable Skin Tone Uniformity",
+        st.enabled,
+    )
+    .compact(true)
+    .on_toggle(|s: &mut AppState, tx| {
+        let next_on = !s.recipe.skin_tone.enabled;
+        s.update_slider_tx(true, tx, |r| r.skin_tone.enabled = next_on);
+    })
+    .build(theme);
 
     let target_header = row()
         .w_full()
@@ -2506,9 +2573,11 @@ fn color_editor_skin_tone_body(s: &AppState, k: &Kit) -> El {
                 .gap(space::SM)
                 .child(
                     el().size(size::TARGET_SWATCH, size::TARGET_SWATCH)
-                        .radius(k.radius.xs)
+                        .radius(theme.thumb_radius.min(4.0))
+                        .continuous_corners()
                         .fill(swatch_col)
                         .border(border::HAIRLINE, color::swatch_rim(k))
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
                 .child(
@@ -2519,7 +2588,7 @@ fn color_editor_skin_tone_body(s: &AppState, k: &Kit) -> El {
                         st.target_lightness * 100.0
                     ))
                     .font(ty::mono_compact(k))
-                    .color(k.c.text_base),
+                    .color(theme.ink),
                 ),
         )
         .child(
@@ -2540,17 +2609,20 @@ fn color_editor_skin_tone_body(s: &AppState, k: &Kit) -> El {
                 .color(if viewing_range {
                     color::color_range_hud()
                 } else {
-                    k.c.text_muted
+                    theme.ink_muted
                 }),
         )
         .child(
-            Switch::new(viewing_range)
-                .label("View Selected Skin Tone Range")
-                .hide_label()
-                .on_toggle(|s: &mut AppState| {
-                    s.toggle_view_color_range(4);
-                })
-                .build(k),
+            StudioSwitch::new(
+                "sw-skin-view-range",
+                "View Selected Skin Tone Range",
+                viewing_range,
+            )
+            .compact(true)
+            .on_toggle(|s: &mut AppState, _tx| {
+                s.toggle_view_color_range(4);
+            })
+            .build(theme),
         );
 
     let skin_adv_mod = usize::from(st.amount_hue.abs() > 0.005)
@@ -2564,9 +2636,9 @@ fn color_editor_skin_tone_body(s: &AppState, k: &Kit) -> El {
         .child(target_header)
         .child(view_range_row)
         .child(
-            text("UNIFORMITY")
-                .font(ty::section_header(k))
-                .color(k.c.text_muted),
+            text("Uniformity")
+                .font(ty::group_label(k))
+                .color(theme.ink_faint),
         )
         .child(develop_slider_inner(
             k,
@@ -2670,6 +2742,7 @@ fn color_editor_skin_tone_body(s: &AppState, k: &Kit) -> El {
 
 /// Capture One Pro 3-tab Color Editor (`Basic | Advanced | Skin Tone`).
 pub(crate) fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let basic_modified = s.recipe.hsl.iter().any(|b| !b.is_neutral());
     let adv_modified = s.recipe.advanced_color.iter().any(|sl| !sl.is_neutral());
     let skin_modified = !s.recipe.skin_tone.is_neutral();
@@ -2688,46 +2761,54 @@ pub(crate) fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
             ColorEditorMode::Advanced => adv_modified,
             ColorEditorMode::SkinTone => skin_modified,
         };
-        let mut pill = row()
-            .key(format!("ce-mode-{}", mode.label()))
-            .role("radio")
-            .label(format!("{} color editor", mode.label()))
-            .checked(active)
-            .focusable(true)
-            .grow(1.0)
-            .min_w(0.0)
-            .h(size::PILL_H)
-            .center()
-            .radius(k.radius.sm)
-            .fill(color::pill_fill(k, active))
-            .hover(k.c.hover)
-            .border(
-                if active {
-                    border::REGULAR
+        let mut pill = apply_calm_pill_border(
+            row()
+                .key(format!("ce-mode-{}", mode.label()))
+                .role("radio")
+                .label(format!("{} color editor", mode.label()))
+                .checked(active)
+                .focusable(true)
+                .press_scale(0.97)
+                .grow(1.0)
+                .min_w(0.0)
+                .h(size::PILL_H)
+                .center()
+                .radius(theme.pill_radius)
+                .continuous_corners()
+                .fill(if active {
+                    theme.accent_soft
                 } else {
-                    border::HAIRLINE
-                },
-                if active {
-                    k.c.border_strong
+                    theme.recessed_bg
+                })
+                .hover(if active {
+                    theme.accent_soft
                 } else {
-                    k.c.border_muted
-                },
-            )
-            .child(
-                text(mode.label())
-                    .font(ty::section_header(k))
-                    .color(if active {
-                        k.c.text_base
-                    } else {
-                        k.c.text_muted
-                    }),
-            );
+                    theme.recessed_hover
+                })
+                .mark(if active { MARK_PILL } else { MARK_CONTROL })
+                .child(
+                    text(mode.label())
+                        .font(if active {
+                            ty::button_compact(k)
+                        } else {
+                            ty::button_compact_rest(k)
+                        })
+                        .color(if active {
+                            theme.accent
+                        } else {
+                            theme.ink_muted
+                        }),
+                ),
+            theme,
+            active,
+        );
         if mode_mod {
             pill = pill.child(
                 el().pin(Some(space::XL), None, Some(space::XL), Some(space::MICRO))
                     .h(space::XXS)
                     .radius(space::MICRO)
                     .fill(color::levels_modified_bar())
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             );
         }
@@ -2771,7 +2852,7 @@ pub(crate) fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-hsl",
-        "COLOR EDITOR",
+        "Color Editor",
         s.hsl_open,
         any_modified,
         |s| s.toggle_tool_card_open(ToolCardId::ColorEditor),
@@ -2792,6 +2873,7 @@ pub(crate) fn hsl_editor_section(s: &AppState, k: &Kit) -> El {
 /// Film Simulations, and User `.dcp`/`.icc`/`.cube` profiles), Profile Strength, Film Curve,
 /// and Tier 1 `Advanced ▸` (Processing Mode & Profile Strength when neutral).
 pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let active_curve = s.recipe.film_curve;
     let active_mode = s.recipe.processing_mode;
     let active_profile = canonical_profile_id(&s.recipe.camera_profile);
@@ -2819,9 +2901,9 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
         .gap(space::SM)
         .child(text("Camera Profile").font(ty::control_label(k)).color(
             if !profile_is_default || strength_modified {
-                k.c.text_base
+                theme.ink
             } else {
-                k.c.text_muted
+                theme.ink_muted
             },
         ))
         .child(info_badge(
@@ -2834,12 +2916,14 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
         profile_label_cluster = profile_label_cluster.child(
             el().px(space::SM)
                 .py(space::MICRO)
-                .radius(k.radius.xs)
+                .radius(theme.thumb_radius.min(5.0))
+                .continuous_corners()
                 .fill(color::mcp_running_bg())
-                .border(border::HAIRLINE, color::mcp_running().alpha(0.45))
+                .border(border::HAIRLINE, color::mcp_running().alpha(0.38))
+                .mark(MARK_FLAT)
                 .child(
                     text("Matched")
-                        .font(ty::mono_probe(k))
+                        .font(ty::badge_label(k))
                         .color(color::mcp_running()),
                 ),
         );
@@ -2860,9 +2944,9 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
             })
             .font(ty::mono_compact(k))
             .color(if !profile_is_default || strength_modified {
-                k.c.text_accent
+                theme.accent
             } else {
-                k.c.text_faint
+                theme.ink_faint
             }),
         );
 
@@ -2877,7 +2961,8 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
         selector_left = selector_left.child(
             el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                 .radius(radius::circle(size::MODIFIED_DOT))
-                .fill(color::tool_modified_dot(k))
+                .fill(theme.accent)
+                .mark(MARK_FLAT)
                 .a11y_hidden(),
         );
     }
@@ -2888,44 +2973,35 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
             } else {
                 ty::control_label(k)
             })
-            .color(k.c.text_base)
+            .color(theme.ink)
             .truncate_fade(),
     );
 
-    let profile_selector_btn = row()
-        .key("camera-profile-selector")
-        .role("button")
-        .label(format!("Camera Profile: {active_profile_name}"))
-        .expanded(s.profile_picker_open)
-        .focusable(true)
-        .w_full()
-        .h(size::CAPSULE_SLIDER_H)
-        .px(space::XL)
-        .items_center()
-        .justify_between()
-        .gap(space::SM)
-        .radius(k.radius.lg)
-        .fill(if s.profile_picker_open {
-            k.c.layer_02
-        } else {
-            k.c.bg_base
-        })
-        .hover(k.c.layer_02)
-        .border(
-            border::HAIRLINE,
-            if s.profile_picker_open {
-                k.c.border_strong
-            } else {
-                k.c.border_base
-            },
+    let profile_selector_btn = theme
+        .apply_recessed_field(
+            row()
+                .key("camera-profile-selector")
+                .role("button")
+                .label(format!("Camera Profile: {active_profile_name}"))
+                .expanded(s.profile_picker_open)
+                .focusable(true)
+                .press_scale(0.99)
+                .w_full()
+                .h(size::CAPSULE_SLIDER_H)
+                .px(space::XL)
+                .items_center()
+                .justify_between()
+                .gap(space::SM)
+                .hover(theme.recessed_hover)
+                .child(selector_left)
+                .child(
+                    icon(picker_chevron, size::ICON_XS)
+                        .color(theme.ink_muted)
+                        .a11y_hidden(),
+                )
+                .on_press(|s: &mut AppState| s.toggle_profile_picker()),
         )
-        .child(selector_left)
-        .child(
-            icon(picker_chevron, size::ICON_XS)
-                .color(k.c.icon_muted)
-                .a11y_hidden(),
-        )
-        .on_press(|s: &mut AppState| s.toggle_profile_picker());
+        .mark(MARK_CONTROL);
 
     let profile_strength_slider = || {
         develop_scalar_slider(
@@ -2962,9 +3038,9 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
             .w_full()
             .gap(space::XS)
             .child(
-                text("CALIBRATION")
-                    .font(ty::mono_probe(k))
-                    .color(k.c.text_faint),
+                text("Calibration")
+                    .font(ty::group_label(k))
+                    .color(theme.ink_faint),
             );
         if let Some(&auto_spec) = cal_specs.first() {
             let active = active_profile == auto_spec.id;
@@ -2974,47 +3050,58 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                 row_left = row_left.child(
                     el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                         .radius(radius::circle(size::MODIFIED_DOT))
-                        .fill(k.c.text_accent)
+                        .fill(theme.accent)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 );
             }
             row_left = row_left.child(
                 text(auto_spec.name)
                     .font(if active {
-                        ty::control_label_medium(k)
+                        ty::button_compact(k)
                     } else {
-                        ty::caption(k)
+                        ty::button_compact_rest(k)
                     })
                     .color(if active {
-                        k.c.text_base
+                        theme.accent
                     } else {
-                        k.c.text_muted
+                        theme.ink_muted
                     })
                     .truncate_fade(),
             );
-            let mut item = row()
-                .key(format!("profile-opt-{pid}"))
-                .role("radio")
-                .label(format!("Camera profile {}", auto_spec.name))
-                .checked(active)
-                .focusable(true)
-                .w_full()
-                .h(size::PILL_COMPACT_H)
-                .px(space::MD)
-                .items_center()
-                .justify_between()
-                .gap(space::SM)
-                .radius(k.radius.sm)
-                .fill(color::pill_fill(k, active))
-                .hover(if active { k.c.layer_03 } else { k.c.layer_02 })
-                .border(border::HAIRLINE, color::pill_border(k, active))
-                .child(row_left);
+            let mut item = apply_calm_pill_border(
+                row()
+                    .key(format!("profile-opt-{pid}"))
+                    .role("radio")
+                    .label(format!("Camera profile {}", auto_spec.name))
+                    .checked(active)
+                    .focusable(true)
+                    .press_scale(0.98)
+                    .w_full()
+                    .h(size::PILL_COMPACT_H)
+                    .px(space::MD)
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SM)
+                    .radius(theme.pill_radius)
+                    .continuous_corners()
+                    .fill(if active {
+                        theme.accent_soft
+                    } else {
+                        theme.card_bg
+                    })
+                    .hover(if active {
+                        theme.accent_soft
+                    } else {
+                        theme.recessed_hover
+                    })
+                    .mark(if active { MARK_PILL } else { MARK_CONTROL })
+                    .child(row_left),
+                theme,
+                active,
+            );
             if active {
-                item = item.child(
-                    text("Active")
-                        .font(ty::mono_probe(k))
-                        .color(k.c.text_accent),
-                );
+                item = item.child(text("Active").font(ty::badge_label(k)).color(theme.accent));
             }
             cal_group = cal_group.child(item.on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
                 s.set_camera_profile_tx(pid, tx);
@@ -3034,44 +3121,59 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                     inner = inner.child(
                         el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                             .radius(radius::circle(size::MODIFIED_DOT))
-                            .fill(k.c.text_accent)
+                            .fill(theme.accent)
+                            .mark(MARK_FLAT)
                             .a11y_hidden(),
                     );
                 }
                 inner = inner.child(
                     text(spec.name)
                         .font(if active {
-                            ty::control_label_medium(k)
+                            ty::button_compact(k)
                         } else {
-                            ty::caption(k)
+                            ty::button_compact_rest(k)
                         })
                         .color(if active {
-                            k.c.text_base
+                            theme.accent
                         } else {
-                            k.c.text_muted
+                            theme.ink_muted
                         })
                         .truncate_fade(),
                 );
                 r = r.child(
-                    row()
-                        .key(format!("profile-opt-{pid}"))
-                        .role("radio")
-                        .label(format!("Camera profile {}", spec.name))
-                        .checked(active)
-                        .focusable(true)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h(size::PILL_COMPACT_H)
-                        .px(space::SM)
-                        .center()
-                        .radius(k.radius.sm)
-                        .fill(color::pill_fill(k, active))
-                        .hover(if active { k.c.layer_03 } else { k.c.layer_02 })
-                        .border(border::HAIRLINE, color::pill_border(k, active))
-                        .child(inner)
-                        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-                            s.set_camera_profile_tx(pid, tx);
-                        }),
+                    apply_calm_pill_border(
+                        row()
+                            .key(format!("profile-opt-{pid}"))
+                            .role("radio")
+                            .label(format!("Camera profile {}", spec.name))
+                            .checked(active)
+                            .focusable(true)
+                            .press_scale(0.98)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .h(size::PILL_COMPACT_H)
+                            .px(space::SM)
+                            .center()
+                            .radius(theme.pill_radius)
+                            .continuous_corners()
+                            .fill(if active {
+                                theme.accent_soft
+                            } else {
+                                theme.card_bg
+                            })
+                            .hover(if active {
+                                theme.accent_soft
+                            } else {
+                                theme.recessed_hover
+                            })
+                            .mark(if active { MARK_PILL } else { MARK_CONTROL })
+                            .child(inner),
+                        theme,
+                        active,
+                    )
+                    .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                        s.set_camera_profile_tx(pid, tx);
+                    }),
                 );
             }
             if chunk.len() == 1 {
@@ -3090,9 +3192,9 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
             .w_full()
             .gap(space::XS)
             .child(
-                text("FILM SIMULATIONS")
-                    .font(ty::mono_probe(k))
-                    .color(k.c.text_faint),
+                text("Film Simulations")
+                    .font(ty::group_label(k))
+                    .color(theme.ink_faint),
             );
         for chunk in film_sims.chunks(2) {
             let mut r = row().w_full().gap(space::PILL_GAP);
@@ -3108,44 +3210,59 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                     inner = inner.child(
                         el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                             .radius(radius::circle(size::MODIFIED_DOT))
-                            .fill(k.c.text_accent)
+                            .fill(theme.accent)
+                            .mark(MARK_FLAT)
                             .a11y_hidden(),
                     );
                 }
                 inner = inner.child(
                     text(spec.name)
                         .font(if active {
-                            ty::control_label_medium(k)
+                            ty::button_compact(k)
                         } else {
-                            ty::caption(k)
+                            ty::button_compact_rest(k)
                         })
                         .color(if active {
-                            k.c.text_base
+                            theme.accent
                         } else {
-                            k.c.text_muted
+                            theme.ink_muted
                         })
                         .truncate_fade(),
                 );
                 r = r.child(
-                    row()
-                        .key(format!("profile-opt-{pid}"))
-                        .role("radio")
-                        .label(format!("Film simulation {}", spec.name))
-                        .checked(active)
-                        .focusable(true)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h(size::PILL_COMPACT_H)
-                        .px(space::SM)
-                        .center()
-                        .radius(k.radius.sm)
-                        .fill(color::pill_fill(k, active))
-                        .hover(if active { k.c.layer_03 } else { k.c.layer_02 })
-                        .border(border::HAIRLINE, color::pill_border(k, active))
-                        .child(inner)
-                        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-                            s.set_camera_profile_tx(pid, tx);
-                        }),
+                    apply_calm_pill_border(
+                        row()
+                            .key(format!("profile-opt-{pid}"))
+                            .role("radio")
+                            .label(format!("Film simulation {}", spec.name))
+                            .checked(active)
+                            .focusable(true)
+                            .press_scale(0.98)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .h(size::PILL_COMPACT_H)
+                            .px(space::SM)
+                            .center()
+                            .radius(theme.pill_radius)
+                            .continuous_corners()
+                            .fill(if active {
+                                theme.accent_soft
+                            } else {
+                                theme.card_bg
+                            })
+                            .hover(if active {
+                                theme.accent_soft
+                            } else {
+                                theme.recessed_hover
+                            })
+                            .mark(if active { MARK_PILL } else { MARK_CONTROL })
+                            .child(inner),
+                        theme,
+                        active,
+                    )
+                    .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                        s.set_camera_profile_tx(pid, tx);
+                    }),
                 );
             }
             if chunk.len() == 1 {
@@ -3160,15 +3277,15 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
             .w_full()
             .gap(space::XS)
             .child(
-                text("USER PROFILES (.DCP / .ICC / .CUBE)")
-                    .font(ty::mono_probe(k))
-                    .color(k.c.text_faint),
+                text("User Profiles (.dcp / .icc / .cube)")
+                    .font(ty::group_label(k))
+                    .color(theme.ink_faint),
             );
         if s.user_profiles.is_empty() {
             user_group = user_group.child(
                 text("No imported profiles yet")
                     .font(ty::caption(k))
-                    .color(k.c.text_faint),
+                    .color(theme.ink_faint),
             );
         } else {
             for (desc, matched) in &s.user_profiles {
@@ -3179,58 +3296,68 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                     left_side = left_side.child(
                         el().size(size::MODIFIED_DOT, size::MODIFIED_DOT)
                             .radius(radius::circle(size::MODIFIED_DOT))
-                            .fill(k.c.text_accent)
+                            .fill(theme.accent)
+                            .mark(MARK_FLAT)
                             .a11y_hidden(),
                     );
                 }
                 left_side = left_side.child(
                     text(&desc.name)
                         .font(if active {
-                            ty::control_label_medium(k)
+                            ty::button_compact(k)
                         } else {
-                            ty::caption(k)
+                            ty::button_compact_rest(k)
                         })
                         .color(if active {
-                            k.c.text_base
+                            theme.accent
                         } else {
-                            k.c.text_muted
+                            theme.ink_muted
                         })
                         .truncate_fade(),
                 );
-                let mut item = row()
-                    .key(format!("profile-opt-{}", desc.id))
-                    .role("radio")
-                    .label(format!("User camera profile {}", desc.name))
-                    .checked(active)
-                    .focusable(true)
-                    .w_full()
-                    .h(size::PILL_COMPACT_H)
-                    .px(space::MD)
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
-                    .radius(k.radius.sm)
-                    .fill(if active { k.c.layer_03 } else { k.c.bg_base })
-                    .hover(if active { k.c.layer_03 } else { k.c.layer_02 })
-                    .border(
-                        border::HAIRLINE,
-                        if active {
-                            k.c.border_focus
+                let mut item = apply_calm_pill_border(
+                    row()
+                        .key(format!("profile-opt-{}", desc.id))
+                        .role("radio")
+                        .label(format!("User camera profile {}", desc.name))
+                        .checked(active)
+                        .focusable(true)
+                        .press_scale(0.98)
+                        .w_full()
+                        .h(size::PILL_COMPACT_H)
+                        .px(space::MD)
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .radius(theme.pill_radius)
+                        .continuous_corners()
+                        .fill(if active {
+                            theme.accent_soft
                         } else {
-                            k.c.border_muted
-                        },
-                    )
-                    .child(left_side);
+                            theme.card_bg
+                        })
+                        .hover(if active {
+                            theme.accent_soft
+                        } else {
+                            theme.recessed_hover
+                        })
+                        .mark(if active { MARK_PILL } else { MARK_CONTROL })
+                        .child(left_side),
+                    theme,
+                    active,
+                );
                 if *matched {
                     item = item.child(
                         el().px(space::SM)
                             .py(space::MICRO)
-                            .radius(k.radius.xs)
+                            .radius(theme.thumb_radius.min(5.0))
+                            .continuous_corners()
                             .fill(color::mcp_running_bg())
-                            .border(border::HAIRLINE, color::mcp_running().alpha(0.45))
+                            .border(border::HAIRLINE, color::mcp_running().alpha(0.38))
+                            .mark(MARK_FLAT)
                             .child(
                                 text("Matched")
-                                    .font(ty::mono_probe(k))
+                                    .font(ty::badge_label(k))
                                     .color(color::mcp_running()),
                             ),
                     );
@@ -3242,28 +3369,16 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
             }
         }
 
-        let import_btn = row()
+        let import_btn = StudioButton::new("Import Profile (.dcp / .icc / .cube)…")
             .key("import-camera-profile-btn")
-            .role("button")
-            .label("Import Camera Profile (.dcp, .icc, .cube)")
-            .focusable(true)
-            .w_full()
-            .h(size::PILL_H)
-            .px(space::MD)
-            .center()
-            .radius(k.radius.md)
-            .fill(k.c.layer_02)
-            .hover(k.c.layer_03)
-            .border(border::HAIRLINE, k.c.border_strong)
-            .child(
-                text("Import Profile (.dcp / .icc / .cube)…")
-                    .font(ty::control_label_medium(k))
-                    .color(k.c.text_base)
-                    .truncate_fade(),
-            )
+            .variant(StudioButtonVariant::Secondary)
+            .compact(true)
+            .full_width(true)
+            .help("Import Camera Profile (.dcp, .icc, .cube)")
             .on_press_tx(|_s: &mut AppState, tx: &mut Tx| {
                 crate::menu::trigger_import_profile_dialog(tx);
-            });
+            })
+            .build(theme);
         user_group = user_group.child(import_btn);
 
         let picker_card = col()
@@ -3271,9 +3386,11 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
             .w_full()
             .padding(space::LG)
             .gap(space::ROW_GAP)
-            .radius(k.radius.md)
-            .fill(k.c.bg_deep)
-            .border(border::HAIRLINE, k.c.border_base)
+            .radius(theme.control_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg)
+            .border(border::HAIRLINE, theme.divider)
+            .mark(MARK_FLAT)
             .child(cal_group)
             .child(sim_group)
             .child(user_group);
@@ -3394,7 +3511,7 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-base-char",
-        "BASE CHARACTERISTICS",
+        "Base Characteristics",
         s.base_open,
         !is_default,
         |s| s.toggle_tool_card_open(ToolCardId::BaseCharacteristics),
@@ -3413,6 +3530,7 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
 
 /// Phase 5 Capture One Film Negative Conversion card (revealed when `Film Negative` mode is active).
 pub(crate) fn film_negative_section(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let fn_params = s.recipe.film_negative.sanitized();
     let is_default = fn_params.is_default();
 
@@ -3428,24 +3546,28 @@ pub(crate) fn film_negative_section(s: &AppState, k: &Kit) -> El {
         .py(space::XS)
         .items_center()
         .justify_between()
-        .radius(k.radius.sm)
-        .fill(k.c.bg_deep)
-        .border(border::HAIRLINE, k.c.border_muted)
+        .radius(theme.control_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.divider)
+        .mark(MARK_FLAT)
         .child(
             row()
                 .items_center()
                 .gap(space::SM)
                 .child(
                     el().size(size::TARGET_SWATCH, size::TARGET_SWATCH)
-                        .radius(k.radius.xs)
+                        .radius(theme.thumb_radius.min(4.0))
+                        .continuous_corners()
                         .fill(swatch_col)
-                        .border(border::HAIRLINE, k.c.border_strong)
+                        .border(border::HAIRLINE, theme.swatch_rim)
+                        .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
                 .child(
                     text("Base Mask")
                         .font(ty::control_label(k))
-                        .color(k.c.text_muted),
+                        .color(theme.ink_muted),
                 ),
         )
         .child(
@@ -3454,7 +3576,7 @@ pub(crate) fn film_negative_section(s: &AppState, k: &Kit) -> El {
                 fn_params.base_r, fn_params.base_g, fn_params.base_b
             ))
             .font(ty::mono_micro(k))
-            .color(k.c.text_base),
+            .color(theme.ink),
         );
 
     let action_row = row()
@@ -3602,7 +3724,7 @@ pub(crate) fn film_negative_section(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-film-negative",
-        "FILM NEGATIVE",
+        "Film Negative",
         s.film_neg_open,
         !is_default,
         |s| s.toggle_tool_card_open(ToolCardId::FilmNegative),
@@ -3660,56 +3782,56 @@ pub(crate) fn white_balance_card(s: &AppState, k: &Kit) -> El {
         row_el
     };
 
-    let wb_preset_toggle = row()
-        .key("wb-preset-toggle")
-        .role("button")
-        .label("Toggle White Balance Illuminant Presets")
-        .expanded(s.wb_presets_open)
-        .w_full()
-        .h(size::PILL_H)
-        .px(space::MD)
-        .items_center()
-        .justify_between()
-        .radius(k.radius.md)
-        .fill(if s.wb_presets_open {
-            k.c.layer_02
-        } else {
-            k.c.bg_base
-        })
-        .hover(k.c.layer_02)
-        .border(border::HAIRLINE, k.c.border_base)
-        .child(
-            text("Preset")
-                .font(ty::control_label(k))
-                .color(k.c.text_muted),
-        )
-        .child(
+    let theme = tokens::active_theme();
+    let wb_preset_toggle = theme
+        .apply_recessed_field(
             row()
+                .key("wb-preset-toggle")
+                .role("button")
+                .label("Toggle White Balance Illuminant Presets")
+                .expanded(s.wb_presets_open)
+                .focusable(true)
+                .press_scale(0.99)
+                .w_full()
+                .h(size::PILL_H)
+                .px(space::MD)
                 .items_center()
-                .gap(space::SM)
+                .justify_between()
+                .hover(theme.recessed_hover)
                 .child(
-                    text(effective_wb_preset.label())
-                        .font(ty::mono_compact(k))
-                        .color(if effective_wb_preset == WbPreset::AsShot {
-                            k.c.text_faint
-                        } else {
-                            k.c.text_base
-                        }),
+                    text("Preset")
+                        .font(ty::control_label(k))
+                        .color(theme.ink_muted),
                 )
                 .child(
-                    icon(
-                        if s.wb_presets_open {
-                            &icons::CHEVRON_DOWN
-                        } else {
-                            &icons::CHEVRON_RIGHT
-                        },
-                        size::ICON_XS,
-                    )
-                    .color(k.c.icon_muted)
-                    .a11y_hidden(),
-                ),
+                    row()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(
+                            text(effective_wb_preset.label())
+                                .font(ty::mono_compact(k))
+                                .color(if effective_wb_preset == WbPreset::AsShot {
+                                    theme.ink_faint
+                                } else {
+                                    theme.ink
+                                }),
+                        )
+                        .child(
+                            icon(
+                                if s.wb_presets_open {
+                                    &icons::CHEVRON_DOWN
+                                } else {
+                                    &icons::CHEVRON_RIGHT
+                                },
+                                size::ICON_XS,
+                            )
+                            .color(theme.ink_muted)
+                            .a11y_hidden(),
+                        ),
+                )
+                .on_press(|s: &mut AppState| s.wb_presets_open = !s.wb_presets_open),
         )
-        .on_press(|s: &mut AppState| s.wb_presets_open = !s.wb_presets_open);
+        .mark(MARK_CONTROL);
 
     let mut wb_preset_block = col()
         .key("wb-presets")
@@ -3725,7 +3847,6 @@ pub(crate) fn white_balance_card(s: &AppState, k: &Kit) -> El {
             .child(build_wb_row(&wb_presets_row2));
     }
 
-    let theme = tokens::active_theme();
     let wb_controls = col()
         .w_full()
         .gap(space::ROW_GAP)
@@ -3768,17 +3889,13 @@ pub(crate) fn white_balance_card(s: &AppState, k: &Kit) -> El {
             })
             .build(theme),
         );
-    let wb_picker = IconButton::new(&icons::SELECT_ELEMENT)
-        .variant(if s.wb_eyedropper_active {
-            IconButtonVariant::Contrast
-        } else {
-            IconButtonVariant::GhostMuted
-        })
-        .control_size(ControlSize::Mini)
-        .label("Pick White Balance Eyedropper")
+    let wb_picker = StudioIconButton::new(&icons::SELECT_ELEMENT, "Pick White Balance Eyedropper")
+        .variant(StudioButtonVariant::Ghost)
+        .active(s.wb_eyedropper_active)
+        .size_pt(size::MINI_AUTO_BTN, size::ICON_SM)
         .help("Click any neutral gray pixel on the photo to neutralize white balance")
         .on_press_tx(|s: &mut AppState, tx| s.toggle_wb_eyedropper_tx(tx))
-        .build(k);
+        .build(theme);
     let wb_actions = row()
         .items_center()
         .gap(space::XS)
@@ -3805,7 +3922,7 @@ pub(crate) fn white_balance_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-wb",
-        "WHITE BALANCE",
+        "White Balance",
         s.wb_open,
         !wb_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::WhiteBalance),
@@ -3955,7 +4072,7 @@ pub(crate) fn exposure_tone_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-tone",
-        "EXPOSURE & TONE",
+        "Exposure & Tone",
         s.tone_open,
         !tone_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::ExposureTone),
@@ -4011,7 +4128,7 @@ pub(crate) fn presence_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-presence",
-        "PRESENCE",
+        "Presence",
         s.presence_open,
         !presence_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::Presence),
@@ -4112,7 +4229,7 @@ pub(crate) fn clarity_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-clarity",
-        "CLARITY & DEHAZE",
+        "Clarity & Dehaze",
         s.clarity_open,
         !clarity_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::Clarity),
@@ -4215,7 +4332,7 @@ pub(crate) fn sharpening_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-sharpen",
-        "SHARPENING",
+        "Sharpening",
         s.sharpen_open,
         !sharpen_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::Sharpening),
@@ -4328,7 +4445,7 @@ pub(crate) fn noise_reduction_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-nr",
-        "NOISE REDUCTION",
+        "Noise Reduction",
         s.nr_open,
         !nr_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::NoiseReduction),
@@ -4423,7 +4540,7 @@ pub(crate) fn film_grain_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-grain",
-        "FILM GRAIN",
+        "Film Grain",
         s.grain_open,
         !grain_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::FilmGrain),
@@ -4499,7 +4616,7 @@ pub(crate) fn vignetting_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-vignette",
-        "VIGNETTING",
+        "Vignetting",
         s.vignette_open,
         !vignette_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::Vignetting),
@@ -4529,55 +4646,54 @@ pub(crate) fn crop_pill_btn(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let theme = tokens::active_theme();
-    let mut pill = row()
-        .key(key.into())
-        .role(role)
-        .label(aria_label.into())
-        .focusable(true)
-        .press_scale(0.97)
-        .grow(1.0)
-        .min_w(0.0)
-        .h(height)
-        .center()
-        .radius(theme.pill_radius)
-        .continuous_corners()
-        .fill(if active {
-            theme.accent_soft
-        } else {
-            theme.recessed_bg
-        })
-        .hover(if active {
-            theme.accent_soft
-        } else {
-            theme.recessed_hover
-        })
-        .border(
-            if active {
-                border::REGULAR
+    let mut pill = apply_calm_pill_border(
+        row()
+            .key(key.into())
+            .role(role)
+            .label(aria_label.into())
+            .focusable(true)
+            .press_scale(0.97)
+            .grow(1.0)
+            .min_w(0.0)
+            .h(height)
+            .px(space::XS)
+            .center()
+            .radius(theme.pill_radius)
+            .continuous_corners()
+            .fill(if active {
+                theme.accent_soft
             } else {
-                border::HAIRLINE
-            },
-            if active {
-                theme.accent.alpha(0.45)
+                theme.recessed_bg
+            })
+            .hover(if active {
+                theme.accent_soft
             } else {
-                theme.border
-            },
-        )
-        .child(
-            text(text_label)
-                .font(ty::section_header(k))
-                .color(if active {
-                    theme.accent
-                } else {
-                    rest_text_color
-                }),
-        )
-        .on_press_tx(move |s: &mut AppState, tx| {
-            if s.appearance.haptics {
-                tx.haptic(Haptic::Selection);
-            }
-            on_press(s, tx);
-        });
+                theme.recessed_hover
+            })
+            .mark(if active { MARK_PILL } else { MARK_CONTROL })
+            .child(
+                text(text_label)
+                    .font(if active {
+                        ty::button_compact(k)
+                    } else {
+                        ty::button_compact_rest(k)
+                    })
+                    .color(if active {
+                        theme.accent
+                    } else {
+                        rest_text_color
+                    })
+                    .truncate_fade(),
+            )
+            .on_press_tx(move |s: &mut AppState, tx| {
+                if s.appearance.haptics {
+                    tx.haptic(Haptic::Selection);
+                }
+                on_press(s, tx);
+            }),
+        theme,
+        active,
+    );
     if role == "radio" {
         pill = pill.checked(active);
     }
@@ -4585,6 +4701,7 @@ pub(crate) fn crop_pill_btn(
 }
 
 pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let geo = s.recipe.geometry;
     let [disp_w, disp_h] = s.active_display_dims();
     let [out_w, out_h] = geo.cropped_output_size(disp_w, disp_h);
@@ -4601,7 +4718,7 @@ pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
                 preset.label(),
                 size::ASPECT_PILL_H,
                 active,
-                k.c.text_muted,
+                theme.ink_muted,
                 move |s, tx| s.set_crop_aspect_tx(preset, tx),
             ));
         }
@@ -4621,20 +4738,19 @@ pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
                 .child(
                     text("Interactive Crop Frame")
                         .font(ty::control_label(k))
-                        .color(k.c.text_base),
+                        .color(theme.ink),
                 )
                 .child(
                     text(format!("Output {out_w}×{out_h} px"))
                         .font(ty::mono_compact(k))
-                        .color(k.c.text_muted),
+                        .color(theme.ink_muted),
                 ),
         )
         .child(
-            Switch::new(s.camera.crop_mode)
-                .label("Interactive Crop Frame")
-                .hide_label()
-                .on_toggle_tx(|s: &mut AppState, tx| s.toggle_crop_mode_tx(tx))
-                .build(k),
+            StudioSwitch::new("sw-crop-mode", "Interactive Crop Frame", s.camera.crop_mode)
+                .compact(true)
+                .on_toggle(|s: &mut AppState, tx| s.toggle_crop_mode_tx(tx))
+                .build(theme),
         );
 
     let crop_reset = mini_reset_btn(k, "Reset Crop & Geometry", geo.is_identity(), |s, tx| {
@@ -4656,27 +4772,51 @@ pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
         .gap(space::XS)
         .child(
             el().grow(1.0).min_w(0.0).child(
-                TextInput::new(&s.crop_ratio_edit)
-                    .placeholder(custom_label)
-                    .width(None)
-                    .on_edit(|s: &mut AppState| &mut s.crop_ratio_edit)
-                    .on_submit(|s: &mut AppState, tx| s.apply_custom_crop_ratio_tx(tx))
-                    .build(k),
+                studio_text_field_compact(theme, "field-crop-ratio").child(
+                    text_input(&s.crop_ratio_edit, ty::control_label(k))
+                        .key("input-crop-ratio")
+                        .role("textbox")
+                        .label("Custom crop aspect ratio")
+                        .single_line()
+                        .truncate_fade()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .color(theme.ink)
+                        .placeholder(custom_label, theme.ink_faint)
+                        .caret(theme.ink, theme.accent_ring)
+                        .on_edit(|s: &mut AppState| &mut s.crop_ratio_edit)
+                        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx| match ev.key {
+                            Key::Enter => {
+                                s.apply_custom_crop_ratio_tx(tx);
+                                true
+                            }
+                            Key::Escape => {
+                                s.crop_ratio_edit.focused = false;
+                                tx.blur();
+                                true
+                            }
+                            _ => false,
+                        }),
+                ),
             ),
         )
         .child(
-            Button::new("Set")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Set")
+                .key("btn-crop-ratio-set")
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
                 .on_press_tx(|s: &mut AppState, tx| s.apply_custom_crop_ratio_tx(tx))
-                .build(k),
+                .build(theme),
         )
         .child(
-            Button::new("⇄ Orient")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            StudioButton::new("⇄ Orient")
+                .key("btn-crop-orient")
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
+                .help("Switch crop orientation (⇧X)")
                 .on_press_tx(|s: &mut AppState, tx| s.switch_crop_orientation_tx(tx))
-                .build(k),
+                .build(theme),
         );
     let mut crop_body = col()
         .w_full()
@@ -4705,7 +4845,7 @@ pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-crop",
-        "CROP & ASPECT",
+        "Crop & Aspect",
         s.crop_open,
         crop_modified,
         |s| s.toggle_tool_card_open(ToolCardId::Crop),
@@ -4787,7 +4927,7 @@ pub(crate) fn rotate_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-rotate",
-        "ROTATE & FLIP",
+        "Rotate & Flip",
         s.rotate_open,
         rot_modified,
         |s| s.toggle_tool_card_open(ToolCardId::Rotate),
@@ -4904,7 +5044,7 @@ pub(crate) fn keystone_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-keystone",
-        "KEYSTONE",
+        "Keystone",
         s.keystone_open,
         !ks_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::Keystone),
@@ -5031,6 +5171,7 @@ pub(crate) fn lens_correction_card(s: &AppState, k: &Kit) -> El {
                 |r, v| r.lens.diffraction = v,
             ));
     }
+    let theme = tokens::active_theme();
     let hide_distorted_on = lens.hide_distorted;
     lens_body = lens_body.child(
         row()
@@ -5040,18 +5181,21 @@ pub(crate) fn lens_correction_card(s: &AppState, k: &Kit) -> El {
             .child(
                 text("Hide Distorted Areas")
                     .font(ty::control_label(k))
-                    .color(k.c.text_base),
+                    .color(theme.ink),
             )
             .child(
-                Switch::new(hide_distorted_on)
-                    .label("Hide Distorted Areas")
-                    .hide_label()
-                    .on_toggle_tx(move |s: &mut AppState, tx| {
-                        s.update_slider_tx(true, tx, |r| {
-                            r.lens.hide_distorted = !hide_distorted_on;
-                        });
-                    })
-                    .build(k),
+                StudioSwitch::new(
+                    "sw-lens-hide-distorted",
+                    "Hide Distorted Areas",
+                    hide_distorted_on,
+                )
+                .compact(true)
+                .on_toggle(move |s: &mut AppState, tx| {
+                    s.update_slider_tx(true, tx, |r| {
+                        r.lens.hide_distorted = !hide_distorted_on;
+                    });
+                })
+                .build(theme),
             ),
     );
     let lens_reset = mini_reset_btn(k, "Reset Lens Correction", lens_neutral, |s, tx| {
@@ -5063,7 +5207,7 @@ pub(crate) fn lens_correction_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-lens",
-        "LENS CORRECTION",
+        "Lens Correction",
         s.lens_open,
         !lens_neutral,
         |s| s.toggle_tool_card_open(ToolCardId::LensCorrection),
@@ -5097,7 +5241,7 @@ pub(crate) fn composition_grid_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-grid",
-        "COMPOSITION GRID",
+        "Composition Grid",
         s.grid_open,
         geo.grid != CompositionGrid::None,
         |s| s.toggle_tool_card_open(ToolCardId::CompositionGrid),
@@ -5182,7 +5326,7 @@ pub(crate) fn virtual_variants_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-variants",
-        "VIRTUAL VARIANTS",
+        "Virtual Variants",
         s.variants_open,
         v_count > 1 || s.compare_reference.is_some(),
         |s| s.toggle_tool_card_open(ToolCardId::VirtualVariants),
@@ -5208,6 +5352,7 @@ pub(crate) fn virtual_variants_card(s: &AppState, k: &Kit) -> El {
 }
 
 pub(crate) fn builtin_styles_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let mut grid_rows = col().w_full().gap(space::SM);
     for chunk in s.presets.chunks(2) {
         let mut r = row().w_full().gap(space::SM);
@@ -5227,43 +5372,46 @@ pub(crate) fn builtin_styles_card(s: &AppState, k: &Kit) -> El {
                 "Editorial Color"
             };
 
-            let card = col()
-                .key(format!("preset-{id}"))
-                .role("button")
-                .label(format!("Apply style {name}"))
-                .focusable(true)
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(space::XXS)
-                .padding(space::MD)
-                .radius(k.radius.md)
-                .fill(color::pill_fill(k, active))
-                .hover(k.c.hover)
-                .border(
-                    if active {
-                        border::REGULAR
+            let card = apply_calm_pill_border(
+                col()
+                    .key(format!("preset-{id}"))
+                    .role("button")
+                    .label(format!("Apply style {name}"))
+                    .focusable(true)
+                    .press_scale(0.98)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(space::XXS)
+                    .padding(space::MD)
+                    .radius(theme.control_radius)
+                    .continuous_corners()
+                    .fill(if active {
+                        theme.accent_soft
                     } else {
-                        border::HAIRLINE
-                    },
-                    color::pill_border(k, active),
-                )
-                .child(
-                    text(name)
-                        .font(ty::control_label_medium(k))
-                        .color(if active {
-                            k.c.text_accent
-                        } else {
-                            k.c.text_base
-                        })
-                        .truncate_fade(),
-                )
-                .child(
-                    text(subtitle)
-                        .font(ty::caption(k))
-                        .color(k.c.text_faint)
-                        .truncate_fade(),
-                )
-                .on_press_tx(move |s: &mut AppState, tx| s.apply_preset_tx(id, tx));
+                        theme.recessed_bg
+                    })
+                    .hover(if active {
+                        theme.accent_soft
+                    } else {
+                        theme.recessed_hover
+                    })
+                    .mark(if active { MARK_PILL } else { MARK_CONTROL })
+                    .child(
+                        text(name)
+                            .font(ty::control_label_medium(k))
+                            .color(if active { theme.accent } else { theme.ink })
+                            .truncate_fade(),
+                    )
+                    .child(
+                        text(subtitle)
+                            .font(ty::caption(k))
+                            .color(theme.ink_faint)
+                            .truncate_fade(),
+                    )
+                    .on_press_tx(move |s: &mut AppState, tx| s.apply_preset_tx(id, tx)),
+                theme,
+                active,
+            );
 
             r = r.child(card);
         }
@@ -5274,7 +5422,7 @@ pub(crate) fn builtin_styles_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-styles",
-        "STYLES & PRESETS",
+        "Styles & Presets",
         s.styles_open,
         s.recipe.preset_name.is_some(),
         |s| s.toggle_tool_card_open(ToolCardId::BuiltInStyles),
@@ -5292,6 +5440,7 @@ pub(crate) fn builtin_styles_card(s: &AppState, k: &Kit) -> El {
 }
 
 pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
+    let theme = tokens::active_theme();
     let stack_row = row()
         .w_full()
         .justify_between()
@@ -5300,19 +5449,20 @@ pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
             text("Stack Styles (Additive Blend)")
                 .font(ty::control_label(k))
                 .color(if s.stack_styles {
-                    k.c.text_base
+                    theme.ink
                 } else {
-                    k.c.text_muted
+                    theme.ink_muted
                 }),
         )
         .child(
-            crate::ui::StudioSwitch::new(
+            StudioSwitch::new(
                 "sw-stack-styles",
                 "Stack Styles cumulatively",
                 s.stack_styles,
             )
+            .compact(true)
             .on_toggle(|s: &mut AppState, _tx| s.stack_styles = !s.stack_styles)
-            .build(tokens::active_theme()),
+            .build(theme),
         );
 
     let strength_val = s.style_strength.clamp(0.0, 1.0);
@@ -5328,7 +5478,7 @@ pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
     .on_change(|s, v, _done, _tx| {
         s.style_strength = v.clamp(0.0, 1.0);
     })
-    .build(tokens::active_theme());
+    .build(theme);
 
     let save_row = row()
         .w_full()
@@ -5336,79 +5486,109 @@ pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
         .gap(space::XS)
         .child(
             el().grow(1.0).min_w(0.0).child(
-                TextInput::new(&s.style_name_edit)
-                    .placeholder("Style name…")
-                    .width(None)
-                    .on_edit(|s: &mut AppState| &mut s.style_name_edit)
-                    .on_submit(|s: &mut AppState, tx| s.save_current_as_user_style_tx(tx))
-                    .build(k),
+                studio_text_field_compact(theme, "field-style-name").child(
+                    text_input(&s.style_name_edit, ty::control_label(k))
+                        .key("input-style-name")
+                        .role("textbox")
+                        .label("User style name")
+                        .single_line()
+                        .truncate_fade()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .color(theme.ink)
+                        .placeholder("Style name…", theme.ink_faint)
+                        .caret(theme.ink, theme.accent_ring)
+                        .on_edit(|s: &mut AppState| &mut s.style_name_edit)
+                        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx| match ev.key {
+                            Key::Enter => {
+                                s.save_current_as_user_style_tx(tx);
+                                true
+                            }
+                            Key::Escape => {
+                                s.style_name_edit.focused = false;
+                                tx.blur();
+                                true
+                            }
+                            _ => false,
+                        }),
+                ),
             ),
         )
         .child(
-            Button::new("Save")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Save")
+                .key("btn-save-user-style")
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
                 .on_press_tx(|s: &mut AppState, tx| s.save_current_as_user_style_tx(tx))
-                .build(k),
+                .build(theme),
         );
 
     let stack_mod =
         usize::from(s.stack_styles) + usize::from((s.style_strength - 1.0).abs() > 0.01);
     let mut user_styles_body = col().w_full().gap(space::ROW_GAP).child(save_row).child(
-        Button::new("Import Capture One Style…")
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
+        StudioButton::new("Import Capture One Style…")
+            .key("btn-import-costyle")
+            .variant(StudioButtonVariant::Secondary)
+            .compact(true)
+            .full_width(true)
             .on_press_tx(|_s: &mut AppState, tx| {
                 crate::styles_interop::trigger_import_costyle_dialog(tx)
             })
-            .build(k),
+            .build(theme),
     );
     if s.user_styles.is_empty() {
         user_styles_body = user_styles_body.child(
             text("No saved user styles yet.")
                 .font(ty::caption(k))
-                .color(k.c.text_faint),
+                .color(theme.ink_faint),
         );
     } else {
         let mut list = col().w_full().gap(space::PILL_GAP);
         for (idx, st) in s.user_styles.iter().enumerate() {
-            let item = row()
-                .key(format!("user-style-{idx}"))
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(space::XS)
-                .px(space::MD)
-                .py(space::SM)
-                .radius(k.radius.sm)
-                .fill(k.c.bg_base)
-                .hover(k.c.hover)
-                .border(border::HAIRLINE, k.c.border_base)
-                .child(
-                    col()
-                        .min_w(0.0)
-                        .shrink()
-                        .child(
-                            text(st.name.as_str())
-                                .font(ty::control_label_medium(k))
-                                .color(k.c.text_base)
-                                .truncate_fade(),
-                        )
-                        .child(
-                            text(format!("{} group(s)", st.groups.len()))
-                                .font(ty::mono_micro(k))
-                                .color(k.c.text_faint),
-                        ),
-                )
-                .child(
-                    IconButton::new(&icons::CLOSE)
-                        .variant(IconButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Mini)
-                        .label(format!("Delete style {}", st.name))
-                        .on_press_tx(move |s: &mut AppState, tx| s.delete_user_style_tx(idx, tx))
-                        .build(k),
-                )
-                .on_press_tx(move |s: &mut AppState, tx| s.apply_user_style_tx(idx, tx));
+            let item = apply_calm_pill_border(
+                row()
+                    .key(format!("user-style-{idx}"))
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::XS)
+                    .px(space::MD)
+                    .py(space::SM)
+                    .radius(theme.control_radius)
+                    .continuous_corners()
+                    .fill(theme.recessed_bg)
+                    .hover(theme.recessed_hover)
+                    .mark(MARK_CONTROL)
+                    .child(
+                        col()
+                            .min_w(0.0)
+                            .shrink()
+                            .child(
+                                text(st.name.as_str())
+                                    .font(ty::control_label_medium(k))
+                                    .color(theme.ink)
+                                    .truncate_fade(),
+                            )
+                            .child(
+                                text(format!("{} group(s)", st.groups.len()))
+                                    .font(ty::mono_micro(k))
+                                    .color(theme.ink_faint),
+                            ),
+                    )
+                    .child(
+                        StudioIconButton::new(&icons::CLOSE, format!("Delete style {}", st.name))
+                            .variant(StudioButtonVariant::Ghost)
+                            .size_pt(size::MINI_AUTO_BTN, size::ICON_XS)
+                            .on_press_tx(move |s: &mut AppState, tx| {
+                                s.delete_user_style_tx(idx, tx)
+                            })
+                            .build(theme),
+                    )
+                    .on_press_tx(move |s: &mut AppState, tx| s.apply_user_style_tx(idx, tx)),
+                theme,
+                false,
+            );
             list = list.child(item);
         }
         user_styles_body = user_styles_body.child(list);
@@ -5429,7 +5609,7 @@ pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-user-styles",
-        "USER STYLES",
+        "User Styles",
         s.user_styles_open,
         !s.user_styles.is_empty(),
         |s| s.toggle_tool_card_open(ToolCardId::UserStyles),
@@ -5460,7 +5640,8 @@ pub(crate) fn adjustments_clipboard_card(s: &AppState, k: &Kit) -> El {
             let mut check_box = row()
                 .size(14.0, 14.0)
                 .center()
-                .radius(theme.thumb_radius)
+                .radius(theme.thumb_radius.min(4.0))
+                .continuous_corners()
                 .fill(if checked {
                     theme.accent
                 } else {
@@ -5482,84 +5663,95 @@ pub(crate) fn adjustments_clipboard_card(s: &AppState, k: &Kit) -> El {
                         .a11y_hidden(),
                 );
             }
-            let cell = row()
-                .key(format!("clip-grp-{group_id}"))
-                .role("checkbox")
-                .label(group_label)
-                .checked(checked)
-                .focusable(true)
-                .grow(1.0)
-                .min_w(0.0)
-                .items_center()
-                .gap(space::SM)
-                .px(space::SM)
-                .py(space::XS)
-                .radius(theme.pill_radius)
-                .continuous_corners()
-                .fill(if checked {
-                    theme.accent_soft
-                } else {
-                    theme.recessed_bg
-                })
-                .hover(theme.recessed_hover)
-                .border(
-                    border::HAIRLINE,
-                    if checked {
-                        theme.accent.alpha(0.45)
+            let cell = apply_calm_pill_border(
+                row()
+                    .key(format!("clip-grp-{group_id}"))
+                    .role("checkbox")
+                    .label(group_label)
+                    .checked(checked)
+                    .focusable(true)
+                    .press_scale(0.98)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(space::SM)
+                    .px(space::SM)
+                    .py(space::XS)
+                    .radius(theme.pill_radius)
+                    .continuous_corners()
+                    .fill(if checked {
+                        theme.accent_soft
                     } else {
-                        theme.border
-                    },
-                )
-                .child(check_box)
-                .child(
-                    text(group_label)
-                        .font(ty::caption(k))
-                        .color(if checked { theme.ink } else { theme.ink_muted })
-                        .truncate_fade(),
-                )
-                .on_press(move |s: &mut AppState| s.toggle_clipboard_group(group_id));
+                        theme.recessed_bg
+                    })
+                    .hover(if checked {
+                        theme.accent_soft
+                    } else {
+                        theme.recessed_hover
+                    })
+                    .mark(if checked { MARK_PILL } else { MARK_CONTROL })
+                    .child(check_box.mark(MARK_FLAT))
+                    .child(
+                        text(group_label)
+                            .font(ty::caption(k))
+                            .color(if checked { theme.ink } else { theme.ink_muted })
+                            .truncate_fade(),
+                    )
+                    .on_press(move |s: &mut AppState| s.toggle_clipboard_group(group_id)),
+                theme,
+                checked,
+            );
             r = r.child(cell);
         }
         group_grid = group_grid.child(r);
     }
 
-    let autoselect_btn = Button::new("Autoselect Adjusted")
-        .variant(ButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
+    let autoselect_btn = StudioButton::new("Autoselect Adjusted")
+        .key("btn-clipboard-autoselect")
+        .variant(StudioButtonVariant::Ghost)
+        .compact(true)
+        .full_width(true)
         .on_press(|s: &mut AppState| s.autoselect_adjusted_groups())
-        .build(k);
+        .build(theme);
 
     let clipboard_actions = row()
         .w_full()
         .gap(space::SM)
         .child(
-            Button::new("Copy")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
+            StudioButton::new("Copy")
+                .key("btn-clipboard-copy")
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
                 .icon(&icons::COPY)
-                .shortcut("cmd+shift+c")
+                .help("Copy adjustments (⌘⇧C)")
                 .on_press_tx(|s: &mut AppState, tx| s.copy_adjustments_tx(tx))
-                .build(k),
+                .build(theme)
+                .grow(1.0)
+                .min_w(0.0),
         )
         .child(
-            Button::new("Apply Selected")
-                .variant(ButtonVariant::Contrast)
-                .control_size(ControlSize::Small)
-                .shortcut("cmd+shift+v")
+            StudioButton::new("Apply Selected")
+                .key("btn-clipboard-apply")
+                .variant(StudioButtonVariant::PrimaryCta)
+                .compact(true)
+                .help("Apply selected adjustments (⌘⇧V)")
                 .disabled(!s.catalog.has_clipboard() || s.clipboard_groups.is_empty())
                 .on_press_tx(|s: &mut AppState, tx| s.paste_selected_adjustments_tx(tx))
-                .build(k),
+                .build(theme)
+                .grow(1.0)
+                .min_w(0.0),
         );
 
     let reset_all_row = row().w_full().gap(space::MD).child(
-        Button::new("Reset All Adjustments")
-            .variant(ButtonVariant::Danger)
-            .control_size(ControlSize::Regular)
+        StudioButton::new("Reset All Adjustments")
+            .key("btn-reset-all-adjustments")
+            .variant(StudioButtonVariant::Danger)
             .icon(&icons::OUTLINE_RESET)
-            .shortcut("cmd+r")
+            .full_width(true)
+            .help("Reset all adjustments (⌘R)")
             .disabled(s.recipe.is_neutral())
             .on_press_tx(|s: &mut AppState, tx| s.reset_recipe_tx(tx))
-            .build(k),
+            .build(theme),
     );
 
     let mut clipboard_body = col()
@@ -5584,7 +5776,7 @@ pub(crate) fn adjustments_clipboard_card(s: &AppState, k: &Kit) -> El {
     collapsible_section_card(
         k,
         "sec-clipboard",
-        "ADJUSTMENTS CLIPBOARD",
+        "Adjustments Clipboard",
         s.clipboard_open,
         s.catalog.has_clipboard(),
         |s| s.toggle_tool_card_open(ToolCardId::AdjustmentsClipboard),
@@ -5611,12 +5803,7 @@ pub(crate) fn adjustments_clipboard_card(s: &AppState, k: &Kit) -> El {
 
 fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
     let theme = tokens::active_theme();
-    let label_font = rune::TextStyle {
-        size: 11.0,
-        line_height: 15.0,
-        weight: 520.0,
-        ..k.ty.small_medium
-    };
+    let label_font = ty::badge_label(k);
 
     let mut builtin_row = row()
         .role("tablist")
@@ -5629,10 +5816,11 @@ fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
         .radius(theme.control_radius)
         .continuous_corners()
         .fill(theme.recessed_bg)
-        .border(border::HAIRLINE, theme.divider);
+        .border(border::HAIRLINE, theme.divider)
+        .mark(MARK_CONTROL);
 
     let active_panel = s.resolved_active_panel();
-    let inner_r = (theme.control_radius - 2.0).max(2.0);
+    let inner_r = (theme.control_radius - 3.0).max(3.0);
     for (idx, &label) in InspectorTab::LABELS.iter().enumerate() {
         let tab = InspectorTab::from_index(idx);
         let panel = ActiveInspectorPanel::BuiltIn(tab);
@@ -5669,7 +5857,7 @@ fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
                 s.select_inspector_panel(ActiveInspectorPanel::BuiltIn(tab));
             });
         if is_active {
-            pill = theme.apply_elevated_pill(pill, inner_r);
+            pill = theme.apply_elevated_pill(pill, inner_r).mark(MARK_PILL);
         } else {
             pill = pill.hover(theme.recessed_hover.alpha(0.65));
         }
@@ -5716,6 +5904,7 @@ fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
                 theme.border
             },
         )
+        .mark(MARK_CONTROL)
         .child(
             icon(&ICON_EDIT_PENCIL, size::ICON_MD)
                 .color(if edit_active {
@@ -5770,6 +5959,7 @@ fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
                         theme.border
                     },
                 )
+                .mark(if is_active { MARK_PILL } else { MARK_CONTROL })
                 .child(
                     icon(workspace_icon(panel.icon), size::ICON_SM)
                         .color(if is_active {
@@ -5813,6 +6003,7 @@ fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
                     .fill(theme.accent_soft)
                     .hover(theme.accent.alpha(0.24))
                     .border(border::HAIRLINE, theme.accent.alpha(0.45))
+                    .mark(MARK_CONTROL)
                     .child(
                         icon(&ICON_PLUS, size::ICON_SM)
                             .color(theme.accent)
@@ -5854,7 +6045,7 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
             .key("inspector-pinned")
             .w_full()
             .gap(space::CARD_HEADER_GAP)
-            .padding(space::CARD_PAD)
+            .padding(space::PANEL_PAD)
             .border_sides(
                 [border::NONE, border::NONE, border::REGULAR, border::NONE],
                 theme.divider,
@@ -5906,7 +6097,7 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
                 .role("tabpanel")
                 .label(panel_label)
                 .w_full()
-                .padding(space::CARD_PAD)
+                .padding(space::PANEL_PAD)
                 .child(crate::workspace_cards::active_panel_body(s, k)),
         )
     });

@@ -100,7 +100,7 @@ use crate::ui::{
 };
 use crate::widgets::{floating_info_popover, right_inspector_with_key};
 
-/// Compact translucent dual-theme pill for active viewer diagnostics (`CLIPPING`, `FOCUS MASK`, `CROP`).
+/// Compact translucent dual-theme pill for active viewer diagnostics (`Clipping`, `Focus Mask`, `Crop`).
 fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Color) -> El {
     let theme = tokens::active_theme();
     StudioTheme::apply_shadows(
@@ -112,7 +112,7 @@ fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Colo
             .backdrop_blur(size::HUD_BLUR)
             .fill(theme.hud_bg)
             .border(border::HAIRLINE, fg)
-            .child(text(label).font(ty::section_header(k)).color(fg)),
+            .child(text(label).font(ty::badge_label(k)).color(fg)),
         &theme.pill_shadows,
     )
 }
@@ -191,6 +191,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             }
         })
         .on_pointer_move_local(|s: &mut AppState, p: PointerEvent, tx| {
+            s.update_viewport_cursor(p.x, p.y);
             let readout_changed = s.update_cursor_readout_changed(p.x, p.y);
             let loupe_changed = if s.camera.loupe_enabled {
                 s.update_loupe_uv_changed(p.x, p.y)
@@ -203,6 +204,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
         })
         .on_hover_change(|s: &mut AppState, inside, tx| {
             if !inside {
+                s.clear_viewport_cursor_hover();
                 if s.cursor_readout.take().is_some() {
                     s.bump_cursor_rev();
                 } else {
@@ -215,20 +217,19 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
         .on_secondary_press_local(|s: &mut AppState, p: PointerEvent, tx: &mut Tx| {
             context_menu::show_canvas_menu(s, p.window(), Some((p.x, p.y)), tx);
         })
-        .on_magnify(|s: &mut AppState, ev: MagnifyEvent, _| {
-            s.camera.zoom_by((1.0 + ev.delta).clamp(0.5, 2.0));
+        .on_magnify(|s: &mut AppState, ev: MagnifyEvent, tx| {
+            let anchor = s.viewport_local_to_uv(ev.x, ev.y);
+            let factor = (1.0 + ev.delta).clamp(0.5, 2.0);
+            s.apply_continuous_zoom_at_tx(factor, anchor, ev.phase, ev.wheel, tx);
             true
         })
         .on_rotate(|s: &mut AppState, ev: RotateEvent, _| {
             s.camera.rotation_deg = (s.camera.rotation_deg + ev.degrees).clamp(-180.0, 180.0);
             true
         })
-        .on_smart_magnify(|s: &mut AppState, _, _, _| {
-            if (s.camera.zoom - 1.0).abs() < 0.05 {
-                s.camera.zoom = 2.0;
-            } else {
-                s.camera.reset();
-            }
+        .on_smart_magnify(|s: &mut AppState, x, y, tx| {
+            let anchor = s.viewport_local_to_uv(x, y);
+            s.toggle_double_click_zoom_at_tx(anchor, tx);
             true
         })
         .on_wheel(|s: &mut AppState, ev: WheelEvent, tx| {
@@ -239,8 +240,9 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 return true;
             }
             if ev.mods.cmd || ev.mods.ctrl {
+                let anchor = s.viewport_local_to_uv(ev.x, ev.y);
                 let factor = (1.0 + ev.dy * 0.005).clamp(0.8, 1.25);
-                s.camera.zoom_by(factor);
+                s.apply_continuous_zoom_at_tx(factor, anchor, ev.phase, !ev.precise, tx);
             } else if s.camera.zoom > 1.01 {
                 s.camera.pan_by(ev.dx * 0.0025, ev.dy * 0.0025);
             } else {
@@ -346,12 +348,24 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
 
             match d.phase {
                 Phase::Down => {
+                    let on_split_handle = s.camera.split_compare
+                        && d.w > 1.0
+                        && ((d.x / d.w).clamp(0.05, 0.95) - s.camera.split_pos).abs() < 0.08;
+                    if d.clicks >= 2 && !on_split_handle {
+                        let anchor = if d.w > 1.0 && d.h > 1.0 {
+                            let uv = [(d.x / d.w).clamp(0.0, 1.0), (d.y / d.h).clamp(0.0, 1.0)];
+                            s.record_viewport_cursor_uv(uv);
+                            uv
+                        } else {
+                            s.viewport_local_to_uv(d.x, d.y)
+                        };
+                        s.toggle_double_click_zoom_at_tx(anchor, tx);
+                        s.last_drag_pos = None;
+                        return;
+                    }
                     s.last_drag_pos = Some((d.x, d.y));
-                    if s.camera.split_compare && d.w > 1.0 {
-                        let frac = (d.x / d.w).clamp(0.05, 0.95);
-                        if (frac - s.camera.split_pos).abs() < 0.08 {
-                            s.camera.split_pos = frac;
-                        }
+                    if on_split_handle {
+                        s.camera.split_pos = (d.x / d.w).clamp(0.05, 0.95);
                     }
                 }
                 Phase::Move => {
@@ -364,7 +378,9 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                         let dy = (d.y - ly) / d.h.max(1.0) * 2.0;
                         s.camera.pan_by(dx, dy);
                     }
-                    s.last_drag_pos = Some((d.x, d.y));
+                    if s.last_drag_pos.is_some() {
+                        s.last_drag_pos = Some((d.x, d.y));
+                    }
                 }
                 Phase::Up => {
                     s.last_drag_pos = None;
@@ -425,39 +441,35 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
         .child(stage_child);
 
     if s.camera.split_compare {
-        let before_pill = k.elevate(
+        let before_pill = StudioTheme::apply_shadows(
             el().key("hud-before")
                 .pin(Some(space::HUD_X), Some(space::HUD_Y), None, None)
                 .px(space::LG)
                 .py(space::XS)
-                .radius(k.radius.md)
+                .radius(theme.pill_radius)
                 .continuous_corners()
                 .backdrop_blur(size::HUD_BLUR)
                 .fill(color::hud_surface(k))
-                .border(border::HAIRLINE, tokens::active_theme().hud_border)
+                .border(border::HAIRLINE, theme.hud_border)
                 .child(
-                    text("BEFORE")
-                        .font(ty::section_header(k))
-                        .color(k.c.text_muted),
+                    text("Before")
+                        .font(ty::group_label(k))
+                        .color(theme.ink_muted),
                 ),
-            &k.elevation.floating,
+            &theme.pill_shadows,
         );
-        let after_pill = k.elevate(
+        let after_pill = StudioTheme::apply_shadows(
             el().key("hud-after")
                 .pin(None, Some(space::HUD_Y), Some(space::HUD_X), None)
                 .px(space::LG)
                 .py(space::XS)
-                .radius(k.radius.md)
+                .radius(theme.pill_radius)
                 .continuous_corners()
                 .backdrop_blur(size::HUD_BLUR)
                 .fill(color::hud_surface(k))
-                .border(border::HAIRLINE, k.c.border_focus)
-                .child(
-                    text("AFTER")
-                        .font(ty::section_header(k))
-                        .color(k.c.text_accent),
-                ),
-            &k.elevation.floating,
+                .border(border::HAIRLINE, theme.accent.alpha(0.5))
+                .child(text("After").font(ty::group_label(k)).color(theme.accent)),
+            &theme.pill_shadows,
         );
         container = container
             .child(before_pill.mark(MARK_VIEWPORT_HUD))
@@ -493,15 +505,15 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             diag_row = diag_row.child(diagnostic_hud_pill(
                 k,
                 "hud-candidate",
-                "CANDIDATE",
-                k.c.text_base,
+                "Candidate",
+                theme.ink,
             ));
         }
         if s.recipe.processing_mode == ProcessingMode::FilmNegative {
             diag_row = diag_row.child(diagnostic_hud_pill(
                 k,
                 "hud-film-negative",
-                "FILM NEGATIVE",
+                "Film Negative",
                 color::film_negative_accent(),
             ));
         }
@@ -509,14 +521,14 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             diag_row = diag_row.child(diagnostic_hud_pill(
                 k,
                 "hud-mask-red",
-                "MASK: RED (M)",
+                "Mask: Red (M)",
                 color::mask_overlay_red(),
             ));
         } else if s.camera.mask_overlay_mode == 2 {
             diag_row = diag_row.child(diagnostic_hud_pill(
                 k,
                 "hud-mask-gray",
-                "MASK: GRAY (⌥M)",
+                "Mask: Gray (⌥M)",
                 color::mask_overlay_gray(),
             ));
         }
@@ -532,37 +544,32 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             diag_row = diag_row.child(diagnostic_hud_pill(
                 k,
                 "hud-loupe",
-                "LOUPE 2.5×",
-                k.c.text_accent,
+                "Loupe 2.5×",
+                theme.accent,
             ));
         }
         if s.camera.exposure_warning {
-            diag_row = diag_row.child(diagnostic_hud_pill(
-                k,
-                "hud-clip",
-                "CLIPPING",
-                k.c.danger.fg,
-            ));
+            diag_row = diag_row.child(diagnostic_hud_pill(k, "hud-clip", "Clipping", theme.danger));
         }
         if s.camera.focus_mask {
             diag_row = diag_row.child(diagnostic_hud_pill(
                 k,
                 "hud-focus",
-                "FOCUS MASK",
-                k.c.success.fg,
+                "Focus Mask",
+                theme.green,
             ));
         }
         if s.camera.crop_mode {
-            diag_row = diag_row.child(diagnostic_hud_pill(k, "hud-crop", "CROP", k.c.text_accent));
+            diag_row = diag_row.child(diagnostic_hud_pill(k, "hud-crop", "Crop", theme.accent));
         }
         if let Some(label) = s.proof_hud_label() {
-            diag_row = diag_row.child(diagnostic_hud_pill(k, "hud-proof", label, k.c.text_accent));
+            diag_row = diag_row.child(diagnostic_hud_pill(k, "hud-proof", label, theme.accent));
         }
         if s.camera.view_color_range >= 0 {
             diag_row = diag_row.child(diagnostic_hud_pill(
                 k,
                 "hud-color-range",
-                "COLOR RANGE",
+                "Color Range",
                 color::color_range_hud(),
             ));
         }
@@ -614,45 +621,45 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
     }
 
     if let Some(param) = s.speed_edit {
-        let pill = k.elevate(
+        let pill = StudioTheme::apply_shadows(
             row()
                 .key("hud-speed-edit")
                 .items_center()
                 .gap(space::LG)
                 .px(space::XXL)
                 .py(space::CONTROL)
-                .radius(k.radius.lg)
+                .radius(theme.card_radius)
                 .continuous_corners()
                 .backdrop_blur(size::HUD_BLUR_STRONG)
-                .fill(color::hud_surface_strong(k))
-                .border(border::HAIRLINE, k.c.border_focus)
+                .fill(theme.popover_bg)
+                .border(border::HAIRLINE, theme.accent.alpha(0.5))
                 .child(
                     StudioKeycap::new(param.key_label())
                         .compact(true)
-                        .build(tokens::active_theme()),
+                        .build(theme),
                 )
                 .child(
-                    text("SPEED EDIT")
-                        .font(ty::section_header(k))
-                        .color(k.c.text_muted),
+                    text("Speed Edit")
+                        .font(ty::group_label(k))
+                        .color(theme.ink_muted),
                 )
-                .child(text("•").font(ty::caption(k)).color(k.c.text_faint))
+                .child(text("•").font(ty::caption(k)).color(theme.ink_faint))
                 .child(
                     text(param.label())
                         .font(ty::control_label_medium(k))
-                        .color(k.c.text_base),
+                        .color(theme.ink),
                 )
                 .child(
                     text(param.format_value(&s.recipe))
                         .font(ty::mono_hud(k))
-                        .color(k.c.text_accent),
+                        .color(theme.accent),
                 )
                 .child(
                     text("Drag or scroll")
                         .font(ty::caption(k))
-                        .color(k.c.text_faint),
+                        .color(theme.ink_faint),
                 ),
-            &k.elevation.floating,
+            &theme.card_shadows,
         );
         container = container.child(
             row()
@@ -669,25 +676,25 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
         } else if let Some(white) = s.smart.levels_picker {
             (
                 if white {
-                    "LEVELS WHITE POINT"
+                    "Levels White Point"
                 } else {
-                    "LEVELS BLACK POINT"
+                    "Levels Black Point"
                 },
                 "Click the photo to set the Levels point  •  Esc to cancel".to_owned(),
             )
         } else if s.wb_eyedropper_active {
             (
-                "WB EYEDROPPER",
+                "WB Eyedropper",
                 "Click neutral gray on photo  •  Esc to cancel".to_owned(),
             )
         } else if s.film_base_picker_active {
             (
-                "FILM BASE PICKER",
+                "Film Base Picker",
                 "Click unexposed orange film border on photo  •  Esc to cancel".to_owned(),
             )
         } else if s.color_slice_picker_active {
             (
-                "COLOR PICKER",
+                "Color Picker",
                 format!(
                     "Click a color on photo for Slice {}  •  Esc to cancel",
                     s.selected_color_slice + 1
@@ -695,34 +702,30 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
             )
         } else if s.skin_picker_active {
             (
-                "SKIN TONE PICKER",
+                "Skin Tone Picker",
                 "Click skin on photo to sample target  •  Esc to cancel".to_owned(),
             )
         } else {
             (
-                "PIN READOUT",
+                "Pin Readout",
                 "Click photo to pin live RGB/Lab marker (#1–#4)  •  Esc to cancel".to_owned(),
             )
         };
-        let pill = k.elevate(
+        let pill = StudioTheme::apply_shadows(
             row()
                 .key("hud-wb-picker")
                 .items_center()
                 .gap(space::MD)
                 .px(space::XXL)
                 .py(space::CONTROL)
-                .radius(k.radius.lg)
+                .radius(theme.card_radius)
                 .continuous_corners()
                 .backdrop_blur(size::HUD_BLUR_STRONG)
-                .fill(color::hud_surface_strong(k))
-                .border(border::HAIRLINE, k.c.border_focus)
-                .child(
-                    text(badge)
-                        .font(ty::section_header(k))
-                        .color(k.c.text_accent),
-                )
-                .child(text(hint).font(ty::control_label(k)).color(k.c.text_muted)),
-            &k.elevation.floating,
+                .fill(theme.popover_bg)
+                .border(border::HAIRLINE, theme.accent.alpha(0.5))
+                .child(text(badge).font(ty::group_label(k)).color(theme.accent))
+                .child(text(hint).font(ty::control_label(k)).color(theme.ink_muted)),
+            &theme.card_shadows,
         );
         container = container.child(
             row()
@@ -737,29 +740,29 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
         } else {
             "Exclude Mode — Click: −Exclude  •  ⇧Drag: Box  •  Esc: Done"
         };
-        let pill = k.elevate(
+        let pill = StudioTheme::apply_shadows(
             row()
                 .key("hud-ai-select")
                 .items_center()
                 .gap(space::MD)
                 .px(space::XXL)
                 .py(space::CONTROL)
-                .radius(k.radius.lg)
+                .radius(theme.card_radius)
                 .continuous_corners()
                 .backdrop_blur(size::HUD_BLUR_STRONG)
-                .fill(color::hud_surface_strong(k))
-                .border(border::HAIRLINE, k.c.border_focus)
+                .fill(theme.popover_bg)
+                .border(border::HAIRLINE, theme.accent.alpha(0.5))
                 .child(
-                    text("AI SELECT")
-                        .font(ty::section_header(k))
-                        .color(k.c.text_accent),
+                    text("AI Select")
+                        .font(ty::group_label(k))
+                        .color(theme.accent),
                 )
                 .child(
                     text(mode_hint)
                         .font(ty::control_label(k))
-                        .color(k.c.text_muted),
+                        .color(theme.ink_muted),
                 ),
-            &k.elevation.floating,
+            &theme.card_shadows,
         );
         container = container.child(
             row()
@@ -1195,7 +1198,9 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
                     .h(18.0)
                     .items_center()
                     .radius(theme.thumb_radius)
+                    .continuous_corners()
                     .hover(theme.recessed_hover)
+                    .mark(crate::ui::lighting::MARK_CONTROL)
                     .child(
                         text(format!("Proof: {}", s.proof_margin.label()))
                             .font(mono)
@@ -1218,14 +1223,16 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
                 .h(18.0)
                 .items_center()
                 .radius(theme.thumb_radius)
+                .continuous_corners()
                 .hover(theme.recessed_hover)
+                .mark(crate::ui::lighting::MARK_CONTROL)
                 .child(
                     text(format!("{zoom_label}{rot_str}"))
                         .font(mono)
                         .color(theme.ink_muted),
                 )
                 .on_press_tx(|s: &mut AppState, tx| {
-                    s.camera.reset();
+                    s.reset_zoom_to_fit();
                     s.bump_chrome_rev();
                     s.bump_status_rev();
                     s.sync_window_state(tx);
@@ -1458,10 +1465,6 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.end_workspace_drag_tx(true, tx);
                 return true;
             }
-            if s.overlays_popover_open {
-                s.overlays_popover_open = false;
-                return true;
-            }
             if s.show_about {
                 s.show_about = false;
                 return true;
@@ -1475,6 +1478,14 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 if s.workspace.edit_mode && !rune::tooling::is_headless() {
                     tx.wake_after(std::time::Duration::from_millis(8));
                 }
+                return true;
+            }
+            if s.any_text_input_focused() && s.blur_all_text_inputs() {
+                tx.blur();
+                return true;
+            }
+            if s.overlays_popover_open {
+                s.overlays_popover_open = false;
                 return true;
             }
             if s.workspace.add_tool_picker_open || s.workspace.add_toolbar_picker_open {
@@ -1813,15 +1824,25 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Text(ch) if cmd && ch == "0" => {
-            s.camera.reset();
+            s.reset_zoom_to_fit();
+            true
+        }
+        Key::Text(ch) if cmd && !ev.mods.alt && (ch == "+" || ch == "=") => {
+            s.zoom_step_tx(true, tx);
+            true
+        }
+        Key::Text(ch) if cmd && !ev.mods.alt && (ch == "-" || ch == "_") => {
+            s.zoom_step_tx(false, tx);
             true
         }
         Key::Text(ch) if cmd && ev.mods.alt && ch == "1" => {
-            s.camera.zoom = 1.5;
+            let anchor = s.active_zoom_anchor_uv();
+            s.zoom_to_preset_at(1.5, anchor);
             true
         }
         Key::Text(ch) if cmd && ev.mods.alt && ch == "2" => {
-            s.camera.zoom = 2.0;
+            let anchor = s.active_zoom_anchor_uv();
+            s.zoom_to_preset_at(2.0, anchor);
             true
         }
         Key::Text(ch) if cmd && !ev.mods.alt && ch == "1" => {
@@ -1856,8 +1877,8 @@ fn variant_strip_bar(s: &AppState, k: &Kit) -> El {
     let v_count = s.active_variant_count();
     let v_active = s.active_variant_index();
     let mut left = row().items_center().gap(space::XS).child(
-        text("VARIANTS")
-            .font(ty::section_header(k))
+        text("Variants")
+            .font(ty::group_label(k))
             .color(theme.ink_faint),
     );
     for idx in 0..v_count.min(6) {
@@ -1894,6 +1915,11 @@ fn variant_strip_bar(s: &AppState, k: &Kit) -> El {
                         theme.border
                     },
                 )
+                .mark(if active {
+                    crate::ui::lighting::MARK_PILL
+                } else {
+                    crate::ui::lighting::MARK_CONTROL
+                })
                 .child(text(label).font(ty::mono_compact(k)).color(if active {
                     theme.accent
                 } else {
@@ -1968,8 +1994,8 @@ fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
             .fill(color::compare_reference_bg())
             .border(border::REGULAR, color::compare_reference_border())
             .child(
-                text(format!("REFERENCE · {} · {}", cmp.variant_tag, cmp.label))
-                    .font(ty::section_header(k))
+                text(format!("Reference · {} · {}", cmp.variant_tag, cmp.label))
+                    .font(ty::group_label(k))
                     .color(color::compare_reference_border()),
             ),
         &theme.pill_shadows,

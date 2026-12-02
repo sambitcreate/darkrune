@@ -3,14 +3,14 @@
 
 use darkrune_engine::{DevelopGpuResources, DevelopUniforms};
 use rune::compose::{Compositor, DeviceKey, Frame, is_glyph};
-use rune::render::{Instance, KIND_RECT, Kind};
+use rune::render::{Instance, Kind, NO_CLIP};
 use rune_light::{LightRenderer, Prim, Scene as LightScene};
 
 use crate::photo_light::PhotoLightRig;
 use crate::state::{AppState, PHOTO_VIEWPORT_MARK};
 use crate::ui::lighting::{
-    LightRole, compute_photo_frame_rect, instance_to_prim, lighting_settings, mark_material,
-    mark_role,
+    LightRole, PrimStack, compute_photo_frame_rect, instance_to_prim, intersect_clip_rects,
+    lighting_settings, mark_material, mark_role,
 };
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -507,6 +507,8 @@ impl Compositor<AppState> for DarkroomCompositor {
         let inst = &f.rt.instances;
         let marks = &f.rt.marks;
         let scale = f.rt.env.scale;
+        let dark = f.rt.state.appearance.resolve_dark(f.rt.env.system_dark);
+        let shadow_mode = f.rt.state.appearance.ambient_shadows;
 
         let overlay_start = marks
             .iter()
@@ -521,10 +523,12 @@ impl Compositor<AppState> for DarkroomCompositor {
         self.prims
             .push(Prim::from_rune([0.0; 4], [0.0; 4]).gi_hint());
         let mut photo_slot: Option<Instance> = None;
-        let mut last_card_rect: Option<[f32; 4]> = None;
+        let mut prim_stack = PrimStack::default();
 
-        // Track layer nesting so we never split glyphs or effects across a KIND_LAYER boundary.
-        let mut chrome_layer_depth: u32 = 0;
+        // Track layer nesting so we never split glyphs or effects across a KIND_LAYER boundary,
+        // while still extracting light-catching primitives from upright, visible layers (such as
+        // `.clip_rounded` capsule sliders partially scrolled at the top/bottom inspector edge).
+        let mut chrome_layers: Vec<(f32, bool, [f32; 4])> = Vec::new();
         let mut hud_layer_depth: u32 = 0;
         let mut chrome_has_unsupported = false;
 
@@ -534,7 +538,7 @@ impl Compositor<AppState> for DarkroomCompositor {
             let kind = ins.kind();
 
             // Route floating viewport HUD pills, vector guides, and pinned markers above the photo.
-            if hud_layer_depth > 0 || (chrome_layer_depth == 0 && role == LightRole::ViewportHud) {
+            if hud_layer_depth > 0 || (chrome_layers.is_empty() && role == LightRole::ViewportHud) {
                 if kind == Some(Kind::Layer) {
                     hud_layer_depth += 1;
                 } else if kind == Some(Kind::LayerEnd) {
@@ -557,19 +561,44 @@ impl Compositor<AppState> for DarkroomCompositor {
             }
 
             if kind == Some(Kind::Layer) {
-                chrome_layer_depth += 1;
+                let (parent_op, parent_turned, parent_clip) = chrome_layers
+                    .last()
+                    .copied()
+                    .unwrap_or((1.0, false, NO_CLIP));
+                let eff_op = parent_op * ins.fill[3].clamp(0.0, 1.0);
+                let eff_turned = parent_turned || ins.border[1].abs() > 1e-4;
+                let eff_clip = intersect_clip_rects(parent_clip, ins.clip);
+                chrome_layers.push((eff_op, eff_turned, eff_clip));
                 self.base_ui.push(*ins);
                 continue;
             }
             if kind == Some(Kind::LayerEnd) {
-                chrome_layer_depth = chrome_layer_depth.saturating_sub(1);
+                let _ = chrome_layers.pop();
                 self.base_ui.push(*ins);
                 continue;
             }
 
-            if chrome_layer_depth > 0 {
-                // Keep isolated layer subtrees (e.g., dimmed rejected filmstrip cards) atomic.
+            if let Some(&(eff_op, eff_turned, eff_clip)) = chrome_layers.last() {
+                // Keep isolated layer subtrees atomic (never split glyphs out of a layer),
+                // but still emit light-catching prims for upright, visible controls/cards.
                 self.base_ui.push(*ins);
+                if !eff_turned
+                    && eff_op >= 0.35
+                    && !is_glyph(ins)
+                    && let Some(p) = instance_to_prim(
+                        ins,
+                        mark_material(m),
+                        scale,
+                        srgb_blend,
+                        dark,
+                        shadow_mode,
+                        eff_op,
+                        eff_clip,
+                        &mut prim_stack,
+                    )
+                {
+                    self.prims.push(p);
+                }
                 continue;
             }
 
@@ -577,15 +606,17 @@ impl Compositor<AppState> for DarkroomCompositor {
                 self.text_ui.push(*ins);
             } else {
                 self.base_ui.push(*ins);
-                if ins.params[1] == KIND_RECT
-                    && let Some(p) = instance_to_prim(
-                        ins,
-                        mark_material(m),
-                        scale,
-                        srgb_blend,
-                        &mut last_card_rect,
-                    )
-                {
+                if let Some(p) = instance_to_prim(
+                    ins,
+                    mark_material(m),
+                    scale,
+                    srgb_blend,
+                    dark,
+                    shadow_mode,
+                    1.0,
+                    NO_CLIP,
+                    &mut prim_stack,
+                ) {
                     self.prims.push(p);
                 }
             }
@@ -600,7 +631,7 @@ impl Compositor<AppState> for DarkroomCompositor {
             self.render_unlit(f, base_uniforms);
             return;
         };
-        if chrome_has_unsupported || chrome_layer_depth != 0 || hud_layer_depth != 0 {
+        if chrome_has_unsupported || !chrome_layers.is_empty() || hud_layer_depth != 0 {
             self.render_unlit(f, base_uniforms);
             return;
         }
@@ -617,7 +648,6 @@ impl Compositor<AppState> for DarkroomCompositor {
         self.prims[0] = Prim::from_rune(photo_rect, [0.0; 4]).gi_hint();
 
         // Update cached + smoothly damped directional photo lights reusing `compiled_recipe`.
-        let dark = f.rt.state.appearance.resolve_dark(f.rt.env.system_dark);
         let snap_instant = rune::tooling::is_headless();
         self.light_rig.update_compiled(
             generation,
@@ -638,7 +668,7 @@ impl Compositor<AppState> for DarkroomCompositor {
             f.rt.state.show_filmstrip,
             f.rt.state.workspace.config.inspector_side,
         );
-        let mut settings = lighting_settings(lighting_mode, dark, photo_rect);
+        let mut settings = lighting_settings(lighting_mode, shadow_mode, dark, photo_rect);
         settings.time = if snap_instant { 0.0 } else { f.rt.t as f32 };
 
         // Ensure offscreen lighting textures and LightRenderer cover `f.size` using 128px

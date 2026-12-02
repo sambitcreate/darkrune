@@ -12,7 +12,7 @@ Inspired by **Capture One** and **Lightroom**, Darkrune runs a single-pass scene
   <img src="docs/assets/darkroom-default.png" alt="Darkrune — Dark Mode workspace with real-time image-emitting ambient lighting, Spectral White Balance, Vertical Icon Rail, and Filmstrip" width="100%" />
 </p>
 <p align="center">
-  <img src="docs/assets/darkroom-light.png" alt="Darkrune — Light Mode Studio UI with neutral dark proofing canvas mat" width="49%" />
+  <img src="docs/assets/darkroom-light.png" alt="Darkrune — Light Mode Studio UI with theme-matched canvas mat" width="49%" />
   <img src="docs/assets/darkroom-color.png" alt="3-Way Color Balance Wheels, Normalize, and Presence" width="49%" />
 </p>
 <p align="center">
@@ -86,6 +86,11 @@ cargo clippy --workspace --all-targets --release -- -D warnings
 
 # Render a full-window GPU snapshot headlessly (no window required)
 cargo run -p darkrune --release -- --chrome --snap preview.png --scene ambient-studio
+
+# Install tracked git pre-commit hook & keep README screenshots in sync with UI changes
+./scripts/install_hooks.sh
+./scripts/update_readme_screenshots.sh --check   # verify docs/assets/darkroom-*.png
+./scripts/update_readme_screenshots.sh           # regenerate all 6 README screenshots
 ```
 Key headless scenes: `editorial`, `editorial-light`, `ambient-studio`, `ambient-light-mode`, `color`, `tone-curve`, `split`, `filmstrip`, `settings-appearance-dark`, `settings-appearance-light`, `settings-shortcuts`, `layers`.
 
@@ -104,7 +109,7 @@ Key headless scenes: `editorial`, `editorial-light`, `ambient-studio`, `ambient-
 | `⌘⇧C` / `⌘⇧V` | Copy Look / Paste Look |
 | `⌘R` | Reset All Adjustments |
 | `\` | Toggle Before / After Split Compare |
-| `⌘0` / `⌘1` / `⌘2` | Zoom Fit / 150% / 200% (or trackpad pinch & two-finger double-tap) |
+| `⌘0` / `⌥⌘1` / `⌥⌘2` | Zoom Fit / 150% / 200% (or cursor-anchored pinch/scroll with magnetic detents) |
 | `F` / `I` | Toggle Filmstrip / Toggle Right Inspector |
 | `←` / `→` | Previous / Next Photo in Session |
 | `1`–`5`, `0` | Set Star Rating (0 clears) |

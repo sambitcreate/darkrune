@@ -21,9 +21,10 @@ use rune_theme_opencode::icons;
 use crate::state::{AppState, InfoTip, SettingsSection, ShortcutAction};
 pub(crate) use crate::tokens::with_disabled_cursor;
 use crate::tokens::{self, border, radius, size, space, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
-    ICON_MOON, ICON_SUN, StudioBadge, StudioBadgeTone, StudioIconButton, StudioKeycap, StudioTheme,
-    studio_card_padded, studio_hairline,
+    AccentPreset, CardSurface, ICON_MOON, ICON_SUN, StudioBadge, StudioBadgeTone, StudioIconButton,
+    StudioKeycap, StudioTheme, studio_card_padded, studio_hairline, studio_text_field,
 };
 use crate::widgets::info_badge;
 
@@ -129,12 +130,12 @@ pub fn settings_view(s: &AppState, k: &Kit) -> El {
         SettingsSection::Security => cli_security::security_section(s, theme),
     };
 
-    let scroll_content = col().w_full().px(28.0).py(22.0).items_center().child(
+    let scroll_content = col().w_full().px(32.0).py(24.0).items_center().child(
         col()
             .w_full()
             .max_w(size::SETTINGS_CONTENT_MAX_W)
-            .gap(space::CARD_GAP)
-            .pb(24.0)
+            .gap(space::SETTINGS_CARD_GAP)
+            .pb(28.0)
             .child(content),
     );
 
@@ -165,82 +166,72 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
     let running = s.is_mcp_running();
 
     // Tactile Back to Darkroom pill with Esc keycap
-    let back_btn = StudioTheme::apply_shadows(
-        row()
-            .key("settings-back-btn")
-            .role("button")
-            .label("Back to Darkroom")
-            .help("Return to the photo workspace (Esc)")
-            .focusable(true)
-            .press_scale(0.98)
-            .w_full()
-            .h(34.0)
-            .px(11.0)
-            .items_center()
-            .justify_between()
-            .radius(theme.control_radius)
-            .continuous_corners()
-            .fill(theme.card_bg)
-            .hover(theme.recessed_hover)
-            .border(border::HAIRLINE, theme.border)
-            .child(
-                row()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        icon(&icons::ARROW_LEFT, size::ICON_SM)
-                            .color(theme.ink)
-                            .a11y_hidden(),
-                    )
-                    .child(
-                        text("Back to Darkroom")
-                            .font(ty::control_label_medium(k))
-                            .color(theme.ink),
-                    ),
-            )
-            .child(StudioKeycap::new("Esc").compact(true).build(theme))
-            .on_press_tx(|s: &mut AppState, tx| {
-                if s.appearance.haptics {
-                    tx.haptic(Haptic::Selection);
-                }
-                s.set_show_settings_tx(false, tx);
-            }),
-        &theme.pill_shadows,
-    );
+    let back_btn = theme
+        .apply_elevated_pill(
+            row()
+                .key("settings-back-btn")
+                .role("button")
+                .label("Back to Darkroom")
+                .help("Return to the photo workspace (Esc)")
+                .focusable(true)
+                .press_scale(0.98)
+                .w_full()
+                .h(34.0)
+                .px(11.0)
+                .items_center()
+                .justify_between()
+                .hover(theme.recessed_hover)
+                .child(
+                    row()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(
+                            icon(&icons::ARROW_LEFT, size::ICON_SM)
+                                .color(theme.ink)
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            text("Back to Darkroom")
+                                .font(ty::control_label_medium(k))
+                                .color(theme.ink),
+                        ),
+                )
+                .child(StudioKeycap::new("Esc").compact(true).build(theme))
+                .on_press_tx(|s: &mut AppState, tx| {
+                    if s.appearance.haptics {
+                        tx.haptic(Haptic::Selection);
+                    }
+                    s.set_show_settings_tx(false, tx);
+                }),
+            theme.control_radius,
+        )
+        .mark(MARK_PILL);
 
     // Instant jump search input
     let query = s.settings_search.text.trim().to_ascii_lowercase();
     let has_query = !s.settings_search.text.is_empty();
 
-    let mut search_field = theme.apply_recessed_field(
-        row()
-            .key("settings-sidebar-search")
-            .w_full()
-            .h(30.0)
-            .px(space::MD)
-            .gap(space::SM)
-            .items_center()
-            .child(
-                icon(&icons::MAGNIFYING_GLASS, size::ICON_SM)
-                    .color(theme.ink_faint)
-                    .a11y_hidden(),
-            )
-            .child(
-                text_input(&s.settings_search, ty::control_label(k))
-                    .key("settings-sidebar-search-input")
-                    .role("searchbox")
-                    .label("Search settings")
-                    .single_line()
-                    .truncate_fade()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .color(theme.ink)
-                    .placeholder("Search settings…", theme.ink_faint)
-                    .caret(theme.ink, theme.accent_ring)
-                    .on_edit(|s: &mut AppState| &mut s.settings_search),
-            ),
-    );
+    let mut search_field = studio_text_field(theme, "settings-sidebar-search")
+        .child(
+            icon(&icons::MAGNIFYING_GLASS, size::ICON_SM)
+                .color(theme.ink_faint)
+                .a11y_hidden(),
+        )
+        .child(
+            text_input(&s.settings_search, ty::control_label(k))
+                .key("settings-sidebar-search-input")
+                .role("searchbox")
+                .label("Search settings")
+                .single_line()
+                .truncate_fade()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .color(theme.ink)
+                .placeholder("Search settings…", theme.ink_faint)
+                .caret(theme.ink, theme.accent_ring)
+                .on_edit(|s: &mut AppState| &mut s.settings_search),
+        );
     if has_query {
         search_field = search_field.child(
             StudioIconButton::new(&icons::CLOSE, "Clear settings search")
@@ -281,12 +272,14 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
 
     let accent_dot = el()
         .size(9.0, 9.0)
-        .radius(4.5)
+        .radius(radius::circle(9.0))
+        .continuous_corners()
         .fill(StudioTheme::accent_swatch_color(
             s.appearance.accent,
             theme.dark,
         ))
-        .border(0.5, theme.swatch_rim)
+        .border(border::HAIRLINE, theme.swatch_rim)
+        .mark(MARK_FLAT)
         .a11y_hidden();
 
     let hot_dot = if s.hot_folder_watcher.is_some() {
@@ -365,18 +358,22 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                 .continuous_corners();
 
             if !active {
-                btn = btn.hover(theme.recessed_hover.alpha(0.75));
+                btn = btn
+                    .hover(theme.recessed_hover.alpha(0.75))
+                    .mark(MARK_CONTROL);
             }
             if active {
-                let sliding_pill = theme.apply_elevated_pill(
-                    el().key(format!("settings-nav-pill-{label}"))
-                        .matched("settings-nav-pill")
-                        .matched_in_place()
-                        .matched_motion(Spring::new(0.22, 0.06))
-                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .a11y_hidden(),
-                    theme.pill_radius,
-                );
+                let sliding_pill = theme
+                    .apply_elevated_pill(
+                        el().key(format!("settings-nav-pill-{label}"))
+                            .matched("settings-nav-pill")
+                            .matched_in_place()
+                            .matched_motion(Spring::new(0.22, 0.06))
+                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .a11y_hidden(),
+                        theme.pill_radius,
+                    )
+                    .mark(MARK_PILL);
                 btn = btn.child(sliding_pill);
             }
 
@@ -402,7 +399,7 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
         .gap(12.0)
         .fill(theme.chrome_bg)
         .border_sides(
-            [border::NONE, border::REGULAR, border::NONE, border::NONE],
+            [border::NONE, border::HAIRLINE, border::NONE, border::NONE],
             theme.divider,
         )
         .child(back_btn)
@@ -446,6 +443,7 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                         .radius(theme.thumb_radius)
                         .continuous_corners()
                         .hover(theme.recessed_hover)
+                        .mark(MARK_CONTROL)
                         .child(
                             text(entry.title)
                                 .font(ty::control_label(k))
@@ -454,7 +452,7 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                         )
                         .child(
                             text(entry.section_label)
-                                .font(ty::mono_micro(k))
+                                .font(ty::caption(k))
                                 .color(theme.ink_faint),
                         )
                         .on_press_tx(move |s: &mut AppState, tx| {
@@ -480,8 +478,8 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
         .gap(3.0)
         .child(
             row().px(10.0).pb(2.0).child(
-                text("STUDIO")
-                    .font(ty::section_header(k))
+                text("Studio")
+                    .font(ty::group_label(k))
                     .color(theme.ink_faint),
             ),
         )
@@ -509,8 +507,8 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
         .gap(3.0)
         .child(
             row().px(10.0).pb(2.0).child(
-                text("AGENTS & SYSTEM")
-                    .font(ty::section_header(k))
+                text("Agents & System")
+                    .font(ty::group_label(k))
                     .color(theme.ink_faint),
             ),
         )
@@ -557,19 +555,49 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                 .gap(2.0)
                 .child(
                     text("Darkrune")
-                        .font(ty::mono_micro(k))
+                        .font(ty::group_label(k))
                         .color(theme.ink_muted),
                 )
-                .child(
-                    text(if running {
-                        format!("MCP 127.0.0.1:{}", s.mcp_settings.port)
-                    } else {
-                        "Local-first · Originals protected".to_owned()
-                    })
-                    .font(ty::caption(k))
-                    .color(theme.ink_faint),
-                ),
+                .child(if running {
+                    text(format!("MCP 127.0.0.1:{}", s.mcp_settings.port))
+                        .font(ty::code_inline(k))
+                        .color(theme.ink_faint)
+                } else {
+                    text("Local-first · Originals protected")
+                        .font(ty::caption(k))
+                        .color(theme.ink_faint)
+                }),
         )
+}
+
+/// Standard Settings card container with unified `space::SETTINGS_CARD_PAD` (`18pt`) padding.
+pub(crate) fn settings_card(theme: &StudioTheme, key: impl Into<String>) -> El {
+    studio_card_padded(theme, key, space::SETTINGS_CARD_PAD)
+}
+
+/// Clean inner recessed container inside a Settings card without box-in-box double borders.
+pub(crate) fn soft_recessed_surface(theme: &StudioTheme, base: El) -> El {
+    let styled = base
+        .radius(theme.control_radius)
+        .continuous_corners()
+        .clip_rounded(theme.control_radius)
+        .fill(theme.recessed_bg)
+        .mark(MARK_FLAT);
+    if theme.cfg.card_surface == CardSurface::Outline {
+        styled.border(border::HAIRLINE, theme.border)
+    } else {
+        styled
+    }
+}
+
+/// Refined active stroke for visual radio cards (avoids heavy black wireframes in Light Graphite).
+pub(crate) fn active_option_border(theme: &StudioTheme) -> (f32, Color) {
+    let color = match (theme.cfg.accent, theme.dark) {
+        (AccentPreset::Graphite, false) => theme.ink.alpha(0.38),
+        (AccentPreset::Graphite, true) => theme.accent.alpha(0.60),
+        _ => theme.accent.alpha(0.85),
+    };
+    (1.25, color)
 }
 
 /// Consistent section header at the top of every Settings page.
@@ -580,28 +608,22 @@ pub(crate) fn section_header(
     trailing: Option<El>,
 ) -> El {
     let k = &theme.kit;
-    let title_style = rune::TextStyle {
-        size: 20.0,
-        line_height: 25.0,
-        weight: 620.0,
-        ..k.ty.ui_medium
-    };
 
     let mut header = row()
         .w_full()
-        .pb(4.0)
+        .pb(6.0)
         .items_end()
         .justify_between()
-        .gap(space::CARD_GAP)
+        .gap(space::SETTINGS_CARD_GAP)
         .child(
             col()
-                .gap(3.0)
+                .gap(4.0)
                 .min_w(0.0)
                 .shrink()
-                .child(text(title).font(title_style).color(theme.ink))
+                .child(text(title).font(ty::page_title(k)).color(theme.ink))
                 .child(
                     text(subtitle)
-                        .font(ty::control_label(k))
+                        .font(ty::dialog_body(k))
                         .color(theme.ink_muted)
                         .wrap(),
                 ),
@@ -645,18 +667,23 @@ pub(crate) fn settings_row(
         .child(trailing)
 }
 
-/// Dual Light/Dark recessed monospace code block.
+/// Dual Light/Dark recessed monospace code block (`IBM Plex Mono`).
 pub(crate) fn recessed_code_block(theme: &StudioTheme, code: &str) -> El {
     let k = &theme.kit;
-    col()
+    let block = col()
         .w_full()
-        .px(space::CARD_PAD)
+        .px(space::SETTINGS_CARD_PAD)
         .py(space::XL)
         .radius(theme.control_radius)
         .continuous_corners()
         .fill(theme.code_bg)
-        .border(border::HAIRLINE, theme.divider)
-        .child(text(code).font(ty::mono_compact(k)).color(theme.ink))
+        .mark(MARK_FLAT)
+        .child(text(code).font(ty::code_block(k)).color(theme.ink));
+    if theme.cfg.card_surface == CardSurface::Outline {
+        block.border(border::HAIRLINE, theme.border)
+    } else {
+        block
+    }
 }
 
 pub(crate) fn status_dot(theme: &StudioTheme, active: bool) -> El {
@@ -664,7 +691,9 @@ pub(crate) fn status_dot(theme: &StudioTheme, active: bool) -> El {
     el().w(size::STATUS_DOT)
         .h(size::STATUS_DOT)
         .radius(radius::circle(size::STATUS_DOT))
+        .continuous_corners()
         .fill(col)
+        .mark(MARK_FLAT)
         .a11y_hidden()
 }
 

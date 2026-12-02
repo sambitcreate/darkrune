@@ -7,12 +7,14 @@ use rune_theme_opencode::icons;
 use crate::state::{AppState, InfoTip};
 use crate::tokens::{size, space, ty};
 use crate::ui::{
-    StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioTheme, studio_card,
+    StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioTheme,
     studio_disclosure_row, studio_hairline,
 };
 use crate::widgets::info_badge;
 
-use super::{recessed_code_block, resolve_dr_binary_display, section_header, settings_row};
+use super::{
+    recessed_code_block, resolve_dr_binary_display, section_header, settings_card, settings_row,
+};
 
 pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
     let k = &theme.kit;
@@ -53,7 +55,7 @@ pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
         tier: "Settings · Skill",
     };
 
-    let cli_card = studio_card(theme, "settings-cli-card")
+    let cli_card = settings_card(theme, "settings-cli-card")
         .child(
             row()
                 .w_full()
@@ -71,7 +73,7 @@ pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
                         )
                         .child(
                             text("Headless CLI (dr)")
-                                .font(ty::control_label_medium(k))
+                                .font(ty::section_header(k))
                                 .color(theme.ink),
                         )
                         .child(info_badge(
@@ -104,14 +106,20 @@ pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
         )
         .child(recessed_code_block(theme, &examples));
 
-    let skill_card = studio_card(theme, "settings-skill-card")
+    let skill_card = settings_card(theme, "settings-skill-card")
+        .child(
+            text("Agent Skill & Binary")
+                .font(ty::section_header(k))
+                .color(theme.ink),
+        )
+        .child(studio_hairline(theme))
         .child(settings_row(
             theme,
             "Official Agent Skill Path",
             skill_tip,
             s.hovered_info,
             text("skills/darkrune/SKILL.md")
-                .font(ty::mono_compact(k))
+                .font(ty::code_inline(k))
                 .color(theme.accent),
         ))
         .child(studio_hairline(theme))
@@ -122,21 +130,21 @@ pub(super) fn cli_and_skill_section(s: &AppState, theme: &StudioTheme) -> El {
                 .justify_between()
                 .gap(space::CARD_GAP)
                 .child(
-                    text("Resolved `dr` Binary")
-                        .font(ty::control_label(k))
-                        .color(theme.ink_muted),
+                    text("Resolved dr Binary")
+                        .font(ty::control_label_medium(k))
+                        .color(theme.ink),
                 )
                 .child(
                     text(dr_path)
-                        .font(ty::mono_compact(k))
-                        .color(theme.ink)
+                        .font(ty::code_inline(k))
+                        .color(theme.ink_muted)
                         .truncate_fade(),
                 ),
         );
 
     col()
         .w_full()
-        .gap(space::CARD_GAP)
+        .gap(space::SETTINGS_CARD_GAP)
         .child(header)
         .child(cli_card)
         .child(skill_card)
@@ -212,7 +220,13 @@ pub(super) fn security_section(s: &AppState, theme: &StudioTheme) -> El {
             .child(badge)
     };
 
-    let mut security_card = studio_card(theme, "settings-security-card")
+    let mut security_card = settings_card(theme, "settings-security-card")
+        .child(
+            text("Security Guarantees")
+                .font(ty::section_header(k))
+                .color(theme.ink),
+        )
+        .child(studio_hairline(theme))
         .child(guarantee_row(
             "Loopback-Only Binding",
             "Never exposed on Wi-Fi, LAN, or external network interfaces.",
@@ -257,7 +271,7 @@ pub(super) fn security_section(s: &AppState, theme: &StudioTheme) -> El {
         security_card = security_card.child(recessed_code_block(theme, &live_json));
     }
 
-    let storage_card = studio_card(theme, "settings-storage-card").child(
+    let storage_card = settings_card(theme, "settings-storage-card").child(
         row()
             .w_full()
             .items_center()
@@ -274,13 +288,13 @@ pub(super) fn security_section(s: &AppState, theme: &StudioTheme) -> El {
                     )
                     .child(
                         text("Settings File")
-                            .font(ty::control_label_medium(k))
+                            .font(ty::section_header(k))
                             .color(theme.ink),
                     ),
             )
             .child(
                 text(config_path)
-                    .font(ty::mono_compact(k))
+                    .font(ty::code_inline(k))
                     .color(theme.ink_muted)
                     .truncate_fade(),
             ),
@@ -288,7 +302,7 @@ pub(super) fn security_section(s: &AppState, theme: &StudioTheme) -> El {
 
     col()
         .w_full()
-        .gap(space::CARD_GAP)
+        .gap(space::SETTINGS_CARD_GAP)
         .child(header)
         .child(security_card)
         .child(storage_card)

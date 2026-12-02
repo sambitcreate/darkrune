@@ -10,10 +10,10 @@ use darkrune_core::{CullFilter, WorkspaceLayoutConfig};
 use darkrune_mcp::McpSettings;
 use rune::{Haptic, Tx};
 
-use crate::state::{AppState, ProofMargin, ShortcutAction, ShortcutBindings};
+use crate::state::{AppState, ProofMargin, SettingsSection, ShortcutAction, ShortcutBindings};
 use crate::ui::{
-    AccentPreset, AmbientLightingMode, CanvasMat, CardSurface, CornerRoundness, InspectorNavStyle,
-    SliderStyle, ThemeMode, UiAppearanceConfig,
+    AccentPreset, AmbientLightingMode, AmbientShadowMode, CanvasMat, CardSurface, CornerRoundness,
+    InspectorNavStyle, SliderStyle, ThemeMode, UiAppearanceConfig,
 };
 
 /// Unified persisted settings written to `~/.config/darkrune/settings.json`
@@ -302,6 +302,7 @@ impl AppState {
         self.active_layer_index.is_some().hash(&mut h);
         self.compare_reference.is_some().hash(&mut h);
         self.appearance.ambient_lighting.hash(&mut h);
+        self.appearance.ambient_shadows.hash(&mut h);
         self.appearance.theme_mode.hash(&mut h);
         crate::tokens::last_resolved_dark().hash(&mut h);
         self.workspace.edit_mode.hash(&mut h);
@@ -420,6 +421,19 @@ impl AppState {
         }
         self.appearance.ambient_lighting = mode;
         self.finish_appearance_change(tx);
+    }
+
+    pub fn set_ambient_shadows_tx(&mut self, mode: AmbientShadowMode, tx: &mut Tx) {
+        if self.appearance.ambient_shadows == mode {
+            return;
+        }
+        self.appearance.ambient_shadows = mode;
+        self.finish_appearance_change(tx);
+    }
+
+    pub fn open_appearance_settings_tx(&mut self, tx: &mut Tx) {
+        self.settings_section = SettingsSection::Appearance;
+        self.set_show_settings_tx(true, tx);
     }
 
     pub fn toggle_haptics_tx(&mut self, tx: &mut Tx) {

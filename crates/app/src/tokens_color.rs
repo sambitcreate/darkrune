@@ -31,20 +31,6 @@ pub fn hud_surface_strong(k: &Kit) -> Color {
 }
 
 #[inline]
-pub fn pill_fill(k: &Kit, active: bool) -> Color {
-    if active { k.c.layer_03 } else { k.c.bg_base }
-}
-
-#[inline]
-pub fn pill_border(k: &Kit, active: bool) -> Color {
-    if active {
-        k.c.border_focus
-    } else {
-        k.c.border_base
-    }
-}
-
-#[inline]
 pub fn curve_bg_hist(_k: &Kit) -> Color {
     active_theme().curve_bg_hist
 }
@@ -57,12 +43,6 @@ pub fn levels_hist_fill(_k: &Kit) -> Color {
 #[inline]
 pub fn levels_hist_stroke(_k: &Kit) -> Color {
     active_theme().levels_hist_stroke
-}
-
-/// Capture One-style active tool modified indicator dot.
-#[inline]
-pub fn tool_modified_dot(k: &Kit) -> Color {
-    k.c.text_accent
 }
 
 /// Capture One Pro warm-orange live cursor tonal indicator on the Tone Curve graph.

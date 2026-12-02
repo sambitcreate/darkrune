@@ -11,8 +11,10 @@ use rune::{El, Tx, col, row, text};
 use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{self, border, space, ty};
+use crate::tokens::{self, size, space, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_PILL};
 use crate::ui::{StudioSegment, StudioSegmented};
+use crate::widgets::apply_calm_pill_border;
 
 const CLASSIC: [CompositionGrid; 4] = [
     CompositionGrid::None,
@@ -38,40 +40,45 @@ fn orient_btn(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let theme = tokens::active_theme();
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .press_scale(0.97)
-        .grow(1.0)
-        .min_w(0.0)
-        .justify_center()
-        .px(space::SM)
-        .py(space::SM)
-        .radius(theme.pill_radius)
-        .continuous_corners()
-        .fill(if active {
-            theme.accent_soft
-        } else {
-            theme.recessed_bg
-        })
-        .hover(theme.recessed_hover)
-        .border(
-            border::HAIRLINE,
-            if active {
-                theme.accent.alpha(0.45)
+    apply_calm_pill_border(
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .press_scale(0.97)
+            .grow(1.0)
+            .min_w(0.0)
+            .h(size::PILL_H)
+            .center()
+            .px(space::SM)
+            .radius(theme.pill_radius)
+            .continuous_corners()
+            .fill(if active {
+                theme.accent_soft
             } else {
-                theme.border
-            },
-        )
-        .child(
-            text(label)
-                .font(ty::control_label_medium(k))
-                .color(if active { theme.accent } else { theme.ink })
-                .truncate_fade(),
-        )
-        .on_press_tx(on_press)
+                theme.recessed_bg
+            })
+            .hover(if active {
+                theme.accent_soft
+            } else {
+                theme.recessed_hover
+            })
+            .mark(if active { MARK_PILL } else { MARK_CONTROL })
+            .child(
+                text(label)
+                    .font(if active {
+                        ty::button_compact(k)
+                    } else {
+                        ty::button_compact_rest(k)
+                    })
+                    .color(if active { theme.accent } else { theme.ink })
+                    .truncate_fade(),
+            )
+            .on_press_tx(on_press),
+        theme,
+        active,
+    )
 }
 
 /// Body of the inspector's COMPOSITION GRID card.

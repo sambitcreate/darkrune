@@ -8,18 +8,20 @@ use rune::{Color, El, Haptic, Shadow, Spring, Tx, el, row};
 use crate::state::AppState;
 use crate::tokens::{radius, space};
 use crate::ui::appearance::AccentPreset;
-use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::theme::StudioTheme;
 
 type SwitchToggleCallback = Rc<dyn Fn(&mut AppState, &mut Tx)>;
 type AccentSelectCallback = Rc<dyn Fn(&mut AppState, AccentPreset, &mut Tx)>;
 
-/// Tactile 36×21pt pill switch with spring-gliding thumb, inset track shadow,
-/// `.press_scale(0.95)`, WAI-ARIA `switch` semantics, and `Haptic::Selection`.
+/// Tactile 38×22pt (or compact 32×18pt) pill switch with spring-gliding thumb,
+/// inset track shadow, `.press_scale(0.95)`, WAI-ARIA `switch` semantics, and `Haptic::Selection`.
 pub struct StudioSwitch {
     key: String,
     aria_label: String,
     on: bool,
+    compact: bool,
+    passive: bool,
     help: Option<String>,
     on_toggle: Option<SwitchToggleCallback>,
 }
@@ -30,9 +32,25 @@ impl StudioSwitch {
             key: key.into(),
             aria_label: aria_label.into(),
             on,
+            compact: false,
+            passive: false,
             help: None,
             on_toggle: None,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    /// Renders the switch as visual-only (no `role("switch")`, no `focusable`, no `on_press_tx`,
+    /// `.a11y_hidden()`) when embedded inside an interactive parent row such as `menuitemcheckbox`.
+    #[allow(dead_code)]
+    pub fn passive(mut self, passive: bool) -> Self {
+        self.passive = passive;
+        self
     }
 
     pub fn help(mut self, help: impl Into<String>) -> Self {
@@ -46,10 +64,11 @@ impl StudioSwitch {
     }
 
     pub fn build(self, theme: &StudioTheme) -> El {
-        let track_w = 36.0;
-        let track_h = 21.0;
-        let thumb_d = 16.0;
-        let pad = 2.5;
+        let (track_w, track_h, thumb_d, pad) = if self.compact {
+            (32.0, 18.0, 14.0, 2.0)
+        } else {
+            (38.0, 22.0, 17.0, 2.5)
+        };
         let thumb_x = if self.on {
             track_w - thumb_d - pad
         } else {
@@ -73,42 +92,52 @@ impl StudioSwitch {
                 y: 1.0,
                 blur: 3.0,
                 spread: 0.0,
-                color: Color::BLACK.alpha(0.28),
+                color: Color::BLACK.alpha(0.22),
                 inset: false,
             })
-            .motion(Spring::new(0.20, 0.08))
-            .mark(MARK_CONTROL)
+            .box_shadow(Shadow {
+                x: 0.0,
+                y: 0.0,
+                blur: 0.0,
+                spread: 0.5,
+                color: Color::BLACK.alpha(0.08),
+                inset: false,
+            })
+            .motion(Spring::new(0.20, 0.06))
+            .mark(MARK_PILL)
             .a11y_hidden();
 
-        let mut sw = StudioTheme::apply_shadows(
-            el().key(self.key)
+        let mut sw = el()
+            .key(self.key)
+            .size(track_w, track_h)
+            .radius(radius::circle(track_h))
+            .fill(track_bg)
+            .mark(MARK_CONTROL)
+            .child(thumb);
+
+        if self.passive {
+            sw = sw.a11y_hidden();
+        } else {
+            sw = sw
                 .role("switch")
                 .label(self.aria_label)
                 .checked(self.on)
                 .focusable(true)
-                .size(track_w, track_h)
-                .radius(radius::circle(track_h))
-                .fill(track_bg)
-                .mark(MARK_FLAT)
-                .child(thumb),
-            &theme.inset_shadows,
-        );
-
-        if let Some(h) = self.help {
-            sw = sw.help(h);
+                .press_scale(0.95);
+            if let Some(h) = self.help {
+                sw = sw.help(h);
+            }
+            if let Some(cb) = self.on_toggle {
+                sw = sw.on_press_tx(move |s: &mut AppState, tx| {
+                    if s.appearance.haptics {
+                        tx.haptic(Haptic::Selection);
+                    }
+                    cb(s, tx);
+                });
+            }
         }
 
-        sw = sw.press_scale(0.95);
-        if let Some(cb) = self.on_toggle {
-            sw = sw.on_press_tx(move |s: &mut AppState, tx| {
-                if s.appearance.haptics {
-                    tx.haptic(Haptic::Selection);
-                }
-                cb(s, tx);
-            });
-        }
-
-        sw
+        StudioTheme::apply_shadows(sw, &theme.inset_shadows)
     }
 }
 
@@ -169,6 +198,7 @@ impl AccentSwatchPicker {
                 .fill(dot_color)
                 .border(0.5, theme.swatch_rim)
                 .opacity(if is_active { 1.0 } else { 0.82 })
+                .mark(MARK_FLAT)
                 .a11y_hidden();
 
             let mut swatch_btn = el()
@@ -183,6 +213,7 @@ impl AccentSwatchPicker {
                 .center()
                 .radius(radius::circle(outer))
                 .fill(theme.card_bg)
+                .mark(MARK_CONTROL)
                 .child(inner_dot);
 
             if is_active {

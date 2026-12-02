@@ -17,7 +17,8 @@ use rune_kit::Kit;
 
 use crate::layers_panel::tool_param_capsule;
 use crate::state::{AppState, CanvasTool};
-use crate::tokens::{border, size, space, ty};
+use crate::tokens::{self, border, size, space, ty};
+use crate::ui::lighting::MARK_FLAT;
 use crate::widgets::{crop_pill_btn, develop_slider_sized};
 
 /// Transient (non-recipe) Magic Brush / Refine tool settings plus a per-image guide cache.
@@ -243,20 +244,23 @@ pub fn magic_brush_panel(s: &AppState, k: &Kit) -> Option<El> {
             k.c.text_muted,
             |s, _| s.masks_ui.magic_subtract = true,
         ));
+    let theme = tokens::active_theme();
     Some(
         col()
             .key("magic-brush-controls")
             .w_full()
             .gap(space::SM)
             .py(space::MD)
-            .radius(k.radius.md)
-            .fill(k.c.bg_deep)
-            .border(border::HAIRLINE, k.c.border_base)
+            .radius(theme.control_radius)
+            .continuous_corners()
+            .fill(theme.recessed_bg)
+            .border(border::HAIRLINE, theme.border)
+            .mark(MARK_FLAT)
             .child(
                 row().w_full().px(space::MD).child(
                     text("Click a colour on the photo · ⌥Click subtracts")
-                        .font(ty::mono_micro(k))
-                        .color(k.c.text_faint),
+                        .font(ty::caption(k))
+                        .color(theme.ink_faint),
                 ),
             )
             .child(tool_param_capsule(

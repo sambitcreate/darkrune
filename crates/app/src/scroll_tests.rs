@@ -494,3 +494,179 @@ fn ai_select_and_settings_ai_models_layout_zero_overlap() {
         }
     }
 }
+
+#[test]
+fn viewport_cursor_anchored_magnify_magnetic_detents_and_toolbar_pills() {
+    let mut state = AppState::default();
+    scene_editorial(&mut state);
+    let mut rt = make_runtime(state, size::WINDOW_DEFAULT);
+
+    let slot = find_rect(&rt, "photo-gpu-slot");
+    assert!(slot[2] > 200.0 && slot[3] > 200.0);
+    let has_el = |rt: &Runtime<AppState>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+    };
+
+    // Initially at Fit (1.0): Fit pill active, 150% and 200% inactive.
+    assert!(has_el(&rt, "toolbar-zoom-seg-pill-0"));
+    assert!(!has_el(&rt, "toolbar-zoom-seg-pill-1"));
+    assert!(!has_el(&rt, "toolbar-zoom-seg-pill-2"));
+
+    // Pick an off-center point inside the photo viewport.
+    let anchor_uv = [0.72_f32, 0.34_f32];
+    let wx = slot[0] + slot[2] * anchor_uv[0];
+    let wy = slot[1] + slot[3] * anchor_uv[1];
+    rt.pointer_move(wx, wy);
+    rt.frame(1.0 / 60.0);
+
+    let scale = rt.state.viewport_scale.max(1.0);
+    let slot_px = [slot[2] * scale, slot[3] * scale];
+    let src_sz = [rt.state.image.width, rt.state.image.height];
+    let before_ori = rt.state.recipe.geometry.viewport_to_oriented_uv(
+        anchor_uv,
+        slot_px,
+        src_sz,
+        &rt.state.camera,
+    );
+
+    // Pinch smoothly via MagnifyEvent until we capture 150%.
+    rt.magnify_event(
+        MagnifyEvent::new(0.02)
+            .at(wx, wy)
+            .phase(rune::GesturePhase::Began),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.camera.zoom > 1.01 && rt.state.camera.zoom < 1.10);
+    // Intermediate zoom: NO toolbar zoom pill should be selected.
+    assert!(!has_el(&rt, "toolbar-zoom-seg-pill-0"));
+    assert!(!has_el(&rt, "toolbar-zoom-seg-pill-1"));
+    assert!(!has_el(&rt, "toolbar-zoom-seg-pill-2"));
+
+    let mut reached_150 = false;
+    let mut reached_200 = false;
+    for _ in 0..85 {
+        rt.magnify_event(
+            MagnifyEvent::new(0.015)
+                .at(wx, wy)
+                .phase(rune::GesturePhase::Moved),
+        );
+        rt.frame(1.0 / 60.0);
+        if (rt.state.camera.zoom - 1.5).abs() < 1e-5 {
+            reached_150 = true;
+            assert!(has_el(&rt, "toolbar-zoom-seg-pill-1"));
+            assert!(!has_el(&rt, "toolbar-zoom-seg-pill-0"));
+            assert!(!has_el(&rt, "toolbar-zoom-seg-pill-2"));
+        }
+        if (rt.state.camera.zoom - 2.0).abs() < 1e-5 {
+            reached_200 = true;
+            assert!(has_el(&rt, "toolbar-zoom-seg-pill-2"));
+            assert!(!has_el(&rt, "toolbar-zoom-seg-pill-1"));
+        }
+        let cur_ori = rt.state.recipe.geometry.viewport_to_oriented_uv(
+            anchor_uv,
+            slot_px,
+            src_sz,
+            &rt.state.camera,
+        );
+        assert!(
+            (cur_ori[0] - before_ori[0]).abs() < 1e-4 && (cur_ori[1] - before_ori[1]).abs() < 1e-4,
+            "pixel under cursor drifted during magnify at zoom={}: before={before_ori:?} cur={cur_ori:?}",
+            rt.state.camera.zoom
+        );
+    }
+    rt.magnify_event(
+        MagnifyEvent::new(0.0)
+            .at(wx, wy)
+            .phase(rune::GesturePhase::Ended),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(reached_150, "pinch must magnetically snap to 150%");
+    assert!(reached_200, "pinch must magnetically snap to 200%");
+
+    // Click toolbar `Fit` -> resets zoom to 1.0 and pan to [0.0, 0.0], highlights Fit pill.
+    let fit_btn = find_rect(&rt, "toolbar-zoom-seg-seg-0");
+    let fx = fit_btn[0] + fit_btn[2] * 0.5;
+    let fy = fit_btn[1] + fit_btn[3] * 0.5;
+    rt.pointer_move(fx, fy);
+    rt.pointer_down(fx, fy);
+    rt.pointer_up(fx, fy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.camera.zoom, 1.0);
+    assert_eq!(rt.state.camera.pan, [0.0, 0.0]);
+    assert!(has_el(&rt, "toolbar-zoom-seg-pill-0"));
+
+    // Hover viewport at off-center point, then click toolbar `150%` -> anchors at recent cursor!
+    rt.pointer_move(wx, wy);
+    rt.frame(1.0 / 60.0);
+    let btn150 = find_rect(&rt, "toolbar-zoom-seg-seg-1");
+    let bx = btn150[0] + btn150[2] * 0.5;
+    let by = btn150[1] + btn150[3] * 0.5;
+    rt.pointer_move(bx, by);
+    rt.pointer_down(bx, by);
+    rt.pointer_up(bx, by);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.camera.zoom, 1.5);
+    assert!(
+        rt.state.camera.pan[0].abs() > 0.05 || rt.state.camera.pan[1].abs() > 0.05,
+        "toolbar 150% should anchor at recent viewport cursor rather than center"
+    );
+    assert!(has_el(&rt, "toolbar-zoom-seg-pill-1"));
+
+    // Smart Magnify (two-finger double tap) while zoomed resets cleanly to Fit (pan = [0, 0]).
+    rt.smart_magnify(wx, wy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.camera.zoom, 1.0);
+    assert_eq!(rt.state.camera.pan, [0.0, 0.0]);
+    assert!(has_el(&rt, "toolbar-zoom-seg-pill-0"));
+
+    // Smart Magnify from Fit zooms to 200% anchored at the tap point (wx, wy).
+    rt.smart_magnify(wx, wy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.camera.zoom, 2.0);
+    assert!(has_el(&rt, "toolbar-zoom-seg-pill-2"));
+    let after_sm = rt.state.recipe.geometry.viewport_to_oriented_uv(
+        anchor_uv,
+        slot_px,
+        src_sz,
+        &rt.state.camera,
+    );
+    assert!(
+        (after_sm[0] - before_ori[0]).abs() < 1e-4 && (after_sm[1] - before_ori[1]).abs() < 1e-4,
+        "smart_magnify drifted under cursor: before={before_ori:?} after={after_sm:?}"
+    );
+
+    // Cmd+wheel zooms cursor-anchored and snaps back to 150% and Fit.
+    let cmd_mods = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    let mut wheel_hit_150 = false;
+    for _ in 0..35 {
+        rt.wheel_event(
+            WheelEvent::new(0.0, -8.0)
+                .at(wx, wy)
+                .mods(cmd_mods)
+                .precise(true)
+                .phase(rune::GesturePhase::Moved),
+        );
+        rt.frame(1.0 / 60.0);
+        if (rt.state.camera.zoom - 1.5).abs() < 1e-5 {
+            wheel_hit_150 = true;
+            break;
+        }
+    }
+    assert!(wheel_hit_150, "Cmd+wheel must magnetically snap to 150%");
+    let after_wheel = rt.state.recipe.geometry.viewport_to_oriented_uv(
+        anchor_uv,
+        slot_px,
+        src_sz,
+        &rt.state.camera,
+    );
+    assert!(
+        (after_wheel[0] - before_ori[0]).abs() < 1e-4
+            && (after_wheel[1] - before_ori[1]).abs() < 1e-4,
+        "Cmd+wheel drifted under cursor: before={before_ori:?} after={after_wheel:?}"
+    );
+}

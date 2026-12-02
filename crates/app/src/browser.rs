@@ -10,8 +10,10 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use darkrune_core::{ColorTag, CullFilter, CullFlag};
-use rune::{Color, El, GrowthSpec, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, TextInput};
+use rune::{
+    Color, El, GrowthSpec, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text, text_input,
+};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::context_menu::{open_photo_context_menu_by_path, resolve_catalog_index};
@@ -20,7 +22,7 @@ use crate::state::AppState;
 use crate::tokens::{self, border, color, radius, size, space, ty};
 use crate::ui::{
     StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
-    StudioSegmented, StudioSwitch,
+    StudioSegmented, StudioSwitch, studio_text_field_compact,
 };
 
 /// Estimated vertical height of one grid card row (padding + preview + 2 text lines + stars).
@@ -218,11 +220,13 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                     Color::TRANSPARENT
                 },
             )
+            .mark(crate::ui::lighting::MARK_CONTROL)
             .child(
                 el().size(size::COLOR_TAG_DOT, size::COLOR_TAG_DOT)
                     .radius(radius::circle(size::COLOR_TAG_DOT))
                     .fill(fill_col)
                     .border(border::HAIRLINE, k.c.border_strong)
+                    .mark(crate::ui::lighting::MARK_FLAT)
                     .a11y_hidden(),
             )
             .on_press_tx(move |s: &mut AppState, tx| {
@@ -236,15 +240,35 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
         tag_filter_row = tag_filter_row.child(dot_btn);
     }
 
-    let search_input = TextInput::new(&s.browser_search_edit)
-        .placeholder("Search file, camera, lens…")
-        .width(Some(220.0))
-        .on_edit(|s: &mut AppState| &mut s.browser_search_edit)
-        .on_change(|s: &mut AppState, tx| {
-            let q = s.browser_search_edit.text.clone();
-            s.set_browser_search_tx(q, tx);
-        })
-        .build(k);
+    let mut search_field = studio_text_field_compact(theme, "browser-search-field")
+        .child(
+            icon(&icons::MAGNIFYING_GLASS, size::ICON_SM)
+                .color(theme.ink_faint)
+                .a11y_hidden(),
+        )
+        .child(
+            text_input(&s.browser_search_edit, ty::control_label(k))
+                .key("browser-search-input")
+                .role("searchbox")
+                .label("Search file, camera, lens")
+                .single_line()
+                .truncate_fade()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .color(theme.ink)
+                .placeholder("Search file, camera, lens…", theme.ink_faint)
+                .caret(theme.ink, theme.accent_ring)
+                .on_edit(|s: &mut AppState| &mut s.browser_search_edit)
+                .on_input_change(|s: &mut AppState, tx| {
+                    let q = s.browser_search_edit.text.clone();
+                    s.set_browser_search_tx(q, tx);
+                }),
+        );
+    if s.browser_search_edit.focused {
+        search_field = search_field.border(border::HAIRLINE, theme.accent);
+    }
+    let search_input = el().w(220.0).child(search_field);
 
     let auto_adv_row = row()
         .items_center()
@@ -483,6 +507,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
 }
 
 fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
+    let theme = tokens::active_theme();
     let entry = &s.catalog.entries[idx];
     let active = s.catalog.active_index == Some(idx);
     let rejected = entry.meta.flag == CullFlag::Reject;
@@ -513,9 +538,10 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
     let mut preview = el()
         .w_full()
         .h(size::GRID_PREVIEW_H)
-        .radius(k.radius.sm)
-        .fill(k.c.layer_01)
-        .border(border::HAIRLINE, k.c.border_muted);
+        .radius(theme.thumb_radius)
+        .continuous_corners()
+        .fill(theme.recessed_bg)
+        .border(border::HAIRLINE, theme.border);
     if let Some(px) = s.thumbnails.get(&entry.path) {
         preview = preview.pixels_fit(px, SurfaceFit::Fill);
     }
@@ -536,7 +562,8 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                 .pin(Some(space::SM), None, None, Some(space::SM))
                 .px(space::TIGHT)
                 .py(space::MICRO)
-                .radius(k.radius.xs)
+                .radius(theme.thumb_radius)
+                .continuous_corners()
                 .fill(color::hud_surface_strong(k))
                 .border(border::HAIRLINE, k.c.border_strong)
                 .child(
@@ -553,7 +580,6 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
         preview = preview.child(badge);
     }
     if picked || rejected {
-        let theme = tokens::active_theme();
         let (bg, glyph, fg) = if picked {
             (theme.green, &icons::CHECK, Color::WHITE)
         } else {
@@ -578,6 +604,7 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
             el().key(format!("grid-{idx}-star-{star}"))
                 .role("button")
                 .label(format!("Rate {name} {star} stars"))
+                .focusable(true)
                 .px(space::MICRO)
                 .child(
                     text(if filled { "★" } else { "☆" })
@@ -610,8 +637,7 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
     let press_path = entry_path.clone();
     let menu_path = entry_path;
 
-    let theme = tokens::active_theme();
-    let card = theme
+    let mut card = theme
         .apply_card_surface(
             col()
                 .key(format!("grid-card-{idx}"))
@@ -623,16 +649,13 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                 .gap(space::SM)
                 .padding(space::MD),
         )
-        .hover(theme.recessed_hover)
-        .border(
-            if active {
-                border::ACTIVE
-            } else {
-                border::HAIRLINE
-            },
-            if active { theme.accent } else { theme.border },
-        )
-        .child(preview)
+        .hover(theme.recessed_hover);
+    if active {
+        card = card.border(border::ACTIVE, theme.accent);
+    }
+    let card = card
+        .mark(crate::ui::lighting::MARK_THUMB)
+        .child(preview.mark(crate::ui::lighting::MARK_FLAT))
         .child(
             text(&name)
                 .w_full()

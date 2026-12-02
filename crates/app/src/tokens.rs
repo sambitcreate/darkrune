@@ -139,9 +139,16 @@ pub mod space {
     pub const MODAL_PAD: f32 = 20.0;
 
     // Studio Airy semantic layout rhythm (DESIGN.md §4)
-    pub const CARD_PAD: f32 = 14.0;
+    /// Outer bento gutter around inspector cards (`2*12 + 2*16 = 56pt` → exact `332pt` `CARD_INNER_W`).
+    #[allow(dead_code)]
+    pub const PANEL_PAD: f32 = 12.0;
+    pub const CARD_PAD: f32 = 16.0;
+    #[allow(dead_code)]
+    pub const SETTINGS_CARD_PAD: f32 = 18.0;
     pub const CARD_GAP: f32 = 12.0;
-    pub const CARD_HEADER_GAP: f32 = 10.0;
+    #[allow(dead_code)]
+    pub const SETTINGS_CARD_GAP: f32 = 14.0;
+    pub const CARD_HEADER_GAP: f32 = 12.0;
     pub const ROW_GAP: f32 = 8.0;
     pub const GROUP_GAP: f32 = 14.0;
     pub const PILL_GAP: f32 = 6.0;
@@ -180,7 +187,7 @@ pub mod size {
 
     pub const SWATCH_RING: f32 = 28.0;
     pub const SWATCH_DOT: f32 = 15.0;
-    pub const MODIFIED_DOT: f32 = 4.0;
+    pub const MODIFIED_DOT: f32 = 4.5;
     pub const CHANNEL_DOT: f32 = 6.0;
     pub const BAND_DOT: f32 = 8.0;
     pub const PROBE_SWATCH: f32 = 8.0;
@@ -261,119 +268,171 @@ pub mod radius {
     }
 }
 
-/// Named OpenCode / `Studio Airy` typography tokens (1.48–1.50× relaxed line-height,
-/// tabular monospace numerals `'tnum' 1`).
+/// Named Studio typography tokens built on bundled `InterVariable.ttf` (automatic optical sizing
+/// `opsz`, size-specific negative/positive optical tracking, `'cv05' 1`, `'case' 1`, and tabular
+/// sans numerals `'tnum' 1` for zero-jitter 120 Hz scrubbing) plus `IBM Plex Mono` strictly for
+/// code, CLI, and JSON blocks (`code_block`, `code_inline`).
 pub mod ty {
     use super::*;
 
-    fn mono_sized(k: &Kit, size: f32, line_height: f32) -> TextStyle {
-        TextStyle {
-            size,
-            line_height,
-            ..k.ty.mono
-        }
-        .features("'tnum' 1")
-    }
+    /// Disambiguated lowercase `l` (`cv05`) + optically centered punctuation (`case`).
+    const FEAT_UI: &str = "'cv05' 1, 'case' 1";
+    /// Clean prose UI copy (`cv05`).
+    const FEAT_PROSE: &str = "'cv05' 1";
+    /// Tabular proportional Inter numerals for sliders, scopes, counters, badges, and keycaps.
+    const FEAT_TNUM: &str = "'tnum' 1, 'cv05' 1, 'case' 1";
 
     #[inline]
-    pub fn mono_probe(k: &Kit) -> TextStyle {
-        mono_sized(k, 10.5, 15.5)
+    const fn sans(
+        size: f32,
+        weight: f32,
+        line_height: f32,
+        tracking: f32,
+        features: &'static str,
+    ) -> TextStyle {
+        TextStyle::new(size, weight)
+            .lh(line_height)
+            .tracking(tracking)
+            .features(features)
     }
 
+    #[allow(dead_code)]
     #[inline]
-    pub fn mono_micro(k: &Kit) -> TextStyle {
-        mono_sized(k, 10.5, 15.5)
+    const fn mono_code(size: f32, weight: f32, line_height: f32) -> TextStyle {
+        TextStyle::new(size, weight)
+            .mono()
+            .lh(line_height)
+            .features("'tnum' 1")
     }
 
+    /// Settings page hero title (`Appearance & UI`, `Workflow & Capture`, etc.).
+    #[allow(dead_code)]
     #[inline]
-    pub fn mono_compact(k: &Kit) -> TextStyle {
-        mono_sized(k, 11.0, 16.5)
+    pub fn page_title(_k: &Kit) -> TextStyle {
+        sans(20.0, 620.0, 26.0, -0.38, FEAT_UI)
     }
 
+    /// Modal / popover / Look DNA hero title.
     #[inline]
-    pub fn mono_value(k: &Kit) -> TextStyle {
-        mono_sized(k, 12.0, 18.0)
+    pub fn dialog_title(_k: &Kit) -> TextStyle {
+        sans(15.0, 600.0, 21.0, -0.22, FEAT_UI)
     }
 
+    /// Titlebar brand mark & popover header title.
     #[inline]
-    pub fn mono_status(k: &Kit) -> TextStyle {
-        mono_sized(k, 11.5, 17.0)
+    pub fn brand_title(_k: &Kit) -> TextStyle {
+        sans(13.5, 600.0, 18.5, -0.16, FEAT_UI)
     }
 
+    /// Refined Title-Case SemiBold card & section header (paired with primary `theme.ink`).
     #[inline]
-    pub fn mono_hud(k: &Kit) -> TextStyle {
-        mono_sized(k, 12.0, 18.0)
+    pub fn section_header(_k: &Kit) -> TextStyle {
+        sans(13.0, 600.0, 18.0, -0.14, FEAT_UI)
     }
 
+    /// Settings page subtitle & modal body copy.
     #[inline]
-    pub fn section_header(k: &Kit) -> TextStyle {
-        TextStyle {
-            size: 11.5,
-            line_height: 17.0,
-            weight: 600.0,
-            tracking: 0.65,
-            ..k.ty.small_medium
-        }
+    pub fn dialog_body(_k: &Kit) -> TextStyle {
+        sans(13.0, 420.0, 19.5, -0.06, FEAT_PROSE)
     }
 
+    /// Active control labels, setting row titles, primary buttons, and selected tabs.
     #[inline]
-    pub fn control_label(k: &Kit) -> TextStyle {
-        TextStyle {
-            size: 12.5,
-            line_height: 18.5,
-            weight: 440.0,
-            ..k.ty.text_xsmall
-        }
+    pub fn control_label_medium(_k: &Kit) -> TextStyle {
+        sans(12.5, 550.0, 17.5, -0.08, FEAT_UI)
     }
 
+    /// Rest control labels, list/layer rows, and text inputs.
     #[inline]
-    pub fn control_label_medium(k: &Kit) -> TextStyle {
-        TextStyle {
-            size: 12.5,
-            line_height: 18.5,
-            weight: 530.0,
-            ..k.ty.text_xsmall_medium
-        }
+    pub fn control_label(_k: &Kit) -> TextStyle {
+        sans(12.5, 450.0, 17.5, -0.06, FEAT_UI)
     }
 
+    /// Compact button & active compact segmented control label.
     #[inline]
-    pub fn brand_title(k: &Kit) -> TextStyle {
-        TextStyle {
-            size: 13.0,
-            line_height: 19.5,
-            weight: 530.0,
-            ..k.ty.ui_medium
-        }
+    pub fn button_compact(_k: &Kit) -> TextStyle {
+        sans(12.0, 540.0, 16.0, -0.05, FEAT_UI)
     }
 
+    /// Rest / inactive compact segmented control & chip label.
     #[inline]
-    pub fn caption(k: &Kit) -> TextStyle {
-        TextStyle {
-            size: 12.0,
-            line_height: 18.0,
-            tracking: 0.0,
-            ..k.ty.small
-        }
+    pub fn button_compact_rest(_k: &Kit) -> TextStyle {
+        sans(12.0, 460.0, 16.0, -0.04, FEAT_UI)
     }
 
+    /// Quiet Title-Case secondary group label (`Studio`, `Agents & System`, `Mask Tools`).
+    #[allow(dead_code)]
     #[inline]
-    pub fn dialog_title(k: &Kit) -> TextStyle {
-        TextStyle {
-            size: 15.0,
-            line_height: 22.0,
-            weight: 530.0,
-            ..k.ty.body_medium
-        }
+    pub fn group_label(_k: &Kit) -> TextStyle {
+        sans(11.5, 560.0, 16.0, -0.02, FEAT_PROSE)
     }
 
+    /// Helper descriptions, look mood subtitles, and secondary metadata.
     #[inline]
-    pub fn dialog_body(k: &Kit) -> TextStyle {
-        TextStyle {
-            size: 13.0,
-            line_height: 20.0,
-            weight: 400.0,
-            ..k.ty.text_small
-        }
+    pub fn caption(_k: &Kit) -> TextStyle {
+        sans(11.5, 430.0, 16.5, 0.0, FEAT_PROSE)
+    }
+
+    /// Compact semantic status/count badge & physical keycap label (tabular Inter).
+    #[inline]
+    pub fn badge_label(_k: &Kit) -> TextStyle {
+        sans(10.5, 550.0, 14.5, 0.02, FEAT_TNUM)
+    }
+
+    /// Vertical icon rail tile label (positive tracking for crisp 10pt legibility).
+    #[inline]
+    pub fn rail_label(_k: &Kit) -> TextStyle {
+        sans(10.0, 520.0, 13.0, 0.04, FEAT_PROSE)
+    }
+
+    /// Tabular Inter readout for scopes, clipping percentages, and micro telemetry.
+    #[inline]
+    pub fn mono_probe(_k: &Kit) -> TextStyle {
+        sans(10.5, 520.0, 14.5, 0.02, FEAT_TNUM)
+    }
+
+    /// Tabular Inter readout for compact pills, counts, and badge metrics.
+    #[inline]
+    pub fn mono_micro(_k: &Kit) -> TextStyle {
+        sans(10.5, 520.0, 14.5, 0.02, FEAT_TNUM)
+    }
+
+    /// Tabular Inter readout for Paddle/ThinRing sliders, filmstrip, and compact stats.
+    #[inline]
+    pub fn mono_compact(_k: &Kit) -> TextStyle {
+        sans(11.5, 500.0, 16.0, -0.02, FEAT_TNUM)
+    }
+
+    /// Tabular Inter readout for primary Capsule sliders (`+0.35 EV`, `5500 K`, `100%`).
+    #[inline]
+    pub fn mono_value(_k: &Kit) -> TextStyle {
+        sans(12.0, 500.0, 16.5, -0.04, FEAT_TNUM)
+    }
+
+    /// Tabular Inter readout for bottom status bar telemetry.
+    #[inline]
+    pub fn mono_status(_k: &Kit) -> TextStyle {
+        sans(11.5, 500.0, 16.0, -0.02, FEAT_TNUM)
+    }
+
+    /// Tabular Inter readout for floating viewport HUDs.
+    #[inline]
+    pub fn mono_hud(_k: &Kit) -> TextStyle {
+        sans(12.0, 500.0, 16.5, -0.04, FEAT_TNUM)
+    }
+
+    /// True monospace (`IBM Plex Mono`) strictly for code, JSON, CLI, and `settings.json` blocks.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn code_block(_k: &Kit) -> TextStyle {
+        mono_code(11.5, 420.0, 17.5)
+    }
+
+    /// True monospace (`IBM Plex Mono`) strictly for inline file paths, CLI keys, and repo IDs.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn code_inline(_k: &Kit) -> TextStyle {
+        mono_code(11.0, 450.0, 15.5)
     }
 }
 

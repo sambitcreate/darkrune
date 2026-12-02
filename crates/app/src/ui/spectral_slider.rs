@@ -6,11 +6,12 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use rune::{Color, Cursor, El, Haptic, Shadow, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Haptic, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons;
 
 use crate::state::AppState;
 use crate::tokens::{radius, size, space, srgb, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_PILL};
 use crate::ui::slider::{SliderCallback, StudioSlider, attach_slider_handlers};
 use crate::ui::theme::StudioTheme;
 
@@ -123,8 +124,8 @@ impl SpectralSlider {
         let kbd_step = (f64::from(span) / 40.0).max(1e-4);
 
         let bar_h = 10.0;
-        let hit_h = 22.0;
-        let thumb_d = 16.0;
+        let hit_h = 24.0;
+        let thumb_d = 17.0;
         let travel = (self.width - thumb_d).max(1.0);
         let thumb_x = norm * travel;
         let bar_y = (hit_h - bar_h) * 0.5;
@@ -134,25 +135,22 @@ impl SpectralSlider {
             .absolute(0.0, bar_y)
             .size(self.width, bar_h)
             .radius(radius::circle(bar_h))
+            .fill(theme.recessed_bg)
             .linear_gradient(FRAC_PI_2, self.stops)
-            .border(0.5, Color::BLACK.alpha(0.18))
+            .border(0.5, Color::BLACK.alpha(0.14))
+            .mark(MARK_CONTROL)
             .a11y_hidden();
 
-        let thumb = el()
-            .absolute(thumb_x, thumb_y)
-            .size(thumb_d, thumb_d)
-            .radius(radius::circle(thumb_d))
-            .fill(Color::WHITE)
-            .border(2.5, srgb(0.09, 0.10, 0.12))
-            .box_shadow(Shadow {
-                x: 0.0,
-                y: 1.0,
-                blur: 4.0,
-                spread: 0.0,
-                color: Color::BLACK.alpha(0.32),
-                inset: false,
-            })
-            .a11y_hidden();
+        let thumb = StudioTheme::apply_shadows(
+            el().absolute(thumb_x, thumb_y)
+                .size(thumb_d, thumb_d)
+                .radius(radius::circle(thumb_d))
+                .fill(Color::WHITE)
+                .border(2.0, srgb(0.10, 0.11, 0.13))
+                .mark(MARK_PILL)
+                .a11y_hidden(),
+            &theme.thumb_shadows,
+        );
 
         let cb: SliderCallback = self.on_change.unwrap_or_else(|| Rc::new(|_, _, _, _| {}));
 
@@ -187,7 +185,11 @@ impl SpectralSlider {
             .justify_between()
             .child(
                 text(self.label)
-                    .font(ty::control_label(k))
+                    .font(if modified {
+                        ty::control_label_medium(k)
+                    } else {
+                        ty::control_label(k)
+                    })
                     .color(if modified { theme.ink } else { theme.ink_muted }),
             )
             .child(
@@ -266,6 +268,7 @@ impl EyeOpacitySlider {
             .radius(theme.thumb_radius)
             .continuous_corners()
             .hover(theme.recessed_hover)
+            .mark(MARK_CONTROL)
             .child(
                 icon(eye_ic, size::ICON_MD)
                     .color(if self.enabled {

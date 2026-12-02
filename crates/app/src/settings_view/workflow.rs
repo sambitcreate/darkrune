@@ -6,14 +6,15 @@ use rune_theme_opencode::icons;
 
 use crate::menu::trigger_watch_hot_folder;
 use crate::state::{AppState, InfoTip, ProofMargin};
-use crate::tokens::{border, space, srgb, ty};
+use crate::tokens::{border, radius, space, srgb, ty};
+use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
-    StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioKeycap, StudioSegment,
-    StudioSegmented, StudioTheme, studio_card, studio_hairline,
+    CardSurface, StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioKeycap,
+    StudioSegment, StudioSegmented, StudioTheme, studio_hairline,
 };
 use crate::widgets::info_badge;
 
-use super::section_header;
+use super::{active_option_border, section_header, settings_card};
 
 #[inline]
 fn srgb_u8(r: u8, g: u8, b: u8) -> Color {
@@ -49,7 +50,7 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
         margin_cards = margin_cards.child(proof_margin_card(s, theme, margin));
     }
 
-    let proof_margin_card = studio_card(theme, "settings-proof-margin-card")
+    let proof_margin_card = settings_card(theme, "settings-proof-margin-card")
         .child(
             row()
                 .w_full()
@@ -62,7 +63,7 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
                         .gap(space::SM)
                         .child(
                             text("Viewport Proof Margin")
-                                .font(ty::control_label_medium(k))
+                                .font(ty::section_header(k))
                                 .color(theme.ink),
                         )
                         .child(info_badge(
@@ -172,7 +173,7 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
             })
             .build(theme);
 
-    let hot_folder_card = studio_card(theme, "settings-hot-folder-card")
+    let hot_folder_card = settings_card(theme, "settings-hot-folder-card")
         .child(
             row()
                 .w_full()
@@ -190,7 +191,7 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
                                 .gap(space::SM)
                                 .child(
                                     text("Hot Folder Auto-Ingest")
-                                        .font(ty::control_label_medium(k))
+                                        .font(ty::section_header(k))
                                         .color(theme.ink),
                                 )
                                 .child(info_badge(
@@ -202,7 +203,11 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
                         )
                         .child(
                             text(watch_label)
-                                .font(ty::mono_micro(k))
+                                .font(if s.hot_folder_dir.is_some() {
+                                    ty::code_inline(k)
+                                } else {
+                                    ty::caption(k)
+                                })
                                 .color(theme.ink_muted)
                                 .truncate_fade(),
                         ),
@@ -216,8 +221,8 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
                 .gap(space::ROW_GAP)
                 .child(
                     text("Auto-Apply Style on Arrival")
-                        .font(ty::control_label(k))
-                        .color(theme.ink_muted),
+                        .font(ty::control_label_medium(k))
+                        .color(theme.ink),
                 )
                 .child(style_seg),
         );
@@ -272,18 +277,13 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
             } else {
                 theme.recessed_hover
             })
-            .border(
-                border::HAIRLINE,
-                if on {
-                    theme.accent.alpha(0.42)
-                } else {
-                    theme.border
-                },
-            )
+            .mark(if on { MARK_PILL } else { MARK_CONTROL })
             .child(
                 el().size(6.0, 6.0)
-                    .radius(3.0)
+                    .radius(radius::circle(6.0))
+                    .continuous_corners()
                     .fill(if on { theme.accent } else { theme.ink_faint })
+                    .mark(MARK_FLAT)
                     .a11y_hidden(),
             )
             .child(
@@ -302,7 +302,12 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
                 s.toggle_auto_tool_tx(tool, tx);
             });
         if on {
-            chip = StudioTheme::apply_shadows(chip, &theme.pill_shadows);
+            chip = StudioTheme::apply_shadows(
+                chip.border(border::HAIRLINE, theme.accent.alpha(0.32)),
+                &theme.pill_shadows,
+            );
+        } else if theme.cfg.card_surface != CardSurface::Shadow {
+            chip = chip.border(border::HAIRLINE, theme.border);
         }
         chip
     };
@@ -325,7 +330,7 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
         .child(chip_for(AutoTool::Keystone))
         .child(chip_for(AutoTool::Ca));
 
-    let auto_adjust_card = studio_card(theme, "settings-auto-adjust-card")
+    let auto_adjust_card = settings_card(theme, "settings-auto-adjust-card")
         .child(
             row()
                 .w_full()
@@ -343,7 +348,7 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
                                 .gap(space::SM)
                                 .child(
                                     text("Auto Adjust Scope")
-                                        .font(ty::control_label_medium(k))
+                                        .font(ty::section_header(k))
                                         .color(theme.ink),
                                 )
                                 .child(info_badge(
@@ -381,7 +386,7 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
 
     col()
         .w_full()
-        .gap(space::CARD_GAP)
+        .gap(space::SETTINGS_CARD_GAP)
         .child(header)
         .child(proof_margin_card)
         .child(hot_folder_card)
@@ -398,24 +403,39 @@ fn proof_margin_card(s: &AppState, theme: &StudioTheme, margin: ProofMargin) -> 
         ProofMargin::Exhibition => (16.0, srgb_u8(0x1E, 0x20, 0x25)),
     };
 
-    let photo_mini = el().w_full().h_full().radius(2.5).linear_gradient(
-        135.0,
-        vec![
-            (0.0, srgb_u8(0x47, 0x6C, 0x9B)),
-            (0.55, srgb_u8(0x9E, 0xB5, 0xCB)),
-            (1.0, srgb_u8(0xDF, 0xB3, 0x8D)),
-        ],
-    );
+    let photo_mini = el()
+        .w_full()
+        .h_full()
+        .radius((theme.thumb_radius * 0.45).max(2.0))
+        .continuous_corners()
+        .linear_gradient(
+            135.0,
+            vec![
+                (0.0, srgb_u8(0x47, 0x6C, 0x9B)),
+                (0.55, srgb_u8(0x9E, 0xB5, 0xCB)),
+                (1.0, srgb_u8(0xDF, 0xB3, 0x8D)),
+            ],
+        )
+        .mark(MARK_FLAT);
 
     let frame_preview = el()
         .w_full()
         .h(58.0)
         .padding(mat_pad)
-        .radius(6.0)
+        .radius(theme.pill_radius)
         .continuous_corners()
         .fill(mat_bg)
         .border(border::HAIRLINE, Color::WHITE.alpha(0.08))
+        .mark(MARK_FLAT)
         .child(photo_mini);
+
+    let (stroke_w, stroke_col) = if active {
+        active_option_border(theme)
+    } else if theme.cfg.card_surface == CardSurface::Outline {
+        (border::HAIRLINE, theme.border_strong)
+    } else {
+        (border::HAIRLINE, theme.divider)
+    };
 
     let mut card = col()
         .key(format!("settings-margin-{}", margin.slug()))
@@ -434,12 +454,18 @@ fn proof_margin_card(s: &AppState, theme: &StudioTheme, margin: ProofMargin) -> 
         .gap(8.0)
         .radius(theme.control_radius)
         .continuous_corners()
-        .fill(theme.recessed_bg)
-        .hover(theme.recessed_hover)
-        .border(
-            if active { 1.5 } else { border::HAIRLINE },
-            if active { theme.accent } else { theme.border },
-        )
+        .fill(if active {
+            theme.elevated_bg
+        } else {
+            theme.recessed_bg
+        })
+        .hover(if active {
+            theme.elevated_bg
+        } else {
+            theme.recessed_hover
+        })
+        .border(stroke_w, stroke_col)
+        .mark(if active { MARK_PILL } else { MARK_CONTROL })
         .child(frame_preview)
         .child(
             row()
