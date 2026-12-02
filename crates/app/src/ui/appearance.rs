@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use rune::ColorScheme;
 
+use crate::app_icon::AppIconVariant;
+
 /// Window & UI color appearance mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ThemeMode {
@@ -398,6 +400,7 @@ impl AmbientShadowMode {
 pub struct UiAppearanceConfig {
     pub theme_mode: ThemeMode,
     pub accent: AccentPreset,
+    pub app_icon: AppIconVariant,
     pub roundness: CornerRoundness,
     pub card_surface: CardSurface,
     pub slider_style: SliderStyle,
@@ -413,6 +416,7 @@ impl Default for UiAppearanceConfig {
         Self {
             theme_mode: ThemeMode::System,
             accent: AccentPreset::Graphite,
+            app_icon: AppIconVariant::CobaltOchre,
             roundness: CornerRoundness::Round,
             card_surface: CardSurface::Shadow,
             slider_style: SliderStyle::Capsule,
@@ -465,6 +469,7 @@ impl UiAppearanceConfig {
             "{{\n\
              {inner}\"theme_mode\": \"{}\",\n\
              {inner}\"accent\": \"{}\",\n\
+             {inner}\"app_icon\": \"{}\",\n\
              {inner}\"roundness\": \"{}\",\n\
              {inner}\"card_surface\": \"{}\",\n\
              {inner}\"slider_style\": \"{}\",\n\
@@ -476,6 +481,7 @@ impl UiAppearanceConfig {
              {pad}}}",
             self.theme_mode.slug(),
             self.accent.slug(),
+            self.app_icon.slug(),
             self.roundness.slug(),
             self.card_surface.slug(),
             self.slider_style.slug(),
@@ -518,6 +524,11 @@ impl UiAppearanceConfig {
             && let Some(v) = AccentPreset::from_slug(&s)
         {
             cfg.accent = v;
+        }
+        if let Some(s) = extract_top_level_string(trimmed, "app_icon")
+            && let Some(v) = AppIconVariant::from_slug(&s)
+        {
+            cfg.app_icon = v;
         }
         if let Some(s) = extract_top_level_string(trimmed, "roundness")
             && let Some(v) = CornerRoundness::from_slug(&s)

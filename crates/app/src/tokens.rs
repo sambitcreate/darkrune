@@ -266,6 +266,12 @@ pub mod radius {
     pub const fn circle(diameter: f32) -> f32 {
         diameter * 0.5
     }
+
+    /// Apple HIG continuous app-icon squircle corner radius (`22.37%` of tile side).
+    #[inline]
+    pub const fn squircle(size: f32) -> f32 {
+        size * 0.2237
+    }
 }
 
 /// Named Studio typography tokens built on bundled `InterVariable.ttf` (automatic optical sizing

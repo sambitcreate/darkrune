@@ -21,10 +21,10 @@ if [[ -z "$STAGED" ]]; then
   exit 0
 fi
 
-# ── 1. Block accidental PNG snapshots outside docs/assets/ ────────────────────
-STRAY_PNGS="$(printf '%s\n' "$STAGED" | grep -E '\.png$' | grep -Ev '^docs/assets/' || true)"
+# ── 1. Block accidental PNG snapshots outside docs/assets/ and assets/icons/ ──
+STRAY_PNGS="$(printf '%s\n' "$STAGED" | grep -E '\.png$' | grep -Ev '^(docs/assets/|assets/icons/)' || true)"
 if [[ -n "$STRAY_PNGS" ]]; then
-  echo "ERROR: Do not commit temporary PNG snapshots outside docs/assets/:" >&2
+  echo "ERROR: Do not commit temporary PNG snapshots outside docs/assets/ or assets/icons/:" >&2
   printf '  %s\n' $STRAY_PNGS >&2
   echo "Remove or unstage them before committing (per AGENTS.md)." >&2
   exit 1
@@ -33,7 +33,7 @@ fi
 # ── 2. Check README screenshot freshness whenever UI-visible files change ─────
 UI_CHANGED="$(
   printf '%s\n' "$STAGED" \
-    | grep -E '^(crates/app/src/.*\.rs|shaders/.*\.wgsl|assets/samples/.*)$' \
+    | grep -E '^(crates/app/src/.*\.rs|shaders/.*\.wgsl|assets/(samples|icons)/.*)$' \
     | grep -Ev '(_tests\.rs|scroll_tests\.rs|workspace_tests\.rs|mcp_bridge\.rs|shortcuts_export\.rs|slideshow\.rs)$' \
     || true
 )"

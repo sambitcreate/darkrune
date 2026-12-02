@@ -45,11 +45,10 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .hover(theme.recessed_hover)
         .mark(crate::ui::lighting::MARK_CONTROL)
         .help("Darkrune — Open Command Palette (⌘K)")
-        .child(
-            icon(&icons::PHOTO, size::ICON_LG)
-                .color(theme.ink)
-                .a11y_hidden(),
-        )
+        .child(crate::app_icon::brand_icon_el(
+            s.appearance.app_icon,
+            size::ICON_LG,
+        ))
         .on_press_tx(|s: &mut AppState, tx| s.open_command_palette_tx(tx));
 
     if !edit_mode {

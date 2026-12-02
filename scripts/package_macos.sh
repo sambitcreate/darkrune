@@ -66,6 +66,7 @@ mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources" "${ST
 cp "${GUI_BIN}" "${APP_BUNDLE}/Contents/MacOS/darkrune"
 cp "${CLI_BIN}" "${STAGE_DIR}/dr"
 cp "${CLI_BIN}" "${APP_BUNDLE}/Contents/MacOS/dr"
+cp assets/icons/AppIcon.icns "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 cp README.md LICENSE "${STAGE_DIR}/"
 cp skills/darkrune/SKILL.md "${STAGE_DIR}/skills/darkrune/SKILL.md"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/darkrune" "${APP_BUNDLE}/Contents/MacOS/dr" "${STAGE_DIR}/dr"
@@ -100,6 +101,8 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <string>${APP_NAME}</string>
     <key>CFBundleExecutable</key>
     <string>darkrune</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>

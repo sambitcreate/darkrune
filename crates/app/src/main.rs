@@ -12,6 +12,7 @@
 //!   ./target/release/darkrune --chrome --snap warnings.png --scene warnings
 
 mod albums_view;
+mod app_icon;
 mod assist_ui;
 mod browser;
 mod capsule_slider;
@@ -1266,7 +1267,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
         .child(right)
 }
 
-fn about_dialog_overlay(k: &Kit, win_size: (f32, f32)) -> El {
+fn about_dialog_overlay(k: &Kit, win_size: (f32, f32), app_icon: app_icon::AppIconVariant) -> El {
     let theme = tokens::active_theme();
     let dialog_w = DialogSize::Normal.width(win_size.0).max(280.0);
     let card = StudioTheme::apply_shadows(
@@ -1286,9 +1287,24 @@ fn about_dialog_overlay(k: &Kit, win_size: (f32, f32)) -> El {
             .modal(true, |s: &mut AppState| s.show_about = false)
             .on_press(|_: &mut AppState| {})
             .child(
-                text("Darkrune")
-                    .font(ty::dialog_title(k))
-                    .color(theme.ink),
+                row()
+                    .items_center()
+                    .gap(space::CARD_GAP)
+                    .child(app_icon::brand_icon_el(app_icon, 48.0))
+                    .child(
+                        col()
+                            .gap(space::XXS)
+                            .child(
+                                text("Darkrune")
+                                    .font(ty::dialog_title(k))
+                                    .color(theme.ink),
+                            )
+                            .child(
+                                text(app_icon.label())
+                                    .font(ty::caption(k))
+                                    .color(theme.ink_muted),
+                            ),
+                    ),
             )
             .child(
                 text("GPU-accelerated 16-bit linear FP16 photo darkroom powered by Rune, wgpu, and Custom Studio UI tokens.")
@@ -2250,7 +2266,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         overlays.push(palette);
     }
     if s.show_about {
-        overlays.push(about_dialog_overlay(k, win_size));
+        overlays.push(about_dialog_overlay(k, win_size, s.appearance.app_icon));
     }
     if s.confirm_close {
         overlays.push(close_confirm_overlay(k, win_size));
@@ -3162,6 +3178,7 @@ fn scene_inspector_right(s: &mut AppState) {
 /// Frame poll handler: advances 180ms hover-intent popovers without requiring extra mouse
 /// movement, drives Workspace Edit Mode jiggle at 120 Hz, and prunes expired floating toasts.
 fn poll_app(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
+    app_icon::sync_dock_icon_if_needed(s.appearance.app_icon);
     let now = std::time::Instant::now();
     s.maybe_request_fullres_promotion();
     let mut changed = s.poll_fullres_promotion_tx(tx);
