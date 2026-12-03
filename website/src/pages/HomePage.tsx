@@ -29,7 +29,7 @@ export function HomePage() {
           </h1>
           <p className="hero-sub">
             A fast, free RAW photo editor and analog studio for photographers and graphic
-            designers. No subscriptions, no accounts — your files stay on your Mac.
+            designers. No subscriptions, no accounts, and your files stay on your Mac.
           </p>
 
           <div className="hero-actions">
@@ -63,8 +63,8 @@ export function HomePage() {
           <div className="stage-controls">
             <span className="stage-caption">
               {heroTheme === "dark"
-                ? "Dark Studio — subtle ambient light glows from your photo"
-                : "Light Studio — calm archival canvas for bright rooms"}
+                ? "Dark Studio: subtle ambient light glows from your photo"
+                : "Light Studio: calm archival canvas for bright rooms"}
             </span>
             <div className="segmented" role="group" aria-label="Workspace theme preview">
               <button
@@ -92,7 +92,7 @@ export function HomePage() {
           <div className="band-copy">
             <h2>Studio color and real analog craft</h2>
             <p>
-              Grade RAW photos with 3-way color wheels, tone curves, and natural skin tones — then
+              Grade RAW photos with 3-way color wheels, tone curves, and natural skin tones, then
               add film halation, cotton paper textures, risograph grain, and 17 blend modes for
               posters, album art, and editorial spreads.
             </p>
@@ -118,7 +118,7 @@ export function HomePage() {
           <div className="band-copy">
             <h2>Open any folder. Export anywhere.</h2>
             <p>
-              Start editing the moment you open a folder — no slow catalog imports or locked
+              Start editing the moment you open a folder, with no slow catalog imports or locked
               libraries. Refine with one-click AI subject masks, and export crisp 16-bit PSDs,
               TIFFs, WebPs, or JPEGs ready for print or web.
             </p>
@@ -144,7 +144,7 @@ export function HomePage() {
           <div className="band-copy">
             <h2>Works with any AI agent</h2>
             <p>
-              Connect Claude, Cursor, Antigravity, or any MCP agent — or run batch edits from the
+              Connect Claude, Cursor, Antigravity, or any MCP agent, or run batch edits from the
               command line. Match a whole shoot, try analog looks on a project folder, or watch
               changes appear live on your canvas with ⌘Z undo.
             </p>
@@ -192,7 +192,7 @@ export function HomePage() {
               <h3>Built for Apple Silicon speed</h3>
               <p>
                 Opens folders in a blink, zooms smoothly at 120Hz, and exports at full 16-bit
-                precision — all in a 59 MB Mac app instead of gigabytes of bloat.
+                precision, all in a 59 MB Mac app instead of gigabytes of bloat.
               </p>
             </div>
           </article>
@@ -201,8 +201,8 @@ export function HomePage() {
             <div>
               <h3>Free, private, and yours</h3>
               <p>
-                Open source and free forever. Your photos and design files never leave your Mac —
-                no subscriptions, no accounts, and no originals ever overwritten.
+                Open source and free forever. Your photos and design files never leave your Mac,
+                with no subscriptions, no accounts, and no originals ever overwritten.
               </p>
             </div>
           </article>

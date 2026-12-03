@@ -23,8 +23,8 @@ export function DocsPage() {
         <div className="page-kicker">Guide</div>
         <h1>How Darkrune works</h1>
         <p>
-          Everything you can make with Darkrune — from crisp portrait color grading to tactile film
-          looks, paper textures, and print-ready exports — explained in plain English.
+          Everything you can make with Darkrune, from crisp portrait color grading to tactile film
+          looks, paper textures, and print-ready exports, explained in plain English.
         </p>
       </section>
 
@@ -51,7 +51,7 @@ export function DocsPage() {
             </p>
             <p>
               Every edit you make is completely non-destructive. Your original RAW, JPEG, PNG, or
-              TIFF files are never modified — Darkrune saves your recipe cleanly alongside each
+              TIFF files are never modified. Darkrune saves your recipe cleanly alongside each
               image so your projects stay portable and easy to back up anywhere.
             </p>
             <div className="docs-chips">
@@ -105,7 +105,7 @@ export function DocsPage() {
                 <strong>{appFacts.builtinLooksCount} Crafted Looks:</strong> Instant starting points
                 including <em>Portra 400 Cotton Print</em>, <em>CineStill 800T Halation</em>,{" "}
                 <em>Tri-X Xerox Zine</em>, <em>Risograph 2-Ink Print</em>,{" "}
-                <em>Prussian Blue Cyanotype</em>, and <em>Polaroid SX-70 Instant</em> — each with
+                <em>Prussian Blue Cyanotype</em>, and <em>Polaroid SX-70 Instant</em>, each with
                 simple macro dials for intensity, texture, grain, halation, and borders.
               </li>
               <li>
@@ -195,7 +195,7 @@ export function DocsPage() {
               <li>
                 <strong>{appFacts.dockIcons.length} Live macOS Dock Icons:</strong> Pick from{" "}
                 {appFacts.dockIcons.length} grainy studio color palettes in Settings (<code>⌘,</code>
-                ) — your Dock icon updates immediately without restarting.
+                ). Your Dock icon updates immediately without restarting.
               </li>
             </ul>
           </section>
@@ -205,7 +205,7 @@ export function DocsPage() {
             <p>
               Want an AI assistant to help cull a shoot, match exposure across 40 portraits, apply
               an analog look across a design folder, or export three deliverables at once? Darkrune
-              speaks native MCP and includes the <code>dr</code> command-line tool — so you can
+              speaks native MCP and includes the <code>dr</code> command-line tool, so you can
               connect it to Claude, Cursor, Antigravity, Windsurf, or any MCP-compatible agent.
             </p>
             <div className="hero-actions">

@@ -25,7 +25,7 @@ export const COMPARE_ROWS: CompareRow[] = [
     dimension: "Pricing",
     darkrune: "Free & open source (MIT). $0 forever.",
     captureOne: "~$18/mo annual, $28/mo monthly, or $349 single-version perpetual.",
-    lightroom: "Subscription only — ~$11.99/mo (1 TB) or ~$19.99/mo with Photoshop.",
+    lightroom: "Subscription only: ~$11.99/mo (1 TB) or ~$19.99/mo with Photoshop.",
     badge: "edge",
   },
   {

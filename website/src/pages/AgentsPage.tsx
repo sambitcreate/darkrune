@@ -192,7 +192,7 @@ export function AgentsPage() {
         <h1>Connect Darkrune to any AI agent</h1>
         <p>
           Every color wheel, film look, mask layer, and export option in Darkrune is available via{" "}
-          <strong>MCP (Model Context Protocol)</strong> and the <code>dr</code> CLI — so you can
+          <strong>MCP (Model Context Protocol)</strong> and the <code>dr</code> CLI, so you can
           pair Darkrune with Claude, Cursor, Antigravity, Windsurf, or your own scripts.
         </p>
       </section>
