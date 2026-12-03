@@ -6,3 +6,10 @@
 !assets/icons/*.png
 !assets/icons/**/*.png
 STORAGE.md
+
+# Marketing website build artifacts & generated data
+website/node_modules/
+website/dist/
+website/.cloudflare/
+website/public/media/
+website/src/data/releases.generated.json

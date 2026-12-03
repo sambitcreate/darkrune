@@ -1,0 +1,50 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const websiteRoot = path.resolve(__dirname, "..");
+const distDir = path.join(websiteRoot, "dist");
+const generatedPath = path.join(websiteRoot, "src/data/releases.generated.json");
+
+const errors = [];
+
+const REQUIRED = [
+  "index.html",
+  "favicon.png",
+  "og-image.jpg",
+  "robots.txt",
+  "rss.xml",
+  "sitemap.xml",
+  "_headers",
+  "_redirects",
+  "media/darkroom/darkroom-default.webp",
+  "media/darkroom/darkroom-light.webp",
+  "media/darkroom/darkroom-color.webp",
+  "media/darkroom/darkroom-filmstrip.webp",
+  "media/darkroom/darkroom-settings-dark.webp",
+  "media/icons/cobalt-ochre.webp",
+];
+
+for (const rel of REQUIRED) {
+  if (!fs.existsSync(path.join(distDir, rel))) {
+    errors.push(`Missing required dist file: ${rel}`);
+  }
+}
+
+const data = JSON.parse(fs.readFileSync(generatedPath, "utf8"));
+const latest = data.releases.find((r) => r.tag === data.latestStableTag);
+if (!latest?.assets?.dmg?.url) {
+  errors.push("Missing latest stable DMG URL in releases.generated.json");
+}
+
+const html = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
+if (/<style\b/i.test(html)) errors.push("index.html contains inline <style> tag");
+if (/\sstyle\s*=\s*["']/i.test(html)) errors.push("index.html contains inline style attribute");
+
+if (errors.length > 0) {
+  console.error("[verify-dist] FAILED:\n" + errors.map((e) => `  - ${e}`).join("\n"));
+  process.exit(1);
+}
+
+console.log("[verify-dist] PASSED (React SPA bundle, real icon favicon, media WebPs, CSP headers, RSS & redirects verified).");

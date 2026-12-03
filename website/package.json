@@ -1,0 +1,39 @@
+{
+  "name": "darkrune-website",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "sync:releases": "node scripts/sync-releases.mjs",
+    "sync:assets": "node scripts/sync-assets.mjs",
+    "predev": "node scripts/sync-releases.mjs && node scripts/sync-assets.mjs",
+    "dev": "vite",
+    "prebuild": "node scripts/sync-releases.mjs && node scripts/sync-assets.mjs",
+    "build": "vite build && node scripts/postbuild.mjs",
+    "preview": "vite preview",
+    "check": "tsc --noEmit",
+    "parity": "node scripts/check-app-parity.mjs",
+    "verify": "node scripts/check-app-parity.mjs && node scripts/verify-dist.mjs",
+    "deploy:dry-run": "cf deploy ./dist --dry-run",
+    "deploy": "cf deploy ./dist"
+  },
+  "dependencies": {
+    "@fontsource-variable/instrument-sans": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-router-dom": "^7.6.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "cf": "1.0.0-rc.7",
+    "sharp": "^0.34.1",
+    "typescript": "^5.8.2",
+    "vite": "^6.3.5"
+  }
+}

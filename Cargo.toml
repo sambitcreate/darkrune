@@ -13,6 +13,7 @@ members = [
 version = "0.5.1"
 edition = "2024"
 license = "MIT"
+homepage = "https://darkrune.app"
 repository = "https://github.com/sambitcreate/darkrune"
 description = "Mac-first, GPU-accelerated Capture One / Lightroom-style RAW photo editor built in Rust on Anomaly's Rune."
 readme = "README.md"
