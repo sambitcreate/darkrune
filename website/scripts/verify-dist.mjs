@@ -18,17 +18,27 @@ const REQUIRED = [
   "sitemap.xml",
   "_headers",
   "_redirects",
-  "media/darkroom/darkroom-default.webp",
-  "media/darkroom/darkroom-light.webp",
-  "media/darkroom/darkroom-color.webp",
-  "media/darkroom/darkroom-filmstrip.webp",
-  "media/darkroom/darkroom-settings-dark.webp",
-  "media/icons/cobalt-ochre.webp",
 ];
 
 for (const rel of REQUIRED) {
   if (!fs.existsSync(path.join(distDir, rel))) {
     errors.push(`Missing required dist file: ${rel}`);
+  }
+}
+
+// Confirm content-hashed screenshot and icon assets exist in dist/assets/
+const assetsDir = path.join(distDir, "assets");
+const assetFiles = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
+const requiredPrefixes = [
+  "darkroom-default-",
+  "darkroom-light-",
+  "darkroom-color-",
+  "darkroom-filmstrip-",
+  "cobalt-ochre-",
+];
+for (const prefix of requiredPrefixes) {
+  if (!assetFiles.some((f) => f.startsWith(prefix) && f.endsWith(".webp"))) {
+    errors.push(`Missing content-hashed WebP asset matching dist/assets/${prefix}*.webp`);
   }
 }
 
@@ -47,4 +57,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log("[verify-dist] PASSED (React SPA bundle, real icon favicon, media WebPs, CSP headers, RSS & redirects verified).");
+console.log("[verify-dist] PASSED (React SPA bundle, hashed Retina WebPs, real icon favicon, CSP headers, RSS & redirects verified).");

@@ -6,7 +6,9 @@ import sharp from "sharp";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const websiteRoot = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(websiteRoot, "..");
-const mediaRoot = path.join(websiteRoot, "public/media");
+// Emit into src/assets/generated/ so Vite content-hashes every image (/assets/<name>-<hash>.webp)
+// and browsers/CDN never serve stale unhashed screenshots.
+const mediaRoot = path.join(websiteRoot, "src/assets/generated");
 
 const DARKROOM_SHOTS = [
   "darkroom-default",
@@ -87,7 +89,7 @@ async function cleanDarkroomScreenshot(src, dest) {
   await sharp(data, {
     raw: { width: info.width, height: info.height, channels: 4 },
   })
-    .webp({ quality: 90, effort: 5 })
+    .webp({ quality: 96, smartSubsample: true, effort: 6 })
     .toFile(dest);
 }
 

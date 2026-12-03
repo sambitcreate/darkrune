@@ -11,5 +11,5 @@ STORAGE.md
 website/node_modules/
 website/dist/
 website/.cloudflare/
-website/public/media/
+website/src/assets/generated/
 website/src/data/releases.generated.json

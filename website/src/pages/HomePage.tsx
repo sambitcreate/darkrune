@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import shotColor from "../assets/generated/darkroom/darkroom-color.webp";
+import shotDefault from "../assets/generated/darkroom/darkroom-default.webp";
+import shotFilmstrip from "../assets/generated/darkroom/darkroom-filmstrip.webp";
+import shotLight from "../assets/generated/darkroom/darkroom-light.webp";
 import appFacts from "../data/app-facts.json";
 import { STUDIO_ICONS } from "../data/icons";
 import { RELEASES } from "../data/releases";
@@ -12,10 +16,7 @@ export function HomePage() {
     document.title = "Darkrune — Photo & Analog Studio for Mac";
   }, []);
 
-  const heroImg =
-    heroTheme === "dark"
-      ? "/media/darkroom/darkroom-default.webp"
-      : "/media/darkroom/darkroom-light.webp";
+  const heroImg = heroTheme === "dark" ? shotDefault : shotLight;
 
   const recentReleases = RELEASES.slice(0, 4);
 
@@ -54,8 +55,8 @@ export function HomePage() {
                 ? "Darkrune dark studio workspace with Ambient Image Lighting"
                 : "Darkrune light studio workspace"
             }
-            width={1600}
-            height={1011}
+            width={2048}
+            height={1295}
             className="app-window-img"
             decoding="async"
           />
@@ -103,10 +104,10 @@ export function HomePage() {
           <div className="band-visual">
             <div className="stage-frame-soft">
               <img
-                src="/media/darkroom/darkroom-color.webp"
+                src={shotColor}
                 alt="Darkrune 3-Way Color Balance wheels and histogram"
-                width={1600}
-                height={1011}
+                width={2048}
+                height={1295}
                 loading="lazy"
                 className="app-window-img"
               />
@@ -129,10 +130,10 @@ export function HomePage() {
           <div className="band-visual">
             <div className="stage-frame-soft">
               <img
-                src="/media/darkroom/darkroom-filmstrip.webp"
+                src={shotFilmstrip}
                 alt="Darkrune folder session filmstrip and reusable styles"
-                width={1600}
-                height={1011}
+                width={2048}
+                height={1295}
                 loading="lazy"
                 className="app-window-img"
               />

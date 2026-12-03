@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import { STUDIO_ICONS } from "../data/icons";
 import { APPCAST_URL, REPO_URL } from "../data/releases";
+
+const APP_ICON_SRC = STUDIO_ICONS[0].src;
 
 export function Layout() {
   const { pathname, hash } = useLocation();
@@ -20,7 +23,7 @@ export function Layout() {
         <div className="wrap nav-inner">
           <Link to="/" className="brand" aria-label="Darkrune home">
             <img
-              src="/media/icons/cobalt-ochre.webp"
+              src={APP_ICON_SRC}
               alt="Darkrune icon"
               width={26}
               height={26}
@@ -118,7 +121,7 @@ export function Layout() {
             <div className="footer-col">
               <Link to="/" className="brand">
                 <img
-                  src="/media/icons/cobalt-ochre.webp"
+                  src={APP_ICON_SRC}
                   alt=""
                   width={24}
                   height={24}
