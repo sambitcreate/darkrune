@@ -64,6 +64,9 @@ pub fn render_toolbar_clusters(s: &AppState, k: &Kit) -> (El, El) {
     }
 
     for (idx, item) in s.workspace.config.toolbar_center.iter().enumerate() {
+        if matches!(item, ToolbarItemId::Settings) {
+            continue;
+        }
         center = center.child(wrap_toolbar_item(s, k, theme, item, false, idx));
     }
 
@@ -78,6 +81,9 @@ pub fn render_toolbar_clusters(s: &AppState, k: &Kit) -> (El, El) {
         .no_window_drag();
 
     for (idx, item) in s.workspace.config.toolbar_right.iter().enumerate() {
+        if matches!(item, ToolbarItemId::Settings) {
+            continue;
+        }
         right = right.child(wrap_toolbar_item(s, k, theme, item, true, idx));
     }
 
@@ -240,7 +246,7 @@ fn render_toolbar_item(s: &AppState, k: &Kit, theme: &StudioTheme, item: &Toolba
         ToolbarItemId::ThemeToggle => render_theme_btn(theme),
         ToolbarItemId::OverlaysMenu => render_overlays_btn(s, k, theme),
         ToolbarItemId::GridBrowser => render_grid_btn(s, theme),
-        ToolbarItemId::Settings => render_settings_btn(s, k, theme),
+        ToolbarItemId::Settings => el().w(0.0).h(0.0),
         ToolbarItemId::Export => render_export_btn(theme),
         ToolbarItemId::CustomAction { button } => render_custom_action_btn(s, theme, button),
     }
@@ -431,90 +437,6 @@ fn render_grid_btn(s: &AppState, theme: &StudioTheme) -> El {
         ))
         .on_press_tx(|s: &mut AppState, tx| s.toggle_grid_browser_tx(tx))
         .build(theme)
-}
-
-fn render_settings_btn(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
-    let mcp_running = s.is_mcp_running();
-    let mut settings_btn = row()
-        .key("btn-toolbar-settings")
-        .role("button")
-        .label("Settings and Local MCP")
-        .help("Open Settings, Style Lab & Local MCP controls (⌘,)")
-        .focusable(true)
-        .press_scale(0.97)
-        .h(size::ACTION_PILL_H)
-        .px(space::LG)
-        .items_center()
-        .gap(space::SM)
-        .radius(theme.pill_radius)
-        .continuous_corners()
-        .fill(if s.show_settings {
-            theme.accent_soft
-        } else {
-            theme.elevated_bg
-        })
-        .hover(if s.show_settings {
-            theme.accent_soft
-        } else {
-            theme.recessed_hover
-        });
-    if s.show_settings {
-        settings_btn = settings_btn.border(border::HAIRLINE, theme.accent.alpha(0.38));
-    } else {
-        match theme.cfg.card_surface {
-            CardSurface::Shadow => {}
-            CardSurface::Filled => {
-                settings_btn = settings_btn.border(border::HAIRLINE, theme.border);
-            }
-            CardSurface::Outline => {
-                settings_btn = settings_btn.border(border::REGULAR, theme.border_strong);
-            }
-        }
-    }
-    settings_btn = settings_btn
-        .child(
-            icon(&icons::SETTINGS_GEAR, size::ICON_MD)
-                .color(if s.show_settings {
-                    theme.accent
-                } else if mcp_running {
-                    theme.ink
-                } else {
-                    theme.ink_muted
-                })
-                .a11y_hidden(),
-        )
-        .child(
-            text("Settings")
-                .font(ty::control_label_medium(k))
-                .color(if s.show_settings {
-                    theme.accent
-                } else {
-                    theme.ink
-                }),
-        );
-
-    if mcp_running {
-        settings_btn = settings_btn.child(
-            el().size(size::STATUS_DOT, size::STATUS_DOT)
-                .radius(radius::circle(size::STATUS_DOT))
-                .fill(theme.green)
-                .mark(MARK_FLAT)
-                .a11y_hidden(),
-        );
-    }
-
-    let settings_btn = settings_btn.on_press_tx(|s: &mut AppState, tx| {
-        if s.appearance.haptics {
-            tx.haptic(Haptic::Selection);
-        }
-        let next = !s.show_settings;
-        s.set_show_settings_tx(next, tx);
-    });
-    if s.show_settings || theme.cfg.card_surface != CardSurface::Shadow {
-        settings_btn.mark(MARK_PILL)
-    } else {
-        StudioTheme::apply_shadows(settings_btn, &theme.pill_shadows).mark(MARK_PILL)
-    }
 }
 
 fn render_export_btn(theme: &StudioTheme) -> El {

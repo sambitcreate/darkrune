@@ -30,29 +30,74 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
 
     let edit_mode = s.workspace.edit_mode;
 
-    // Left cluster: Traffic lights safe inset + brand (+ document filename & Edited badge outside Edit Mode)
+    // Left cluster: Traffic lights safe inset + Darkrune brand Settings button (+ document filename & Edited badge outside Edit Mode)
+    let mcp_running = s.is_mcp_running();
+    let settings_open = s.show_settings;
     let mut brand_btn = row()
-        .key("btn-brand-command-palette")
+        .key("btn-brand-settings")
         .role("button")
-        .label("Open Command Palette")
+        .label(if mcp_running {
+            "Darkrune Settings (Local MCP running)"
+        } else {
+            "Darkrune Settings"
+        })
         .focusable(true)
+        .press_scale(0.98)
         .items_center()
         .gap(space::SM)
-        .px(space::XS)
+        .px(space::SM)
         .h(size::ACTION_PILL_H)
         .radius(theme.pill_radius)
         .continuous_corners()
-        .hover(theme.recessed_hover)
-        .mark(crate::ui::lighting::MARK_CONTROL)
-        .help("Darkrune — Open Command Palette (⌘K)")
+        .fill(if settings_open {
+            theme.accent_soft
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if settings_open {
+            theme.accent_soft
+        } else {
+            theme.recessed_hover
+        })
+        .mark(if settings_open {
+            crate::ui::lighting::MARK_PILL
+        } else {
+            crate::ui::lighting::MARK_CONTROL
+        })
+        .help("Darkrune — Open Settings, Style Lab & Local MCP (⌘,)")
         .child(crate::app_icon::brand_icon_el(
             s.appearance.app_icon,
             size::ICON_LG,
         ))
-        .on_press_tx(|s: &mut AppState, tx| s.open_command_palette_tx(tx));
+        .on_press_tx(|s: &mut AppState, tx| {
+            if s.appearance.haptics {
+                tx.haptic(rune::Haptic::Selection);
+            }
+            let next = !s.show_settings;
+            s.set_show_settings_tx(next, tx);
+        });
+
+    if settings_open {
+        brand_btn = brand_btn.border(border::HAIRLINE, theme.accent.alpha(0.38));
+    }
 
     if !edit_mode {
-        brand_btn = brand_btn.child(text("Darkrune").font(ty::brand_title(k)).color(theme.ink));
+        brand_btn = brand_btn.child(text("Darkrune").font(ty::brand_title(k)).color(
+            if settings_open {
+                theme.accent
+            } else {
+                theme.ink
+            },
+        ));
+    }
+    if mcp_running {
+        brand_btn = brand_btn.child(
+            el().size(size::STATUS_DOT, size::STATUS_DOT)
+                .radius(radius::circle(size::STATUS_DOT))
+                .fill(theme.green)
+                .mark(MARK_FLAT)
+                .a11y_hidden(),
+        );
     }
 
     let mut left = row()

@@ -3178,7 +3178,9 @@ fn scene_inspector_right(s: &mut AppState) {
 /// Frame poll handler: advances 180ms hover-intent popovers without requiring extra mouse
 /// movement, drives Workspace Edit Mode jiggle at 120 Hz, and prunes expired floating toasts.
 fn poll_app(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
-    app_icon::sync_dock_icon_if_needed(s.appearance.app_icon);
+    if !app_icon::sync_dock_icon_if_needed(s.appearance.app_icon) {
+        tx.wake_after(std::time::Duration::from_millis(40));
+    }
     let now = std::time::Instant::now();
     s.maybe_request_fullres_promotion();
     let mut changed = s.poll_fullres_promotion_tx(tx);
@@ -3307,6 +3309,10 @@ fn main() {
         initial_state.appearance = crate::ui::UiAppearanceConfig::default();
         initial_state.workspace = workspace_state::WorkspaceRuntimeState::default();
         initial_state.ephemeral_scene = true;
+    } else {
+        // On Windows/Linux, `rune::set_app_icon` attaches the icon to newly created windows when
+        // called before `App::run()`. On macOS this safely defers until `isFinishedLaunching()`.
+        app_icon::sync_dock_icon_if_needed(initial_state.appearance.app_icon);
     }
     let initial_scheme = initial_state.appearance.window_color_scheme();
     let initial_menus = build_menu_items(&initial_state);
@@ -3331,8 +3337,11 @@ fn main() {
                 s.cancel_rail_resize();
                 s.end_workspace_drag_tx(true, tx);
                 s.end_speed_edit_tx(tx);
-            } else if s.workspace.edit_mode && !rune::tooling::is_headless() {
-                tx.wake_after(std::time::Duration::from_millis(8));
+            } else {
+                app_icon::refresh_dock_tile_display();
+                if s.workspace.edit_mode && !rune::tooling::is_headless() {
+                    tx.wake_after(std::time::Duration::from_millis(8));
+                }
             }
         })
         .on_close_request(|s, _| {

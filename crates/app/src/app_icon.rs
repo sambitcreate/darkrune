@@ -7,6 +7,8 @@
 //!   live macOS Dock icon switching via `NSApplication::setApplicationIconImage`.
 
 use std::sync::OnceLock;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use rune::{El, Pixels, col, el, row, text};
@@ -122,7 +124,6 @@ impl AppIconVariant {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub const fn dock_png_bytes(self) -> &'static [u8] {
         match self {
             Self::CobaltOchre => include_bytes!("../../../assets/icons/dock/cobalt-ochre.png"),
@@ -161,57 +162,152 @@ pub fn ui_pixels(variant: AppIconVariant) -> &'static Pixels {
 }
 
 static LAST_APPLIED_DOCK_ICON: AtomicU8 = AtomicU8::new(u8::MAX);
+#[cfg(target_os = "macos")]
+static LAUNCH_FINISHED: AtomicBool = AtomicBool::new(false);
 
-/// Ensures the live macOS Dock icon matches `variant` (cheap atomic no-op once synced,
-/// and automatically skipped during unit tests or headless `--snap` rendering).
-pub fn sync_dock_icon_if_needed(variant: AppIconVariant) {
+/// Returns `true` once macOS AppKit has completed `applicationDidFinishLaunching:`.
+///
+/// Rune builds the first window before launch finishes (`with_init_before_finish_launching(true)`),
+/// so calling `setApplicationIconImage:` before this flips to `true` gets overwritten by AppKit
+/// painting the bundle's static `AppIcon.icns`.
+#[cfg(target_os = "macos")]
+fn is_finished_launching() -> bool {
+    if LAUNCH_FINISHED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let done = objc2_app_kit::NSRunningApplication::currentApplication().isFinishedLaunching();
+    if done {
+        LAUNCH_FINISHED.store(true, Ordering::Release);
+    }
+    done
+}
+
+/// Builds a concrete 2× Retina `NSImage` sized to `logical_size` (`128×128 pt` by default) from
+/// `variant`'s `256×256` RGBA Dock PNG so AppKit never relies on a faulting `CGImageSource` or
+/// double-upscales a `256×256 pt` image.
+#[cfg(target_os = "macos")]
+fn build_macos_dock_image(
+    variant: AppIconVariant,
+    logical_size: objc2_foundation::NSSize,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageRep, NSImage};
+    use objc2_foundation::{NSData, NSSize};
+
+    let size = if logical_size.width > 0.0 && logical_size.height > 0.0 {
+        logical_size
+    } else {
+        NSSize::new(128.0, 128.0)
+    };
+    let data = NSData::with_bytes(variant.dock_png_bytes());
+    let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data)?;
+    rep.setSize(size);
+    let img = NSImage::initWithSize(NSImage::alloc(), size);
+    img.addRepresentation(&rep);
+    Some(img)
+}
+
+/// Ensures the live OS app / macOS Dock icon matches `variant`.
+///
+/// Returns `true` once synced (or when intentionally skipped in unit tests / headless `--snap`),
+/// or `false` if AppKit has not yet finished launching so `poll_app` can retry shortly after.
+pub fn sync_dock_icon_if_needed(variant: AppIconVariant) -> bool {
     if cfg!(test) || rune::tooling::is_headless() {
-        return;
+        return true;
     }
     let idx = variant as u8;
     if LAST_APPLIED_DOCK_ICON.load(Ordering::Relaxed) == idx {
-        return;
+        return true;
     }
-    if apply_macos_dock_icon(variant) {
+    if apply_os_app_icon(variant) {
         LAST_APPLIED_DOCK_ICON.store(idx, Ordering::Relaxed);
+        true
+    } else {
+        false
     }
 }
 
-/// Applies `variant`'s macOS HIG squircle icon to the running `NSApplication` Dock tile.
+/// Flushes the live macOS `NSDockTile` after window focus transitions so macOS Tahoe's Dock
+/// compositor never leaves a stale snapshot after background/foreground or power transitions.
 #[cfg(target_os = "macos")]
-pub fn apply_macos_dock_icon(variant: AppIconVariant) -> bool {
-    if cfg!(test) || rune::tooling::is_headless() {
-        return false;
+pub fn refresh_dock_tile_display() {
+    if cfg!(test)
+        || rune::tooling::is_headless()
+        || LAST_APPLIED_DOCK_ICON.load(Ordering::Relaxed) == u8::MAX
+        || !is_finished_launching()
+    {
+        return;
     }
-    use objc2::AnyThread;
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSImage};
-    use objc2_foundation::NSData;
-
-    let Some(mtm) = MainThreadMarker::new() else {
-        return false;
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
     };
-    let data = NSData::with_bytes(variant.dock_png_bytes());
-    let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) else {
-        return false;
-    };
-    let app = NSApplication::sharedApplication(mtm);
-    // SAFETY: `mtm` proves we are on the AppKit main thread and `img` is a valid `NSImage`.
-    unsafe {
-        app.setApplicationIconImage(Some(&img));
-    }
-    true
+    objc2::rc::autoreleasepool(|_| {
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        let tile = app.dockTile();
+        if let Some(cv) = tile.contentView(mtm) {
+            cv.setNeedsDisplay(true);
+        }
+        tile.display();
+    });
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn apply_macos_dock_icon(_variant: AppIconVariant) -> bool {
-    false
+pub fn refresh_dock_tile_display() {}
+
+/// Applies `variant`'s macOS HIG squircle icon to the running `NSApplication` Dock tile and
+/// `⌘Tab` switcher.
+///
+/// On macOS 26/27 (Tahoe), repeated `setApplicationIconImage:` calls reuse the same internal
+/// `NSImageView` and `NSImage*` wrapper on `dockTile.contentView` with `needsDisplay == false`.
+/// Resetting via `setApplicationIconImage(None)` first, assigning a concrete 2× Retina
+/// `NSBitmapImageRep`-backed `NSImage` matched to `dockTile.size()`, marking the tile's
+/// `contentView` dirty, and flushing `dockTile.display()` ensures reliable live updates.
+#[cfg(target_os = "macos")]
+pub fn apply_os_app_icon(variant: AppIconVariant) -> bool {
+    if cfg!(test) || rune::tooling::is_headless() {
+        return false;
+    }
+    if !is_finished_launching() {
+        return false;
+    }
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    objc2::rc::autoreleasepool(|_| {
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        let tile = app.dockTile();
+        let Some(img) = build_macos_dock_image(variant, tile.size()) else {
+            return false;
+        };
+        // SAFETY: `mtm` proves we are on the AppKit main thread after `applicationDidFinishLaunching:`
+        // and `img` is a valid concrete `NSImage`.
+        unsafe {
+            // Clear the previous AppKit-managed `NSDockTile` `NSImageView` wrapper first so macOS
+            // Tahoe never skips invalidation when swapping between custom icons in-place.
+            app.setApplicationIconImage(None);
+            app.setApplicationIconImage(Some(&img));
+        }
+        if let Some(cv) = tile.contentView(mtm) {
+            cv.setNeedsDisplay(true);
+        }
+        tile.display();
+        true
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn apply_os_app_icon(variant: AppIconVariant) -> bool {
+    if cfg!(test) || rune::tooling::is_headless() {
+        return false;
+    }
+    rune::set_app_icon(variant.dock_png_bytes().to_vec()).is_ok()
 }
 
 /// Crisp continuous-squircle Darkrune brand icon element (`size × size` pt).
 pub fn brand_icon_el(variant: AppIconVariant, size: f32) -> El {
     let r = radius::squircle(size);
-    el().size(size, size)
+    el().key(format!("brand-icon-{}", variant.slug()))
+        .size(size, size)
         .radius(r)
         .continuous_corners()
         .pixels(ui_pixels(variant))
@@ -341,6 +437,26 @@ mod tests {
             .expect("valid embedded Dock icon PNG");
             assert_eq!(dock_img.width(), 256);
             assert_eq!(dock_img.height(), 256);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_dock_icon_builds_concrete_retina_bitmap_rep() {
+        use objc2_foundation::NSSize;
+
+        for variant in AppIconVariant::ALL {
+            let img = build_macos_dock_image(variant, NSSize::new(128.0, 128.0))
+                .expect("builds concrete NSImage");
+            let sz = img.size();
+            assert_eq!(sz.width, 128.0);
+            assert_eq!(sz.height, 128.0);
+
+            // Zero tile size falls back cleanly to 128×128 pt.
+            let fallback = build_macos_dock_image(variant, NSSize::new(0.0, 0.0))
+                .expect("builds fallback NSImage");
+            assert_eq!(fallback.size().width, 128.0);
+            assert_eq!(fallback.size().height, 128.0);
         }
     }
 }
