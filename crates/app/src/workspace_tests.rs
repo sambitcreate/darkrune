@@ -240,21 +240,21 @@ fn toolbar_reorder_hide_add_custom_and_reset() {
         s.move_toolbar_item_tx(false, 0, 1, tx);
         assert_eq!(s.workspace.config.toolbar_center[0], orig_center[1]);
 
-        // Hide Settings from right
-        let settings_idx = s
+        // Hide GridBrowser from right
+        let grid_idx = s
             .workspace
             .config
             .toolbar_right
             .iter()
-            .position(|i| matches!(i, ToolbarItemId::Settings))
+            .position(|i| matches!(i, ToolbarItemId::GridBrowser))
             .unwrap();
-        s.remove_toolbar_item_tx(true, settings_idx, tx);
+        s.remove_toolbar_item_tx(true, grid_idx, tx);
         assert!(
             !s.workspace
                 .config
                 .toolbar_right
                 .iter()
-                .any(|i| matches!(i, ToolbarItemId::Settings))
+                .any(|i| matches!(i, ToolbarItemId::GridBrowser))
         );
 
         // Add custom preset action to toolbar
@@ -1125,4 +1125,74 @@ fn escape_blurs_focused_text_input_before_closing_settings_and_overlays() {
             "first Esc must blur Grid Browser search without toggling off loupe"
         );
     });
+}
+
+#[test]
+fn brand_button_toggles_settings_without_duplicate_right_settings_button_and_switches_icon_live() {
+    use crate::app_icon::AppIconVariant;
+
+    let mut rt = make_ws_runtime(AppState::default(), size::WINDOW_DEFAULT);
+    rt.frame(0.0);
+
+    // 1. Old right-side Settings button is gone; top-left Darkrune brand button is present.
+    assert!(
+        rt.elements()
+            .iter()
+            .all(|e| e.key.as_deref() != Some("btn-toolbar-settings")),
+        "separate right-side Settings toolbar button must be removed"
+    );
+    let brand_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("btn-brand-settings"))
+        .expect("top-left Darkrune brand Settings button must render")
+        .target;
+    assert!(!rt.state.show_settings);
+
+    // 2. Clicking the top-left Darkrune button opens Settings (not Command Palette).
+    let bx = brand_rect[0] + brand_rect[2] * 0.5;
+    let by = brand_rect[1] + brand_rect[3] * 0.5;
+    rt.pointer_move(bx, by);
+    rt.pointer_down(bx, by);
+    rt.pointer_up(bx, by);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.show_settings,
+        "clicking top-left Darkrune button must open Settings"
+    );
+    assert!(
+        !rt.state.command_palette.open,
+        "top-left Darkrune button must no longer open Command Palette"
+    );
+
+    // 3. Clicking Carmine icon in Settings updates state and top-left titlebar brand icon live.
+    let carmine_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings-app-icon-carmine_sulfur"))
+        .expect("Carmine app icon tile must render in Settings")
+        .target;
+    let cx = carmine_rect[0] + carmine_rect[2] * 0.5;
+    let cy = carmine_rect[1] + carmine_rect[3] * 0.5;
+    rt.pointer_move(cx, cy);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.appearance.app_icon, AppIconVariant::CarmineSulfur);
+    assert!(
+        rt.elements().iter().any(|e| {
+            e.key.as_deref() == Some("brand-icon-carmine_sulfur") && e.target[1] < size::TITLEBAR_H
+        }),
+        "titlebar brand icon must switch live to Carmine & Sulfur"
+    );
+
+    // 4. Clicking top-left Darkrune button again toggles Settings closed.
+    rt.pointer_move(bx, by);
+    rt.pointer_down(bx, by);
+    rt.pointer_up(bx, by);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.show_settings,
+        "second click on top-left Darkrune button must close Settings"
+    );
 }

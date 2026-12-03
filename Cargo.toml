@@ -41,8 +41,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # macOS AppKit bridge for the Sparkle updater & Dock icon (same versions Rune uses)
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSBitmapImageRep", "NSDockTile", "NSImage", "NSImageRep", "NSResponder", "NSRunningApplication", "NSView"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSGeometry", "NSString", "objc2-core-foundation"] }
 thiserror = "2"
 
 # Required by anomalyco/rune: Cargo does not inherit [patch.crates-io] from dependencies.

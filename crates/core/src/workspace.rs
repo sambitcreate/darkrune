@@ -495,20 +495,23 @@ pub enum ToolbarItemId {
     ThemeToggle,
     OverlaysMenu,
     GridBrowser,
+    /// Legacy serialized toolbar entry; stripped by `WorkspaceLayoutConfig::sanitized`
+    /// because Settings now lives on the top-left Darkrune brand button.
     Settings,
     Export,
-    CustomAction { button: CustomButtonSpec },
+    CustomAction {
+        button: CustomButtonSpec,
+    },
 }
 
 impl ToolbarItemId {
-    pub fn all_builtins() -> [Self; 7] {
+    pub fn all_builtins() -> [Self; 6] {
         [
             Self::ZoomControl,
             Self::CompareSplit,
             Self::ThemeToggle,
             Self::OverlaysMenu,
             Self::GridBrowser,
-            Self::Settings,
             Self::Export,
         ]
     }
@@ -518,12 +521,7 @@ impl ToolbarItemId {
     }
 
     pub fn default_right() -> Vec<Self> {
-        vec![
-            Self::OverlaysMenu,
-            Self::GridBrowser,
-            Self::Settings,
-            Self::Export,
-        ]
+        vec![Self::OverlaysMenu, Self::GridBrowser, Self::Export]
     }
 
     pub fn is_builtin(&self) -> bool {
@@ -678,6 +676,8 @@ impl WorkspaceLayoutConfig {
             let mut out = Vec::with_capacity(items.len());
             for (i, item) in items.into_iter().enumerate() {
                 match item {
+                    // Settings now lives on the top-left Darkrune brand button; drop legacy right-cluster entries.
+                    ToolbarItemId::Settings => {}
                     ToolbarItemId::CustomAction { mut button } => {
                         button.id = ensure_unique_id(
                             &mut seen_tb_ids,
@@ -853,6 +853,21 @@ mod tests {
         assert!(
             ToolbarItemId::all_builtins().contains(&ToolbarItemId::ThemeToggle),
             "ThemeToggle stays available in Edit Mode"
+        );
+        assert!(
+            !ToolbarItemId::default_right().contains(&ToolbarItemId::Settings),
+            "Settings now lives on the top-left Darkrune brand button"
+        );
+        assert!(
+            !ToolbarItemId::all_builtins().contains(&ToolbarItemId::Settings),
+            "Legacy ToolbarItemId::Settings must not appear in Edit Mode restore catalog"
+        );
+        let legacy_json = r#"{"workspace":{"toolbar_right":[{"kind":"overlays_menu"},{"kind":"settings"},{"kind":"export"}]}}"#;
+        let migrated = WorkspaceLayoutConfig::from_settings_json(legacy_json);
+        assert_eq!(
+            migrated.toolbar_right,
+            vec![ToolbarItemId::OverlaysMenu, ToolbarItemId::Export],
+            "Legacy persisted ToolbarItemId::Settings must be stripped cleanly on load"
         );
 
         let mut dirty = WorkspaceLayoutConfig::default();
