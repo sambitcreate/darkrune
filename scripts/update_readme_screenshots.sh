@@ -16,7 +16,7 @@ cd "$ROOT"
 CHECK_ONLY=0
 NO_BUILD=0
 QUIET=0
-MAX_DIM=1600
+MAX_DIM=2048
 
 for arg in "$@"; do
   case "$arg" in

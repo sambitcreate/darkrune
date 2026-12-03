@@ -48,20 +48,26 @@ async function convertIfNeeded(src, dest, transform, force = false) {
  */
 async function cleanDarkroomScreenshot(src, dest) {
   const { data, info } = await sharp(src)
-    .resize({ width: 1600, withoutEnlargement: true })
+    .resize({ width: 2048, withoutEnlargement: true })
     .ensureAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
 
-  const sampleIdx = (10 * info.width + 50) * 4;
+  const s = info.width / 1600;
+  const px = (v) => Math.round(v * s);
+  const sampleIdx = (px(10) * info.width + px(50)) * 4;
   const bgR = data[sampleIdx];
   const bgG = data[sampleIdx + 1];
   const bgB = data[sampleIdx + 2];
   const bgA = data[sampleIdx + 3];
 
   const fillRect = (x0, y0, x1, y1) => {
-    for (let y = y0; y <= y1; y += 1) {
-      for (let x = x0; x <= x1; x += 1) {
+    const rx0 = Math.max(0, Math.floor(x0 * s));
+    const ry0 = Math.max(0, Math.floor(y0 * s));
+    const rx1 = Math.min(info.width - 1, Math.ceil(x1 * s));
+    const ry1 = Math.min(info.height - 1, Math.ceil(y1 * s));
+    for (let y = ry0; y <= ry1; y += 1) {
+      for (let x = rx0; x <= rx1; x += 1) {
         const i = (y * info.width + x) * 4;
         data[i] = bgR;
         data[i + 1] = bgG;
@@ -71,7 +77,7 @@ async function cleanDarkroomScreenshot(src, dest) {
     }
   };
 
-  // Erase only the 4 perimeter strokes of the debug box (dots live inside x=18..90, y=20..39)
+  // Erase only the 4 perimeter strokes of the debug box (dots live inside x=18..90, y=20..39 at 1600w)
   fillRect(13, 15, 95, 18); // top edge
   fillRect(13, 41, 95, 44); // bottom edge
   fillRect(13, 15, 16, 44); // left edge
@@ -81,7 +87,7 @@ async function cleanDarkroomScreenshot(src, dest) {
   await sharp(data, {
     raw: { width: info.width, height: info.height, channels: 4 },
   })
-    .webp({ quality: 86, effort: 5 })
+    .webp({ quality: 90, effort: 5 })
     .toFile(dest);
 }
 
