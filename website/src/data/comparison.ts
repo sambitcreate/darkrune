@@ -1,5 +1,8 @@
 export type CompareCat = "speed" | "color" | "workflow" | "pricing";
 
+/** Date competitor pricing and offline policies were last checked (YYYY-MM-DD). */
+export const COMPARISON_LAST_CHECKED = "2026-12-03";
+
 export interface CompareRow {
   id: string;
   cat: CompareCat;

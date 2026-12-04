@@ -9,7 +9,7 @@ export default defineConfig({
     domains: ["darkrune.app", "www.darkrune.app"],
     assets: {
       htmlHandling: "drop-trailing-slash",
-      notFoundHandling: "single-page-application",
+      notFoundHandling: "404-page",
     },
     observability: {
       enabled: true,

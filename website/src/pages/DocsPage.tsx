@@ -1,5 +1,5 @@
-import { useEffect } from "react";
 import { Link } from "react-router-dom";
+import { DownloadLink } from "../components/DownloadLink";
 import appFacts from "../data/app-facts.json";
 
 const SECTIONS = [
@@ -13,10 +13,6 @@ const SECTIONS = [
 ];
 
 export function DocsPage() {
-  useEffect(() => {
-    document.title = "Docs — How Darkrune Works";
-  }, []);
-
   return (
     <div className="wrap">
       <section className="page-header">
@@ -212,9 +208,9 @@ export function DocsPage() {
               <Link to="/agents" className="pill pill-primary">
                 Connect an agent →
               </Link>
-              <a href="/download/macos" className="pill pill-secondary">
+              <DownloadLink href="/download/macos" className="pill pill-secondary">
                 Download for macOS ↓
-              </a>
+              </DownloadLink>
             </div>
           </section>
         </div>

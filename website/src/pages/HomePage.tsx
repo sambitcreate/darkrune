@@ -1,23 +1,17 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import shotColor from "../assets/generated/darkroom/darkroom-color.webp";
-import shotDefault from "../assets/generated/darkroom/darkroom-default.webp";
-import shotFilmstrip from "../assets/generated/darkroom/darkroom-filmstrip.webp";
-import shotLight from "../assets/generated/darkroom/darkroom-light.webp";
+import { DownloadLink } from "../components/DownloadLink";
 import appFacts from "../data/app-facts.json";
 import { STUDIO_ICONS } from "../data/icons";
+import { DARKROOM_MEDIA } from "../data/media";
 import { RELEASES } from "../data/releases";
+import { FAQ_ITEMS } from "../seo/faq";
 
 export function HomePage() {
   const [heroTheme, setHeroTheme] = useState<"dark" | "light">("dark");
   const [selectedIcon, setSelectedIcon] = useState(STUDIO_ICONS[0]);
 
-  useEffect(() => {
-    document.title = "Darkrune — Photo & Analog Studio for Mac";
-  }, []);
-
-  const heroImg = heroTheme === "dark" ? shotDefault : shotLight;
-
+  const heroMedia = heroTheme === "dark" ? DARKROOM_MEDIA.default : DARKROOM_MEDIA.light;
   const recentReleases = RELEASES.slice(0, 4);
 
   return (
@@ -34,31 +28,32 @@ export function HomePage() {
           </p>
 
           <div className="hero-actions">
-            <a href="/download/macos" className="pill pill-primary">
+            <DownloadLink href="/download/macos" className="pill pill-primary">
               Download for macOS ↓
-            </a>
+            </DownloadLink>
             <Link to="/docs" className="pill pill-secondary">
               How it works
             </Link>
           </div>
           <p className="hero-note">
-            Free &amp; open source · macOS 14+ Apple Silicon · 59 MB download
+            Free &amp; open source · macOS {appFacts.minMacOS} Apple Silicon · 59 MB download
           </p>
         </div>
 
         {/* FRAMED REAL APP SHOWCASE */}
         <div className="stage-frame">
           <img
-            src={heroImg}
+            src={heroMedia.url}
             alt={
               heroTheme === "dark"
                 ? "Darkrune dark studio workspace with Ambient Image Lighting"
                 : "Darkrune light studio workspace"
             }
-            width={2048}
-            height={1295}
+            width={heroMedia.width}
+            height={heroMedia.height}
             className="app-window-img"
             decoding="async"
+            fetchPriority="high"
           />
 
           <div className="stage-controls">
@@ -104,11 +99,12 @@ export function HomePage() {
           <div className="band-visual">
             <div className="stage-frame-soft">
               <img
-                src={shotColor}
+                src={DARKROOM_MEDIA.color.url}
                 alt="Darkrune 3-Way Color Balance wheels and histogram"
-                width={2048}
-                height={1295}
+                width={DARKROOM_MEDIA.color.width}
+                height={DARKROOM_MEDIA.color.height}
                 loading="lazy"
+                decoding="async"
                 className="app-window-img"
               />
             </div>
@@ -130,11 +126,12 @@ export function HomePage() {
           <div className="band-visual">
             <div className="stage-frame-soft">
               <img
-                src={shotFilmstrip}
+                src={DARKROOM_MEDIA.filmstrip.url}
                 alt="Darkrune folder session filmstrip and reusable styles"
-                width={2048}
-                height={1295}
+                width={DARKROOM_MEDIA.filmstrip.width}
+                height={DARKROOM_MEDIA.filmstrip.height}
                 loading="lazy"
+                decoding="async"
                 className="app-window-img"
               />
             </div>
@@ -145,9 +142,9 @@ export function HomePage() {
           <div className="band-copy">
             <h2>Works with any AI agent</h2>
             <p>
-              Connect Claude, Cursor, Antigravity, or any MCP agent, or run batch edits from the
-              command line. Match a whole shoot, try analog looks on a project folder, or watch
-              changes appear live on your canvas with ⌘Z undo.
+              Connect Claude, Antigravity, or any MCP agent, or run batch edits from the command
+              line. Match a whole shoot, try analog looks on a project folder, or watch changes
+              appear live on your canvas with ⌘Z undo.
             </p>
             <Link to="/agents" className="accent-link">
               Connect an agent →
@@ -259,12 +256,27 @@ export function HomePage() {
         </div>
       </section>
 
+      {/* COMPACT FAQ */}
+      <section className="section-block" aria-labelledby="faq-heading">
+        <h2 id="faq-heading" className="section-heading">
+          Common questions
+        </h2>
+        <dl className="faq-list">
+          {FAQ_ITEMS.map((item) => (
+            <div key={item.question} className="faq-item">
+              <dt>{item.question}</dt>
+              <dd>{item.answer}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
       {/* CENTERED MINIMAL FINAL CTA */}
       <section className="final-cta">
         <h2>Start creating with Darkrune.</h2>
-        <a href="/download/macos" className="pill pill-primary">
+        <DownloadLink href="/download/macos" className="pill pill-primary">
           Download for macOS ↓
-        </a>
+        </DownloadLink>
       </section>
     </div>
   );

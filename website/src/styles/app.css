@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Darkrune — Minimal Cursor-Inspired Visual System
+   Darkrune Marketing Site Stylesheet
    Warm obsidian canvas, soft rounded surfaces & full-pill CTAs,
    calm regular-weight typography, Darkrune Amber & Cobalt restraint.
    ========================================================================== */
@@ -13,8 +13,8 @@
   --border-strong: rgba(242, 241, 238, 0.16);
 
   --fg: #F2F1EE;
-  --fg-muted: rgba(242, 241, 238, 0.62);
-  --fg-subtle: rgba(242, 241, 238, 0.42);
+  --fg-muted: rgba(242, 241, 238, 0.72);
+  --fg-subtle: rgba(242, 241, 238, 0.58);
 
   /* Darkrune Signal Amber & Deep Cobalt */
   --amber: #F3C34B;
@@ -609,6 +609,7 @@ pre,
   gap: 24px;
 }
 
+.final-cta h1,
 .final-cta h2 {
   margin: 0;
   font-size: clamp(36px, 5vw, 66px);
@@ -616,6 +617,47 @@ pre,
   line-height: 1.08;
   letter-spacing: -0.03em;
   color: var(--fg);
+}
+
+.not-found-sub {
+  margin: 0;
+  font-size: 16px;
+  color: var(--fg-muted);
+}
+
+.not-found-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.faq-list {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.faq-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 22px 24px;
+}
+
+.faq-item dt {
+  font-size: 15.5px;
+  font-weight: 500;
+  color: var(--fg);
+  line-height: 1.4;
+}
+
+.faq-item dd {
+  margin: 8px 0 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--fg-muted);
 }
 
 .footer {
@@ -1071,6 +1113,7 @@ pre,
   }
   .grid-3,
   .tool-grid,
+  .faq-list,
   .footer-grid {
     grid-template-columns: 1fr;
   }
