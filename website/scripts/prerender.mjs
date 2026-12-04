@@ -90,7 +90,7 @@ function injectRoot(html, markup) {
   if (!/<div id="root"><\/div>/.test(html)) {
     throw new Error('Template is missing empty <div id="root"></div>');
   }
-  return html.replace('<div id="root"></div>', `<div id="root">${markup}</div>`);
+  return html.replace('<div id="root"></div>', () => `<div id="root">${markup}</div>`);
 }
 
 const template = fs.readFileSync(templatePath, "utf8");

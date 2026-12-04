@@ -33,7 +33,7 @@ export const FAQ_ITEMS: FaqItem[] = [
   },
   {
     question: "How do I install and update Darkrune?",
-    answer: `Download the signed macOS DMG from this site, or install with Homebrew: ${HOMEBREW_INSTALL}. After that, Sparkle updates the app automatically in the background.`,
+    answer: `Download the signed macOS DMG from this site, or install with Homebrew: ${HOMEBREW_INSTALL}. Sparkle checks for updates daily; approve an update when prompted, or use Darkrune > Check for Updates…. Disable checks with DARKRUNE_DISABLE_UPDATER=1.`,
   },
   {
     question: "Can AI agents control Darkrune?",

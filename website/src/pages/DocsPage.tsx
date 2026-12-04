@@ -55,7 +55,7 @@ export function DocsPage() {
             <div className="docs-chips">
               <span>Apple Silicon (macOS {appFacts.minMacOS})</span>
               <span>RAW, ProRAW, HEIC, JPEG, PNG, TIFF &amp; WebP</span>
-              <span>Automatic in-app updates via Sparkle</span>
+              <span>Daily Sparkle update checks</span>
             </div>
           </section>
 

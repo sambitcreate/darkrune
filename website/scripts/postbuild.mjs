@@ -139,7 +139,7 @@ const llmsFull = `# Darkrune
 
 - Download the latest signed DMG: https://darkrune.app/download/macos
 - Homebrew: \`${brew}\`
-- Updates install automatically via Sparkle (${appcast}). Opt out with \`DARKRUNE_DISABLE_UPDATER=1\`.
+- Sparkle checks for updates daily (${appcast}). Approve an update when prompted, or use Darkrune > Check for Updates…. Disable checks with \`DARKRUNE_DISABLE_UPDATER=1\`.
 - Latest stable: ${latest?.tag ?? facts.workspaceVersion}${
   latest?.assets?.dmg?.sizeBytes
     ? ` (${(latest.assets.dmg.sizeBytes / 1e6).toFixed(1)} MB)`

@@ -12,7 +12,8 @@ export function InstallBlock({ heading = "h2" }: InstallBlockProps) {
       <Heading>Install</Heading>
       <p>
         Two supported ways to get Darkrune on an Apple Silicon Mac. After install, Sparkle
-        updates the app automatically (opt out with <code>DARKRUNE_DISABLE_UPDATER=1</code>).
+        checks for updates once a day. Approve an update when prompted, or choose Darkrune
+        &gt; Check for Updates…. Disable checks with <code>DARKRUNE_DISABLE_UPDATER=1</code>.
       </p>
       <ol>
         <li>

@@ -39,24 +39,28 @@ export function Layout() {
           <nav className="nav-center" aria-label="Primary">
             <NavLink
               to="/docs"
+              end
               className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
             >
               Docs
             </NavLink>
             <NavLink
               to="/compare"
+              end
               className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
             >
               Compare
             </NavLink>
             <NavLink
               to="/agents"
+              end
               className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
             >
               Agents
             </NavLink>
             <NavLink
               to="/changelog"
+              end
               className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
             >
               Changelog
@@ -89,24 +93,28 @@ export function Layout() {
             </NavLink>
             <NavLink
               to="/docs"
+              end
               className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
             >
               Docs
             </NavLink>
             <NavLink
               to="/compare"
+              end
               className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
             >
               Compare
             </NavLink>
             <NavLink
               to="/agents"
+              end
               className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
             >
               Agents
             </NavLink>
             <NavLink
               to="/changelog"
+              end
               className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
             >
               Changelog
