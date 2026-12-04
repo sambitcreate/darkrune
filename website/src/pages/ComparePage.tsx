@@ -41,31 +41,35 @@ export function ComparePage() {
       </div>
 
       <div className="table-card">
-        <table className="compare-table">
-          <thead>
-            <tr>
-              <th scope="col">Feature</th>
-              <th scope="col" className="col-dr">
+        <table className="compare-table" role="table">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Feature</th>
+              <th scope="col" role="columnheader" className="col-dr">
                 Darkrune ({LATEST_RELEASE.tag})
               </th>
-              <th scope="col">Capture One Pro</th>
-              <th scope="col">Adobe Lightroom</th>
+              <th scope="col" role="columnheader">Capture One Pro</th>
+              <th scope="col" role="columnheader">Adobe Lightroom</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {visibleRows.map((row) => (
-              <tr key={row.id}>
-                <th scope="row">{row.dimension}</th>
-                <td className="col-dr" data-label={`Darkrune (${LATEST_RELEASE.tag})`}>
+              <tr key={row.id} role="row">
+                <th scope="row" role="rowheader">{row.dimension}</th>
+                <td
+                  role="cell"
+                  className="col-dr"
+                  data-label={`Darkrune (${LATEST_RELEASE.tag})`}
+                >
                   <span className="compare-cell-val">
                     {row.badge === "edge" && <span className="dot-edge" aria-hidden="true" />}
                     {row.darkrune}
                   </span>
                 </td>
-                <td data-label="Capture One Pro">
+                <td role="cell" data-label="Capture One Pro">
                   <span className="compare-cell-val">{row.captureOne}</span>
                 </td>
-                <td data-label="Adobe Lightroom">
+                <td role="cell" data-label="Adobe Lightroom">
                   <span className="compare-cell-val">{row.lightroom}</span>
                 </td>
               </tr>

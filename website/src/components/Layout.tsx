@@ -120,7 +120,10 @@ export function Layout() {
           className="nav-mobile-backdrop"
           hidden={!mobileMenuOpen}
           aria-hidden="true"
-          onClick={() => setMobileMenuOpen(false)}
+          onClick={() => {
+            setMobileMenuOpen(false);
+            menuButtonRef.current?.focus();
+          }}
         />
 
         <nav
@@ -188,11 +191,11 @@ export function Layout() {
         </nav>
       </header>
 
-      <main>
+      <main inert={mobileMenuOpen || undefined}>
         <Outlet />
       </main>
 
-      <footer className="footer">
+      <footer className="footer" inert={mobileMenuOpen || undefined}>
         <div className="wrap">
           <div className="footer-grid">
             <div className="footer-col">
