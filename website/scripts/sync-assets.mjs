@@ -121,36 +121,55 @@ async function main() {
     if (did) converted += 1;
   }
 
-  // Generate clean OG card (1200x630) featuring the REAL Cobalt & Ochre app icon
-  const iconSrc = path.join(repoRoot, "assets/icons/dock/cobalt-ochre.png");
+  // Generate crisp OG social card (1200x630) showcasing the cleaned landing hero screenshot
+  const heroShotSrc = path.join(mediaRoot, "darkroom", "darkroom-default.webp");
   const ogDest = path.join(websiteRoot, "public/og-image.jpg");
-  const iconBuf = await sharp(iconSrc).resize(140, 140).png().toBuffer();
+  const shotW = 928;
+  const shotH = 586;
+  const shotLeft = Math.round((1200 - shotW) / 2);
+  const shotTop = Math.round((630 - shotH) / 2);
+  const cornerRadius = 12;
 
-  const ogSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  const roundedMask = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${shotW}" height="${shotH}"><rect x="0" y="0" width="${shotW}" height="${shotH}" rx="${cornerRadius}" ry="${cornerRadius}" fill="#fff"/></svg>`
+  );
+
+  const heroShotBuf = await sharp(heroShotSrc)
+    .resize({ width: shotW, height: shotH, fit: "cover" })
+    .ensureAlpha()
+    .composite([{ input: roundedMask, blend: "dest-in" }])
+    .png()
+    .toBuffer();
+
+  const ogBackdropSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
     <defs>
-      <radialGradient id="g1" cx="78%" cy="30%" r="55%">
-        <stop offset="0%" stop-color="#2244A2" stop-opacity="0.34" />
+      <radialGradient id="g1" cx="56%" cy="46%" r="58%">
+        <stop offset="0%" stop-color="#D9A84E" stop-opacity="0.18" />
         <stop offset="100%" stop-color="#11100E" stop-opacity="0" />
       </radialGradient>
-      <radialGradient id="g2" cx="84%" cy="68%" r="42%">
-        <stop offset="0%" stop-color="#DDA828" stop-opacity="0.22" />
+      <radialGradient id="g2" cx="25%" cy="30%" r="50%">
+        <stop offset="0%" stop-color="#2244A2" stop-opacity="0.18" />
         <stop offset="100%" stop-color="#11100E" stop-opacity="0" />
       </radialGradient>
     </defs>
     <rect width="1200" height="630" fill="#11100E" />
     <rect width="1200" height="630" fill="url(#g1)" />
     <rect width="1200" height="630" fill="url(#g2)" />
-    <text x="96" y="346" fill="#F2F1EE" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, sans-serif" font-size="72" font-weight="500" letter-spacing="-2">Darkrune</text>
-    <text x="96" y="418" fill="#A6A39E" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, sans-serif" font-size="34" font-weight="400">Color, film craft, and studio speed for Mac.</text>
-    <text x="96" y="544" fill="#F3C34B" font-family="ui-monospace, Menlo, monospace" font-size="20">darkrune.app · Photo &amp; Analog Studio · Free &amp; Open Source</text>
   </svg>`);
 
-  await sharp(ogSvg)
-    .composite([{ input: iconBuf, left: 90, top: 112 }])
-    .jpeg({ quality: 90, mozjpeg: true })
+  const ogBorderSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+    <rect x="${shotLeft + 0.5}" y="${shotTop + 0.5}" width="${shotW - 1}" height="${shotH - 1}" rx="${cornerRadius}" ry="${cornerRadius}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1" />
+  </svg>`);
+
+  await sharp(ogBackdropSvg)
+    .composite([
+      { input: heroShotBuf, left: shotLeft, top: shotTop },
+      { input: ogBorderSvg, left: 0, top: 0 },
+    ])
+    .jpeg({ quality: 92, mozjpeg: true })
     .toFile(ogDest);
 
-  console.log(`[sync-assets] Ready (${converted} WebP assets updated + OG card built from real app icon).`);
+  console.log(`[sync-assets] Ready (${converted} WebP assets updated + OG card built from hero screenshot).`);
 }
 
 main().catch((err) => {
