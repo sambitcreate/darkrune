@@ -1,13 +1,15 @@
-import { useEffect, useState } from "react";
-import { COMPARE_ROWS, COMPARE_TABS, type CompareCat } from "../data/comparison";
+import { useState } from "react";
+import { DownloadLink } from "../components/DownloadLink";
+import {
+  COMPARE_ROWS,
+  COMPARE_TABS,
+  COMPARISON_LAST_CHECKED,
+  type CompareCat,
+} from "../data/comparison";
 import { LATEST_RELEASE, REPO_URL } from "../data/releases";
 
 export function ComparePage() {
   const [cat, setCat] = useState<"all" | CompareCat>("all");
-
-  useEffect(() => {
-    document.title = "Compare — Darkrune vs. Capture One & Lightroom";
-  }, []);
 
   const visibleRows =
     cat === "all" ? COMPARE_ROWS : COMPARE_ROWS.filter((r) => r.cat === cat);
@@ -66,16 +68,16 @@ export function ComparePage() {
       </div>
 
       <p className="footnote">
-        Competitor pricing and offline policies verified against published late-2026 plans.{" "}
-        * Only two optional outbound endpoints exist in Darkrune: Sparkle 2 update checks (disable
-        via <code>DARKRUNE_DISABLE_UPDATER=1</code>) and user-initiated SAM 2.1/3 model downloads
-        (offline import supported).
+        Last checked: {COMPARISON_LAST_CHECKED} against published Capture One Pro and Adobe
+        Lightroom plans. * Only two optional outbound endpoints exist in Darkrune: Sparkle 2 update
+        checks (disable via <code>DARKRUNE_DISABLE_UPDATER=1</code>) and user-initiated SAM 2.1/3
+        model downloads (offline import supported).
       </p>
 
       <div className="hero-actions">
-        <a href="/download/macos" className="pill pill-primary">
+        <DownloadLink href="/download/macos" className="pill pill-primary">
           Download for macOS ↓
-        </a>
+        </DownloadLink>
         <a
           href={`${REPO_URL}/blob/main/docs/CAPTURE_ONE_PARITY.md`}
           target="_blank"

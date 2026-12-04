@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { STUDIO_ICONS } from "../data/icons";
 import { APPCAST_URL, REPO_URL } from "../data/releases";
+import { Seo } from "../seo/Seo";
+import { DownloadLink } from "./DownloadLink";
 
 const APP_ICON_SRC = STUDIO_ICONS[0].src;
 
@@ -19,6 +21,7 @@ export function Layout() {
 
   return (
     <>
+      <Seo />
       <header className="nav">
         <div className="wrap nav-inner">
           <Link to="/" className="brand" aria-label="Darkrune home">
@@ -68,9 +71,9 @@ export function Layout() {
             >
               GitHub
             </a>
-            <a href="/download/macos" className="pill pill-sm pill-primary">
+            <DownloadLink href="/download/macos" className="pill pill-sm pill-primary">
               Download
-            </a>
+            </DownloadLink>
           </div>
         </div>
 
@@ -141,7 +144,7 @@ export function Layout() {
                 <li><Link to="/docs">Docs &amp; Guide</Link></li>
                 <li><Link to="/compare">Compare</Link></li>
                 <li><Link to="/agents">Connect an Agent</Link></li>
-                <li><a href="/download/macos">Download for macOS</a></li>
+                <li><DownloadLink href="/download/macos">Download for macOS</DownloadLink></li>
               </ul>
             </div>
 
@@ -184,6 +187,7 @@ export function Layout() {
                     MIT License
                   </a>
                 </li>
+                <li><a href="/llms.txt">llms.txt</a></li>
               </ul>
             </div>
           </div>

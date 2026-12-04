@@ -1,11 +1,6 @@
-import { useEffect } from "react";
 import { formatBytes, RELEASES } from "../data/releases";
 
 export function ChangelogPage() {
-  useEffect(() => {
-    document.title = "Changelog — Darkrune";
-  }, []);
-
   return (
     <div className="wrap">
       <section className="page-header">

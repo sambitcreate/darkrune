@@ -43,46 +43,37 @@ if (actualVersion !== facts.workspaceVersion) {
   );
 }
 
-// 2. MCP tools (crates/mcp/src/**/*.rs)
+// 1b. Minimum macOS version (scripts/package_macos.sh LSMinimumSystemVersion)
+const packageMacos = fs.readFileSync(path.join(repoRoot, "scripts/package_macos.sh"), "utf8");
+const minSys = packageMacos.match(/<key>LSMinimumSystemVersion<\/key>\s*<string>([^<]+)<\/string>/);
+const plistMajor = minSys ? minSys[1].split(".")[0] : null;
+const expectedMinMacOS = plistMajor ? `${plistMajor}+` : null;
+if (!facts.minMacOS) {
+  mismatches.push("website/src/data/app-facts.json is missing minMacOS");
+} else if (expectedMinMacOS && facts.minMacOS !== expectedMinMacOS) {
+  mismatches.push(
+    `scripts/package_macos.sh LSMinimumSystemVersion is "${minSys[1]}" (expected minMacOS "${expectedMinMacOS}"), but app-facts.json has "${facts.minMacOS}"`
+  );
+}
+
+// 2. MCP Tools registered in crates/mcp/src/
 const mcpFiles = walkRs(path.join(repoRoot, "crates/mcp/src"));
-const actualTools = [];
-for (const file of mcpFiles) {
-  const src = fs.readFileSync(file, "utf8");
-  for (const m of src.matchAll(/name:\s*"(darkrune_[a-z0-9_]+)"/g)) {
-    actualTools.push(m[1]);
-  }
-}
-diffSets("MCP tools (crates/mcp/src)", actualTools, facts.mcpTools);
+const mcpSrc = mcpFiles.map((f) => fs.readFileSync(f, "utf8")).join("\n");
+const actualTools = [...mcpSrc.matchAll(/"(darkrune_[a-z0-9_]+)"/g)].map((m) => m[1]);
+diffSets("MCP tools (crates/mcp)", actualTools, facts.mcpTools);
 
-// 3. MCP resources (crates/mcp/src/tools.rs)
-const toolsRs = fs.readFileSync(path.join(repoRoot, "crates/mcp/src/tools.rs"), "utf8");
-const actualResources = [];
-for (const m of toolsRs.matchAll(/"uri":\s*"(darkrune:\/\/[^"]+)"/g)) {
-  actualResources.push(m[1]);
-}
-diffSets("MCP resources (crates/mcp/src/tools.rs)", actualResources, facts.mcpResources);
+// 3. MCP Resources registered in crates/mcp/src/
+const actualResources = [...mcpSrc.matchAll(/"(darkrune:\/\/[a-z0-9_/-]+)"/g)].map((m) => m[1]);
+diffSets("MCP resources (crates/mcp)", actualResources, facts.mcpResources);
 
-// 4. dr CLI subcommand count (pub enum Command in crates/cli/src/main.rs)
-const cliMain = fs.readFileSync(path.join(repoRoot, "crates/cli/src/main.rs"), "utf8");
-const enumStart = cliMain.indexOf("pub enum Command {");
-if (enumStart !== -1) {
-  let depth = 0;
-  let end = enumStart;
-  for (let i = cliMain.indexOf("{", enumStart); i < cliMain.length; i += 1) {
-    if (cliMain[i] === "{") depth += 1;
-    else if (cliMain[i] === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        end = i;
-        break;
-      }
-    }
-  }
-  const enumBody = cliMain.slice(cliMain.indexOf("{", enumStart) + 1, end);
-  // Top-level enum variants are indented by 4 spaces and start with an uppercase identifier
+// 4. dr CLI top-level subcommands (enum Command in crates/cli/src/)
+const cliFiles = walkRs(path.join(repoRoot, "crates/cli/src"));
+const cliSrc = cliFiles.map((f) => fs.readFileSync(f, "utf8")).join("\n");
+const cmdEnumMatch = cliSrc.match(/enum\s+Command\s*\{([\s\S]*?)\n\}/);
+if (cmdEnumMatch) {
   const variants = [];
   let braceLevel = 0;
-  for (const line of enumBody.split("\n")) {
+  for (const line of cmdEnumMatch[1].split("\n")) {
     const trimmed = line.trim();
     if (braceLevel === 0 && /^[A-Z][A-Za-z0-9_]*(\s*[\({,]|\s*$)/.test(trimmed)) {
       variants.push(trimmed.match(/^([A-Z][A-Za-z0-9_]*)/)[1]);
@@ -139,17 +130,30 @@ const actualShots = fs
   .map((f) => f.replace(/\.png$/, ""));
 diffSets("Darkroom screenshots (docs/assets)", actualShots, facts.screenshots);
 
+// 9. R2 Media Manifest parity (website/src/data/media-manifest.json)
+const mediaManifestPath = path.join(websiteRoot, "src/data/media-manifest.json");
+if (!fs.existsSync(mediaManifestPath)) {
+  mismatches.push("Missing website/src/data/media-manifest.json (run pnpm run upload:r2)");
+} else {
+  const media = JSON.parse(fs.readFileSync(mediaManifestPath, "utf8"));
+  diffSets("R2 media-manifest darkroom shots", actualShots, Object.keys(media.darkroom ?? {}));
+  diffSets("R2 media-manifest dock icons", actualIcons, Object.keys(media.icons ?? {}));
+  if (!media.baseUrl?.startsWith("https://media.darkrune.app")) {
+    mismatches.push(`media-manifest.json baseUrl is "${media.baseUrl}", expected https://media.darkrune.app`);
+  }
+}
+
 if (mismatches.length > 0) {
   console.error("\n[check-app-parity] FAILED — App capabilities changed without updating the website!\n");
   for (const m of mismatches) {
     console.error(`  • ${m}`);
   }
   console.error(
-    "\nAction: Reflect the app change in website/src/data/app-facts.json and the relevant pages (HomePage, DocsPage, AgentsPage, ComparePage, or sync-assets.mjs).\n"
+    "\nAction: Reflect the app change in website/src/data/app-facts.json and the relevant pages (HomePage, DocsPage, AgentsPage, ComparePage, or upload-r2.mjs).\n"
   );
   process.exit(1);
 }
 
 console.log(
-  `[check-app-parity] PASSED (v${actualVersion}, ${actualTools.length} MCP tools, ${actualResources.length} MCP resources, ${facts.cliCommandCount} CLI cmds, ${lookCount} Looks, ${facts.cameraProfilesCount} profiles, ${actualIcons.length} icons, ${actualShots.length} screenshots in sync).`
+  `[check-app-parity] PASSED (v${actualVersion}, macOS ${facts.minMacOS}, ${facts.mcpTools.length} MCP tools, ${facts.mcpResources.length} MCP resources, ${facts.cliCommandCount} CLI cmds, ${lookCount} Looks, ${facts.cameraProfilesCount} profiles, ${actualIcons.length} icons, ${actualShots.length} R2 screenshots in sync).`
 );
