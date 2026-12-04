@@ -1,5 +1,6 @@
 # Darkrune
 
+[![Website](https://img.shields.io/badge/Website-darkrune.app-2244A2.svg)](https://darkrune.app)
 [![CI](https://github.com/sambitcreate/darkrune/actions/workflows/ci.yml/badge.svg)](https://github.com/sambitcreate/darkrune/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)

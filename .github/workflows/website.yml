@@ -1,0 +1,121 @@
+name: Website (darkrune.app)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "website/**"
+      - "docs/assets/darkroom-*.png"
+      - "assets/icons/dock/*.png"
+      - "assets/icons/ui/*.png"
+      - ".github/workflows/website.yml"
+  pull_request:
+    paths:
+      - "website/**"
+      - "docs/assets/darkroom-*.png"
+      - "assets/icons/dock/*.png"
+      - "assets/icons/ui/*.png"
+      - ".github/workflows/website.yml"
+  release:
+    types: [edited, deleted]
+  workflow_call:
+    inputs:
+      deploy:
+        description: "Deploy built site to Cloudflare Workers (darkrune.app)"
+        required: false
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy built site to Cloudflare Workers (darkrune.app)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-deploy
+  cancel-in-progress: false
+
+env:
+  CF_SEND_TELEMETRY: "false"
+
+jobs:
+  build-and-deploy:
+    name: Build, Verify & Deploy darkrune.app
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # When called from release.yml (tag ref) or release edited/deleted, always deploy main's website/
+          ref: ${{ (github.event_name == 'workflow_call' || github.event_name == 'release') && 'main' || '' }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+
+      - name: Install website dependencies
+        working-directory: website
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync GitHub Releases & repo visual assets
+        working-directory: website
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pnpm run sync:releases -- --force
+          pnpm run sync:assets
+
+      - name: Typecheck React website
+        working-directory: website
+        run: pnpm run check
+
+      - name: Build React site, favicon, RSS & _redirects
+        working-directory: website
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm run build
+
+      - name: Verify dist HTML, strict CSP, links & release schema
+        working-directory: website
+        run: pnpm run verify
+
+      - name: Verify latest DMG URL is reachable
+        working-directory: website
+        run: |
+          DMG_URL="$(node -e 'const d = JSON.parse(require("fs").readFileSync("src/data/releases.generated.json","utf8")); const r = d.releases.find(x => x.tag === d.latestStableTag); console.log(r.assets.dmg.url);')"
+          echo "Checking ${DMG_URL}"
+          curl -fsSI -L "${DMG_URL}" >/dev/null
+
+      - name: Cloudflare dry-run (pull requests)
+        if: github.event_name == 'pull_request'
+        working-directory: website
+        run: pnpm run deploy:dry-run
+
+      - name: Deploy to Cloudflare Workers (darkrune.app)
+        if: >-
+          github.event_name != 'pull_request' &&
+          (github.event_name != 'workflow_dispatch' || inputs.deploy == true) &&
+          (github.event_name != 'workflow_call' || inputs.deploy == true)
+        working-directory: website
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID secret not configured; skipping live Cloudflare deploy."
+            exit 0
+          fi
+          pnpm run deploy

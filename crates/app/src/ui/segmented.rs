@@ -103,7 +103,15 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
         let k = &theme.kit;
         let seg_h = if self.compact { 24.0 } else { 30.0 };
         let px_seg = if self.compact { 9.0 } else { 12.0 };
-        let inner_r = (theme.control_radius - 3.0).max(3.0);
+        // Keep outer track and inner active pill strictly concentric so Apple continuous
+        // squircles don't saturate the outer compact track into a semicircle while the inner
+        // pill stays visibly boxier.
+        let outer_r = if self.compact {
+            theme.control_radius.min(9.5)
+        } else {
+            theme.control_radius
+        };
+        let inner_r = (outer_r - 3.0).max(3.0);
         let pill_match_id = format!("{}-pill", self.group_key);
         let item_role = if self.role == "tablist" {
             "tab"
@@ -117,7 +125,7 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
             .padding(3.0)
             .gap(2.0)
             .items_center()
-            .radius(theme.control_radius)
+            .radius(outer_r)
             .continuous_corners()
             .mark(MARK_CONTROL);
 

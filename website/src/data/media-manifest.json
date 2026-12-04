@@ -1,0 +1,134 @@
+{
+  "bucket": "darkrune-media",
+  "baseUrl": "https://media.darkrune.app",
+  "darkroom": {
+    "darkroom-default": {
+      "key": "darkroom/darkroom-default-2abe8a319b.webp",
+      "url": "https://media.darkrune.app/darkroom/darkroom-default-2abe8a319b.webp",
+      "sha256": "2abe8a319bc2a405b3da5c86f39690484de76def64c9dbea19783892b395d17b",
+      "bytes": 301166,
+      "width": 2048,
+      "height": 1295,
+      "contentType": "image/webp"
+    },
+    "darkroom-light": {
+      "key": "darkroom/darkroom-light-7b0a3283f4.webp",
+      "url": "https://media.darkrune.app/darkroom/darkroom-light-7b0a3283f4.webp",
+      "sha256": "7b0a3283f4e1173538b4b1973f83f04dbafbac4ec95c3b8a0b2e4fa67ca8281b",
+      "bytes": 301860,
+      "width": 2048,
+      "height": 1295,
+      "contentType": "image/webp"
+    },
+    "darkroom-color": {
+      "key": "darkroom/darkroom-color-b4e9349f82.webp",
+      "url": "https://media.darkrune.app/darkroom/darkroom-color-b4e9349f82.webp",
+      "sha256": "b4e9349f822287c48868b09cf1a7d5234eaffc07d9b6a038ee7078ac11aeeaf5",
+      "bytes": 324226,
+      "width": 2048,
+      "height": 1295,
+      "contentType": "image/webp"
+    },
+    "darkroom-filmstrip": {
+      "key": "darkroom/darkroom-filmstrip-db52b02153.webp",
+      "url": "https://media.darkrune.app/darkroom/darkroom-filmstrip-db52b02153.webp",
+      "sha256": "db52b02153a7945735bd92039fdbca0b8838d67f284869f4480c7766776c585b",
+      "bytes": 293634,
+      "width": 2048,
+      "height": 1295,
+      "contentType": "image/webp"
+    },
+    "darkroom-settings-dark": {
+      "key": "darkroom/darkroom-settings-dark-ef52bc1015.webp",
+      "url": "https://media.darkrune.app/darkroom/darkroom-settings-dark-ef52bc1015.webp",
+      "sha256": "ef52bc101550a3853b00255ead4c33c95369cc674f1de2533ad99355901bddab",
+      "bytes": 114812,
+      "width": 2048,
+      "height": 1295,
+      "contentType": "image/webp"
+    },
+    "darkroom-settings-light": {
+      "key": "darkroom/darkroom-settings-light-07b393427f.webp",
+      "url": "https://media.darkrune.app/darkroom/darkroom-settings-light-07b393427f.webp",
+      "sha256": "07b393427f6689e3d3e4f9b50a7c8d9e5a0ab13593fd32f007dd10e28296d4e6",
+      "bytes": 113350,
+      "width": 2048,
+      "height": 1295,
+      "contentType": "image/webp"
+    }
+  },
+  "icons": {
+    "cobalt-ochre": {
+      "key": "icons/cobalt-ochre-3b9c69f4a5.webp",
+      "url": "https://media.darkrune.app/icons/cobalt-ochre-3b9c69f4a5.webp",
+      "sha256": "3b9c69f4a5179ddbddc04c0bee423e85afc2a5c110578a49d37a31fa985655dc",
+      "bytes": 11460,
+      "width": 256,
+      "height": 256,
+      "contentType": "image/webp"
+    },
+    "carmine-sulfur": {
+      "key": "icons/carmine-sulfur-853d662c9c.webp",
+      "url": "https://media.darkrune.app/icons/carmine-sulfur-853d662c9c.webp",
+      "sha256": "853d662c9c95d5e71f1c9ae9b2e79aaf87316b129f243d78f1321afea0cb7365",
+      "bytes": 10156,
+      "width": 256,
+      "height": 256,
+      "contentType": "image/webp"
+    },
+    "viridian-persimmon": {
+      "key": "icons/viridian-persimmon-98e09c23a2.webp",
+      "url": "https://media.darkrune.app/icons/viridian-persimmon-98e09c23a2.webp",
+      "sha256": "98e09c23a2a2012d85b2dcfd90c8c8b74781339452dc0cf4dc57646013c10554",
+      "bytes": 10680,
+      "width": 256,
+      "height": 256,
+      "contentType": "image/webp"
+    },
+    "aubergine-citron": {
+      "key": "icons/aubergine-citron-220ec72d8b.webp",
+      "url": "https://media.darkrune.app/icons/aubergine-citron-220ec72d8b.webp",
+      "sha256": "220ec72d8bf1c95cfed760813dfc6801fb2099e9149d2189f4c017bb5a91c9e8",
+      "bytes": 9276,
+      "width": 256,
+      "height": 256,
+      "contentType": "image/webp"
+    },
+    "prussian-apricot": {
+      "key": "icons/prussian-apricot-786a74ece2.webp",
+      "url": "https://media.darkrune.app/icons/prussian-apricot-786a74ece2.webp",
+      "sha256": "786a74ece2117cf932d6f48b908ed734357afd369aad8598fbb6d96b4c846019",
+      "bytes": 10520,
+      "width": 256,
+      "height": 256,
+      "contentType": "image/webp"
+    },
+    "sienna-cerulean": {
+      "key": "icons/sienna-cerulean-42d2f2a2e9.webp",
+      "url": "https://media.darkrune.app/icons/sienna-cerulean-42d2f2a2e9.webp",
+      "sha256": "42d2f2a2e97c22303f1c606b9bcd65553c97a0a7081591e83e49463b25e3cb0a",
+      "bytes": 10462,
+      "width": 256,
+      "height": 256,
+      "contentType": "image/webp"
+    },
+    "charcoal-amber": {
+      "key": "icons/charcoal-amber-2c6f5bff30.webp",
+      "url": "https://media.darkrune.app/icons/charcoal-amber-2c6f5bff30.webp",
+      "sha256": "2c6f5bff30d9715d100215153d2ef929189e1ed4c2c0bbd3457f9113bc80828b",
+      "bytes": 8880,
+      "width": 256,
+      "height": 256,
+      "contentType": "image/webp"
+    }
+  },
+  "og": {
+    "key": "og/og-image-74f025d854.jpg",
+    "url": "https://media.darkrune.app/og/og-image-74f025d854.jpg",
+    "sha256": "74f025d854182fb8525dd102c870b499c7980dcc4d66b79ab21373249c29b05f",
+    "bytes": 31338,
+    "width": 1200,
+    "height": 630,
+    "contentType": "image/jpeg"
+  }
+}

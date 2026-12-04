@@ -3,7 +3,19 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "website/**"
+      - ".github/workflows/website.yml"
+      - "docs/**"
+      - "README.md"
+      - "STORAGE.md"
   pull_request:
+    paths-ignore:
+      - "website/**"
+      - ".github/workflows/website.yml"
+      - "docs/**"
+      - "README.md"
+      - "STORAGE.md"
 
 permissions:
   contents: read
@@ -83,3 +95,15 @@ jobs:
 
       - name: Run doc tests
         run: cargo test --workspace --doc
+
+  website-parity:
+    name: App ↔ Website Parity Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify website reflects current app capabilities, icons & screenshots
+        run: node website/scripts/check-app-parity.mjs

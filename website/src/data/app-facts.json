@@ -1,0 +1,53 @@
+{
+  "workspaceVersion": "0.5.1",
+  "minMacOS": "14+",
+  "builtinLooksCount": 14,
+  "cameraProfilesCount": 14,
+  "cliCommandCount": 36,
+  "mcpTools": [
+    "darkrune_albums",
+    "darkrune_analyze_photo",
+    "darkrune_batch_rename",
+    "darkrune_creative_kb",
+    "darkrune_creative_stack",
+    "darkrune_cull_assist",
+    "darkrune_cull_or_export",
+    "darkrune_diff_photo",
+    "darkrune_edit_layers",
+    "darkrune_edit_photo",
+    "darkrune_get_schema",
+    "darkrune_inspect_photo",
+    "darkrune_interop",
+    "darkrune_looks",
+    "darkrune_manage_workflow",
+    "darkrune_metadata",
+    "darkrune_models",
+    "darkrune_preview_photo",
+    "darkrune_smart_adjust"
+  ],
+  "mcpResources": [
+    "darkrune://creative/knowledge",
+    "darkrune://creative/looks",
+    "darkrune://creative/schema",
+    "darkrune://creative/textures",
+    "darkrune://schema/recipe",
+    "darkrune://session/active"
+  ],
+  "dockIcons": [
+    "aubergine-citron",
+    "carmine-sulfur",
+    "charcoal-amber",
+    "cobalt-ochre",
+    "prussian-apricot",
+    "sienna-cerulean",
+    "viridian-persimmon"
+  ],
+  "screenshots": [
+    "darkroom-color",
+    "darkroom-default",
+    "darkroom-filmstrip",
+    "darkroom-light",
+    "darkroom-settings-dark",
+    "darkroom-settings-light"
+  ]
+}

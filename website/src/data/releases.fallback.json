@@ -1,0 +1,169 @@
+{
+  "source": "github-api",
+  "repo": "sambitcreate/darkrune",
+  "fetchedAt": "2026-12-03T23:00:01.608Z",
+  "workspaceVersion": "0.5.1",
+  "latestStableTag": "v0.5.1",
+  "releases": [
+    {
+      "tag": "v0.5.1",
+      "version": "0.5.1",
+      "name": "Darkrune v0.5.1",
+      "publishedAt": "2026-12-03T02:30:25Z",
+      "prerelease": false,
+      "htmlUrl": "https://github.com/sambitcreate/darkrune/releases/tag/v0.5.1",
+      "body": "## What's Changed\n* fix(app): wire Darkrune titlebar button to Settings and fix live macOS Dock icon switching by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/10\n* chore: bump workspace version to 0.5.1 by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/11\n\n\n**Full Changelog**: https://github.com/sambitcreate/darkrune/compare/v0.5.0...v0.5.1",
+      "assets": {
+        "dmg": {
+          "name": "Darkrune-v0.5.1-macos-arm64.dmg",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.5.1/Darkrune-v0.5.1-macos-arm64.dmg",
+          "sizeBytes": 59431900,
+          "sha256": "f44844c641771d120a771fd20efce5fbf9eab25b05fd5945571956ffc9f9792f"
+        },
+        "zip": {
+          "name": "Darkrune-v0.5.1-macos-arm64.zip",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.5.1/Darkrune-v0.5.1-macos-arm64.zip",
+          "sizeBytes": 54313677,
+          "sha256": "22437615f31d46631a0c461b5fd544766113db119d1cb913fdb36b036ce5a068"
+        },
+        "tarball": {
+          "name": "darkrune-v0.5.1-macos-arm64.tar.gz",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.5.1/darkrune-v0.5.1-macos-arm64.tar.gz",
+          "sizeBytes": 72672894,
+          "sha256": "74e14b2f52f05c8deb4f2d5e337558a7b6855709965f9d9bb891798d011a1ae3"
+        },
+        "checksumsUrl": "https://github.com/sambitcreate/darkrune/releases/download/v0.5.1/SHA256SUMS.txt"
+      }
+    },
+    {
+      "tag": "v0.5.0",
+      "version": "0.5.0",
+      "name": "Darkrune v0.5.0",
+      "publishedAt": "2026-12-02T23:09:13Z",
+      "prerelease": false,
+      "htmlUrl": "https://github.com/sambitcreate/darkrune/releases/tag/v0.5.0",
+      "body": "## What's Changed\n* feat(app): UI/UX & typography overhaul, decoupled Ambient Lighting shadows, cursor-anchored magnetic zoom, and README screenshot sync hook by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/8\n* feat(app): add 7 V11 grainy app icons, live macOS Dock switcher, and AppIcon.icns (v0.5.0) by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/9\n\n\n**Full Changelog**: https://github.com/sambitcreate/darkrune/compare/v0.4.0...v0.5.0",
+      "assets": {
+        "dmg": {
+          "name": "Darkrune-v0.5.0-macos-arm64.dmg",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.5.0/Darkrune-v0.5.0-macos-arm64.dmg",
+          "sizeBytes": 59439683,
+          "sha256": "69ea2b021de6fd15df445be8456f3fb434a49cc785a93b7bf5f52301c37c1d06"
+        },
+        "zip": {
+          "name": "Darkrune-v0.5.0-macos-arm64.zip",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.5.0/Darkrune-v0.5.0-macos-arm64.zip",
+          "sizeBytes": 54311215,
+          "sha256": "6d4cd314c09527cedd9b9288c7e802ca8ede2eea2fdd5e03b16921fb838c6fb9"
+        },
+        "tarball": {
+          "name": "darkrune-v0.5.0-macos-arm64.tar.gz",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.5.0/darkrune-v0.5.0-macos-arm64.tar.gz",
+          "sizeBytes": 72669946,
+          "sha256": "7898ec9ba33da38c36475725ec420aa05aca30a4251069ec844974d0d369051f"
+        },
+        "checksumsUrl": "https://github.com/sambitcreate/darkrune/releases/download/v0.5.0/SHA256SUMS.txt"
+      }
+    },
+    {
+      "tag": "v0.4.0",
+      "version": "0.4.0",
+      "name": "Darkrune v0.4.0",
+      "publishedAt": "2026-12-01T23:58:46Z",
+      "prerelease": false,
+      "htmlUrl": "https://github.com/sambitcreate/darkrune/releases/tag/v0.4.0",
+      "body": "## What's Changed\n* ci: switch PR CI to fast Linux (ubuntu-latest + mold + nextest) by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/6\n* Auto-updates: Sparkle 2 in-app updates + Homebrew cask by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/7\n\n\n**Full Changelog**: https://github.com/sambitcreate/darkrune/compare/v0.3.0...v0.4.0",
+      "assets": {
+        "dmg": {
+          "name": "Darkrune-v0.4.0-macos-arm64.dmg",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.4.0/Darkrune-v0.4.0-macos-arm64.dmg",
+          "sizeBytes": 56564437,
+          "sha256": "ed1b51d4459ff786448e6560e9536b322fbc9073407229ba78760bba268c17b8"
+        },
+        "zip": {
+          "name": "Darkrune-v0.4.0-macos-arm64.zip",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.4.0/Darkrune-v0.4.0-macos-arm64.zip",
+          "sizeBytes": 51474451,
+          "sha256": "53390c2594097d98942c6d6d29d98bb408d6989e773c3ebef295b1c62f731b2b"
+        },
+        "tarball": {
+          "name": "darkrune-v0.4.0-macos-arm64.tar.gz",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.4.0/darkrune-v0.4.0-macos-arm64.tar.gz",
+          "sizeBytes": 69833475,
+          "sha256": "6fd4bf5e3b66b1068ce9657d8cbb994fce35c6d550e02b8262758cc6d99b82f4"
+        },
+        "checksumsUrl": "https://github.com/sambitcreate/darkrune/releases/download/v0.4.0/SHA256SUMS.txt"
+      }
+    },
+    {
+      "tag": "v0.3.0",
+      "version": "0.3.0",
+      "name": "Darkrune v0.3.0",
+      "publishedAt": "2026-12-01T04:43:37Z",
+      "prerelease": false,
+      "htmlUrl": "https://github.com/sambitcreate/darkrune/releases/tag/v0.3.0",
+      "body": "## What's Changed\n* feat!: rename to Darkrune (v0.3.0) by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/5\n\n\n**Full Changelog**: https://github.com/sambitcreate/darkrune/compare/v0.2.1...v0.3.0",
+      "assets": {
+        "dmg": {
+          "name": "Darkrune-v0.3.0-macos-arm64.dmg",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.3.0/Darkrune-v0.3.0-macos-arm64.dmg",
+          "sizeBytes": 35683427,
+          "sha256": "478018097b66fd6abb47d172c99729088ae76627e56f464779c4186dc56882fe"
+        },
+        "zip": null,
+        "tarball": {
+          "name": "darkrune-v0.3.0-macos-arm64.tar.gz",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.3.0/darkrune-v0.3.0-macos-arm64.tar.gz",
+          "sizeBytes": 50576521,
+          "sha256": "6e66bc654d23435710a41d583562759b8044f93eefa6d8dff710e78729b4308d"
+        },
+        "checksumsUrl": "https://github.com/sambitcreate/darkrune/releases/download/v0.3.0/SHA256SUMS.txt"
+      }
+    },
+    {
+      "tag": "v0.2.1",
+      "version": "0.2.1",
+      "name": "Rune Darkroom v0.2.1",
+      "publishedAt": "2026-11-30T21:54:59Z",
+      "prerelease": false,
+      "htmlUrl": "https://github.com/sambitcreate/darkrune/releases/tag/v0.2.1",
+      "body": "## What's Changed\n* chore(release): bump version to 0.2.1 by @sambitcreate in https://github.com/sambitcreate/rune-editor/pull/4\n\n\n**Full Changelog**: https://github.com/sambitcreate/rune-editor/commits/v0.2.1",
+      "assets": {
+        "dmg": {
+          "name": "Rune-Darkroom-v0.2.1-macos-arm64.dmg",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.2.1/Rune-Darkroom-v0.2.1-macos-arm64.dmg",
+          "sizeBytes": 35683162,
+          "sha256": "703378a6ffa9b2f806197affd1c8294b7f517e28993450bd2c162f39068e2d5b"
+        },
+        "zip": null,
+        "tarball": {
+          "name": "rune-darkroom-v0.2.1-macos-arm64.tar.gz",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.2.1/rune-darkroom-v0.2.1-macos-arm64.tar.gz",
+          "sizeBytes": 50580685,
+          "sha256": "0193aca14d36f76cab1850ca857d0e0c19aaef564dda7d095618c0991f33d94e"
+        },
+        "checksumsUrl": "https://github.com/sambitcreate/darkrune/releases/download/v0.2.1/SHA256SUMS.txt"
+      }
+    },
+    {
+      "tag": "v0.2.0",
+      "version": "0.2.0",
+      "name": "Rune Darkroom v0.2.0",
+      "publishedAt": "2026-11-30T05:35:29Z",
+      "prerelease": false,
+      "htmlUrl": "https://github.com/sambitcreate/darkrune/releases/tag/v0.2.0",
+      "body": "## What's Changed\n* v0.2.0: Creativity-First Analog Darkroom Studio, Memory Optimization & Progressive Disclosure UX by @sambitcreate in https://github.com/sambitcreate/rune-editor/pull/1\n\n## New Contributors\n* @sambitcreate made their first contribution in https://github.com/sambitcreate/rune-editor/pull/1\n\n**Full Changelog**: https://github.com/sambitcreate/rune-editor/commits/v0.2.0",
+      "assets": {
+        "dmg": null,
+        "zip": null,
+        "tarball": {
+          "name": "rune-darkroom-v0.2.0-macos-arm64.tar.gz",
+          "url": "https://github.com/sambitcreate/darkrune/releases/download/v0.2.0/rune-darkroom-v0.2.0-macos-arm64.tar.gz",
+          "sizeBytes": 51341758,
+          "sha256": "467d5da08c6f73e89727e8e91c3bf4f9cceebdb80ab81a5564d78af1ddf15b15"
+        },
+        "checksumsUrl": "https://github.com/sambitcreate/darkrune/releases/download/v0.2.0/SHA256SUMS.txt"
+      }
+    }
+  ]
+}

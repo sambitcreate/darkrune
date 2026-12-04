@@ -21,7 +21,7 @@ cask "darkrune" do
   url "https://github.com/sambitcreate/darkrune/releases/download/v#{{version}}/Darkrune-v#{{version}}-macos-arm64.dmg"
   name "Darkrune"
   desc "GPU-accelerated RAW photo editor"
-  homepage "https://github.com/sambitcreate/darkrune"
+  homepage "https://darkrune.app"
 
   livecheck do
     url :url

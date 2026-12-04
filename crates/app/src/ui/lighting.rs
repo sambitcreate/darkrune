@@ -339,8 +339,9 @@ pub fn instance_to_prim(
         ];
     }
 
-    // Preserve Rune's continuous corner radii (negative values select Apple squircle SDF in rune-light).
-    let p = Prim::from_rune(rect, ins.radii).albedo(alb);
+    // Use smooth circular-arc SDF radii in rune-light so directional specular bevel rims
+    // transition seamlessly from curved corners onto straight edges without a 1px squircle step.
+    let p = Prim::from_rune(rect, ins.radii.map(f32::abs)).albedo(alb);
     let min_dim = rect[2].min(rect[3]);
 
     Some(match material {
@@ -357,17 +358,20 @@ pub fn instance_to_prim(
             } else {
                 (floor_base_z, pill_floor_h * s)
             };
-            let bw = (2.8 * s).min(min_dim * 0.45).max(0.5);
-            let bh = (1.7 * s).min(min_dim * 0.28).max(0.5);
-            p.on(base_z).raised(raise_h).bevel(bw, bh).gloss(0.88, 0.22)
+            // Smooth satin bevel so continuous squircle corners stay silky without sharp specular steps.
+            let bw = (2.0 * s).min(min_dim * 0.38).max(0.5);
+            let bh = (1.1 * s).min(min_dim * 0.22).max(0.5);
+            p.on(base_z).raised(raise_h).bevel(bw, bh).gloss(0.60, 0.36)
         }
         LightMaterial::Control => {
             let base_z = inside_card.unwrap_or(floor_base_z);
             let raise_h = ctrl_h * s;
             stack.last_control = Some((rect, base_z + raise_h));
-            let bw = (2.6 * s).min(min_dim * 0.42).max(0.5);
-            let bh = (1.5 * s).min(min_dim * 0.25).max(0.5);
-            p.on(base_z).raised(raise_h).bevel(bw, bh).gloss(0.82, 0.24)
+            // Restrained matte anodized micro-bevel on recessed tracks/controls so nested
+            // elevated pills (`MARK_PILL`) sit cleanly inside without competing double rims.
+            let bw = (1.4 * s).min(min_dim * 0.32).max(0.5);
+            let bh = (0.7 * s).min(min_dim * 0.18).max(0.5);
+            p.on(base_z).raised(raise_h).bevel(bw, bh).gloss(0.42, 0.44)
         }
         LightMaterial::RailTile => {
             let bw = (3.0 * s).min(min_dim * 0.45).max(0.5);

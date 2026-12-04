@@ -1,0 +1,7 @@
+# Welcome search engines and LLM crawlers.
+# For AI agents & LLMs: see https://darkrune.app/llms.txt and https://darkrune.app/llms-full.txt
+User-agent: *
+Allow: /
+Disallow: /download
+
+Sitemap: https://darkrune.app/sitemap.xml
