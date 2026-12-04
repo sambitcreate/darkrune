@@ -123,10 +123,10 @@
     }
   },
   "og": {
-    "key": "og/og-image-74f025d854.jpg",
-    "url": "https://media.darkrune.app/og/og-image-74f025d854.jpg",
-    "sha256": "74f025d854182fb8525dd102c870b499c7980dcc4d66b79ab21373249c29b05f",
-    "bytes": 31338,
+    "key": "og/og-image-e9d2e6761d.jpg",
+    "url": "https://media.darkrune.app/og/og-image-e9d2e6761d.jpg",
+    "sha256": "e9d2e6761dac4c8f3b8339f00ae3494e16565fe13d930272e704f6cf83279b8a",
+    "bytes": 85003,
     "width": 1200,
     "height": 630,
     "contentType": "image/jpeg"
