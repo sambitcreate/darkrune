@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { STUDIO_ICONS } from "../data/icons";
 import { APPCAST_URL, REPO_URL } from "../data/releases";
@@ -9,8 +9,11 @@ const APP_ICON_SRC = STUDIO_ICONS[0].src;
 
 export function Layout() {
   const { pathname, hash } = useLocation();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    setMobileMenuOpen(false);
     if (!hash) {
       window.scrollTo({ top: 0, behavior: "auto" });
     } else {
@@ -19,10 +22,32 @@ export function Layout() {
     }
   }, [pathname, hash]);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      document.body.classList.remove("nav-drawer-open");
+      return;
+    }
+
+    document.body.classList.add("nav-drawer-open");
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.classList.remove("nav-drawer-open");
+    };
+  }, [mobileMenuOpen]);
+
   return (
     <>
       <Seo />
-      <header className="nav">
+      <header className={`nav${mobileMenuOpen ? " is-menu-open" : ""}`}>
         <div className="wrap nav-inner">
           <Link to="/" className="brand" aria-label="Darkrune home">
             <img
@@ -67,49 +92,98 @@ export function Layout() {
               href={REPO_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="nav-link"
+              className="nav-link nav-desktop-only"
             >
               GitHub
             </a>
             <DownloadLink href="/download/macos" className="pill pill-sm pill-primary">
               Download
             </DownloadLink>
+            <button
+              ref={menuButtonRef}
+              type="button"
+              className="nav-menu-toggle"
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-nav-drawer"
+              aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+              onClick={() => setMobileMenuOpen((open) => !open)}
+            >
+              <span className="nav-menu-icon" aria-hidden="true">
+                <span />
+                <span />
+              </span>
+            </button>
           </div>
         </div>
 
-        <nav className="nav-mobile-bar" aria-label="Mobile navigation">
-          <div className="wrap nav-mobile-bar-inner">
-            <NavLink
-              to="/"
-              end
-              className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
-            >
-              Home
-            </NavLink>
-            <NavLink
-              to="/docs"
-              className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
-            >
-              Docs
-            </NavLink>
-            <NavLink
-              to="/compare"
-              className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
-            >
-              Compare
-            </NavLink>
-            <NavLink
-              to="/agents"
-              className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
-            >
-              Agents
-            </NavLink>
-            <NavLink
-              to="/changelog"
-              className={({ isActive }) => `nav-link${isActive ? " is-active" : ""}`}
-            >
-              Changelog
-            </NavLink>
+        <div
+          className="nav-mobile-backdrop"
+          hidden={!mobileMenuOpen}
+          aria-hidden="true"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+
+        <nav
+          id="mobile-nav-drawer"
+          className="nav-mobile-drawer"
+          aria-label="Mobile navigation"
+          hidden={!mobileMenuOpen}
+        >
+          <div className="wrap nav-mobile-drawer-inner">
+            <div className="nav-mobile-links">
+              <NavLink
+                to="/"
+                end
+                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Home
+              </NavLink>
+              <NavLink
+                to="/docs"
+                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Docs
+              </NavLink>
+              <NavLink
+                to="/compare"
+                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Compare
+              </NavLink>
+              <NavLink
+                to="/agents"
+                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Agents
+              </NavLink>
+              <NavLink
+                to="/changelog"
+                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Changelog
+              </NavLink>
+              <a
+                href={REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="nav-mobile-link nav-mobile-link-external"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                <span>GitHub</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+
+            <div className="nav-mobile-cta">
+              <DownloadLink href="/download/macos" className="pill pill-primary nav-mobile-download">
+                Download for macOS ↓
+              </DownloadLink>
+            </div>
           </div>
         </nav>
       </header>

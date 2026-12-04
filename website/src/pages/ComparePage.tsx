@@ -7,6 +7,7 @@ import {
   type CompareCat,
 } from "../data/comparison";
 import { LATEST_RELEASE, REPO_URL } from "../data/releases";
+import "../styles/mobile-data.css";
 
 export function ComparePage() {
   const [cat, setCat] = useState<"all" | CompareCat>("all");
@@ -15,7 +16,7 @@ export function ComparePage() {
     cat === "all" ? COMPARE_ROWS : COMPARE_ROWS.filter((r) => r.cat === cat);
 
   return (
-    <div className="wrap">
+    <div className="wrap compare-page">
       <section className="page-header">
         <div className="page-kicker">Comparison</div>
         <h1>Darkrune vs. Capture One &amp; Lightroom</h1>
@@ -55,12 +56,18 @@ export function ComparePage() {
             {visibleRows.map((row) => (
               <tr key={row.id}>
                 <th scope="row">{row.dimension}</th>
-                <td className="col-dr">
-                  {row.badge === "edge" && <span className="dot-edge" aria-hidden="true" />}
-                  {row.darkrune}
+                <td className="col-dr" data-label={`Darkrune (${LATEST_RELEASE.tag})`}>
+                  <span className="compare-cell-val">
+                    {row.badge === "edge" && <span className="dot-edge" aria-hidden="true" />}
+                    {row.darkrune}
+                  </span>
                 </td>
-                <td>{row.captureOne}</td>
-                <td>{row.lightroom}</td>
+                <td data-label="Capture One Pro">
+                  <span className="compare-cell-val">{row.captureOne}</span>
+                </td>
+                <td data-label="Adobe Lightroom">
+                  <span className="compare-cell-val">{row.lightroom}</span>
+                </td>
               </tr>
             ))}
           </tbody>

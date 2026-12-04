@@ -65,6 +65,7 @@ export function HomePage() {
             <div className="segmented" role="group" aria-label="Workspace theme preview">
               <button
                 type="button"
+                aria-pressed={heroTheme === "dark"}
                 className={`seg-btn${heroTheme === "dark" ? " is-active" : ""}`}
                 onClick={() => setHeroTheme("dark")}
               >
@@ -72,6 +73,7 @@ export function HomePage() {
               </button>
               <button
                 type="button"
+                aria-pressed={heroTheme === "light"}
                 className={`seg-btn${heroTheme === "light" ? " is-active" : ""}`}
                 onClick={() => setHeroTheme("light")}
               >

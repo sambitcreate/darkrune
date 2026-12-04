@@ -9,7 +9,7 @@ export function NotFoundPage() {
           The page you are looking for does not exist on darkrune.app.
         </p>
         <div className="not-found-links">
-          <Link to="/" className="pill pill-primary">
+          <Link to="/" className="pill pill-primary not-found-primary">
             Back to Darkrune
           </Link>
           <Link to="/docs" className="pill pill-secondary">
