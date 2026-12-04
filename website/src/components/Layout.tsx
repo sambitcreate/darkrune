@@ -1,7 +1,10 @@
 import { useEffect } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import appFacts from "../data/app-facts.json";
 import { STUDIO_ICONS } from "../data/icons";
 import { APPCAST_URL, REPO_URL } from "../data/releases";
+import { DownloadLink } from "./DownloadLink";
+import { Seo } from "../seo/Seo";
 
 const APP_ICON_SRC = STUDIO_ICONS[0].src;
 
@@ -19,6 +22,7 @@ export function Layout() {
 
   return (
     <>
+      <Seo />
       <header className="nav">
         <div className="wrap nav-inner">
           <Link to="/" className="brand" aria-label="Darkrune home">
@@ -68,9 +72,9 @@ export function Layout() {
             >
               GitHub
             </a>
-            <a href="/download/macos" className="pill pill-sm pill-primary">
+            <DownloadLink href="/download/macos" className="pill pill-sm pill-primary">
               Download
-            </a>
+            </DownloadLink>
           </div>
         </div>
 
@@ -135,18 +139,20 @@ export function Layout() {
             </div>
 
             <div className="footer-col">
-              <h4>Product</h4>
+              <h2>Product</h2>
               <ul>
                 <li><Link to="/">Home</Link></li>
                 <li><Link to="/docs">Docs &amp; Guide</Link></li>
                 <li><Link to="/compare">Compare</Link></li>
                 <li><Link to="/agents">Connect an Agent</Link></li>
-                <li><a href="/download/macos">Download for macOS</a></li>
+                <li>
+                  <DownloadLink href="/download/macos">Download for macOS</DownloadLink>
+                </li>
               </ul>
             </div>
 
             <div className="footer-col">
-              <h4>Updates</h4>
+              <h2>Updates</h2>
               <ul>
                 <li><Link to="/changelog">Changelog</Link></li>
                 <li><a href="/rss.xml">RSS Feed</a></li>
@@ -159,7 +165,7 @@ export function Layout() {
             </div>
 
             <div className="footer-col">
-              <h4>Open Source</h4>
+              <h2>Open Source</h2>
               <ul>
                 <li>
                   <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
@@ -190,7 +196,9 @@ export function Layout() {
 
           <div className="footer-bottom">
             <span>Darkrune · Free &amp; Open Source (MIT)</span>
-            <span>macOS 14+ Apple Silicon · Your files stay on your Mac</span>
+            <span>
+              macOS {appFacts.minMacOS} Apple Silicon · Your files stay on your Mac
+            </span>
           </div>
         </div>
       </footer>

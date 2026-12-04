@@ -1,3 +1,6 @@
+import appFacts from "./app-facts.json";
+import { LATEST_RELEASE, formatBytes } from "./releases";
+
 export type CompareCat = "speed" | "color" | "workflow" | "pricing";
 
 export interface CompareRow {
@@ -9,6 +12,16 @@ export interface CompareRow {
   lightroom: string;
   badge?: "edge" | "roadmap";
 }
+
+/**
+ * ISO date (YYYY-MM-DD) of the last vendor pricing check.
+ * Empty until Sambit re-verifies Capture One and Adobe public plans.
+ * verify-seo requires this export and a visible "Last checked" line.
+ */
+export const COMPARISON_LAST_CHECKED = "";
+
+const dmgLabel = formatBytes(LATEST_RELEASE.assets.dmg?.sizeBytes ?? 0);
+const dmgPhrase = dmgLabel ? `${dmgLabel} signed DMG` : "signed DMG";
 
 export const COMPARE_TABS: { id: "all" | CompareCat; label: string }[] = [
   { id: "all", label: "All" },
@@ -41,7 +54,7 @@ export const COMPARE_ROWS: CompareRow[] = [
     id: "footprint",
     cat: "speed",
     dimension: "Engine & size",
-    darkrune: "Native Rust + Metal (120Hz, Rgba16Float). 59.4 MB signed DMG.",
+    darkrune: `Native Rust + Metal GPU (120Hz, Rgba16Float). ${dmgPhrase}.`,
     captureOne: "C++/Metal desktop app (~2–2.5 GB installer).",
     lightroom: "C++/Lua desktop + cloud app (~2–3 GB + CC daemon).",
     badge: "edge",
@@ -75,7 +88,7 @@ export const COMPARE_ROWS: CompareRow[] = [
     id: "analog",
     cat: "color",
     dimension: "Analog & film looks",
-    darkrune: "Built-in Analog Studio: 14 Looks, 14 creative layers (Halation, Bloom, Substrates, Borders), 17 blend modes.",
+    darkrune: `Built-in Analog Studio: ${appFacts.builtinLooksCount} Looks, 14 creative layers (Halation, Bloom, Substrates, Borders), 17 blend modes.`,
     captureOne: "Styles & 6 grain profiles; no native halation or paper substrate stack.",
     lightroom: "Presets & grain; complex film optics/textures require Photoshop.",
     badge: "edge",
@@ -100,7 +113,7 @@ export const COMPARE_ROWS: CompareRow[] = [
     id: "agents",
     cat: "pricing",
     dimension: "CLI & AI agents",
-    darkrune: "Native 1:1 parity: dr CLI (36 commands) + built-in Local MCP (19 tools) with live ⌘Z GUI bridge.",
+    darkrune: `Native 1:1 parity: dr CLI (${appFacts.cliCommandCount} commands) + built-in Local MCP (${appFacts.mcpTools.length} tools) with live ⌘Z GUI bridge.`,
     captureOne: "macOS AppleScript / JXA dictionary; no CLI or MCP.",
     lightroom: "Lua plugin SDK; no CLI or official MCP.",
     badge: "edge",

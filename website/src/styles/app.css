@@ -14,7 +14,7 @@
 
   --fg: #F2F1EE;
   --fg-muted: rgba(242, 241, 238, 0.62);
-  --fg-subtle: rgba(242, 241, 238, 0.42);
+  --fg-subtle: rgba(242, 241, 238, 0.78);
 
   /* Darkrune Signal Amber & Deep Cobalt */
   --amber: #F3C34B;
@@ -280,7 +280,7 @@ pre,
 .hero-note {
   margin-top: 14px;
   font-size: 13px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 /* Painterly Darkroom Mat Framing the Real App Window */
@@ -427,7 +427,7 @@ pre,
   border-bottom: 1px solid rgba(242, 241, 238, 0.07);
   background: #161513;
   font-size: 12px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 .traffic-dots {
@@ -452,7 +452,7 @@ pre,
 }
 
 .t-comment {
-  color: rgba(242, 241, 238, 0.42);
+  color: rgba(242, 241, 238, 0.72);
 }
 
 .t-cmd {
@@ -495,6 +495,7 @@ pre,
   gap: 14px;
 }
 
+.card h2,
 .card h3 {
   margin: 0;
   font-size: 17px;
@@ -541,7 +542,7 @@ pre,
 
 .icon-strip-label {
   font-size: 12.5px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 /* ==========================================================================
@@ -609,6 +610,7 @@ pre,
   gap: 24px;
 }
 
+.final-cta h1,
 .final-cta h2 {
   margin: 0;
   font-size: clamp(36px, 5vw, 66px);
@@ -616,6 +618,75 @@ pre,
   line-height: 1.08;
   letter-spacing: -0.03em;
   color: var(--fg);
+}
+
+.hero-lede {
+  margin: 14px 0 0;
+  max-width: 42rem;
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--fg-muted);
+}
+
+.install-block {
+  margin-top: 22px;
+  padding: 20px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.install-block h2,
+.install-block h3 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.install-block ol {
+  margin: 12px 0 0;
+  padding-left: 1.2em;
+}
+
+.install-block li {
+  margin: 8px 0;
+}
+
+.install-code {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 4px 8px;
+  background: var(--surface-3);
+  border-radius: 6px;
+  font-size: 13.5px;
+}
+
+.faq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.faq-item h3 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.faq-item p {
+  margin: 0;
+  color: var(--fg-muted);
+}
+
+.compare-freshness {
+  margin-top: 14px;
+}
+
+.not-found-copy {
+  max-width: 40rem;
+  margin: 0 auto;
+  text-align: left;
+  color: var(--fg-muted);
 }
 
 .footer {
@@ -630,11 +701,11 @@ pre,
   gap: 32px;
 }
 
-.footer-col h4 {
+.footer-col h2 {
   margin: 0 0 12px;
   font-size: 13.5px;
   font-weight: 450;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 .footer-col ul {

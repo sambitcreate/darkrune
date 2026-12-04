@@ -1,5 +1,6 @@
-import { useEffect } from "react";
 import { Link } from "react-router-dom";
+import { DownloadLink } from "../components/DownloadLink";
+import { InstallBlock } from "../components/InstallBlock";
 import appFacts from "../data/app-facts.json";
 
 const SECTIONS = [
@@ -13,10 +14,6 @@ const SECTIONS = [
 ];
 
 export function DocsPage() {
-  useEffect(() => {
-    document.title = "Docs — How Darkrune Works";
-  }, []);
-
   return (
     <div className="wrap">
       <section className="page-header">
@@ -45,19 +42,20 @@ export function DocsPage() {
           <section id="getting-started" className="docs-section">
             <h2>Getting started</h2>
             <p>
-              Darkrune is built to stay out of your way. Download the Mac app, drag it into
-              Applications, and open any folder of photos or graphics. There is no account setup, no
-              cloud upload, and no slow catalog import.
+              Darkrune is built to stay out of your way. Install the Mac app, then open any folder
+              of photos or graphics. There is no account setup, no cloud upload, and no slow catalog
+              import.
             </p>
+            <InstallBlock heading="h3" />
             <p>
               Every edit you make is completely non-destructive. Your original RAW, JPEG, PNG, or
               TIFF files are never modified. Darkrune saves your recipe cleanly alongside each
               image so your projects stay portable and easy to back up anywhere.
             </p>
             <div className="docs-chips">
-              <span>Apple Silicon (macOS 14+)</span>
+              <span>Apple Silicon (macOS {appFacts.minMacOS})</span>
               <span>RAW, ProRAW, HEIC, JPEG, PNG, TIFF &amp; WebP</span>
-              <span>Automatic in-app updates</span>
+              <span>Automatic in-app updates via Sparkle</span>
             </div>
           </section>
 
@@ -212,9 +210,9 @@ export function DocsPage() {
               <Link to="/agents" className="pill pill-primary">
                 Connect an agent →
               </Link>
-              <a href="/download/macos" className="pill pill-secondary">
+              <DownloadLink href="/download/macos" className="pill pill-secondary">
                 Download for macOS ↓
-              </a>
+              </DownloadLink>
             </div>
           </section>
         </div>

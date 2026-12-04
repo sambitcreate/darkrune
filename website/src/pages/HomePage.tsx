@@ -1,23 +1,22 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import shotColor from "../assets/generated/darkroom/darkroom-color.webp";
 import shotDefault from "../assets/generated/darkroom/darkroom-default.webp";
 import shotFilmstrip from "../assets/generated/darkroom/darkroom-filmstrip.webp";
 import shotLight from "../assets/generated/darkroom/darkroom-light.webp";
+import { DownloadLink } from "../components/DownloadLink";
+import { InstallBlock } from "../components/InstallBlock";
 import appFacts from "../data/app-facts.json";
 import { STUDIO_ICONS } from "../data/icons";
-import { RELEASES } from "../data/releases";
+import { LATEST_RELEASE, RELEASES, formatBytes } from "../data/releases";
+import { FAQ_ITEMS } from "../seo/faq";
 
 export function HomePage() {
   const [heroTheme, setHeroTheme] = useState<"dark" | "light">("dark");
   const [selectedIcon, setSelectedIcon] = useState(STUDIO_ICONS[0]);
 
-  useEffect(() => {
-    document.title = "Darkrune — Photo & Analog Studio for Mac";
-  }, []);
-
   const heroImg = heroTheme === "dark" ? shotDefault : shotLight;
-
+  const dmgSize = formatBytes(LATEST_RELEASE.assets.dmg?.sizeBytes ?? 0);
   const recentReleases = RELEASES.slice(0, 4);
 
   return (
@@ -28,22 +27,28 @@ export function HomePage() {
           <h1 className="hero-title">
             Color, film craft, and studio speed for Mac.
           </h1>
+          <p className="hero-lede">
+            Darkrune is a free, open-source (MIT) RAW photo editor for macOS on Apple Silicon,
+            built in Rust with a Metal GPU pipeline.
+          </p>
           <p className="hero-sub">
-            A fast, free RAW photo editor and analog studio for photographers and graphic
+            A fast Lightroom alternative and analog studio for photographers and graphic
             designers. No subscriptions, no accounts, and your files stay on your Mac.
           </p>
 
           <div className="hero-actions">
-            <a href="/download/macos" className="pill pill-primary">
+            <DownloadLink href="/download/macos" className="pill pill-primary">
               Download for macOS ↓
-            </a>
+            </DownloadLink>
             <Link to="/docs" className="pill pill-secondary">
               How it works
             </Link>
           </div>
           <p className="hero-note">
-            Free &amp; open source · macOS 14+ Apple Silicon · 59 MB download
+            Free &amp; open source · macOS {appFacts.minMacOS} Apple Silicon
+            {dmgSize ? ` · ${dmgSize} download` : ""}
           </p>
+          <InstallBlock />
         </div>
 
         {/* FRAMED REAL APP SHOWCASE */}
@@ -59,6 +64,7 @@ export function HomePage() {
             height={1295}
             className="app-window-img"
             decoding="async"
+            fetchPriority="high"
           />
 
           <div className="stage-controls">
@@ -93,9 +99,9 @@ export function HomePage() {
           <div className="band-copy">
             <h2>Studio color and real analog craft</h2>
             <p>
-              Grade RAW photos with 3-way color wheels, tone curves, and natural skin tones, then
-              add film halation, cotton paper textures, risograph grain, and 17 blend modes for
-              posters, album art, and editorial spreads.
+              Grade RAW photos on a GPU-accelerated Metal pipeline with 3-way color wheels, tone
+              curves, and natural skin tones, then add film halation, cotton paper textures,
+              risograph grain, and 17 blend modes for posters, album art, and editorial spreads.
             </p>
             <Link to="/docs" className="accent-link">
               Explore what Darkrune can do →
@@ -193,7 +199,7 @@ export function HomePage() {
               <h3>Built for Apple Silicon speed</h3>
               <p>
                 Opens folders in a blink, zooms smoothly at 120Hz, and exports at full 16-bit
-                precision, all in a 59 MB Mac app instead of gigabytes of bloat.
+                precision, all in a {dmgSize || "small"} Mac app instead of gigabytes of bloat.
               </p>
             </div>
           </article>
@@ -259,12 +265,26 @@ export function HomePage() {
         </div>
       </section>
 
+      <section className="section-block" aria-labelledby="faq-heading">
+        <h2 id="faq-heading" className="section-heading">
+          FAQ
+        </h2>
+        <div className="faq-list">
+          {FAQ_ITEMS.map((item) => (
+            <article key={item.question} className="faq-item">
+              <h3>{item.question}</h3>
+              <p>{item.answer}</p>
+            </article>
+          ))}
+        </div>
+      </section>
+
       {/* CENTERED MINIMAL FINAL CTA */}
       <section className="final-cta">
         <h2>Start creating with Darkrune.</h2>
-        <a href="/download/macos" className="pill pill-primary">
+        <DownloadLink href="/download/macos" className="pill pill-primary">
           Download for macOS ↓
-        </a>
+        </DownloadLink>
       </section>
     </div>
   );

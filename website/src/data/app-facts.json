@@ -1,5 +1,6 @@
 {
   "workspaceVersion": "0.5.1",
+  "minMacOS": "14+",
   "builtinLooksCount": 14,
   "cameraProfilesCount": 14,
   "cliCommandCount": 36,

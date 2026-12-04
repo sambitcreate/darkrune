@@ -12,11 +12,11 @@
     "predev": "node scripts/sync-releases.mjs && node scripts/sync-assets.mjs",
     "dev": "vite",
     "prebuild": "node scripts/sync-releases.mjs && node scripts/sync-assets.mjs",
-    "build": "vite build && node scripts/postbuild.mjs",
+    "build": "vite build && vite build --ssr src/entry-server.tsx --outDir dist-ssr && node scripts/prerender.mjs && node scripts/postbuild.mjs",
     "preview": "vite preview",
     "check": "tsc --noEmit",
     "parity": "node scripts/check-app-parity.mjs",
-    "verify": "node scripts/check-app-parity.mjs && node scripts/verify-dist.mjs",
+    "verify": "node scripts/check-app-parity.mjs && node scripts/verify-dist.mjs && node scripts/verify-seo.mjs",
     "deploy:dry-run": "cf deploy ./dist --dry-run",
     "deploy": "cf deploy ./dist"
   },

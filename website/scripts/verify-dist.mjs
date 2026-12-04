@@ -11,11 +11,20 @@ const errors = [];
 
 const REQUIRED = [
   "index.html",
+  "docs.html",
+  "compare.html",
+  "agents.html",
+  "changelog.html",
+  "404.html",
   "favicon.png",
+  "favicon-48.png",
+  "favicon-192.png",
   "og-image.jpg",
   "robots.txt",
   "rss.xml",
   "sitemap.xml",
+  "llms.txt",
+  "llms-full.txt",
   "_headers",
   "_redirects",
 ];
@@ -48,13 +57,22 @@ if (!latest?.assets?.dmg?.url) {
   errors.push("Missing latest stable DMG URL in releases.generated.json");
 }
 
-const html = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
-if (/<style\b/i.test(html)) errors.push("index.html contains inline <style> tag");
-if (/\sstyle\s*=\s*["']/i.test(html)) errors.push("index.html contains inline style attribute");
+for (const name of [
+  "index.html",
+  "docs.html",
+  "compare.html",
+  "agents.html",
+  "changelog.html",
+  "404.html",
+]) {
+  const html = fs.readFileSync(path.join(distDir, name), "utf8");
+  if (/<style\b/i.test(html)) errors.push(`${name} contains inline <style> tag`);
+  if (/\sstyle\s*=\s*["']/i.test(html)) errors.push(`${name} contains inline style attribute`);
+}
 
 if (errors.length > 0) {
   console.error("[verify-dist] FAILED:\n" + errors.map((e) => `  - ${e}`).join("\n"));
   process.exit(1);
 }
 
-console.log("[verify-dist] PASSED (React SPA bundle, hashed Retina WebPs, real icon favicon, CSP headers, RSS & redirects verified).");
+console.log("[verify-dist] PASSED (prerendered routes, hashed Retina WebPs, favicons, CSP headers, RSS, llms.txt & redirects verified).");

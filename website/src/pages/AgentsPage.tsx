@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import appFacts from "../data/app-facts.json";
 import { REPO_URL } from "../data/releases";
 
@@ -169,10 +169,6 @@ export function AgentsPage() {
   const [clientId, setClientId] = useState<ClientId>("claude-desktop");
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    document.title = "Connect Any AI Agent — Darkrune MCP & CLI";
-  }, []);
-
   const current = CLIENT_GUIDES.find((g) => g.id === clientId) ?? CLIENT_GUIDES[0];
 
   async function handleCopy() {
@@ -202,7 +198,7 @@ export function AgentsPage() {
         {EXAMPLES.map((ex) => (
           <article key={ex.prompt} className="card">
             <div>
-              <h3>{ex.prompt}</h3>
+              <h2>{ex.prompt}</h2>
               <p>{ex.detail}</p>
             </div>
           </article>

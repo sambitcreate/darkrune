@@ -43,6 +43,18 @@ if (actualVersion !== facts.workspaceVersion) {
   );
 }
 
+const packageMacos = fs.readFileSync(path.join(repoRoot, "scripts/package_macos.sh"), "utf8");
+const minSys = packageMacos.match(/<key>LSMinimumSystemVersion<\/key>\s*<string>([^<]+)<\/string>/);
+const plistMajor = minSys ? minSys[1].split(".")[0] : null;
+const expectedMinMacOS = plistMajor ? `${plistMajor}+` : null;
+if (!facts.minMacOS) {
+  mismatches.push(`website/src/data/app-facts.json is missing minMacOS`);
+} else if (expectedMinMacOS && facts.minMacOS !== expectedMinMacOS) {
+  mismatches.push(
+    `scripts/package_macos.sh LSMinimumSystemVersion is "${minSys[1]}" (expected minMacOS "${expectedMinMacOS}"), but app-facts.json has "${facts.minMacOS}"`
+  );
+}
+
 // 2. MCP tools (crates/mcp/src/**/*.rs)
 const mcpFiles = walkRs(path.join(repoRoot, "crates/mcp/src"));
 const actualTools = [];
