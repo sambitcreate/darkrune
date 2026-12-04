@@ -1,6 +1,7 @@
 import { useState } from "react";
 import appFacts from "../data/app-facts.json";
 import { REPO_URL } from "../data/releases";
+import "../styles/mobile-data.css";
 
 type ClientId = "claude-desktop" | "claude-code" | "cursor" | "antigravity" | "windsurf" | "any-mcp" | "cli";
 
@@ -145,22 +146,45 @@ const EXAMPLES = [
 const TOOL_GROUPS = [
   {
     name: "Inspect & Preview",
-    tools: "darkrune_get_schema · darkrune_inspect_photo · darkrune_analyze_photo · darkrune_preview_photo · darkrune_diff_photo",
+    tools: [
+      "darkrune_get_schema",
+      "darkrune_inspect_photo",
+      "darkrune_analyze_photo",
+      "darkrune_preview_photo",
+      "darkrune_diff_photo",
+    ],
     desc: "Inspect EXIF, recipes, histograms, render fast agent previews, and verify color changes.",
   },
   {
     name: "Color, Layers & AI Masks",
-    tools: "darkrune_edit_photo · darkrune_edit_layers · darkrune_smart_adjust · darkrune_models",
+    tools: [
+      "darkrune_edit_photo",
+      "darkrune_edit_layers",
+      "darkrune_smart_adjust",
+      "darkrune_models",
+    ],
     desc: "Adjust every tone/color slider, build 16 AI mask layers, match exposure across shoots, and undo with ⌘Z.",
   },
   {
     name: "Analog Looks & Textures",
-    tools: "darkrune_creative_kb · darkrune_creative_stack · darkrune_looks",
+    tools: [
+      "darkrune_creative_kb",
+      "darkrune_creative_stack",
+      "darkrune_looks",
+    ],
     desc: "Explore 20 film stocks & 12 paper substrates, build custom texture stacks, and apply repeatable Looks.",
   },
   {
     name: "Culling, Metadata & Export",
-    tools: "darkrune_cull_or_export · darkrune_cull_assist · darkrune_manage_workflow · darkrune_metadata · darkrune_batch_rename · darkrune_albums · darkrune_interop",
+    tools: [
+      "darkrune_cull_or_export",
+      "darkrune_cull_assist",
+      "darkrune_manage_workflow",
+      "darkrune_metadata",
+      "darkrune_batch_rename",
+      "darkrune_albums",
+      "darkrune_interop",
+    ],
     desc: "AI focus/blink culling, IPTC keywords, Smart Albums, batch rename, and 7-format print/web export.",
   },
 ];
@@ -182,7 +206,7 @@ export function AgentsPage() {
   }
 
   return (
-    <div className="wrap">
+    <div className="wrap agents-page">
       <section className="page-header">
         <div className="page-kicker">MCP &amp; CLI</div>
         <h1>Connect Darkrune to any AI agent</h1>
@@ -229,7 +253,7 @@ export function AgentsPage() {
 
         <div className="code-card">
           <div className="code-card-head">
-            <div>
+            <div className="code-card-title">
               <strong>{current.label}</strong>
               <span className="guide-mode"> · {current.mode}</span>
             </div>
@@ -269,9 +293,13 @@ export function AgentsPage() {
             <article key={g.name} className="tool-card">
               <h3>{g.name}</h3>
               <p>{g.desc}</p>
-              <p>
-                <code>{g.tools}</code>
-              </p>
+              <ul className="tool-chip-list" aria-label={`${g.name} MCP tools`}>
+                {g.tools.map((tool) => (
+                  <li key={tool}>
+                    <code>{tool}</code>
+                  </li>
+                ))}
+              </ul>
             </article>
           ))}
         </div>

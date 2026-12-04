@@ -31,13 +31,16 @@ export function ChangelogPage() {
                 {rel.assets.dmg && (
                   <a
                     href={rel.assets.dmg.url}
-                    className={`pill pill-sm ${idx === 0 ? "pill-primary" : "pill-secondary"}`}
+                    className={`pill pill-sm changelog-download-btn ${idx === 0 ? "pill-primary" : "pill-secondary"}`}
                   >
                     Download DMG ({formatBytes(rel.assets.dmg.sizeBytes)})
                   </a>
                 )}
                 {!rel.assets.dmg && rel.assets.tarball && (
-                  <a href={rel.assets.tarball.url} className="pill pill-sm pill-secondary">
+                  <a
+                    href={rel.assets.tarball.url}
+                    className="pill pill-sm pill-secondary changelog-download-btn"
+                  >
                     Download Tarball ({formatBytes(rel.assets.tarball.sizeBytes)})
                   </a>
                 )}

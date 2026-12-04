@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { DownloadLink } from "../components/DownloadLink";
 import appFacts from "../data/app-facts.json";
+import "../styles/mobile-data.css";
 
 const SECTIONS = [
   { id: "getting-started", label: "Getting Started" },
@@ -14,7 +15,7 @@ const SECTIONS = [
 
 export function DocsPage() {
   return (
-    <div className="wrap">
+    <div className="wrap docs-page">
       <section className="page-header">
         <div className="page-kicker">Guide</div>
         <h1>How Darkrune works</h1>

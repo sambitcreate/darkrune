@@ -7,6 +7,7 @@ import {
   type CompareCat,
 } from "../data/comparison";
 import { LATEST_RELEASE, REPO_URL } from "../data/releases";
+import "../styles/mobile-data.css";
 
 export function ComparePage() {
   const [cat, setCat] = useState<"all" | CompareCat>("all");
@@ -15,7 +16,7 @@ export function ComparePage() {
     cat === "all" ? COMPARE_ROWS : COMPARE_ROWS.filter((r) => r.cat === cat);
 
   return (
-    <div className="wrap">
+    <div className="wrap compare-page">
       <section className="page-header">
         <div className="page-kicker">Comparison</div>
         <h1>Darkrune vs. Capture One &amp; Lightroom</h1>
@@ -40,27 +41,37 @@ export function ComparePage() {
       </div>
 
       <div className="table-card">
-        <table className="compare-table">
-          <thead>
-            <tr>
-              <th scope="col">Feature</th>
-              <th scope="col" className="col-dr">
+        <table className="compare-table" role="table">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Feature</th>
+              <th scope="col" role="columnheader" className="col-dr">
                 Darkrune ({LATEST_RELEASE.tag})
               </th>
-              <th scope="col">Capture One Pro</th>
-              <th scope="col">Adobe Lightroom</th>
+              <th scope="col" role="columnheader">Capture One Pro</th>
+              <th scope="col" role="columnheader">Adobe Lightroom</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {visibleRows.map((row) => (
-              <tr key={row.id}>
-                <th scope="row">{row.dimension}</th>
-                <td className="col-dr">
-                  {row.badge === "edge" && <span className="dot-edge" aria-hidden="true" />}
-                  {row.darkrune}
+              <tr key={row.id} role="row">
+                <th scope="row" role="rowheader">{row.dimension}</th>
+                <td
+                  role="cell"
+                  className="col-dr"
+                  data-label={`Darkrune (${LATEST_RELEASE.tag})`}
+                >
+                  <span className="compare-cell-val">
+                    {row.badge === "edge" && <span className="dot-edge" aria-hidden="true" />}
+                    {row.darkrune}
+                  </span>
                 </td>
-                <td>{row.captureOne}</td>
-                <td>{row.lightroom}</td>
+                <td role="cell" data-label="Capture One Pro">
+                  <span className="compare-cell-val">{row.captureOne}</span>
+                </td>
+                <td role="cell" data-label="Adobe Lightroom">
+                  <span className="compare-cell-val">{row.lightroom}</span>
+                </td>
               </tr>
             ))}
           </tbody>

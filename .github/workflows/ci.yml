@@ -10,12 +10,8 @@ on:
       - "README.md"
       - "STORAGE.md"
   pull_request:
-    paths-ignore:
-      - "website/**"
-      - ".github/workflows/website.yml"
-      - "docs/**"
-      - "README.md"
-      - "STORAGE.md"
+    # Always trigger on PRs so the required "Linux Check, Clippy & Test" check
+    # reports green in ~5s on website/docs-only PRs without compiling Rust.
 
 permissions:
   contents: read
@@ -38,8 +34,32 @@ jobs:
       RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - name: Check whether Rust / app files changed
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run_rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            echo "run_rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only HEAD^1 HEAD)
+          echo "Changed files:"
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -vqE '^(website/|\.github/workflows/website\.yml$|docs/|README\.md$|STORAGE\.md$)'; then
+            echo "run_rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_rust=false" >> "$GITHUB_OUTPUT"
+            echo "Only website/docs files changed — skipping Rust build, clippy, and tests."
+          fi
 
       - name: Install Linux build dependencies and mold
+        if: steps.changes.outputs.run_rust == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -52,14 +72,17 @@ jobs:
             libssl-dev
 
       - name: Install Rust toolchain
+        if: steps.changes.outputs.run_rust == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
       - name: Install cargo-nextest
+        if: steps.changes.outputs.run_rust == 'true'
         uses: taiki-e/install-action@nextest
 
       - name: Cache ONNX Runtime binaries
+        if: steps.changes.outputs.run_rust == 'true'
         uses: actions/cache@v6
         with:
           path: ~/.cache/ort.pyke.io
@@ -68,9 +91,11 @@ jobs:
             ort-${{ runner.os }}-
 
       - name: Cache Cargo registry, git, and target
+        if: steps.changes.outputs.run_rust == 'true'
         uses: Swatinem/rust-cache@v2
 
       - name: Ensure ort-sys re-downloads if ORT cache is absent
+        if: steps.changes.outputs.run_rust == 'true'
         run: |
           echo "ORT_CACHE_DIR=$HOME/.cache/ort.pyke.io" >> "$GITHUB_ENV"
           if ! find "$HOME/.cache/ort.pyke.io" -name 'libonnxruntime.a' 2>/dev/null | grep -q .; then
@@ -79,21 +104,27 @@ jobs:
           fi
 
       - name: Verify seamless analog texture bank
+        if: steps.changes.outputs.run_rust == 'true'
         run: python3 scripts/generate_textures.py --verify-only
 
       - name: Test release tooling (appcast + Homebrew cask)
+        if: steps.changes.outputs.run_rust == 'true'
         run: python3 -m unittest discover -s scripts/tests -v
 
       - name: Check formatting
+        if: steps.changes.outputs.run_rust == 'true'
         run: cargo fmt --all -- --check
 
       - name: Clippy
+        if: steps.changes.outputs.run_rust == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests
+        if: steps.changes.outputs.run_rust == 'true'
         run: cargo nextest run --workspace --no-fail-fast
 
       - name: Run doc tests
+        if: steps.changes.outputs.run_rust == 'true'
         run: cargo test --workspace --doc
 
   website-parity:
