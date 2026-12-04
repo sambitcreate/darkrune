@@ -74,6 +74,7 @@ function executableScripts(html) {
     const src = (attrs.match(/src=["']([^"']+)["']/) || [])[1];
     if (type === "application/ld+json") continue;
     if (src && src.includes("static.cloudflareinsights.com/beacon.min.js")) continue;
+    if (src === "https://umami.bitcreate.cloud/script.js") continue;
     if (src && (src.startsWith("/assets/") || src.startsWith("/src/"))) continue;
     if (src && src.includes("main.tsx")) continue;
     if (attrs.includes('type="module"') || attrs.includes("type='module'")) continue;
