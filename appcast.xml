@@ -6,6 +6,26 @@
     <description>Darkrune release feed</description>
     <language>en</language>
     <item>
+      <title>Darkrune 0.6.0</title>
+      <pubDate>Mon, 28 Dec 2026 23:09:09 GMT</pubDate>
+      <sparkle:version>0.6.0</sparkle:version>
+      <sparkle:shortVersionString>0.6.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <sparkle:fullReleaseNotesLink>https://github.com/sambitcreate/darkrune/releases/tag/v0.6.0</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown">## What's Changed
+* feat(website): add darkrune.app marketing site, docs, agent guide &amp; Cloudflare deploy by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/12
+* feat(website): mobile navigation drawer, columnized data tables &amp; responsive layouts by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/15
+* test(core): skip flaky wall-clock speedup assertion in magic_mask under CI by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/16
+* feat(website): use landing hero screenshot as social Open Graph image by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/17
+* feat(website): add cookieless Umami analytics scoped to darkrune.app by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/18
+* feat: rebuild textures &amp; effects, cut idle GPU use, update Rune (v0.6.0) by @sambitcreate in https://github.com/sambitcreate/darkrune/pull/19
+
+
+**Full Changelog**: https://github.com/sambitcreate/darkrune/compare/v0.5.1...v0.6.0</description>
+      <enclosure url="https://github.com/sambitcreate/darkrune/releases/download/v0.6.0/Darkrune-v0.6.0-macos-arm64.zip" sparkle:edSignature="LKNke9u5LF6bcfZkrafHB0Bo6nTwYZF+KVAleSctMFRl9FoAME60Yh8KhipDSWt98A896oEFEAsio5bymemCDQ==" length="78923806" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Darkrune 0.5.1</title>
       <pubDate>Thu, 03 Dec 2026 02:30:26 GMT</pubDate>
       <sparkle:version>0.5.1</sparkle:version>
