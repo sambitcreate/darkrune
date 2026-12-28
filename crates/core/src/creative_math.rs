@@ -1,5 +1,5 @@
 //! Shared creative pipeline mathematics, bit-exact integer PRNGs, Adobe Special-8
-//! blend modes, 5-level Karis spatial pyramid, procedural analog generators, and
+//! blend modes, 7-level spatial optics pyramid, procedural analog generators, and
 //! complete CPU creative stack evaluation matching future WGSL shaders 1:1.
 
 use std::path::Path;
@@ -10,10 +10,14 @@ use crate::creative::{
     GradientStop, HalftonePattern, LightLeakStyle, MAX_CREATIVE_LAYERS, MAX_TEXTURE_PASSES,
     TexturePassSpec, TextureStackMode,
 };
+use crate::film_grain::{GrainOctaves, grain_noise, hash_cell};
 use crate::layers::{LayerMaskItem, MaskShape, evaluate_spatial_mask_shape, luma_range_mask};
 use crate::profile_io::resolve_profile_lut;
 use crate::profiles::ProfileLut3D;
-use crate::textures::{TextureBank, TextureTile, sample_tile_repeat_bilinear};
+use crate::textures::{
+    MippedTexture, TextureBank, TextureTiling, pattern_lod, pattern_lod_base,
+    sample_texture_pattern, texture_sampling,
+};
 use crate::{linear_to_srgb, srgb_to_linear};
 
 // ── Bit-Exact Integer PRNG (Zero float sin/fract hashes) ────────────────────
@@ -285,6 +289,7 @@ pub fn blend_rgb(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PassUvTransform {
     pub offset: [f32; 2],
+    /// Tiles crossing the short edge (the inverse of the pattern size).
     pub scale: f32,
     pub rot_90: u8,
     pub flip_x: bool,
@@ -292,32 +297,28 @@ pub struct PassUvTransform {
     pub angle_rad: f32,
 }
 
-/// Derives a deterministic UV transform for a texture pass.
+/// Derives a deterministic UV transform for a texture pass whose tile covers `tile_span` of the
+/// photo's short edge. A larger span gives a larger pattern.
 ///
-/// When `randomize` is `true`, derives UV phase offset, dihedral orientation (0/90/180/270 + flip),
-/// and subtle `±8%` micro-scale jitter from `(look_seed, layer_seed, pass_index)`.
-/// When `force_orthogonal` is `true` and `pass_index % 2 == 1`, guarantees a 90° cross-weave
-/// relative to even passes so fibers never self-align into moiré.
+/// `quarter_turns` sets the pass's direction in 90° steps, so crossed passes stay crossed and
+/// directional fibers keep their direction; `None` leaves it to the seed.
+/// When `randomize` is `true`, also derives UV phase offset, half turn, flips, and subtle `±8%`
+/// micro-scale jitter from `(look_seed, layer_seed, pass_index)`.
 pub fn derive_pass_uv_transform(
     look_seed: u64,
     layer_seed: u64,
     pass_index: u32,
-    base_scale: f32,
+    tile_span: f32,
     base_rot_deg: f32,
     randomize: bool,
-    force_orthogonal: bool,
+    quarter_turns: Option<u8>,
 ) -> PassUvTransform {
-    let s = base_scale.clamp(0.25, 8.0);
+    let s = 1.0 / tile_span.clamp(0.02, 8.0);
     if !randomize {
-        let extra_rot = if force_orthogonal && (pass_index % 2 == 1) {
-            1
-        } else {
-            0
-        };
         return PassUvTransform {
             offset: [0.0, 0.0],
             scale: s,
-            rot_90: extra_rot,
+            rot_90: quarter_turns.unwrap_or(0) & 3,
             flip_x: false,
             flip_y: false,
             angle_rad: base_rot_deg.to_radians(),
@@ -332,22 +333,65 @@ pub fn derive_pass_uv_transform(
     let ox = hash_u32_to_f32(h0);
     let oy = hash_u32_to_f32(h1);
     let jitter = 0.92 + 0.16 * hash_u32_to_f32(h2);
-    let mut rot_90 = (h3 & 3) as u8;
-    if force_orthogonal {
-        // Keep even passes horizontal-family (0 or 2) and odd passes vertical-family (1 or 3).
-        let parity = (pass_index & 1) as u8;
-        rot_90 = (rot_90 & 2) | parity;
-    }
+    let random_turns = (h3 & 3) as u8;
+    let rot_90 = quarter_turns.map_or(random_turns, |t| (t + (random_turns & 2)) & 3);
     let flip_x = ((h3 >> 2) & 1) != 0;
     let flip_y = ((h3 >> 3) & 1) != 0;
 
     PassUvTransform {
         offset: [ox, oy],
-        scale: (s * jitter).clamp(0.2, 10.0),
+        scale: s * jitter,
         rot_90,
         flip_x,
         flip_y,
         angle_rad: base_rot_deg.to_radians(),
+    }
+}
+
+/// Relative pattern size of the four [`CreativeLayerKind::BaseSubstrate`] passes: grain,
+/// halftone, paper, and the slightly finer crossed paper.
+pub const SUBSTRATE_PASS_SCALES: [f32; 4] = [0.875, 1.12, 1.0, 0.89];
+
+/// Everything needed to sample one texture pass, shared by the CPU evaluator and the GPU
+/// uniform builder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TexturePattern {
+    pub xf: PassUvTransform,
+    pub tiling: TextureTiling,
+    pub seed: u32,
+    /// See [`pattern_lod_base`].
+    pub lod_base: f32,
+}
+
+/// Resolves the UV transform, tiling and mip base for `texture_id` at user `scale`, where
+/// `1.0` is the texture's natural size and larger values enlarge the pattern.
+#[allow(clippy::too_many_arguments)]
+pub fn derive_texture_pattern(
+    look_seed: u64,
+    layer_seed: u64,
+    pass_index: u32,
+    texture_id: &str,
+    scale: f32,
+    rotation_deg: f32,
+    randomize: bool,
+    quarter_turns: Option<u8>,
+) -> TexturePattern {
+    let sampling = texture_sampling(texture_id);
+    let xf = derive_pass_uv_transform(
+        look_seed,
+        layer_seed,
+        pass_index,
+        sampling.tile_span * scale,
+        rotation_deg,
+        randomize,
+        quarter_turns,
+    );
+    TexturePattern {
+        xf,
+        tiling: sampling.tiling,
+        // Offset keeps patch seeds clear of the per-pass transform seeds.
+        seed: derive_seed_u32(look_seed, layer_seed, pass_index + 64),
+        lod_base: pattern_lod_base(xf.scale),
     }
 }
 
@@ -392,6 +436,10 @@ pub fn transform_pass_uv(
 
 /// Expands a [`TextureStackMode`] into up to [`MAX_TEXTURE_PASSES`] concrete [`TexturePassSpec`]s.
 /// Shared by both CPU evaluator and GPU uniform builder for guaranteed 1:1 parity.
+///
+/// `layer_blend` replaces the primary texture's blend mode unless it is `Normal`, the layer
+/// default, so the layer's blend picker acts on every built-in mode. `Custom` passes keep their
+/// own blend modes.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_texture_stack_passes(
     texture_id: &str,
@@ -401,12 +449,39 @@ pub fn resolve_texture_stack_passes(
     scale: f32,
     contrast: f32,
     layer_fill_opacity: f32,
+    layer_blend: BlendMode,
 ) -> Vec<TexturePassSpec> {
     let count = (pass_count as usize).clamp(1, MAX_TEXTURE_PASSES);
-    let primary = texture_id.to_owned();
-    let secondary = secondary_texture_id
-        .map(str::to_owned)
-        .unwrap_or_else(|| primary.clone());
+    let secondary = secondary_texture_id.unwrap_or(texture_id);
+    let chosen = (layer_blend != BlendMode::Normal).then_some(layer_blend);
+    let pass = |id: &str, blend: BlendMode, opacity: f32, fill: f32, size: f32, rot: f32| {
+        TexturePassSpec {
+            texture_id: id.to_owned(),
+            blend_mode: blend,
+            opacity,
+            fill_opacity: fill,
+            scale: scale * size,
+            rotation_deg: rot,
+            contrast,
+            ..TexturePassSpec::default()
+        }
+    };
+    let primary = |blend: BlendMode, opacity: f32, size: f32, rot: f32| {
+        // A chosen blend also takes the layer's fill, which Special-8 modes need.
+        let fill = if chosen.is_some() {
+            layer_fill_opacity
+        } else {
+            1.0
+        };
+        pass(
+            texture_id,
+            chosen.unwrap_or(blend),
+            opacity,
+            fill,
+            size,
+            rot,
+        )
+    };
 
     match mode {
         TextureStackMode::Custom { passes } => passes
@@ -415,129 +490,75 @@ pub fn resolve_texture_stack_passes(
             .map(TexturePassSpec::sanitized)
             .collect(),
         TextureStackMode::Single => vec![TexturePassSpec {
-            texture_id: primary,
-            blend_mode: BlendMode::Screen,
-            opacity: 1.0,
             fill_opacity: layer_fill_opacity,
-            scale,
-            rotation_deg: 0.0,
-            flip_x: false,
-            flip_y: false,
-            invert: false,
-            contrast,
-            exposure_bias: 0.0,
+            ..primary(BlendMode::SoftLight, 1.0, 1.0, 0.0)
         }],
         TextureStackMode::SoftWeave => {
-            let mut out = Vec::with_capacity(count.min(2));
-            out.push(TexturePassSpec {
-                texture_id: primary,
-                blend_mode: BlendMode::SoftLight,
-                opacity: 0.72,
-                fill_opacity: 1.0,
-                scale,
-                rotation_deg: 0.0,
-                flip_x: false,
-                flip_y: false,
-                invert: false,
-                contrast,
-                exposure_bias: 0.0,
-            });
+            let mut out = vec![primary(BlendMode::SoftLight, 0.80, 1.0, 0.0)];
             if count >= 2 {
                 out.push(TexturePassSpec {
-                    texture_id: secondary,
-                    blend_mode: BlendMode::SoftLight,
-                    opacity: 0.55,
-                    fill_opacity: 1.0,
-                    scale: scale * 1.15,
-                    rotation_deg: 90.0,
                     flip_x: true,
-                    flip_y: false,
-                    invert: false,
-                    contrast,
-                    exposure_bias: 0.0,
+                    ..pass(secondary, BlendMode::SoftLight, 0.60, 1.0, 0.87, 90.0)
                 });
             }
             out
         }
         TextureStackMode::PaperBurn => {
-            let mut out = Vec::with_capacity(count.min(3));
-            out.push(TexturePassSpec {
-                texture_id: primary.clone(),
-                blend_mode: BlendMode::Screen,
-                opacity: 0.55,
-                fill_opacity: 1.0,
-                scale,
-                rotation_deg: 0.0,
-                flip_x: false,
-                flip_y: false,
-                invert: false,
-                contrast,
-                exposure_bias: -0.05,
-            });
+            // Paper reflectance in the lights, then toned ink catching the tooth in the darks.
+            let mut out = vec![primary(BlendMode::Multiply, 0.50, 1.0, 0.0)];
             if count >= 2 {
                 out.push(TexturePassSpec {
-                    texture_id: secondary,
-                    blend_mode: BlendMode::ColorBurn,
-                    opacity: 0.85,
-                    fill_opacity: (layer_fill_opacity * 0.42).clamp(0.05, 1.0),
-                    scale: scale * 1.12,
-                    rotation_deg: 90.0,
                     flip_x: true,
-                    flip_y: false,
-                    invert: false,
                     contrast: (contrast + 0.15).clamp(-1.0, 1.0),
-                    exposure_bias: 0.12,
+                    ..pass(
+                        secondary,
+                        BlendMode::ColorBurn,
+                        0.60,
+                        (layer_fill_opacity * 0.42).clamp(0.05, 1.0),
+                        0.89,
+                        90.0,
+                    )
                 });
             }
             if count >= 3 {
                 out.push(TexturePassSpec {
-                    texture_id: primary,
-                    blend_mode: BlendMode::SoftLight,
-                    opacity: 0.35,
-                    fill_opacity: 1.0,
-                    scale: scale * 1.45,
-                    rotation_deg: 180.0,
-                    flip_x: false,
                     flip_y: true,
-                    invert: false,
-                    contrast,
-                    exposure_bias: 0.0,
+                    ..primary(BlendMode::SoftLight, 0.35, 0.69, 180.0)
                 });
             }
             out
         }
         TextureStackMode::ScreenDiff => {
-            // Coupled PSB multi-angle Screen (x1..3) + cross-rotated Special-8 Difference pass.
-            let mut out = Vec::with_capacity(count);
+            // Crossed Screen passes with a finer Difference pass that breaks up their weave.
             let screen_passes = count.saturating_sub(1).max(1);
-            for i in 0..screen_passes {
-                out.push(TexturePassSpec {
-                    texture_id: primary.clone(),
-                    blend_mode: BlendMode::Screen,
-                    opacity: (0.72 / (1.0 + 0.35 * i as f32)).clamp(0.2, 0.85),
-                    fill_opacity: 1.0,
-                    scale: scale * (1.0 + 0.22 * i as f32),
-                    rotation_deg: (i as f32) * 90.0,
-                    flip_x: (i & 1) != 0,
-                    flip_y: (i & 2) != 0,
-                    invert: false,
-                    contrast,
-                    exposure_bias: 0.0,
-                });
-            }
+            let mut out: Vec<_> = (0..screen_passes)
+                .map(|i| {
+                    let step = i as f32;
+                    TexturePassSpec {
+                        flip_x: (i & 1) != 0,
+                        flip_y: (i & 2) != 0,
+                        ..primary(
+                            BlendMode::Screen,
+                            0.40 / (1.0 + 0.35 * step),
+                            1.0 / (1.0 + 0.22 * step),
+                            step * 90.0,
+                        )
+                    }
+                })
+                .collect();
             if count >= 2 {
                 out.push(TexturePassSpec {
-                    texture_id: secondary,
-                    blend_mode: BlendMode::Difference,
-                    opacity: 0.90,
-                    fill_opacity: (layer_fill_opacity * 0.28).clamp(0.04, 0.85),
-                    scale: scale * 1.18,
-                    rotation_deg: 90.0,
                     flip_x: true,
                     flip_y: true,
-                    invert: false,
                     contrast: (contrast + 0.10).clamp(-1.0, 1.0),
-                    exposure_bias: 0.0,
+                    ..pass(
+                        secondary,
+                        BlendMode::Difference,
+                        0.60,
+                        (layer_fill_opacity * 0.28).clamp(0.04, 0.85),
+                        0.85,
+                        90.0,
+                    )
                 });
             }
             out
@@ -573,8 +594,17 @@ fn short_edge_coords(uv: [f32; 2], width: u32, height: u32) -> [f32; 2] {
     [uv[0] * (w / short), uv[1] * (h / short)]
 }
 
-/// Resolution-independent multi-octave organic film grain centered around `0.5`
+/// Size of one output pixel in units of the frame's short edge.
+#[inline]
+fn pixel_footprint(width: u32, height: u32) -> f32 {
+    1.0 / width.min(height).max(1) as f32
+}
+
+/// Resolution-independent two-octave organic film grain centered around `0.5`
 /// (zero mean bias for SoftLight / Overlay compositing).
+///
+/// Clumps keep their size relative to the frame. Once a pixel is larger than a grain the grain
+/// is averaged as a scan of that resolution would, instead of aliasing.
 pub fn eval_procedural_grain(
     uv: [f32; 2],
     width: u32,
@@ -585,45 +615,29 @@ pub fn eval_procedural_grain(
     seed: u32,
 ) -> [f32; 3] {
     let p = short_edge_coords(uv, width, height);
-    // Size in [0, 1] maps cell frequency from 720 (ultra-fine) to 180 (coarse 3200 ISO).
+    // Size in [0, 1] maps the coarse cell from 1/720 (ultra-fine) to 1/180 (3200 ISO) of the
+    // short edge; the fine octave is half of that.
     let freq = 720.0 - size.clamp(0.0, 1.0) * 540.0;
     let rough = roughness.clamp(0.0, 1.0);
     let chroma = color_chroma.clamp(0.0, 1.0);
 
-    let g_coarse = value_noise_2d_u32(p[0] * freq, p[1] * freq, seed) - 0.5;
-    let g_fine = value_noise_2d_u32(
-        p[0] * freq * 2.03,
-        p[1] * freq * 2.03,
-        seed.wrapping_add(17),
-    ) - 0.5;
-    let luma_grain = g_coarse * (0.65 - 0.25 * rough) + g_fine * (0.35 + 0.35 * rough);
-
+    let coarse = 0.65 - 0.25 * rough;
+    let fine = 0.35 + 0.35 * rough;
+    let energy = coarse * coarse + fine * fine;
+    let grain = GrainOctaves::new(
+        0.5 / freq,
+        coarse * coarse / energy,
+        pixel_footprint(width, height),
+        seed,
+    );
+    let strength = 0.2145 * grain.gain;
     if chroma <= 1e-4 {
-        let v = (0.5 + luma_grain).clamp(0.0, 1.0);
+        let v = (0.5 + strength * energy.sqrt() * grain.sample(p)).clamp(0.0, 1.0);
         return [v, v, v];
     }
-
-    let cr = value_noise_2d_u32(
-        p[0] * freq * 0.85,
-        p[1] * freq * 0.85,
-        seed.wrapping_add(101),
-    ) - 0.5;
-    let cg = value_noise_2d_u32(
-        p[0] * freq * 0.85,
-        p[1] * freq * 0.85,
-        seed.wrapping_add(211),
-    ) - 0.5;
-    let cb = value_noise_2d_u32(
-        p[0] * freq * 0.85,
-        p[1] * freq * 0.85,
-        seed.wrapping_add(307),
-    ) - 0.5;
-
-    [
-        (0.5 + luma_grain + cr * chroma * 0.55).clamp(0.0, 1.0),
-        (0.5 + luma_grain + cg * chroma * 0.55).clamp(0.0, 1.0),
-        (0.5 + luma_grain + cb * chroma * 0.55).clamp(0.0, 1.0),
-    ]
+    grain
+        .sample_rgb(p, strength * energy.sqrt(), strength * chroma * 0.55)
+        .map(|v| (0.5 + v).clamp(0.0, 1.0))
 }
 
 /// Resolution-independent anisotropic brushed horizontal fibers in `[0.0, 1.0]`.
@@ -636,6 +650,10 @@ pub fn eval_procedural_brushed_fiber(uv: [f32; 2], scale: f32, seed: u32) -> f32
 
 /// Resolution-independent procedural halftone dot / line / crosshatch screen returning
 /// ink coverage (`0.0` = ink, `1.0` = paper).
+///
+/// The printed area follows `luma` linearly for every pattern, reaches solid ink and clean paper
+/// at the ends, and edges are filtered to the pixel size. Screens finer than about two pixels
+/// turn into the flat tone they stand for.
 #[allow(clippy::too_many_arguments)]
 pub fn eval_procedural_halftone(
     uv: [f32; 2],
@@ -648,40 +666,152 @@ pub fn eval_procedural_halftone(
     dot_gain: f32,
     luma: f32,
 ) -> f32 {
+    use std::f32::consts::{PI, TAU};
+
+    // Dot gain spreads ink where there is some, and leaves bare paper and solid ink alone.
+    let paper = luma.clamp(0.0, 1.0).powf((1.4 * dot_gain).exp2());
+    // Pixel size in screen cells.
+    let px = frequency * pixel_footprint(width, height);
+    let flat = ((px - 0.3) * 4.0).clamp(0.0, 1.0);
+    if flat >= 1.0 {
+        return paper;
+    }
+
     let p = short_edge_coords(uv, width, height);
     let (sa, ca) = angle_deg.to_radians().sin_cos();
     let rx = (p[0] * ca - p[1] * sa) * frequency;
     let ry = (p[0] * sa + p[1] * ca) * frequency;
+    let fx = rx - rx.floor() - 0.5;
+    let fy = ry - ry.floor() - 0.5;
 
-    let screen = match pattern {
+    // `spot` runs from -1 to 1 (ink centre), `slope` is its change per cell, and ink prints
+    // where `spot > level`, with `level` chosen so that the inked area is `1 - paper`.
+    let (spot, slope, level) = match pattern {
         HalftonePattern::Dot => {
-            let fx = rx - rx.floor() - 0.5;
-            let fy = ry - ry.floor() - 0.5;
-            // Smooth radial cell function in [0, 1]
-            let r = (fx * fx + fy * fy).sqrt() * std::f32::consts::SQRT_2;
-            (1.0 - r).clamp(0.0, 1.0)
+            // Euclidean dot: round ink dots, checkerboard at 50 %, round paper holes.
+            let (sx, cx) = (TAU * fx).sin_cos();
+            let (sy, cy) = (TAU * fy).sin_cos();
+            let slope = (PI * PI * (sx * sx + sy * sy) + 100.0 * px * px).sqrt();
+            let k = 2.0 * paper - 1.0;
+            (
+                0.5 * (cx + cy),
+                slope,
+                k * k.abs().sqrt() * (0.92 + 0.08 * k.abs()),
+            )
         }
-        HalftonePattern::Line => {
-            let fy = (ry - ry.floor() - 0.5).abs() * 2.0;
-            (1.0 - fy).clamp(0.0, 1.0)
-        }
-        HalftonePattern::Crosshatch => {
-            let a = (rx - rx.floor() - 0.5).abs() * 2.0;
-            let b = (ry - ry.floor() - 0.5).abs() * 2.0;
-            (1.0 - a.min(b)).clamp(0.0, 1.0)
-        }
+        HalftonePattern::Line => (1.0 - 4.0 * fy.abs(), 4.0, 2.0 * paper - 1.0),
+        HalftonePattern::Crosshatch => (
+            1.0 - 4.0 * fx.abs().min(fy.abs()),
+            4.0,
+            2.0 * paper.sqrt() - 1.0,
+        ),
     };
+    let softness = 0.70 - contrast.clamp(0.0, 1.0) * 0.62;
+    let blur = 0.75 * px * slope;
+    let half_width = (softness * softness + blur * blur).sqrt();
+    // Pushes the level past the soft edge at the ends, so black and white print clean.
+    let l2 = level * level;
+    let level = level * (1.0 + half_width * l2 * l2);
+    let t = (0.5 + (level - spot) / (2.0 * half_width)).clamp(0.0, 1.0);
+    let printed = t * t * (3.0 - 2.0 * t);
+    printed + (paper - printed) * flat
+}
 
-    let target = (luma - dot_gain * 0.35).clamp(0.0, 1.0);
-    let softness = (0.35 - contrast.clamp(0.0, 1.0) * 0.31).max(0.02);
-    let edge0 = (screen - softness).clamp(0.0, 1.0);
-    let edge1 = (screen + softness).clamp(edge0 + 1e-4, 1.0);
-    let t = ((target - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+/// Both 16-bit halves of a hash as uniforms in `[0, 1]`.
+#[inline]
+fn hash_pair(h: u32) -> [f32; 2] {
+    [
+        (h & 0xFFFF) as f32 * (1.0 / 65535.0),
+        (h >> 16) as f32 * (1.0 / 65535.0),
+    ]
+}
+
+/// Smooth 1D value noise in `[-1, 1]`.
+#[inline]
+fn value_noise_1d(x: f32, seed: u32) -> f32 {
+    let i = x.floor();
+    let t = x - i;
+    let s = t * t * (3.0 - 2.0 * t);
+    let i = i as i32 as u32;
+    let a = hash_u32_to_f32(pcg_hash_u32(i.wrapping_add(seed)));
+    let b = hash_u32_to_f32(pcg_hash_u32(i.wrapping_add(1).wrapping_add(seed)));
+    (a + (b - a) * s) * 2.0 - 1.0
+}
+
+/// Antialiased coverage at `inside` (distance into the shape) for an edge `2 * soft` wide.
+#[inline]
+fn soft_edge(inside: f32, soft: f32) -> f32 {
+    let t = (0.5 + inside / (2.0 * soft)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Non-tiling procedural sparse SDF dust specks, curved emulsion hairs, and micro-scratches.
-/// Returns artifact intensity in `0.0..=1.0`.
+/// One irregular dust speck at offset `d` from its centre, in cells `px` pixels-per-cell⁻¹ wide.
+fn dust_speck(d: [f32; 2], size: f32, px: f32, h: u32) -> f32 {
+    let dist = d[0].hypot(d[1]);
+    if dist > 0.1 * size + px * 1.6 {
+        return 0.0;
+    }
+    let [u, phase] = hash_pair(pcg_hash_u32(h ^ 0x2468_ACE0));
+    // Mostly fine dust with a few larger flakes.
+    let radius = (0.012 + 0.05 * u * u * u) * size;
+    if dist > radius * 1.6 + px * 1.6 {
+        return 0.0;
+    }
+    // Specks smaller than a pixel keep their total light, spread over that pixel.
+    let drawn = radius.max(0.55 * px);
+    let theta = d[1].atan2(d[0]);
+    let ph = phase * std::f32::consts::TAU;
+    let [ph3, ph5] = hash_pair(pcg_hash_u32(h ^ 0x51ED_270B)).map(|p| p * std::f32::consts::TAU);
+    let outline = 1.0
+        + 0.28 * (2.0 * theta + ph).cos()
+        + 0.09 * (3.0 * theta + ph3).cos()
+        + 0.09 * (5.0 * theta + ph5).cos();
+    let soft = (0.6 * px).max(0.2 * drawn);
+    // A soft disc covers `1 + soft² / 5` times the area of a hard one (radius 1).
+    let dim = radius / drawn;
+    let area = 1.0 + 0.2 * (soft / drawn) * (soft / drawn);
+    soft_edge(drawn * outline - dist, soft) * (dim * dim / area * (0.55 + 0.45 * u.sqrt()))
+}
+
+/// One curled fibre at offset `d` from its centre, in cells.
+fn dust_hair(d: [f32; 2], size: f32, px: f32, h: u32) -> f32 {
+    let reach = d[0].hypot(d[1]);
+    if reach > 0.236 * size + px * 1.6 {
+        return 0.0;
+    }
+    let h1 = pcg_hash_u32(h ^ 0x85EB_CA6B);
+    let [len_u, ang_u] = hash_pair(h1);
+    let half_len = (0.055 + 0.15 * len_u) * size;
+    if reach > half_len * 1.15 + px * 1.6 {
+        return 0.0;
+    }
+    let (sa, ca) = (ang_u * std::f32::consts::TAU).sin_cos();
+    let x = d[0] * ca + d[1] * sa;
+    let y = d[1] * ca - d[0] * sa;
+    let [bow_u, wave_u] = hash_pair(pcg_hash_u32(h1));
+    let bow = (bow_u - 0.5) * 1.5 * half_len;
+    let wave = (wave_u - 0.5) * 1.3 * half_len;
+
+    // Centre line `y(s) = bow (1/2 - s²) + wave s (1 - s²)`, `s` along the chord.
+    let s = (x / half_len).clamp(-1.0, 1.0);
+    let s2 = s * s;
+    let line = bow * (0.5 - s2) + wave * s * (1.0 - s2);
+    let slope = (wave * (1.0 - 3.0 * s2) - 2.0 * bow * s) / half_len;
+    let across = (y - line).abs() / (1.0 + slope * slope).sqrt();
+    let along = (x.abs() - half_len).max(0.0);
+    let dist = across.hypot(along);
+
+    let half_width = 0.0038 * size * (0.7 + 0.6 * wave_u);
+    let drawn = half_width.max(0.5 * px);
+    let taper = 1.0 - 0.6 * s2 * s2;
+    soft_edge(drawn * taper - dist, (0.6 * px).max(0.35 * drawn))
+        * (half_width / drawn * (0.55 + 0.35 * bow_u))
+}
+
+/// Non-tiling procedural irregular dust specks, curled fibres, and film transport scratches.
+/// Returns artifact coverage in `0.0..=1.0`.
+///
+/// Every feature is drawn whole: each pixel looks at all cells whose features can reach it.
 #[allow(clippy::too_many_arguments)]
 pub fn eval_procedural_dust_scratches(
     uv: [f32; 2],
@@ -694,101 +824,86 @@ pub fn eval_procedural_dust_scratches(
     seed: u32,
 ) -> f32 {
     let p = short_edge_coords(uv, width, height);
+    let footprint = pixel_footprint(width, height);
     let sz = size.clamp(0.1, 2.0);
     let mut acc = 0.0_f32;
 
-    // 1. Sparse dust specks on a 24-cell short-edge grid (never tiles across the frame).
-    if dust_density > 1e-4 {
-        let grid = 24.0_f32;
-        let gx = (p[0] * grid).floor() as i32;
-        let gy = (p[1] * grid).floor() as i32;
-        let fx = p[0] * grid - gx as f32;
-        let fy = p[1] * grid - gy as f32;
-
-        let h0 = hash_u32_2d(gx as u32, gy as u32, seed);
-        if hash_u32_to_f32(h0) < dust_density * 0.38 {
-            let h1 = pcg_hash_u32(h0 ^ 0x1357_9BDF);
-            let h2 = pcg_hash_u32(h1 ^ 0x2468_ACE0);
-            let cx = 0.15 + 0.70 * hash_u32_to_f32(h1);
-            let cy = 0.15 + 0.70 * hash_u32_to_f32(h2);
-            let rad = (0.025 + 0.055 * hash_u32_to_f32(pcg_hash_u32(h2))) * sz;
-            let dx = fx - cx;
-            let dy = fy - cy;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist < rad {
-                let fall = 1.0 - dist / rad;
-                acc = acc.max(fall * fall);
-            }
-        }
-    }
-
-    // 2. Curved emulsion hairs on an 8-cell grid using segment distance.
-    if hair_density > 1e-4 {
-        let grid = 8.0_f32;
-        let gx = (p[0] * grid).floor() as i32;
-        let gy = (p[1] * grid).floor() as i32;
-        let fx = p[0] * grid - gx as f32;
-        let fy = p[1] * grid - gy as f32;
-
-        let h0 = hash_u32_2d(gx as u32, gy as u32, seed.wrapping_add(701));
-        if hash_u32_to_f32(h0) < hair_density * 0.25 {
-            let h1 = pcg_hash_u32(h0 ^ 0x9E37_79B9);
-            let h2 = pcg_hash_u32(h1 ^ 0x85EB_CA6B);
-            let h3 = pcg_hash_u32(h2 ^ 0xC2B2_AE35);
-            let ax = 0.1 + 0.8 * hash_u32_to_f32(h1);
-            let ay = 0.1 + 0.8 * hash_u32_to_f32(h2);
-            let ang = hash_u32_to_f32(h3) * std::f32::consts::TAU;
-            let len = (0.18 + 0.30 * hash_u32_to_f32(pcg_hash_u32(h3))) * sz.min(1.4);
-            let bx = ax + ang.cos() * len;
-            let by = ay + ang.sin() * len;
-
-            // Curve slightly orthogonal to segment midpoint
-            let vx = bx - ax;
-            let vy = by - ay;
-            let denom = (vx * vx + vy * vy).max(1e-6);
-            let t = (((fx - ax) * vx + (fy - ay) * vy) / denom).clamp(0.0, 1.0);
-            let bend = (t * (1.0 - t)) * 0.16 * (hash_u32_to_f32(h0 ^ h3) - 0.5);
-            let px = ax + vx * t - vy * bend;
-            let py = ay + vy * t + vx * bend;
-            let dist = ((fx - px) * (fx - px) + (fy - py) * (fy - py)).sqrt();
-            let thickness = 0.012 * sz;
-            if dist < thickness {
-                let taper = (t * (1.0 - t) * 4.0).clamp(0.0, 1.0);
-                acc = acc.max((1.0 - dist / thickness) * taper * 0.85);
-            }
-        }
-    }
-
-    // 3. Sparse vertical/diagonal film transport scratches.
-    if scratch_density > 1e-4 {
-        let cols = 48.0_f32;
-        let col = (p[0] * cols).floor() as i32;
-        let fx = p[0] * cols - col as f32;
-        let h0 = pcg_hash_u32((col as u32) ^ seed.wrapping_mul(31).wrapping_add(1337));
-        if hash_u32_to_f32(h0) < scratch_density * 0.22 {
-            let cx = 0.2 + 0.6 * hash_u32_to_f32(pcg_hash_u32(h0));
-            let wobble =
-                (value_noise_2d_u32(col as f32, p[1] * 6.0, seed.wrapping_add(99)) - 0.5) * 0.12;
-            let dist = (fx - (cx + wobble)).abs();
-            let width_px = 0.055 * sz;
-            if dist < width_px {
-                let seg_mask =
-                    value_noise_2d_u32(col as f32 * 3.1, p[1] * 3.5, seed.wrapping_add(409));
-                if seg_mask > 0.35 {
-                    let s_val = (1.0 - dist / width_px) * ((seg_mask - 0.35) / 0.65);
-                    acc = acc.max(s_val * 0.78);
+    // Features sit anywhere in their cell and reach at most half a cell, so the 2x2 cells
+    // nearest to the pixel are all that can touch it.
+    let mut scatter =
+        |grid: f32, chance: f32, seed: u32, draw: fn([f32; 2], f32, f32, u32) -> f32| {
+            let g = [p[0] * grid, p[1] * grid];
+            let cell = [(g[0] - 0.5).floor(), (g[1] - 0.5).floor()];
+            let px = (footprint * grid).min(0.12);
+            for dy in 0..2 {
+                let cy = cell[1] + dy as f32;
+                for dx in 0..2 {
+                    let cx = cell[0] + dx as f32;
+                    let h0 = hash_cell(cx as i32 as u32, cy as i32 as u32, seed);
+                    if hash_u32_to_f32(h0) >= chance {
+                        continue;
+                    }
+                    let h1 = pcg_hash_u32(h0 ^ 0x1357_9BDF);
+                    let [ox, oy] = hash_pair(h1);
+                    let d = [g[0] - cx - ox, g[1] - cy - oy];
+                    acc = acc.max(draw(d, sz, px, h1));
                 }
             }
+        };
+    if dust_density > 1e-4 {
+        scatter(24.0, dust_density * 0.38, seed, dust_speck);
+    }
+    if hair_density > 1e-4 {
+        scatter(6.0, hair_density * 0.44, seed.wrapping_add(701), dust_hair);
+    }
+
+    // Scratches run along the film transport: thin, slightly wandering, broken and uneven.
+    if scratch_density > 1e-4 {
+        let cols = 48.0_f32;
+        let gx = p[0] * cols;
+        let first = (gx - 0.5).floor();
+        let px = (footprint * cols).min(0.25);
+        for k in 0..2 {
+            let col = first + k as f32;
+            let h0 = hash_cell(col as i32 as u32, 0, seed.wrapping_add(1337));
+            if hash_u32_to_f32(h0) >= scratch_density * 0.22 {
+                continue;
+            }
+            let h1 = pcg_hash_u32(h0 ^ 0x9E37_79B9);
+            let [offset, u] = hash_pair(h1);
+            let half_width = 0.019 * sz * (0.6 + 0.8 * u);
+            let drawn = half_width.max(0.5 * px);
+            let soft = (0.6 * px).max(0.3 * drawn);
+            let x = gx - col - offset;
+            if x.abs() > 0.24 + drawn + soft {
+                continue;
+            }
+            let wander = 0.20 * value_noise_1d(p[1] * 1.7, h1)
+                + 0.04 * value_noise_1d(p[1] * 9.0, h1.wrapping_add(0x51));
+            let presence = soft_edge(value_noise_1d(p[1] * 3.5, h1.wrapping_add(0xA2)) + 0.1, 0.3);
+            let grit = 0.7 + 0.3 * value_noise_1d(p[1] * 60.0, h1.wrapping_add(0xF3));
+            acc = acc.max(
+                soft_edge(drawn - (x - wander).abs(), soft)
+                    * (half_width / drawn * presence * grit * (0.45 + 0.4 * u)),
+            );
         }
     }
 
     acc.clamp(0.0, 1.0)
 }
 
+/// Leaks dimmer than this (a third of an 8-bit step) are skipped.
+const LEAK_FLOOR: f32 = 0.0013;
+
 /// Non-tiling procedural film-back light leak returning additive/screen RGB in `[0, 1]`.
+///
+/// Shapes are measured with square units (the frame has area 1), so angles and glows are not
+/// stretched by the aspect ratio.
 #[allow(clippy::too_many_arguments)]
 pub fn eval_procedural_light_leak(
     uv: [f32; 2],
+    width: u32,
+    height: u32,
     style: LightLeakStyle,
     position: [f32; 2],
     angle_deg: f32,
@@ -799,50 +914,76 @@ pub fn eval_procedural_light_leak(
 ) -> [f32; 3] {
     let sp = spread.clamp(0.05, 1.5);
     let (sa, ca) = angle_deg.to_radians().sin_cos();
-    let dx = uv[0] - position[0];
-    let dy = uv[1] - position[1];
+    let ax = (width.max(1) as f32 / height.max(1) as f32).sqrt();
+    let ay = 1.0 / ax;
+    let dx = (uv[0] - position[0]) * ax;
+    let dy = (uv[1] - position[1]) * ay;
     let rx = dx * ca - dy * sa;
     let ry = dx * sa + dy * ca;
 
-    // Subtle organic wave distortion from integer value noise (no tiling).
-    let organic = value_noise_2d_u32(uv[0] * 3.2, uv[1] * 3.2, seed) * 0.25 + 0.875;
-
-    let (intensity, grad_t) = match style {
+    let (glow, grad_t) = match style {
         LightLeakStyle::CornerGlow => {
             let dist = (rx * rx + (ry * 0.75) * (ry * 0.75)).sqrt();
             let g = (-(dist * dist) / (sp * sp * 0.42).max(1e-4)).exp();
-            (g * organic, (dist / sp.max(0.1)).clamp(0.0, 1.0))
+            (g, dist / sp.max(0.1))
         }
         LightLeakStyle::EdgeStreak => {
             let band = (-(rx * rx) / (sp * sp * 0.14).max(1e-4)).exp();
             let along = (-(ry * ry) / (sp * sp * 1.4).max(1e-4)).exp();
-            let g = band * (0.35 + 0.65 * along);
-            (g * organic, ((ry + 0.5) * 0.5).clamp(0.0, 1.0))
+            (band * (0.35 + 0.65 * along), (ry + 0.5) * 0.5)
         }
         LightLeakStyle::DualEdge => {
-            let left = (-uv[0] * uv[0] / (sp * sp * 0.16).max(1e-4)).exp();
-            let right = (-(1.0 - uv[0]) * (1.0 - uv[0]) / (sp * sp * 0.12).max(1e-4)).exp();
-            let g = (left + 0.7 * right).min(1.0);
-            (g * organic, uv[0].clamp(0.0, 1.0))
+            let l = uv[0] * ax;
+            let r = (1.0 - uv[0]) * ax;
+            let left = (-l * l / (sp * sp * 0.16).max(1e-4)).exp();
+            let right = (-r * r / (sp * sp * 0.12).max(1e-4)).exp();
+            ((left + 0.7 * right).min(1.0), uv[0])
         }
         LightLeakStyle::BurnStrip => {
             let strip = (-(rx * rx) / (sp * sp * 0.06).max(1e-4)).exp();
-            let flicker = value_noise_2d_u32(uv[0] * 9.0, uv[1] * 2.5, seed.wrapping_add(59));
-            let g = strip * (0.5 + 0.5 * flicker);
-            (g, (rx.abs() / (sp * 0.4).max(0.05)).clamp(0.0, 1.0))
+            (strip, rx.abs() / (sp * 0.4).max(0.05))
         }
     };
+    if glow <= 0.5 * LEAK_FLOOR {
+        return [0.0; 3];
+    }
 
+    // Uneven density of the leaking light, organic and non-tiling.
+    let (ux, uy) = (uv[0] * ax, uv[1] * ay);
+    let uneven = if style == LightLeakStyle::BurnStrip {
+        0.75 + 0.107 * grain_noise(ux * 6.0, uy * 1.8, seed.wrapping_add(59))
+    } else {
+        1.0 + 0.054 * grain_noise(ux * 2.2, uy * 2.2, seed)
+    };
+    let intensity = glow * uneven;
     let t = grad_t.clamp(0.0, 1.0);
-    [
-        ((color_a[0] + (color_b[0] - color_a[0]) * t) * intensity).clamp(0.0, 1.0),
-        ((color_a[1] + (color_b[1] - color_a[1]) * t) * intensity).clamp(0.0, 1.0),
-        ((color_a[2] + (color_b[2] - color_a[2]) * t) * intensity).clamp(0.0, 1.0),
-    ]
+    std::array::from_fn(|c| {
+        ((color_a[c] + (color_b[c] - color_a[c]) * t) * intensity).clamp(0.0, 1.0)
+    })
 }
 
-/// Evaluates a physical border/frame at `uv`, returning `(border_coverage, inner_shadow_mul)`.
-/// `border_coverage == 1.0` inside the paper/rebate border, `0.0` inside the photo window.
+/// What a border/frame does to one pixel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderSample {
+    /// `1.0` inside the paper/rebate border, `0.0` inside the photo window.
+    pub coverage: f32,
+    /// Multiplier for the photo, below `1.0` in the inner shadow.
+    pub shadow: f32,
+    /// `1.0` inside a 35mm film perforation.
+    pub hole: f32,
+}
+
+/// Colour seen through the film perforations: the light table behind dark film, or shade behind
+/// a light border.
+fn perforation_color(border: [f32; 3]) -> [f32; 3] {
+    if luma709_display(border) < 0.5 {
+        [0.93, 0.92, 0.89]
+    } else {
+        [0.16, 0.155, 0.15]
+    }
+}
+
+/// Evaluates a physical border/frame at `uv`.
 ///
 /// Evaluated in **normalized short-edge coordinates** (`span_x = w/short`, `span_y = h/short`,
 /// `px = uv.x * span_x`, `py = uv.y * span_y`) so non-square photos (3:2, 16:9, 2:3) receive
@@ -860,7 +1001,9 @@ pub fn eval_procedural_border(
     corner_radius: f32,
     inner_shadow: f32,
     seed: u32,
-) -> (f32, f32) {
+) -> BorderSample {
+    const SHADOW_BAND: f32 = 0.018;
+
     let bw = border_width.clamp(0.005, 0.25);
     let w = width.max(1) as f32;
     let h = height.max(1) as f32;
@@ -893,21 +1036,6 @@ pub fn eval_procedural_border(
         }
     }
 
-    // Organic edge roughness for DeckledPaper or FilmRebate in short-edge units.
-    let rough_amp = match style {
-        BorderStyle::DeckledPaper => roughness * 0.016,
-        BorderStyle::FilmRebate => roughness * 0.004,
-        _ => roughness * 0.002,
-    };
-    let edge_jitter = if rough_amp > 1e-5 {
-        let p = [px - 0.5 * span_x, py - 0.5 * span_y];
-        let n1 = value_noise_2d_u32(p[0] * 36.0, p[1] * 36.0, seed) - 0.5;
-        let n2 = value_noise_2d_u32(p[0] * 96.0, p[1] * 96.0, seed.wrapping_add(47)) - 0.5;
-        (0.7 * n1 + 0.3 * n2) * rough_amp
-    } else {
-        0.0
-    };
-
     // Signed distance to inner photo rectangle in short-edge space
     // (negative = inside photo, positive = inside border).
     let cx = 0.5 * (left + (span_x - right));
@@ -920,125 +1048,130 @@ pub fn eval_procedural_border(
     let qy = (py - cy).abs() - (hy - r);
     let outside = qx.max(0.0).hypot(qy.max(0.0));
     let inside = qx.max(qy).min(0.0);
-    let sd = outside + inside - r + edge_jitter;
+    let mut sd = outside + inside - r;
 
-    let aa = (1.2 / short).max(0.0012);
-    let mut border_cov = ((sd + aa * 0.5) / aa).clamp(0.0, 1.0);
-
-    // Subtle 35mm sprocket cutouts inside FilmRebate top/bottom margins at constant physical pitch.
-    if style == BorderStyle::FilmRebate && border_cov > 0.5 {
-        let in_top_band = py > top * 0.22 && py < top * 0.78;
-        let in_bot_band = py > span_y - bottom * 0.78 && py < span_y - bottom * 0.22;
-        if in_top_band || in_bot_band {
-            let phase = (px * 10.0).fract();
-            if phase > 0.22 && phase < 0.78 {
-                // Slightly brighten sprocket hole cutout hint
-                border_cov = 0.82;
-            }
+    // Organic edge roughness, at most `rough_amp` either way, and the edge blur: one output
+    // pixel, or the softness of the material when that is wider.
+    let (rough_amp, material) = match style {
+        BorderStyle::DeckledPaper => (roughness * 0.016, 0.0006),
+        BorderStyle::FilmRebate => (roughness * 0.004, 0.0006),
+        BorderStyle::CleanFrame | BorderStyle::Polaroid => (roughness * 0.002, 0.0003),
+    };
+    let aa = (1.2 / short).max(material);
+    if sd < -(rough_amp + aa + SHADOW_BAND) {
+        return BorderSample {
+            coverage: 0.0,
+            shadow: 1.0,
+            hole: 0.0,
+        };
+    }
+    if rough_amp > 1e-5 && sd < rough_amp + aa {
+        let p = [px - 0.5 * span_x, py - 0.5 * span_y];
+        let mut n = 0.15 * grain_noise(p[0] * 26.0, p[1] * 26.0, seed)
+            + 0.07 * grain_noise(p[0] * 71.0, p[1] * 71.0, seed.wrapping_add(47));
+        if style == BorderStyle::DeckledPaper {
+            // Torn fibres.
+            n += 0.035 * grain_noise(p[0] * 230.0, p[1] * 230.0, seed.wrapping_add(91));
         }
+        sd += n * rough_amp;
+    }
+    let coverage = (0.5 + sd / aa).clamp(0.0, 1.0);
+
+    // 35mm perforations with the proportions of real film: 2.8 x 2.0 mm holes with rounded
+    // corners, 4.75 mm apart, in a 5.5 mm margin.
+    let mut hole = 0.0;
+    let margin = bw * 1.45;
+    let from_edge = py.min(span_y - py);
+    if style == BorderStyle::FilmRebate && from_edge < margin && coverage > 0.0 {
+        let count = (span_x / (margin * 0.864)).round().max(1.0);
+        let along = px * count / span_x;
+        let radius = margin * 0.09;
+        let ex = (along - along.floor() - 0.5).abs() * span_x / count - (margin * 0.18 - radius);
+        let ey = (from_edge - margin * 0.55).abs() - (margin * 0.255 - radius);
+        let d = ex.max(0.0).hypot(ey.max(0.0)) + ex.max(ey).min(0.0) - radius;
+        hole = (0.5 - d / aa).clamp(0.0, 1.0);
     }
 
     // Soft inner shadow just inside the photo window (short-edge units).
-    let shadow_mul = if inner_shadow > 1e-4 && sd < 0.0 {
-        let dist_in = -sd;
-        let band = 0.018;
-        let t = (dist_in / band).clamp(0.0, 1.0);
+    let shadow = if inner_shadow > 1e-4 && coverage < 1.0 {
+        let t = (-sd / SHADOW_BAND).clamp(0.0, 1.0);
         1.0 - inner_shadow * 0.35 * (1.0 - t) * (1.0 - t)
     } else {
         1.0
     };
 
-    (border_cov, shadow_mul)
+    BorderSample {
+        coverage,
+        shadow,
+        hole,
+    }
 }
 
-// ── 5-Level Karis Downsample + 9-Tap Tent Upsample CPU Spatial Pyramid ──────
+// ── Pre-Tonemap Optics: 7-Level Spatial Pyramid ─────────────────────────────
 
-/// Canonical reference long-edge resolution for the 5-level optical spatial pyramid
-/// (`1024 -> 512 -> 256 -> 128 -> 64`).
+/// Long edge, in reference pixels, of the whole **uncropped** photo at pyramid level 0. Level `k`
+/// is `1024 >> k` reference pixels wide (`1024 -> 512 -> ... -> 16`).
 ///
-/// Anchoring the spatial pyramid to a fixed reference long edge guarantees identical angular
-/// halation, optical bloom, and lens-blur radii across 40×40 unit tests, 2048px GUI viewports,
-/// and 60MP (`9500×6333`) full-resolution exports. Both CPU (`creative_math.rs`) and GPU
-/// (`creative_gpu.rs` / `creative_spatial.wgsl`) share [`spatial_pyramid_dims`],
-/// [`spatial_pyramid_level_for_radius`], and [`spatial_pyramid_level_weights`] 1:1.
+/// All blur sizes are expressed in reference pixels, i.e. as a fraction of the uncropped photo,
+/// so halation, bloom and lens blur keep their size relative to the subject at every proxy size,
+/// zoom, export size and crop. `shaders/creative_spatial.wgsl` mirrors this section 1:1.
 pub const SPATIAL_PYRAMID_REF_LONG_EDGE: u32 = 1024;
 
-/// Computes the exact level-0 pyramid dimensions `(pyr_w, pyr_h)` for an image of `(width, height)`.
-///
-/// - When `max(width, height) <= SPATIAL_PYRAMID_REF_LONG_EDGE`, returns `(width.max(1), height.max(1))`.
-/// - When `max(width, height) > SPATIAL_PYRAMID_REF_LONG_EDGE`, scales down to fit within
-///   `SPATIAL_PYRAMID_REF_LONG_EDGE` while preserving exact aspect ratio.
-pub fn spatial_pyramid_dims(width: u32, height: u32) -> (u32, u32) {
-    let w = width.max(1);
-    let h = height.max(1);
-    let long = w.max(h);
-    if long <= SPATIAL_PYRAMID_REF_LONG_EDGE {
-        return (w, h);
-    }
-    if w >= h {
-        let ph = ((f64::from(h) * f64::from(SPATIAL_PYRAMID_REF_LONG_EDGE)) / f64::from(w))
-            .round()
-            .max(1.0) as u32;
-        (SPATIAL_PYRAMID_REF_LONG_EDGE, ph)
-    } else {
-        let pw = ((f64::from(w) * f64::from(SPATIAL_PYRAMID_REF_LONG_EDGE)) / f64::from(h))
-            .round()
-            .max(1.0) as u32;
-        (pw, SPATIAL_PYRAMID_REF_LONG_EDGE)
+/// Number of pyramid levels (`1024 ..= 16` reference pixels).
+pub const SPATIAL_PYRAMID_LEVELS: usize = 7;
+
+/// Standard deviation of one level-`k` B-spline sample is `PYRAMID_LEVEL_SIGMA * 2^k` reference
+/// pixels (binomial downsample chain ≈ 0.25 texel² + cubic B-spline 1/3 texel²).
+pub const PYRAMID_LEVEL_SIGMA: f32 = 0.75;
+
+/// Lens-blur standard deviation in reference pixels at full strength (≈ 1.2% of the long edge):
+/// exactly the sigma of the coarsest of the [`LENS_BLUR_LEVELS`] it samples.
+pub const LENS_BLUR_MAX_SIGMA: f32 = 12.0;
+
+/// Pyramid levels used by lens blur.
+pub const LENS_BLUR_LEVELS: usize = 5;
+
+/// Pyramid geometry for a `width × height` frame cut from a photo whose uncropped long edge
+/// measures `photo_long` pixels at the same scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpatialPyramidSpec {
+    pub dims: [[u32; 2]; SPATIAL_PYRAMID_LEVELS],
+    /// Size of one frame pixel in reference pixels (`< 1` for photos larger than the reference).
+    pub texel_ref: f32,
+}
+
+impl SpatialPyramidSpec {
+    pub fn new(width: u32, height: u32, photo_long: f32) -> Self {
+        let (w, h) = (width.max(1), height.max(1));
+        let frame_long = w.max(h) as f32;
+        let photo_long = if photo_long.is_finite() {
+            photo_long.max(frame_long)
+        } else {
+            frame_long
+        };
+        let texel_ref = SPATIAL_PYRAMID_REF_LONG_EDGE as f32 / photo_long;
+        // A level is never finer than the frame itself: small frames reuse their own pixels.
+        let dims = std::array::from_fn(|k| {
+            let s = (texel_ref / (1u32 << k) as f32).min(1.0);
+            [w, h].map(|d| ((d as f32 * s).round() as u32).clamp(1, d))
+        });
+        Self { dims, texel_ref }
     }
 }
 
-/// Computes the effective continuous pyramid mip level in `0.0..=4.0` for `radius` (`0.05..=2.0`)
-/// given level-0 pyramid dimensions `(pyr_w, pyr_h)`.
+/// Normalised level weights of the glow kernel for `radius` (`0.05..=2.0`).
 ///
-/// At reference resolution (`max(pyr_w, pyr_h) == 1024`), `shift = 0.0` and `radius` maps across
-/// levels `1.0..=4.0` (`512..=64` px). For smaller inputs (`max(pyr_w, pyr_h) < 1024`),
-/// `shift = log2(1024 / max(pyr_w, pyr_h))` shifts the lookup down toward level `0` so angular
-/// blur radii stay constant as a fraction of the image edge.
-pub fn spatial_pyramid_level_for_radius(radius: f32, pyr_w: u32, pyr_h: u32) -> f32 {
-    let r = radius.clamp(0.05, 2.0);
-    let long = pyr_w.max(pyr_h).max(1) as f32;
-    let shift = (SPATIAL_PYRAMID_REF_LONG_EDGE as f32 / long)
-        .max(1.0)
-        .log2();
-    let ref_level = 1.0 + ((r - 0.05) / 1.95) * 3.0;
-    (ref_level - shift).clamp(0.0, 4.0)
-}
-
-/// Computes the 5-level tent-blur blending weights `[w0, w1, w2, w3, w4]` for levels `0..=4`
-/// of a pyramid whose level 0 has dimensions `(pyr_w, pyr_h)`.
-///
-/// - When `max(pyr_w, pyr_h) == SPATIAL_PYRAMID_REF_LONG_EDGE` (`1024`), `shift == 0.0`,
-///   `w0 == 0.0`, and `w1..=w4` blend the `512 / 256 / 128 / 64` px mip levels.
-/// - When `max(pyr_w, pyr_h) < 1024`, each reference level `k ∈ 1..=4` is shifted by
-///   `-log2(1024 / long)` and linearly distributed across adjacent levels in `0..=4` so the
-///   physical angular blur footprint remains resolution-independent.
-pub fn spatial_pyramid_level_weights(radius: f32, pyr_w: u32, pyr_h: u32) -> [f32; 5] {
-    let r = radius.clamp(0.05, 2.0);
-    let ref_weights = [
-        (1.0 - (r - 0.25).abs() * 0.6).clamp(0.15, 1.0),
-        0.5 + 0.5 * (r * 1.1).min(1.0),
-        (r * 0.85).clamp(0.05, 1.0),
-        ((r - 0.2) * 0.95).clamp(0.0, 1.0),
-    ];
-    let long = pyr_w.max(pyr_h).max(1) as f32;
-    let shift = (SPATIAL_PYRAMID_REF_LONG_EDGE as f32 / long)
-        .max(1.0)
-        .log2();
-
-    let mut out = [0.0_f32; 5];
-    for (i, &w) in ref_weights.iter().enumerate() {
-        if w <= 1e-5 {
-            continue;
-        }
-        let target = ((i + 1) as f32 - shift).clamp(0.0, 4.0);
-        let lo = target.floor() as usize;
-        let hi = (lo + 1).min(4);
-        let frac = target - lo as f32;
-        out[lo] += w * (1.0 - frac);
-        out[hi] += w * frac;
-    }
-    out
+/// A Gaussian over levels centred on `log2(radius)`: doubling the slider doubles the glow, and
+/// the neighbouring wider levels give the soft long tail of real halation and diffusion.
+pub fn spatial_glow_level_weights(radius: f32) -> [f32; SPATIAL_PYRAMID_LEVELS] {
+    let r = if radius.is_finite() { radius } else { 0.5 }.clamp(0.05, 2.0);
+    let centre = r.log2() + 3.6;
+    let raw: [f32; SPATIAL_PYRAMID_LEVELS] = std::array::from_fn(|k| {
+        let d = (k as f32 - centre) / 1.1;
+        (-0.5 * d * d).exp()
+    });
+    let inv = 1.0 / raw.iter().sum::<f32>();
+    raw.map(|w| w * inv)
 }
 
 /// Single mip level inside [`SpatialPyramidCpu`].
@@ -1049,19 +1182,17 @@ pub struct PyramidLevelCpu {
     pub pixels: Vec<[f32; 3]>,
 }
 
-/// 5-level HDR linear spatial pyramid anchored to [`SPATIAL_PYRAMID_REF_LONG_EDGE`] (`1024`)
-/// built with Karis luminance-weighted downsampling (eliminating sub-pixel specular fireflies)
-/// matching the WGSL Pass 2 pyramid 1:1.
+/// Linear-light spatial pyramid (see [`SpatialPyramidSpec`]) matching the WGSL Pass 2 pyramid 1:1.
 #[derive(Clone, Debug)]
 pub struct SpatialPyramidCpu {
     pub levels: Vec<PyramidLevelCpu>,
+    pub texel_ref: f32,
 }
 
+/// Maps NaN and negatives to `0` and caps infinities at the `Rgba16Float` maximum.
 #[inline]
-fn sample_level_clamped(level: &PyramidLevelCpu, x: i32, y: i32) -> [f32; 3] {
-    let cx = x.clamp(0, level.width as i32 - 1) as usize;
-    let cy = y.clamp(0, level.height as i32 - 1) as usize;
-    level.pixels[cy * level.width as usize + cx]
+fn sanitize_hdr(rgb: [f32; 3]) -> [f32; 3] {
+    rgb.map(|c| if c >= 0.0 { c.min(65504.0) } else { 0.0 })
 }
 
 /// Bilinearly samples a pyramid level at normalized UV `[0, 1]^2`.
@@ -1093,172 +1224,293 @@ pub fn sample_pyramid_level_bilinear(level: &PyramidLevelCpu, u: f32, v: f32) ->
     out
 }
 
-/// Builds a 5-level Karis-weighted spatial pyramid directly from a per-source-pixel extractor,
-/// box-averaging into [`spatial_pyramid_dims(width, height)`] so 60MP exports never allocate a
-/// full-resolution intermediate bright buffer and always match the `1024px` reference pyramid.
-fn build_spatial_pyramid_from_fn<F>(
-    src: &[[f32; 3]],
-    width: u32,
-    height: u32,
-    use_karis_first_mip: bool,
-    mut extract: F,
-) -> SpatialPyramidCpu
-where
-    F: FnMut([f32; 3]) -> [f32; 3],
-{
-    let sw = width.max(1) as usize;
-    let sh = height.max(1) as usize;
-    let (pw, ph) = spatial_pyramid_dims(width, height);
-    let pw_u = pw as usize;
-    let ph_u = ph as usize;
+/// Texel indices and weights of a uniform cubic B-spline along one axis (clamped to the edge).
+#[inline]
+fn bspline_axis(t: f32, len: u32) -> ([usize; 4], [f32; 4]) {
+    let p = t.clamp(0.0, 1.0) * len as f32 - 0.5;
+    let i = p.floor();
+    let f = p - i;
+    let g = 1.0 - f;
+    let max = len as i32 - 1;
+    let idx = std::array::from_fn(|k| (i as i32 + k as i32 - 1).clamp(0, max) as usize);
+    let w = [
+        g * g * g / 6.0,
+        (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0,
+        (4.0 - 6.0 * g * g + 3.0 * g * g * g) / 6.0,
+        f * f * f / 6.0,
+    ];
+    (idx, w)
+}
 
-    let base_pixels = if pw_u == sw && ph_u == sh {
-        src.iter().take(sw * sh).map(|&px| extract(px)).collect()
-    } else {
-        // Energy-conserving area/box downsample directly into `(pw, ph)` in O(sw * sh).
-        let mut accum = vec![[0.0_f64; 3]; pw_u * ph_u];
-        let mut counts = vec![0u32; pw_u * ph_u];
-        for sy in 0..sh {
-            let dy = (sy * ph_u) / sh;
-            let src_row = sy * sw;
-            let dst_row = dy * pw_u;
-            for sx in 0..sw {
-                let dx = (sx * pw_u) / sw;
-                let c = extract(src[src_row + sx]);
-                let di = dst_row + dx;
-                accum[di][0] += f64::from(c[0]);
-                accum[di][1] += f64::from(c[1]);
-                accum[di][2] += f64::from(c[2]);
-                counts[di] += 1;
+#[inline]
+fn add_scaled(acc: &mut [f32; 3], c: [f32; 3], k: f32) {
+    acc[0] += c[0] * k;
+    acc[1] += c[1] * k;
+    acc[2] += c[2] * k;
+}
+
+/// Samples a level with a cubic B-spline (C²-smooth, so coarse levels never show their texels).
+pub fn sample_pyramid_level_bspline(level: &PyramidLevelCpu, u: f32, v: f32) -> [f32; 3] {
+    let w = level.width as usize;
+    let (xi, xw) = bspline_axis(u, level.width);
+    let (yi, yw) = bspline_axis(v, level.height);
+    let mut out = [0.0_f32; 3];
+    for (&y, &ky) in yi.iter().zip(&yw) {
+        let row = &level.pixels[y * w..(y + 1) * w];
+        for (&x, &kx) in xi.iter().zip(&xw) {
+            add_scaled(&mut out, row[x], kx * ky);
+        }
+    }
+    out
+}
+
+/// [`sample_pyramid_level_bspline`] for one horizontal output line: the vertical filter runs once
+/// per line instead of once per pixel.
+struct BsplineRow {
+    line: Vec<[f32; 3]>,
+    width: u32,
+}
+
+impl BsplineRow {
+    fn new(level: &PyramidLevelCpu, v: f32) -> Self {
+        let w = level.width as usize;
+        let (yi, yw) = bspline_axis(v, level.height);
+        let mut line = vec![[0.0_f32; 3]; w];
+        for (&y, &ky) in yi.iter().zip(&yw) {
+            for (dst, &src) in line.iter_mut().zip(&level.pixels[y * w..(y + 1) * w]) {
+                add_scaled(dst, src, ky);
             }
         }
-        accum
-            .into_iter()
-            .zip(counts)
-            .map(|(sum, cnt)| {
-                if cnt > 0 {
-                    let inv = 1.0 / f64::from(cnt);
-                    [
-                        (sum[0] * inv) as f32,
-                        (sum[1] * inv) as f32,
-                        (sum[2] * inv) as f32,
-                    ]
-                } else {
-                    [0.0; 3]
-                }
+        Self {
+            line,
+            width: level.width,
+        }
+    }
+
+    #[inline]
+    fn sample(&self, u: f32) -> [f32; 3] {
+        let (xi, xw) = bspline_axis(u, self.width);
+        let mut out = [0.0_f32; 3];
+        for (&x, &k) in xi.iter().zip(&xw) {
+            add_scaled(&mut out, self.line[x], k);
+        }
+        out
+    }
+}
+
+/// Exact-area box reduction of `src` into the level-0 grid, sanitizing HDR input on the way.
+fn reduce_to_level0(src: &[[f32; 3]], width: u32, height: u32, dims: [u32; 2]) -> Vec<[f32; 3]> {
+    let (sw, sh) = (width as usize, height as usize);
+    let (dw, dh) = (dims[0] as usize, dims[1] as usize);
+    if (dw, dh) == (sw, sh) {
+        return src[..sw * sh].iter().map(|&p| sanitize_hdr(p)).collect();
+    }
+    // Overlap of source cell `j` with destination cell `i`, in units of 1/(src·dst), is exact in
+    // integers: source spans `[j·d, (j+1)·d)`, destination `[i·s, (i+1)·s)`.
+    let spans = |s: usize, d: usize| -> Vec<Vec<(usize, f32)>> {
+        (0..d)
+            .map(|i| {
+                let (lo, hi) = (i * s, (i + 1) * s);
+                (lo / d..=(hi - 1) / d)
+                    .map(|j| {
+                        let cover = hi.min((j + 1) * d) - lo.max(j * d);
+                        (j, cover as f32 / s as f32)
+                    })
+                    .collect()
             })
             .collect()
     };
-
-    let mut levels = Vec::with_capacity(5);
-    levels.push(PyramidLevelCpu {
-        width: pw,
-        height: ph,
-        pixels: base_pixels,
-    });
-
-    for mip in 1..5 {
-        let prev = &levels[mip - 1];
-        let nw = prev.width.div_ceil(2).max(1);
-        let nh = prev.height.div_ceil(2).max(1);
-        let mut next = vec![[0.0_f32; 3]; (nw as usize) * (nh as usize)];
-        let karis = use_karis_first_mip && mip == 1;
-
-        for y in 0..nh as i32 {
-            for x in 0..nw as i32 {
-                let sx = x * 2;
-                let sy = y * 2;
-                // 3x3 weighted box / Karis downsample matching CoD/Jimenez 2014 anti-firefly filter.
-                let mut sum = [0.0_f32; 3];
-                let mut w_sum = 0.0_f32;
-                for dy in -1..=1 {
-                    for dx in -1..=1 {
-                        let base_w = match (dx == 0, dy == 0) {
-                            (true, true) => 4.0_f32,
-                            (true, false) | (false, true) => 2.0_f32,
-                            (false, false) => 1.0_f32,
-                        };
-                        let c = sample_level_clamped(prev, sx + dx, sy + dy);
-                        let kw = if karis {
-                            let peak = c[0].max(c[1]).max(c[2]).max(0.0);
-                            base_w / (1.0 + peak)
-                        } else {
-                            base_w
-                        };
-                        sum[0] += c[0] * kw;
-                        sum[1] += c[1] * kw;
-                        sum[2] += c[2] * kw;
-                        w_sum += kw;
-                    }
+    let xs = spans(sw, dw);
+    let ys = spans(sh, dh);
+    let mut out = vec![[0.0_f32; 3]; dw * dh];
+    for (row, taps) in out.chunks_exact_mut(dw).zip(&ys) {
+        for &(sy, ky) in taps {
+            let line = &src[sy * sw..(sy + 1) * sw];
+            for (dst, taps) in row.iter_mut().zip(&xs) {
+                for &(sx, kx) in taps {
+                    add_scaled(dst, sanitize_hdr(line[sx]), kx * ky);
                 }
-                let inv = if w_sum > 1e-6 { 1.0 / w_sum } else { 0.0 };
-                next[(y as usize) * (nw as usize) + (x as usize)] =
-                    [sum[0] * inv, sum[1] * inv, sum[2] * inv];
             }
         }
-        levels.push(PyramidLevelCpu {
-            width: nw,
-            height: nh,
-            pixels: next,
-        });
     }
-
-    SpatialPyramidCpu { levels }
+    out
 }
 
-/// Builds a 5-level (level 0 anchored to [`SPATIAL_PYRAMID_REF_LONG_EDGE`] + 4 downsampled mips)
-/// Karis-weighted spatial pyramid from linear RGB.
-pub fn build_spatial_pyramid_cpu(
+/// Offset, in destination texels, of the four bilinear downsample taps for one axis.
+///
+/// At a ratio of 2 this is the binomial `[1 3 3 1] / 8` kernel (every source texel contributes
+/// equally, so thin lights neither flicker nor turn boxy); it shrinks to a plain copy at ratio 1.
+#[inline]
+pub fn pyramid_tap_offset(src: u32, dst: u32) -> f32 {
+    let ratio = src as f32 / dst.max(1) as f32;
+    0.375 * ((ratio * ratio - 1.0).max(0.0) / 3.0).sqrt()
+}
+
+fn downsample_level(prev: &PyramidLevelCpu, dims: [u32; 2]) -> PyramidLevelCpu {
+    let [w, h] = dims;
+    let ou = pyramid_tap_offset(prev.width, w) / w as f32;
+    let ov = pyramid_tap_offset(prev.height, h) / h as f32;
+    let mut pixels = Vec::with_capacity(w as usize * h as usize);
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            let mut c = [0.0_f32; 3];
+            for (du, dv) in [(-ou, -ov), (ou, -ov), (-ou, ov), (ou, ov)] {
+                add_scaled(
+                    &mut c,
+                    sample_pyramid_level_bilinear(prev, u + du, v + dv),
+                    0.25,
+                );
+            }
+            pixels.push(c);
+        }
+    }
+    PyramidLevelCpu {
+        width: w,
+        height: h,
+        pixels,
+    }
+}
+
+/// Builds the pyramid of `extract(area-averaged linear RGB)`.
+///
+/// Averaging runs before extraction so a highlight threshold sees the same values whether the
+/// frame is a fit proxy or a 60MP export.
+fn build_spatial_pyramid(
     src: &[[f32; 3]],
     width: u32,
     height: u32,
-    use_karis_first_mip: bool,
+    photo_long: f32,
+    level_count: usize,
+    extract: impl Fn([f32; 3]) -> [f32; 3],
 ) -> SpatialPyramidCpu {
-    build_spatial_pyramid_from_fn(src, width, height, use_karis_first_mip, |px| px)
+    let spec = SpatialPyramidSpec::new(width, height, photo_long);
+    let mut pixels = reduce_to_level0(src, width, height, spec.dims[0]);
+    for p in &mut pixels {
+        *p = extract(*p);
+    }
+    let mut levels = Vec::with_capacity(level_count);
+    levels.push(PyramidLevelCpu {
+        width: spec.dims[0][0],
+        height: spec.dims[0][1],
+        pixels,
+    });
+    for dims in &spec.dims[1..level_count] {
+        let next = downsample_level(&levels[levels.len() - 1], *dims);
+        levels.push(next);
+    }
+    SpatialPyramidCpu {
+        levels,
+        texel_ref: spec.texel_ref,
+    }
 }
 
-/// 9-tap tent upsample of a pyramid onto normalized `(u, v)`, blended across levels `0..=4`
-/// using [`spatial_pyramid_level_weights`] for resolution-independent angular radius.
-pub fn sample_pyramid_tent_blur(
-    pyramid: &SpatialPyramidCpu,
-    u: f32,
-    v: f32,
-    radius: f32,
-) -> [f32; 3] {
-    let Some(lvl0) = pyramid.levels.first() else {
-        return [0.0; 3];
-    };
-    let weights = spatial_pyramid_level_weights(radius, lvl0.width, lvl0.height);
-    let mut sum = [0.0_f32; 3];
-    let mut w_tot = 0.0_f32;
-    for (lvl_idx, &w) in weights.iter().enumerate() {
-        if lvl_idx >= pyramid.levels.len() || w <= 1e-4 {
-            continue;
-        }
-        let lvl = &pyramid.levels[lvl_idx];
-        let du = 1.0 / lvl.width.max(1) as f32;
-        let dv = 1.0 / lvl.height.max(1) as f32;
-        // 9-tap tent filter (1/16 corners, 2/16 edges, 4/16 center)
-        let mut tent = [0.0_f32; 3];
-        for (oy, ky) in [(-dv, 1.0_f32), (0.0, 2.0), (dv, 1.0)] {
-            for (ox, kx) in [(-du, 1.0_f32), (0.0, 2.0), (du, 1.0)] {
-                let k = kx * ky * (1.0 / 16.0);
-                let s = sample_pyramid_level_bilinear(lvl, u + ox, v + oy);
-                tent[0] += s[0] * k;
-                tent[1] += s[1] * k;
-                tent[2] += s[2] * k;
+/// Builds the linear RGB pyramid of a whole (uncropped) `width × height` frame.
+pub fn build_spatial_pyramid_cpu(src: &[[f32; 3]], width: u32, height: u32) -> SpatialPyramidCpu {
+    build_spatial_pyramid(src, width, height, 0.0, SPATIAL_PYRAMID_LEVELS, |px| px)
+}
+
+/// Collapses a pyramid into one level-0 glow image: from the coarsest level up, each level is
+/// scaled by its weight and receives the smoothly upsampled sum of all coarser levels.
+fn collapse_glow(pyr: SpatialPyramidCpu, radius: f32) -> PyramidLevelCpu {
+    let weights = spatial_glow_level_weights(radius);
+    let mut levels = pyr.levels;
+    let mut coarse = levels
+        .pop()
+        .expect("pyramid has SPATIAL_PYRAMID_LEVELS levels");
+    let mut coarse_scale = weights[SPATIAL_PYRAMID_LEVELS - 1];
+    while let Some(mut level) = levels.pop() {
+        let weight = weights[levels.len()];
+        let same = (level.width, level.height) == (coarse.width, coarse.height);
+        let (w, h) = (level.width as usize, level.height as usize);
+        for y in 0..h {
+            let row = &mut level.pixels[y * w..(y + 1) * w];
+            let up = (!same).then(|| BsplineRow::new(&coarse, (y as f32 + 0.5) / h as f32));
+            for (x, px) in row.iter_mut().enumerate() {
+                let c = match &up {
+                    Some(line) => line.sample((x as f32 + 0.5) / w as f32),
+                    None => coarse.pixels[y * w + x],
+                };
+                for ch in 0..3 {
+                    px[ch] = px[ch] * weight + c[ch] * coarse_scale;
+                }
             }
         }
-        sum[0] += tent[0] * w;
-        sum[1] += tent[1] * w;
-        sum[2] += tent[2] * w;
-        w_tot += w;
+        coarse = level;
+        coarse_scale = 1.0;
     }
-    if w_tot > 1e-6 {
-        [sum[0] / w_tot, sum[1] / w_tot, sum[2] / w_tot]
+    coarse
+}
+
+/// Gaussian-like blur of standard deviation `sigma` (reference pixels), continuous from the
+/// untouched `sharp` pixel up to the coarsest level.
+fn sample_pyramid_blur(
+    pyr: &SpatialPyramidCpu,
+    sharp: [f32; 3],
+    u: f32,
+    v: f32,
+    sigma: f32,
+) -> [f32; 3] {
+    // `q` and level sizes are in units of the level-0 reference sigma; variances add linearly.
+    let q = sigma / PYRAMID_LEVEL_SIGMA;
+    let finest = pyr.texel_ref.max(1.0);
+    let (a, b, t) = if q <= finest {
+        let b = sample_pyramid_level_bspline(&pyr.levels[0], u, v);
+        (sharp, b, (q / finest) * (q / finest))
     } else {
-        [0.0; 3]
+        let k = (q.log2().floor() as usize).min(LENS_BLUR_LEVELS - 2);
+        let lo = ((1u32 << k) as f32).max(finest);
+        let hi = (2u32 << k) as f32;
+        let t = ((q * q - lo * lo) / (hi * hi - lo * lo)).clamp(0.0, 1.0);
+        (
+            sample_pyramid_level_bspline(&pyr.levels[k], u, v),
+            sample_pyramid_level_bspline(&pyr.levels[k + 1], u, v),
+            t,
+        )
+    };
+    std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
+}
+
+/// Bright-pass colour of a linear pixel for halation and bloom.
+///
+/// Highlights clipped at `1.0` (every JPEG / HEIC) carry no headroom, so luminance above 0.5 is
+/// first expanded by up to one stop; the default threshold of `1.0` then sits at a bright
+/// near-white in every source. The excess is capped so a hot pixel cannot flood the frame.
+#[inline]
+pub fn extract_glow(px: [f32; 3], threshold: f32, knee_ratio: f32, tint: [f32; 3]) -> [f32; 3] {
+    let y = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+    let e = y + crate::detail_ext::smoothstep_f32(0.5, 1.0, y);
+    let knee = threshold * knee_ratio;
+    let soft = ((e - threshold + knee) / (2.0 * knee).max(1e-4)).clamp(0.0, 1.0);
+    // Quadratic knee that meets the linear part with matching value and slope.
+    let excess = if e >= threshold + knee {
+        e - threshold
+    } else {
+        soft * soft * knee
     }
+    .min(GLOW_MAX_EXCESS);
+    let scale = excess / y.max(1e-4);
+    std::array::from_fn(|c| px[c] * scale * tint[c])
+}
+
+/// Upper bound of the bright-pass excess (four stops over diffuse white).
+pub const GLOW_MAX_EXCESS: f32 = 16.0;
+
+/// Linear luminance at which a pixel shows half of the light scattered onto it.
+pub const GLOW_HALF_LUMA: f32 = 0.4;
+
+/// Adds scattered light to `px`: only where the surroundings glow more than the pixel itself, so
+/// edges bloom while the inside of a bright surface and the overall exposure stay put. The fade
+/// with the pixel's own luminance `y` keeps folds and grain in near-white areas free of contours.
+#[inline]
+fn add_glow(px: [f32; 3], y: f32, glow: [f32; 3], own: [f32; 3], gain: [f32; 3]) -> [f32; 3] {
+    let r = y / GLOW_HALF_LUMA;
+    let fade = 1.0 / (1.0 + r * r);
+    std::array::from_fn(|c| {
+        let d = (glow[c] - own[c]).max(0.0);
+        px[c] + d * d / (d + 0.03) * gain[c] * fade
+    })
 }
 
 // ── Pre-Decoded Layer Mask Evaluation Helper ────────────────────────────────
@@ -1421,37 +1673,31 @@ pub fn evaluate_creative_layer_mask(
 // ── Stage 1: Pre-Tonemap Scene-Linear Optical Stack (CPU + Row-Parallel API) ─
 
 enum PreparedPreKind {
-    Halation {
-        pyr: SpatialPyramidCpu,
-        radius: f32,
-        gain: f32,
-        tint: [f32; 3],
-    },
-    Bloom {
-        pyr: SpatialPyramidCpu,
-        radius: f32,
-        gain: f32,
-        tint: [f32; 3],
+    /// Halation and bloom: collapsed glow image plus the parameters of the bright pass.
+    Glow {
+        glow: PyramidLevelCpu,
+        gain: [f32; 3],
+        threshold: f32,
+        knee_ratio: f32,
+        extract_tint: [f32; 3],
         contrast_preserve: f32,
     },
     LensBlur {
         pyr: SpatialPyramidCpu,
-        amount: f32,
+        max_sigma: f32,
         focus_center: [f32; 2],
         focus_radius: f32,
         feather: f32,
         sin_tilt: f32,
         cos_tilt: f32,
         linear_band: bool,
-        op: f32,
     },
     ChromaticDispersion {
         snapshot: PyramidLevelCpu,
         max_shift: f32,
         radial_falloff: f32,
-        angle_deg: f32,
-        sin_angle: f32,
-        cos_angle: f32,
+        /// Fixed shift direction in frame UV units; `None` = radial from the frame centre.
+        fixed_dir: Option<[f32; 2]>,
         r_scale: f32,
         b_scale: f32,
     },
@@ -1471,11 +1717,26 @@ pub struct PreparedPreCreativeLayer {
 impl PreparedPreCreativeLayer {
     /// Prepares a single `PreTonemapLinear` layer from `linear_buf` (`width × height`).
     /// Returns `None` if the layer is disabled, has zero effective strength, or is not pre-tonemap.
+    ///
+    /// Treats the buffer as a whole photo; use [`Self::prepare_in_photo`] for a cropped frame.
     pub fn prepare(
         layer: &CreativeLayer,
         linear_buf: &[[f32; 3]],
         width: u32,
         height: u32,
+    ) -> Option<Self> {
+        Self::prepare_in_photo(layer, linear_buf, width, height, 0.0)
+    }
+
+    /// [`Self::prepare`] for a frame cropped out of a photo whose uncropped long edge measures
+    /// `photo_long` pixels at the scale of `linear_buf`, so cropping never resizes a glow or blur
+    /// relative to the subject.
+    pub fn prepare_in_photo(
+        layer: &CreativeLayer,
+        linear_buf: &[[f32; 3]],
+        width: u32,
+        height: u32,
+        photo_long: f32,
     ) -> Option<Self> {
         let w = width as usize;
         let h = height as usize;
@@ -1504,30 +1765,18 @@ impl PreparedPreCreativeLayer {
                 if *amount <= 1e-5 {
                     return None;
                 }
-                let thresh = threshold.max(0.1);
-                let red_sh = *red_shift;
-                let pyr = build_spatial_pyramid_from_fn(linear_buf, width, height, true, |px| {
-                    let y = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                    let knee = thresh * 0.25;
-                    let soft = ((y - thresh + knee) / (2.0 * knee).max(1e-4)).clamp(0.0, 1.0);
-                    let excess = (y - thresh).max(0.0) + soft * soft * knee * 0.5;
-                    if excess > 1e-5 {
-                        let scale = excess / y.max(1e-4);
-                        [
-                            px[0] * scale * (1.0 + 0.8 * red_sh),
-                            px[1] * scale * (0.45 + 0.35 * (1.0 - red_sh)),
-                            px[2] * scale * 0.15,
-                        ]
-                    } else {
-                        [0.0; 3]
-                    }
-                });
-                PreparedPreKind::Halation {
-                    pyr,
-                    radius: *radius,
-                    gain: *amount * op * (0.65 + 0.7 * scatter),
-                    tint: *tint,
-                }
+                let gain = *amount * op * (0.65 + 0.7 * scatter);
+                prepare_glow(
+                    linear_buf,
+                    [width, height],
+                    photo_long,
+                    *radius,
+                    threshold.max(0.1),
+                    HALATION_KNEE,
+                    halation_extract_tint(*red_shift),
+                    tint.map(|t| t * gain),
+                    0.0,
+                )
             }
             CreativeLayerKind::Bloom {
                 amount,
@@ -1539,31 +1788,23 @@ impl PreparedPreCreativeLayer {
                 if *amount <= 1e-5 {
                     return None;
                 }
-                let thresh = threshold.max(0.05);
-                let pyr = build_spatial_pyramid_from_fn(linear_buf, width, height, true, |px| {
-                    let y = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                    let knee = thresh * 0.35;
-                    let soft = ((y - thresh + knee) / (2.0 * knee).max(1e-4)).clamp(0.0, 1.0);
-                    let excess = (y - thresh).max(0.0) + soft * soft * knee * 0.5;
-                    if excess > 1e-5 {
-                        let scale = excess / y.max(1e-4);
-                        [px[0] * scale, px[1] * scale, px[2] * scale]
-                    } else {
-                        [0.0; 3]
-                    }
-                });
+                let gain = *amount * op * 0.6;
                 let tint = [
                     1.0 + warmth.max(0.0) * 0.22 - (-warmth).max(0.0) * 0.12,
                     1.0 + warmth * 0.04,
                     1.0 - warmth.max(0.0) * 0.16 + (-warmth).max(0.0) * 0.22,
                 ];
-                PreparedPreKind::Bloom {
-                    pyr,
-                    radius: *radius,
-                    gain: *amount * op * 0.6,
-                    tint,
-                    contrast_preserve: *contrast_preserve,
-                }
+                prepare_glow(
+                    linear_buf,
+                    [width, height],
+                    photo_long,
+                    *radius,
+                    threshold.max(0.05),
+                    BLOOM_KNEE,
+                    [1.0; 3],
+                    tint.map(|t| t * gain),
+                    *contrast_preserve,
+                )
             }
             CreativeLayerKind::LensBlur {
                 amount,
@@ -1576,18 +1817,23 @@ impl PreparedPreCreativeLayer {
                 if *amount <= 1e-5 {
                     return None;
                 }
-                let pyr = build_spatial_pyramid_cpu(&linear_buf[..w * h], width, height, false);
                 let (sin_tilt, cos_tilt) = tilt_deg.to_radians().sin_cos();
                 PreparedPreKind::LensBlur {
-                    pyr,
-                    amount: *amount,
+                    pyr: build_spatial_pyramid(
+                        linear_buf,
+                        width,
+                        height,
+                        photo_long,
+                        LENS_BLUR_LEVELS,
+                        |px| px,
+                    ),
+                    max_sigma: *amount * op * LENS_BLUR_MAX_SIGMA,
                     focus_center: *focus_center,
                     focus_radius: *focus_radius,
                     feather: feather.max(0.02),
                     sin_tilt,
                     cos_tilt,
                     linear_band: *linear_band,
-                    op,
                 }
             }
             CreativeLayerKind::ChromaticDispersion {
@@ -1599,19 +1845,18 @@ impl PreparedPreCreativeLayer {
                 if *amount <= 1e-5 {
                     return None;
                 }
-                let snapshot = PyramidLevelCpu {
-                    width,
-                    height,
-                    pixels: linear_buf[..w * h].to_vec(),
-                };
-                let (sin_angle, cos_angle) = angle_deg.to_radians().sin_cos();
                 PreparedPreKind::ChromaticDispersion {
-                    snapshot,
+                    snapshot: PyramidLevelCpu {
+                        width,
+                        height,
+                        pixels: linear_buf[..w * h]
+                            .iter()
+                            .map(|&p| sanitize_hdr(p))
+                            .collect(),
+                    },
                     max_shift: *amount * 0.012 * op,
                     radial_falloff: *radial_falloff,
-                    angle_deg: *angle_deg,
-                    sin_angle,
-                    cos_angle,
+                    fixed_dir: dispersion_fixed_dir(*angle_deg, width as f32, height as f32),
                     r_scale: 1.0 + cyan_red_balance * 0.4,
                     b_scale: 1.0 - cyan_red_balance * 0.4,
                 }
@@ -1642,80 +1887,49 @@ impl PreparedPreCreativeLayer {
         let inv_h = 1.0 / h as f32;
 
         match &self.kind {
-            PreparedPreKind::Halation {
-                pyr,
-                radius,
+            PreparedPreKind::Glow {
+                glow,
                 gain,
-                tint,
-            } => {
-                for local_y in 0..row_count {
-                    let y = y_start as usize + local_y;
-                    let v = (y as f32 + 0.5) * inv_h;
-                    let row = &mut rows[local_y * w..(local_y + 1) * w];
-                    for (x, px_slot) in row.iter_mut().enumerate() {
-                        let u = (x as f32 + 0.5) * inv_w;
-                        let px = *px_slot;
-                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                        let luma_tone = linear_to_srgb(y_lin.clamp(0.0, 1.0));
-                        let m = self.masks.evaluate(u, v, luma_tone)
-                            * eval_blend_if(self.blend_if, pre_tonemap_blend_if_luma(px));
-                        if m <= 1e-5 {
-                            continue;
-                        }
-                        let glow = sample_pyramid_tent_blur(pyr, u, v, *radius);
-                        let g = *gain * m;
-                        *px_slot = [
-                            (px[0] + glow[0] * tint[0] * g).max(0.0),
-                            (px[1] + glow[1] * tint[1] * g).max(0.0),
-                            (px[2] + glow[2] * tint[2] * g).max(0.0),
-                        ];
-                    }
-                }
-            }
-            PreparedPreKind::Bloom {
-                pyr,
-                radius,
-                gain,
-                tint,
+                threshold,
+                knee_ratio,
+                extract_tint,
                 contrast_preserve,
             } => {
+                let same = (glow.width, glow.height) == (width, height);
                 for local_y in 0..row_count {
                     let y = y_start as usize + local_y;
                     let v = (y as f32 + 0.5) * inv_h;
+                    let line = (!same).then(|| BsplineRow::new(glow, v));
                     let row = &mut rows[local_y * w..(local_y + 1) * w];
                     for (x, px_slot) in row.iter_mut().enumerate() {
                         let u = (x as f32 + 0.5) * inv_w;
-                        let px = *px_slot;
-                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                        let m = self
-                            .masks
-                            .evaluate(u, v, linear_to_srgb(y_lin.clamp(0.0, 1.0)))
-                            * eval_blend_if(self.blend_if, pre_tonemap_blend_if_luma(px));
+                        let px = sanitize_hdr(*px_slot);
+                        *px_slot = px;
+                        let (y_lin, m) = self.pixel_mask(u, v, px);
                         if m <= 1e-5 {
                             continue;
                         }
-                        let glow = sample_pyramid_tent_blur(pyr, u, v, *radius);
+                        let around = match &line {
+                            Some(line) => line.sample(u),
+                            None => glow.pixels[y * w + x],
+                        };
+                        let own = extract_glow(px, *threshold, *knee_ratio, *extract_tint);
                         let shadow_guard =
                             1.0 - *contrast_preserve * (1.0 - (y_lin * 4.0).clamp(0.0, 1.0));
-                        let g = *gain * m * shadow_guard;
-                        *px_slot = [
-                            (px[0] + glow[0] * tint[0] * g).max(0.0),
-                            (px[1] + glow[1] * tint[1] * g).max(0.0),
-                            (px[2] + glow[2] * tint[2] * g).max(0.0),
-                        ];
+                        let k = m * shadow_guard;
+                        *px_slot = add_glow(px, y_lin, around, own, gain.map(|g| g * k));
                     }
                 }
             }
             PreparedPreKind::LensBlur {
                 pyr,
-                amount,
+                max_sigma,
                 focus_center,
                 focus_radius,
                 feather,
                 sin_tilt,
                 cos_tilt,
                 linear_band,
-                op,
             } => {
                 let aspect = w as f32 / h as f32;
                 for local_y in 0..row_count {
@@ -1733,22 +1947,13 @@ impl PreparedPreCreativeLayer {
                         };
                         let coc = ((dist - *focus_radius) / *feather).clamp(0.0, 1.0);
                         let smooth = coc * coc * (3.0 - 2.0 * coc);
-                        let px = *px_slot;
-                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                        let m = self
-                            .masks
-                            .evaluate(u, v, linear_to_srgb(y_lin.clamp(0.0, 1.0)))
-                            * eval_blend_if(self.blend_if, pre_tonemap_blend_if_luma(px));
-                        let mix = (smooth * *amount * *op * m).clamp(0.0, 1.0);
-                        if mix <= 1e-4 {
-                            continue;
+                        let px = sanitize_hdr(*px_slot);
+                        *px_slot = px;
+                        let (_, m) = self.pixel_mask(u, v, px);
+                        let sigma = smooth * *max_sigma * m;
+                        if sigma > 1e-3 {
+                            *px_slot = sample_pyramid_blur(pyr, px, u, v, sigma);
                         }
-                        let blurred = sample_pyramid_tent_blur(pyr, u, v, 0.4 + 1.4 * mix);
-                        *px_slot = [
-                            px[0] + (blurred[0] - px[0]) * mix,
-                            px[1] + (blurred[1] - px[1]) * mix,
-                            px[2] + (blurred[2] - px[2]) * mix,
-                        ];
                     }
                 }
             }
@@ -1756,13 +1961,10 @@ impl PreparedPreCreativeLayer {
                 snapshot,
                 max_shift,
                 radial_falloff,
-                angle_deg,
-                sin_angle,
-                cos_angle,
+                fixed_dir,
                 r_scale,
                 b_scale,
             } => {
-                let use_angle = angle_deg.abs() > 1e-4;
                 for local_y in 0..row_count {
                     let y = y_start as usize + local_y;
                     let v = (y as f32 + 0.5) * inv_h;
@@ -1771,16 +1973,12 @@ impl PreparedPreCreativeLayer {
                     for (x, px_slot) in row.iter_mut().enumerate() {
                         let u = (x as f32 + 0.5) * inv_w;
                         let dx = u - 0.5;
-                        let r = dx.hypot(dy) * std::f32::consts::SQRT_2;
-                        let fall = (1.0 - *radial_falloff) + *radial_falloff * r * r;
-                        let dir_x = if use_angle { *cos_angle * 0.5 } else { dx };
-                        let dir_y = if use_angle { *sin_angle * 0.5 } else { dy };
-                        let px = *px_slot;
-                        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-                        let m = self
-                            .masks
-                            .evaluate(u, v, linear_to_srgb(y_lin.clamp(0.0, 1.0)))
-                            * eval_blend_if(self.blend_if, pre_tonemap_blend_if_luma(px));
+                        let r2 = (dx * dx + dy * dy) * 2.0;
+                        let fall = (1.0 - *radial_falloff) + *radial_falloff * r2;
+                        let [dir_x, dir_y] = fixed_dir.unwrap_or([dx, dy]);
+                        let px = sanitize_hdr(*px_slot);
+                        *px_slot = px;
+                        let (_, m) = self.pixel_mask(u, v, px);
                         let shift = *max_shift * fall * m;
                         if shift <= 1e-6 {
                             continue;
@@ -1800,6 +1998,70 @@ impl PreparedPreCreativeLayer {
                 }
             }
         }
+    }
+
+    /// Linear luminance of `px` and the combined layer mask × Blend-If weight.
+    #[inline]
+    fn pixel_mask(&self, u: f32, v: f32, px: [f32; 3]) -> (f32, f32) {
+        let y_lin = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+        let m = self
+            .masks
+            .evaluate(u, v, linear_to_srgb(y_lin.clamp(0.0, 1.0)))
+            * eval_blend_if(self.blend_if, pre_tonemap_blend_if_luma(px));
+        (y_lin, m)
+    }
+}
+
+/// Soft-knee width of the halation and bloom bright pass, relative to the threshold.
+pub const HALATION_KNEE: f32 = 0.25;
+pub const BLOOM_KNEE: f32 = 0.35;
+
+/// Emulsion layers reached by light reflected off the film base: red first, green less, blue last.
+pub fn halation_extract_tint(red_shift: f32) -> [f32; 3] {
+    [1.0 + 0.8 * red_shift, 0.45 + 0.35 * (1.0 - red_shift), 0.15]
+}
+
+/// Fixed dispersion direction in frame UV units, or `None` for radial dispersion (`angle == 0`).
+/// Every angle displaces by the same number of pixels whatever the frame's aspect ratio.
+pub fn dispersion_fixed_dir(angle_deg: f32, frame_w: f32, frame_h: f32) -> Option<[f32; 2]> {
+    if angle_deg.abs() <= 1e-4 {
+        return None;
+    }
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    let long = frame_w.max(frame_h).max(1.0);
+    Some([
+        cos * 0.5 * long / frame_w.max(1.0),
+        sin * 0.5 * long / frame_h.max(1.0),
+    ])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_glow(
+    linear_buf: &[[f32; 3]],
+    [width, height]: [u32; 2],
+    photo_long: f32,
+    radius: f32,
+    threshold: f32,
+    knee_ratio: f32,
+    extract_tint: [f32; 3],
+    gain: [f32; 3],
+    contrast_preserve: f32,
+) -> PreparedPreKind {
+    let pyr = build_spatial_pyramid(
+        linear_buf,
+        width,
+        height,
+        photo_long,
+        SPATIAL_PYRAMID_LEVELS,
+        |px| extract_glow(px, threshold, knee_ratio, extract_tint),
+    );
+    PreparedPreKind::Glow {
+        glow: collapse_glow(pyr, radius),
+        gain,
+        threshold,
+        knee_ratio,
+        extract_tint,
+        contrast_preserve,
     }
 }
 
@@ -1837,18 +2099,127 @@ pub fn evaluate_creative_pre_tonemap_cpu(
 
 // ── Stage 2: Ordered Post-Tonemap Display-Referred Analog Stack (CPU) ───────
 
+/// Applies a pass's contrast and inversion around the pattern's neutral value.
 #[inline]
-fn adjust_texture_sample(raw: f32, contrast: f32, exposure_bias: f32, invert: bool) -> f32 {
-    let mut v = if invert { 1.0 - raw } else { raw };
-    if contrast.abs() > 1e-5 {
-        let factor = if contrast >= 0.0 {
-            1.0 + contrast * 2.0
-        } else {
-            1.0 / (1.0 - contrast * 2.0)
-        };
-        v = ((v - 0.5) * factor + 0.5).clamp(0.0, 1.0);
+fn adjust_texture_pattern(z: f32, contrast: f32, invert: bool) -> f32 {
+    let factor = if contrast >= 0.0 {
+        1.0 + contrast * 2.0
+    } else {
+        1.0 / (1.0 - contrast * 2.0)
+    };
+    if invert { -z * factor } else { z * factor }
+}
+
+/// Source level standing for "no texture" in `mode`. One-sided modes sit nearer their identity
+/// value, which leaves room for the pattern before the blend clips.
+#[inline]
+const fn texture_neutral_level(mode: BlendMode) -> f32 {
+    match mode {
+        BlendMode::LinearDodge | BlendMode::ColorDodge | BlendMode::Difference => 0.25,
+        BlendMode::LinearBurn | BlendMode::ColorBurn => 0.75,
+        _ => 0.5,
     }
-    (v + exposure_bias).clamp(0.0, 1.0)
+}
+
+/// Tint multiplier normalized to unit luma, so a paper tint adds colour but no exposure.
+#[inline]
+pub fn texture_tint_multiplier(tint: [f32; 3], strength: f32) -> [f32; 3] {
+    let ts = strength.clamp(0.0, 1.0);
+    let t = tint.map(|c| 1.0 - ts + ts * c);
+    let y = (0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2]).max(0.05);
+    t.map(|c| c / y)
+}
+
+/// Lightens or darkens `base` by luma `d` without changing its hue. Eases off towards black and
+/// white, so a strong pattern compresses instead of clipping into blotches.
+#[inline]
+fn add_texture_luma(base: [f32; 3], d: f32) -> [f32; 3] {
+    let y = luma709_display(base);
+    if d < 0.0 {
+        let k = y / (y - d);
+        base.map(|c| c * k)
+    } else {
+        let k = d / (1.0 - y + d).max(1e-6);
+        base.map(|c| c + (1.0 - c) * k)
+    }
+}
+
+/// Blends a zero-mean texture value `z` over `base` without a tone or hue shift.
+///
+/// Every blend mode moves exposure when its source is flat (Screen brightens, Color Burn
+/// darkens). Subtracting the blend of a flat neutral source leaves only what the texture itself
+/// adds, still shaped by the mode: Screen bites in shadows, Multiply in highlights. That part is
+/// applied as luma because per-channel blending turns grey paper into coloured blotches; colour
+/// comes from the tint alone. `Color` is exempt since replacing colour is its whole effect.
+#[inline]
+fn blend_texture_neutral(
+    base: [f32; 3],
+    z: f32,
+    bias: f32,
+    tint_mul: [f32; 3],
+    mode: BlendMode,
+    opacity: f32,
+    fill_opacity: f32,
+) -> [f32; 3] {
+    let neutral = texture_neutral_level(mode);
+    let blend = |level: f32, tint: [f32; 3]| {
+        let src = tint.map(|t| (t * level).clamp(0.0, 1.0));
+        blend_rgb(base, src, mode, opacity, fill_opacity)
+    };
+    let textured = blend(neutral + z + bias, tint_mul);
+    if mode == BlendMode::Color {
+        return textured;
+    }
+    let flat = blend(neutral + bias, tint_mul);
+    let mut out = base;
+    if bias != 0.0 || tint_mul != [1.0; 3] {
+        let plain = blend(neutral, [1.0; 3]);
+        for c in 0..3 {
+            out[c] = (base[c] + flat[c] - plain[c]).clamp(0.0, 1.0);
+        }
+    }
+    add_texture_luma(out, luma709_display(textured) - luma709_display(flat))
+}
+
+/// A texture pass with its mip chain resolved.
+struct PreparedTexturePass {
+    tex: Arc<MippedTexture>,
+    pattern: TexturePattern,
+    correlation: f32,
+}
+
+impl PreparedTexturePass {
+    fn new(tex: Arc<MippedTexture>, pattern: TexturePattern) -> Self {
+        let correlation = tex.patch_correlation(pattern.tiling);
+        Self {
+            tex,
+            pattern,
+            correlation,
+        }
+    }
+
+    /// Mip level for a frame of this size.
+    fn lod(&self, width: u32, height: u32) -> f32 {
+        pattern_lod(self.pattern.lod_base, width.min(height) as f32)
+    }
+
+    /// Zero-mean pattern value at texture coordinate `suv`.
+    #[inline]
+    fn sample(&self, suv: [f32; 2], lod: f32) -> f32 {
+        sample_texture_pattern(
+            &self.tex,
+            suv,
+            lod,
+            self.pattern.tiling,
+            self.correlation,
+            self.pattern.seed,
+        )
+    }
+
+    #[inline]
+    fn sample_at(&self, uv: [f32; 2], width: u32, height: u32, lod: f32) -> f32 {
+        self.sample(transform_pass_uv(uv, width, height, self.pattern.xf), lod)
+    }
 }
 
 #[inline]
@@ -1889,23 +2260,18 @@ enum PreparedPostKind {
         h_span: f32,
     },
     BaseSubstrate {
-        g_tile: Option<Arc<TextureTile>>,
+        grain: Option<PreparedTexturePass>,
         grain_opacity: f32,
-        g_xf: PassUvTransform,
-        h_tile: Option<Arc<TextureTile>>,
+        halftone: Option<PreparedTexturePass>,
         halftone_opacity: f32,
-        h_xf: PassUvTransform,
-        p_tile: Option<Arc<TextureTile>>,
+        paper: Option<PreparedTexturePass>,
+        /// Second paper pass, crossed at 90 degrees.
+        weave: Option<PreparedTexturePass>,
         paper_opacity: f32,
-        p_xf_a: PassUvTransform,
-        p_xf_b: PassUvTransform,
-        p_mean: f32,
-        orthogonal_weave: bool,
     },
     TextureStack {
-        passes: Vec<(TexturePassSpec, Arc<TextureTile>, PassUvTransform)>,
-        tint: [f32; 3],
-        tint_strength: f32,
+        passes: Vec<(TexturePassSpec, PreparedTexturePass)>,
+        tint_mul: [f32; 3],
     },
     AnalogGrain {
         amount: f32,
@@ -2031,64 +2397,35 @@ impl PreparedPostCreativeStack {
                     scale,
                     orthogonal_weave,
                 } => {
-                    let g_tile = (*grain_opacity > 1e-4)
-                        .then(|| textures.resolve(grain_texture_id))
-                        .flatten();
-                    let h_tile = (*halftone_opacity > 1e-4)
-                        .then(|| textures.resolve(halftone_texture_id))
-                        .flatten();
-                    let p_tile = (*paper_opacity > 1e-4)
-                        .then(|| textures.resolve(paper_texture_id))
-                        .flatten();
-                    let p_mean = p_tile
-                        .as_ref()
-                        .map(|t| t.mean_u8() * (1.0 / 255.0))
-                        .unwrap_or(0.5);
+                    let pass = |i: usize, id: &str, opacity: f32, turns: Option<u8>| {
+                        if opacity <= 1e-4 {
+                            return None;
+                        }
+                        let pattern = derive_texture_pattern(
+                            look_seed,
+                            layer.seed,
+                            i as u32,
+                            id,
+                            *scale * SUBSTRATE_PASS_SCALES[i],
+                            0.0,
+                            true,
+                            turns,
+                        );
+                        Some(PreparedTexturePass::new(
+                            textures.resolve_mipped(id)?,
+                            pattern,
+                        ))
+                    };
                     PreparedPostKind::BaseSubstrate {
-                        g_tile,
+                        grain: pass(0, grain_texture_id, *grain_opacity, None),
                         grain_opacity: *grain_opacity,
-                        g_xf: derive_pass_uv_transform(
-                            look_seed,
-                            layer.seed,
-                            0,
-                            *scale * 1.6,
-                            0.0,
-                            true,
-                            false,
-                        ),
-                        h_tile,
+                        halftone: pass(1, halftone_texture_id, *halftone_opacity, None),
                         halftone_opacity: *halftone_opacity,
-                        h_xf: derive_pass_uv_transform(
-                            look_seed,
-                            layer.seed,
-                            1,
-                            *scale * 1.25,
-                            0.0,
-                            true,
-                            false,
-                        ),
-                        p_tile,
+                        paper: pass(2, paper_texture_id, *paper_opacity, Some(0)),
+                        weave: orthogonal_weave
+                            .then(|| pass(3, paper_texture_id, *paper_opacity, Some(1)))
+                            .flatten(),
                         paper_opacity: *paper_opacity,
-                        p_xf_a: derive_pass_uv_transform(
-                            look_seed,
-                            layer.seed,
-                            2,
-                            *scale,
-                            0.0,
-                            true,
-                            *orthogonal_weave,
-                        ),
-                        p_xf_b: derive_pass_uv_transform(
-                            look_seed,
-                            layer.seed,
-                            3,
-                            *scale * 1.12,
-                            0.0,
-                            true,
-                            *orthogonal_weave,
-                        ),
-                        p_mean,
-                        orthogonal_weave: *orthogonal_weave,
                     }
                 }
                 CreativeLayerKind::TextureStack {
@@ -2110,22 +2447,24 @@ impl PreparedPostCreativeStack {
                         *scale,
                         *contrast,
                         layer_fill,
+                        layer.blend_mode,
                     );
                     let resolved: Vec<_> = passes
                         .into_iter()
                         .enumerate()
                         .filter_map(|(i, spec)| {
-                            let tile = textures.resolve(&spec.texture_id)?;
-                            let xf = derive_pass_uv_transform(
+                            let tex = textures.resolve_mipped(&spec.texture_id)?;
+                            let pattern = derive_texture_pattern(
                                 look_seed,
                                 layer.seed,
                                 i as u32,
+                                &spec.texture_id,
                                 spec.scale,
                                 spec.rotation_deg,
                                 *randomize_passes,
-                                true,
+                                Some(0),
                             );
-                            Some((spec, tile, xf))
+                            Some((spec, PreparedTexturePass::new(tex, pattern)))
                         })
                         .collect();
                     if resolved.is_empty() {
@@ -2133,8 +2472,7 @@ impl PreparedPostCreativeStack {
                     }
                     PreparedPostKind::TextureStack {
                         passes: resolved,
-                        tint: *tint,
-                        tint_strength: tint_strength.clamp(0.0, 1.0),
+                        tint_mul: texture_tint_multiplier(*tint, *tint_strength),
                     }
                 }
                 CreativeLayerKind::AnalogGrain {
@@ -2344,19 +2682,19 @@ impl PreparedPostCreativeStack {
                     }
                 }
                 PreparedPostKind::BaseSubstrate {
-                    g_tile,
+                    grain,
                     grain_opacity,
-                    g_xf,
-                    h_tile,
+                    halftone,
                     halftone_opacity,
-                    h_xf,
-                    p_tile,
+                    paper,
+                    weave,
                     paper_opacity,
-                    p_xf_a,
-                    p_xf_b,
-                    p_mean,
-                    orthogonal_weave,
                 } => {
+                    let lod = |p: &Option<PreparedTexturePass>| {
+                        p.as_ref().map_or(0.0, |p| p.lod(width, height))
+                    };
+                    let (g_lod, h_lod, p_lod, w_lod) =
+                        (lod(grain), lod(halftone), lod(paper), lod(weave));
                     for local_y in 0..row_count {
                         let y = y_start as usize + local_y;
                         let v = (y as f32 + 0.5) * inv_h;
@@ -2371,55 +2709,44 @@ impl PreparedPostCreativeStack {
                                 continue;
                             }
                             let mut cur = base;
-                            if let Some(tile) = g_tile {
-                                let suv = transform_pass_uv([u, v], width, height, *g_xf);
-                                let g = sample_tile_repeat_bilinear(tile, suv[0], suv[1]);
-                                cur = blend_rgb(
+                            let mut soft_light = |z: f32, opacity: f32| {
+                                cur = blend_texture_neutral(
                                     cur,
-                                    [g, g, g],
+                                    z,
+                                    0.0,
+                                    [1.0; 3],
                                     BlendMode::SoftLight,
-                                    *grain_opacity * layer_op * mask,
+                                    opacity * layer_op * mask,
                                     layer_fill,
                                 );
-                            }
-                            if let Some(tile) = h_tile {
-                                let suv = transform_pass_uv([u, v], width, height, *h_xf);
-                                let ht = sample_tile_repeat_bilinear(tile, suv[0], suv[1]);
-                                cur = blend_rgb(
-                                    cur,
-                                    [ht, ht, ht],
-                                    BlendMode::SoftLight,
-                                    *halftone_opacity * layer_op * mask,
-                                    layer_fill,
+                            };
+                            if let Some(p) = grain {
+                                soft_light(
+                                    p.sample_at([u, v], width, height, g_lod),
+                                    *grain_opacity,
                                 );
                             }
-                            if let Some(tile) = p_tile {
-                                let suv_a = transform_pass_uv([u, v], width, height, *p_xf_a);
-                                let mut p = sample_tile_repeat_bilinear(tile, suv_a[0], suv_a[1]);
-                                if *orthogonal_weave {
-                                    let suv_b = transform_pass_uv([u, v], width, height, *p_xf_b);
-                                    let pb = sample_tile_repeat_bilinear(tile, suv_b[0], suv_b[1]);
-                                    p = 0.5 * (p + pb);
+                            if let Some(p) = halftone {
+                                soft_light(
+                                    p.sample_at([u, v], width, height, h_lod),
+                                    *halftone_opacity,
+                                );
+                            }
+                            if let Some(p) = paper {
+                                let mut z = p.sample_at([u, v], width, height, p_lod);
+                                if let Some(p2) = weave {
+                                    // Averaged so that the crossed pair keeps one pass's contrast.
+                                    z = (z + p2.sample_at([u, v], width, height, w_lod))
+                                        * std::f32::consts::FRAC_1_SQRT_2;
                                 }
-                                let centered = (0.5 + (p - *p_mean)).clamp(0.0, 1.0);
-                                cur = blend_rgb(
-                                    cur,
-                                    [centered, centered, centered],
-                                    BlendMode::SoftLight,
-                                    *paper_opacity * layer_op * mask,
-                                    layer_fill,
-                                );
+                                soft_light(z, *paper_opacity);
                             }
                             *px_slot = cur;
                         }
                     }
                 }
-                PreparedPostKind::TextureStack {
-                    passes,
-                    tint,
-                    tint_strength,
-                } => {
-                    let ts = *tint_strength;
+                PreparedPostKind::TextureStack { passes, tint_mul } => {
+                    let lods: Vec<f32> = passes.iter().map(|(_, p)| p.lod(width, height)).collect();
                     for local_y in 0..row_count {
                         let y = y_start as usize + local_y;
                         let v = (y as f32 + 0.5) * inv_h;
@@ -2434,29 +2761,25 @@ impl PreparedPostCreativeStack {
                                 continue;
                             }
                             let mut cur = base;
-                            for (spec, tile, xf) in passes {
-                                let mut suv = transform_pass_uv([u, v], width, height, *xf);
+                            for ((spec, pass), &lod) in passes.iter().zip(&lods) {
+                                let mut suv =
+                                    transform_pass_uv([u, v], width, height, pass.pattern.xf);
                                 if spec.flip_x {
                                     suv[0] = 1.0 - suv[0];
                                 }
                                 if spec.flip_y {
                                     suv[1] = 1.0 - suv[1];
                                 }
-                                let raw = sample_tile_repeat_bilinear(tile, suv[0], suv[1]);
-                                let val = adjust_texture_sample(
-                                    raw,
+                                let z = adjust_texture_pattern(
+                                    pass.sample(suv, lod),
                                     spec.contrast,
-                                    spec.exposure_bias,
                                     spec.invert,
                                 );
-                                let tinted = [
-                                    val * (1.0 - ts + ts * tint[0]),
-                                    val * (1.0 - ts + ts * tint[1]),
-                                    val * (1.0 - ts + ts * tint[2]),
-                                ];
-                                cur = blend_rgb(
+                                cur = blend_texture_neutral(
                                     cur,
-                                    tinted,
+                                    z,
+                                    spec.exposure_bias,
+                                    *tint_mul,
                                     spec.blend_mode,
                                     spec.opacity * layer_op * mask,
                                     spec.fill_opacity,
@@ -2539,13 +2862,13 @@ impl PreparedPostCreativeStack {
                             if raw <= 1e-4 {
                                 continue;
                             }
-                            let shaped = raw.powf(gamma);
-                            let val = (shaped * *brightness).clamp(0.0, 1.0);
+                            // The debris covers the photo by `raw`: blending its colour through
+                            // that coverage keeps soft edges right in every blend mode.
                             *px_slot = blend_rgb(
                                 base,
-                                [val, val, val],
+                                [*brightness; 3],
                                 layer.blend_mode,
-                                layer_op * mask,
+                                raw.powf(gamma) * layer_op * mask,
                                 layer_fill,
                             );
                         }
@@ -2575,6 +2898,8 @@ impl PreparedPostCreativeStack {
                             }
                             let leak = eval_procedural_light_leak(
                                 [u, v],
+                                width,
+                                height,
                                 *style,
                                 *position,
                                 *angle_deg,
@@ -2583,11 +2908,15 @@ impl PreparedPostCreativeStack {
                                 *color_b,
                                 layer_seed_u32,
                             );
-                            let scaled = [
-                                (leak[0] * *amount).clamp(0.0, 1.0),
-                                (leak[1] * *amount).clamp(0.0, 1.0),
-                                (leak[2] * *amount).clamp(0.0, 1.0),
-                            ];
+                            let peak = leak[0].max(leak[1]).max(leak[2]) * *amount;
+                            if peak <= LEAK_FLOOR {
+                                continue;
+                            }
+                            // Triangular noise of one 8-bit step breaks up gradient banding.
+                            let h0 = hash_u32_2d(x as u32, y as u32, layer_seed_u32);
+                            let tri = (h0 & 0xFFFF) as f32 - (h0 >> 16) as f32;
+                            let dither = tri * (1.0 / (65535.0 * 255.0));
+                            let scaled = leak.map(|c| (c * *amount + dither).clamp(0.0, 1.0));
                             *px_slot = blend_rgb(
                                 base,
                                 scaled,
@@ -2761,6 +3090,7 @@ impl PreparedPostCreativeStack {
                     color,
                     inner_shadow,
                 } => {
+                    let hole_color = perforation_color(*color);
                     for local_y in 0..row_count {
                         let y = y_start as usize + local_y;
                         let v = (y as f32 + 0.5) * inv_h;
@@ -2774,7 +3104,7 @@ impl PreparedPostCreativeStack {
                             if mask <= 1e-5 {
                                 continue;
                             }
-                            let (cov, shadow_mul) = eval_procedural_border(
+                            let border = eval_procedural_border(
                                 [u, v],
                                 width,
                                 height,
@@ -2786,23 +3116,14 @@ impl PreparedPostCreativeStack {
                                 *inner_shadow,
                                 layer_seed_u32,
                             );
-                            if cov <= 1e-4 && (1.0 - shadow_mul) <= 1e-5 {
+                            if border.coverage <= 1e-4 && (1.0 - border.shadow) <= 1e-5 {
                                 continue;
                             }
-                            let shadowed = [
-                                base[0] * shadow_mul,
-                                base[1] * shadow_mul,
-                                base[2] * shadow_mul,
-                            ];
-                            let framed = if cov <= 1e-4 {
-                                shadowed
-                            } else {
-                                [
-                                    shadowed[0] + (color[0] - shadowed[0]) * cov,
-                                    shadowed[1] + (color[1] - shadowed[1]) * cov,
-                                    shadowed[2] + (color[2] - shadowed[2]) * cov,
-                                ]
-                            };
+                            let framed: [f32; 3] = std::array::from_fn(|ch| {
+                                let photo = base[ch] * border.shadow;
+                                let paper = color[ch] + (hole_color[ch] - color[ch]) * border.hole;
+                                photo + (paper - photo) * border.coverage
+                            });
                             *px_slot = blend_rgb(
                                 base,
                                 framed,
@@ -2974,14 +3295,46 @@ mod tests {
 
     #[test]
     fn pass_uv_transform_preserves_orthogonality_and_determinism() {
-        let a = derive_pass_uv_transform(12345, 7, 0, 1.0, 0.0, true, true);
-        let b = derive_pass_uv_transform(12345, 7, 1, 1.0, 0.0, true, true);
+        let a = derive_pass_uv_transform(12345, 7, 0, 1.0, 0.0, true, Some(0));
+        let b = derive_pass_uv_transform(12345, 7, 1, 1.0, 0.0, true, Some(1));
         assert_eq!(a.rot_90 % 2, 0);
         assert_eq!(b.rot_90 % 2, 1);
         assert_eq!(
             a,
-            derive_pass_uv_transform(12345, 7, 0, 1.0, 0.0, true, true)
+            derive_pass_uv_transform(12345, 7, 0, 1.0, 0.0, true, Some(0))
         );
+    }
+
+    #[test]
+    fn soft_weave_passes_cross_at_a_right_angle_for_every_seed() {
+        let passes = resolve_texture_stack_passes(
+            "paper_laid_vertical",
+            None,
+            &TextureStackMode::SoftWeave,
+            2,
+            1.0,
+            0.0,
+            1.0,
+            BlendMode::Normal,
+        );
+        for seed in 0..32 {
+            let turns = [0, 1].map(|i| {
+                let p = &passes[i];
+                let xf = derive_texture_pattern(
+                    seed,
+                    3,
+                    i as u32,
+                    &p.texture_id,
+                    p.scale,
+                    p.rotation_deg,
+                    true,
+                    Some(0),
+                )
+                .xf;
+                i32::from(xf.rot_90) + (xf.angle_rad.to_degrees() / 90.0).round() as i32
+            });
+            assert_eq!((turns[1] - turns[0]).rem_euclid(2), 1, "seed {seed}");
+        }
     }
 
     #[test]
@@ -3264,7 +3617,7 @@ mod tests {
         let bw = 0.05_f32; // 5% of short edge = 50 pixels on ALL 4 sides!
 
         // At 45px from left edge (inside border) and 55px from left edge (inside photo):
-        let (left_in, _) = eval_procedural_border(
+        let left_in = eval_procedural_border(
             [45.0 / w as f32, 0.5],
             w,
             h,
@@ -3276,7 +3629,7 @@ mod tests {
             0.0,
             1,
         );
-        let (left_out, _) = eval_procedural_border(
+        let left_out = eval_procedural_border(
             [55.0 / w as f32, 0.5],
             w,
             h,
@@ -3289,7 +3642,7 @@ mod tests {
             1,
         );
         // At 45px from top edge (inside border) and 55px from top edge (inside photo):
-        let (top_in, _) = eval_procedural_border(
+        let top_in = eval_procedural_border(
             [0.5, 45.0 / h as f32],
             w,
             h,
@@ -3301,7 +3654,7 @@ mod tests {
             0.0,
             1,
         );
-        let (top_out, _) = eval_procedural_border(
+        let top_out = eval_procedural_border(
             [0.5, 55.0 / h as f32],
             w,
             h,
@@ -3313,8 +3666,8 @@ mod tests {
             0.0,
             1,
         );
-        assert!(left_in > 0.99 && left_out < 0.01);
-        assert!(top_in > 0.99 && top_out < 0.01);
+        assert!(left_in.coverage > 0.99 && left_out.coverage < 0.01);
+        assert!(top_in.coverage > 0.99 && top_out.coverage < 0.01);
     }
 
     #[test]

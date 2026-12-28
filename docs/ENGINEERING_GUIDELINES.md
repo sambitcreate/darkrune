@@ -96,6 +96,11 @@ The embedded MCP server runs on the user's workstation and handles untrusted/pro
 - **macOS `OnceLock` `CIContext` & CPU fast paths:**
   - Reuse a single `OnceLock`-cached `CIContext` in `crates/decode/src/raw.rs` rather than allocating a fresh Metal context per decode.
   - Keep `CompiledRecipe` bypass flags (`tones_active`, `contrast_active`) and the 4096-entry linear-to-sRGB LUT intact for fast multi-core `rayon` exports.
+- **Idle power (a window at rest draws nothing):**
+  - Never poll. Block (`accept`, channels) or ask for one wake at the time something is due. From `poll_app`, which runs on every frame, use `tx.wake_after_key` with a key from `crates/app/src/power.rs`: plain `wake_after` timers pile up when asked for again.
+  - Motion nobody is steering MUST end by itself (`Jiggle` settles after about 3 s) and stop at once when the window loses focus, is covered by a sheet, or Reduce Motion is on.
+  - The compositor reuses the finished photo, chrome and lighting while their inputs are unchanged (`crates/app/src/backdrop_cache.rs`). Anything new that changes those pixels MUST be part of `BackdropScalars`, `settings_key`, `photo_key` or `DevelopGpuResources::content_revision`, plus a line in `EDITS` in `crates/app/src/power_tests.rs`, which compares reused frames with cold renders.
+  - Run `scripts/measure_idle_power.py` after changing the compositor, animations, timers or background threads. It takes about a minute, opens a few scenes with `--scene`, and fails above 1 GPU ms/s or 5 CPU ms/s at rest, or when moving the pointer redraws the picture. Keep its windows visible: a covered window draws nothing, so those runs count as `UNSEEN`, not as a pass. `DARKRUNE_FRAME_STATS=1` logs which passes each frame ran.
 - **Cross-platform boundaries:**
   - `crates/core` MUST remain strictly UI- and GPU-agnostic (zero `wgpu`, `rune`, or AppKit dependencies).
   - Guard Apple-only accelerations (`CIRAWFilter`, `ImageIO`, `NSMenu`) behind `#[cfg(target_os = "macos")]` and keep pure-Rust fallbacks (`rawler`, `image`) compiling and passing tests.

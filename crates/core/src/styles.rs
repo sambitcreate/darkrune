@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ADVANCED_COLOR_SLICE_COUNT, CoreError, DevelopRecipe, HSL_BAND_COUNT,
+    ADVANCED_COLOR_SLICE_COUNT, CoreError, DevelopRecipe, HSL_BAND_COUNT, RECIPE_SCHEMA_VERSION,
+    creative::{TEXTURE_SCALE_SCHEMA_VERSION, migrate_legacy_texture_layers},
     patch::{RecipePatch, blend_recipes, recipe_to_sparse_patch},
     registry::{SCALAR_PARAMS, copy_recipe_groups},
     session::atomic_write_bytes,
@@ -29,7 +30,11 @@ const DEFAULT_STYLE_GROUPS: &[&str] = &[
 
 /// A user-created photographic Style persisted as clean, sparse JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct UserStyle {
+    /// [`RECIPE_SCHEMA_VERSION`] the patch was saved with. Files without it predate version 2.
+    #[serde(default)]
+    pub schema_version: u32,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -37,6 +42,25 @@ pub struct UserStyle {
     pub groups: Vec<String>,
     #[serde(default)]
     pub patch: RecipePatch,
+}
+
+impl Serialize for UserStyle {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for UserStyle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut style = Self::deserialize(deserializer)?;
+        if style.schema_version < TEXTURE_SCALE_SCHEMA_VERSION
+            && let Some(layers) = &mut style.patch.creative_layers
+        {
+            migrate_legacy_texture_layers(layers);
+        }
+        style.schema_version = style.schema_version.max(RECIPE_SCHEMA_VERSION);
+        Ok(style)
+    }
 }
 
 impl UserStyle {
@@ -66,6 +90,7 @@ impl UserStyle {
         let patch = recipe_to_sparse_patch(&filtered);
 
         Ok(Self {
+            schema_version: RECIPE_SCHEMA_VERSION,
             name: name.trim().to_owned(),
             description: description.into(),
             groups: effective_groups,

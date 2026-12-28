@@ -50,7 +50,7 @@ git add docs/assets/darkroom-*.png
 
 ## Note on Pinned `anomalyco/rune`
 
-Because Rune is currently pre-release and Cargo does not inherit `[patch.crates-io]` from dependencies, the workspace root `Cargo.toml` pins `rune`, `rune-kit`, `rune-theme-opencode`, and the 8 patched crates to the same `anomalyco/rune` git `rev`. If you bump the Rune revision, update all pinned entries together.
+Because Rune is currently pre-release, the workspace root `Cargo.toml` pins `rune`, `rune-kit`, `rune-light`, `rune-theme-opencode`, `rune-gpu` and `rune-wgsl-gpu` to the same `anomalyco/rune` git `rev`. Rune no longer uses the `wgpu` crate: its own `rune-gpu` keeps the same API, and the workspace aliases it as `wgpu`, so `wgpu::` paths in our code refer to `rune-gpu`. If you bump the Rune revision, update all pinned entries together.
 
 ## Submitting a Pull Request
 

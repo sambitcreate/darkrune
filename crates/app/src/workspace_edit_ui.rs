@@ -206,18 +206,14 @@ fn existing_cards_in_active_panel(s: &AppState) -> HashSet<ToolCardId> {
     }
 }
 
-fn close_add_tool_picker_tx(s: &mut AppState, tx: &mut rune::Tx) {
+fn close_add_tool_picker_tx(s: &mut AppState, _tx: &mut rune::Tx) {
     s.set_add_tool_picker_open(false);
-    if s.workspace.edit_mode && !rune::tooling::is_headless() {
-        tx.wake_after(std::time::Duration::from_millis(8));
-    }
+    s.workspace.jiggle.kick();
 }
 
-fn close_panel_editor_tx(s: &mut AppState, tx: &mut rune::Tx) {
+fn close_panel_editor_tx(s: &mut AppState, _tx: &mut rune::Tx) {
     s.close_panel_editor();
-    if s.workspace.edit_mode && !rune::tooling::is_headless() {
-        tx.wake_after(std::time::Duration::from_millis(8));
-    }
+    s.workspace.jiggle.kick();
 }
 
 fn two_col_section<T>(
@@ -368,12 +364,11 @@ fn add_tool_picker_modal(s: &AppState, k: &Kit, win_size: (f32, f32)) -> El {
             if added {
                 item = item.opacity(0.72);
             } else {
-                item = item
-                    .press_scale(0.98)
-                    .hover(theme.recessed_hover)
-                    .on_press_tx(move |s: &mut AppState, tx| {
+                item = item.press_scale(0.98).hover(theme.recessed_hover).on_press(
+                    move |s: &mut AppState, tx: &mut rune::Tx| {
                         s.add_tool_to_active_panel_tx(card, tx);
-                    });
+                    },
+                );
             }
             item
         });
@@ -463,7 +458,7 @@ fn add_tool_picker_modal(s: &AppState, k: &Kit, win_size: (f32, f32)) -> El {
                             ),
                     )
                     .child(trailing)
-                    .on_press_tx(move |s: &mut AppState, tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                         s.add_action_to_active_panel_tx(act.clone(), tx);
                     })
             })
@@ -532,7 +527,7 @@ fn add_tool_picker_modal(s: &AppState, k: &Kit, win_size: (f32, f32)) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .fill(scrim_bg)
-        .on_press_tx(close_add_tool_picker_tx)
+        .on_press(close_add_tool_picker_tx)
         .child(dialog)
         .mark(MARK_OVERLAY)
 }
@@ -655,7 +650,7 @@ fn panel_editor_modal(
                         .color(fg)
                         .truncate_fade(),
                 )
-                .on_press_tx(move |s: &mut AppState, tx| {
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }
@@ -765,7 +760,7 @@ fn panel_editor_modal(
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .fill(scrim_bg)
-        .on_press_tx(close_panel_editor_tx)
+        .on_press(close_panel_editor_tx)
         .child(dialog)
         .mark(MARK_OVERLAY)
 }

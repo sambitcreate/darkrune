@@ -295,7 +295,7 @@ pub(super) fn workflow_section(s: &AppState, theme: &StudioTheme) -> El {
                     })
                     .color(if on { theme.ink } else { theme.ink_muted }),
             )
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }
@@ -491,7 +491,7 @@ fn proof_margin_card(s: &AppState, theme: &StudioTheme, margin: ProofMargin) -> 
                         }),
                 ),
         )
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }

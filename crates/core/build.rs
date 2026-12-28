@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-/// Exact 14 built-in 512x512 seamless R8 grayscale texture tiles contracted with `assets/textures/`.
+/// Exact 14 built-in 1024x1024 seamless R8 grayscale texture tiles contracted with `assets/textures/`.
 const BUILTIN_TEXTURES: &[(&str, &str)] = &[
     ("paper_cotton_rag", "paper_cotton_rag.png"),
     ("paper_baryta_tooth", "paper_baryta_tooth.png"),

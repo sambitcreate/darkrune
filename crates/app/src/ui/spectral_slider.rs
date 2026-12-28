@@ -280,7 +280,7 @@ impl EyeOpacitySlider {
             );
 
         if let Some(cb) = self.on_toggle {
-            eye_btn = eye_btn.on_press_tx(move |s: &mut AppState, tx| {
+            eye_btn = eye_btn.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }

@@ -248,7 +248,7 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
                             k.c.text_faint
                         }),
                 )
-                .on_press_tx(move |s: &mut AppState, tx| {
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if let Some(target) = resolve_catalog_index(s, &star_path, idx) {
                         let cur = s.catalog.entries[target].meta.rating;
                         let next = if cur == star { 0 } else { star };
@@ -358,7 +358,7 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
         );
     }
     let r = r
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
                 s.switch_catalog_index_tx(target, tx);
             }

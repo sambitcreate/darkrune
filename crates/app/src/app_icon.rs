@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 #[cfg(target_os = "macos")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use rune::{El, Pixels, col, el, row, text};
 
@@ -227,6 +228,58 @@ pub fn sync_dock_icon_if_needed(variant: AppIconVariant) -> bool {
     }
 }
 
+/// Spaces out and limits attempts to set the Dock icon, however often the UI loop asks.
+#[derive(Debug, Default)]
+pub struct DockIconRetry {
+    failures: u8,
+    next: Option<Instant>,
+}
+
+impl DockIconRetry {
+    /// Tries `apply` if an attempt is due. Returns how long to wait before the next one, or `None`
+    /// when there is nothing left to do: it worked, or it failed 8 times over about 5 seconds, so
+    /// an icon AppKit refuses can't wake the app forever.
+    pub fn attempt(&mut self, now: Instant, apply: impl FnOnce() -> bool) -> Option<Duration> {
+        if self.failures > 0 {
+            let wait = self.next?.saturating_duration_since(now);
+            if !wait.is_zero() {
+                return Some(wait);
+            }
+        }
+        if apply() {
+            *self = Self::default();
+            return None;
+        }
+        self.failures += 1;
+        let delay = (self.failures < 8).then(|| Duration::from_millis(40 << (self.failures - 1)));
+        self.next = delay.map(|d| now + d);
+        delay
+    }
+}
+
+static DOCK_ICON_RETRY: std::sync::Mutex<DockIconRetry> = std::sync::Mutex::new(DockIconRetry {
+    failures: 0,
+    next: None,
+});
+
+/// Lets a new icon choice try again after earlier attempts gave up.
+pub fn reset_dock_icon_retries() {
+    if let Ok(mut retry) = DOCK_ICON_RETRY.lock() {
+        *retry = DockIconRetry::default();
+    }
+}
+
+/// [`sync_dock_icon_if_needed`] for the UI loop: wakes `tx` for another try while one is worth it.
+pub fn sync_dock_icon_or_retry(variant: AppIconVariant, tx: &mut rune::Tx) {
+    let wait = DOCK_ICON_RETRY
+        .lock()
+        .ok()
+        .and_then(|mut r| r.attempt(Instant::now(), || sync_dock_icon_if_needed(variant)));
+    if let Some(wait) = wait {
+        tx.wake_after_key(crate::power::WAKE_DOCK_ICON, wait);
+    }
+}
+
 /// Flushes the live macOS `NSDockTile` after window focus transitions so macOS Tahoe's Dock
 /// compositor never leaves a stale snapshot after background/foreground or power transitions.
 #[cfg(target_os = "macos")]
@@ -371,7 +424,7 @@ pub(crate) fn app_icon_card(s: &AppState, theme: &StudioTheme) -> El {
                     })
                     .color(if active { theme.ink } else { theme.ink_muted }),
             )
-            .on_press_tx(move |s: &mut AppState, tx| s.set_app_icon_tx(variant, tx));
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| s.set_app_icon_tx(variant, tx));
 
         let (stroke_w, stroke_col) = if active {
             active_option_border(theme)

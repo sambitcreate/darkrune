@@ -164,6 +164,7 @@ fn command_palette_navigation_and_enter_clamp_to_max_visible_results() {
     let mut extra = 0usize;
     while command_palette::all_commands(&s).len() <= command_palette::MAX_VISIBLE_RESULTS + 12 {
         s.user_styles.push(darkrune_core::UserStyle {
+            schema_version: darkrune_core::RECIPE_SCHEMA_VERSION,
             name: format!("Extra Look {extra:02}"),
             description: "Synthetic test style".to_owned(),
             groups: Vec::new(),
@@ -172,6 +173,7 @@ fn command_palette_navigation_and_enter_clamp_to_max_visible_results() {
         extra += 1;
     }
     s.user_styles.push(darkrune_core::UserStyle {
+        schema_version: darkrune_core::RECIPE_SCHEMA_VERSION,
         name: "zzclamp First".to_owned(),
         description: "First clamp probe".to_owned(),
         groups: Vec::new(),
@@ -181,6 +183,7 @@ fn command_palette_navigation_and_enter_clamp_to_max_visible_results() {
         },
     });
     s.user_styles.push(darkrune_core::UserStyle {
+        schema_version: darkrune_core::RECIPE_SCHEMA_VERSION,
         name: "zzclamp Second".to_owned(),
         description: "Second clamp probe".to_owned(),
         groups: Vec::new(),

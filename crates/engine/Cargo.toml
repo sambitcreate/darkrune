@@ -10,7 +10,8 @@ bytemuck.workspace = true
 half.workspace = true
 darkrune-core.workspace = true
 darkrune-decode.workspace = true
-wgpu = { workspace = true, features = ["wgsl"] }
+rune-wgsl-gpu.workspace = true
+wgpu = { workspace = true, features = ["wgsl-compiler"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-wgpu = { workspace = true, features = ["wgsl", "metal"] }
+wgpu = { workspace = true, features = ["wgsl-compiler", "metal-wgsl-compiler", "metal-backend"] }

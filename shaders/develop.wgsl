@@ -155,8 +155,26 @@ fn luma709(rgb: vec3<f32>) -> f32 {
     return dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// Photo texels covered by one rendered pixel (>= 1.0) and the matching mip level, set once per
+// fragment by the entry points. Zoomed-out views read prefiltered mips: no shimmer, less bandwidth.
+var<private> photo_footprint: f32 = 1.0;
+var<private> photo_lod: f32 = 0.0;
+
+// Trilinear mips are softer than a proper downscale; this keeps the fit view as crisp as an export.
+const PHOTO_LOD_BIAS: f32 = -0.6;
+
+fn set_photo_footprint(photo_px_per_render_px: f32) {
+    photo_footprint = max(photo_px_per_render_px, 1.0);
+    photo_lod = max(log2(photo_footprint) + PHOTO_LOD_BIAS, 0.0);
+}
+
 fn sample_photo(uv: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(photo_tex, photo_sampler, uv, 0.0).rgb;
+    return textureSampleLevel(photo_tex, photo_sampler, uv, photo_lod).rgb;
+}
+
+// Focus peaking always inspects the photo's own pixels.
+fn focus_tone(uv: vec2<f32>) -> f32 {
+    return sqrt(max(luma709(textureSampleLevel(photo_tex, photo_sampler, uv, 0.0).rgb), 0.0));
 }
 
 // Samples a developed pre-detail source pixel with lateral CA correction and spot healing
@@ -708,13 +726,13 @@ fn single_pixel_suppress(center: vec3<f32>, nb: array<vec3<f32>, 8>, amount: f32
 }
 
 // RAW highlight reconstruction (mirrors `detail_ext::highlight_reconstruct`).
-fn highlight_reconstruct(center: vec3<f32>, img_uv: vec2<f32>, texel: vec2<f32>, amount: f32) -> vec3<f32> {
+fn highlight_reconstruct(center: vec3<f32>, img_uv: vec2<f32>, amount: f32) -> vec3<f32> {
     let mc = vec3<f32>(1.0) - smoothstep(vec3<f32>(0.90), vec3<f32>(0.99), center);
     if min(mc.x, min(mc.y, mc.z)) >= 0.999 {
         return center;
     }
-    let hr = texel * 3.0;
-    let hd = texel * 2.0;
+    let hr = detail_tap(3.0);
+    let hd = detail_tap(2.0);
     var hoff = array<vec2<f32>, 8>(
         vec2<f32>(hr.x, 0.0),
         vec2<f32>(-hr.x, 0.0),
@@ -745,6 +763,15 @@ fn highlight_reconstruct(center: vec3<f32>, img_uv: vec2<f32>, texel: vec2<f32>,
 
 fn proxy_detail_scale() -> f32 {
     return select(1.0, clamp(u.recon_ext.w, 0.05, 1.0), u.recon_ext.w > 0.001);
+}
+
+// UV distance per axis of a detail tap `native_px` native pixels from the centre (mirrors
+// `detail_ext::detail_tap_offset`): below one rendered pixel, detail fades out quadratically.
+fn detail_tap(native_px: f32) -> vec2<f32> {
+    let d = native_px * proxy_detail_scale() / photo_footprint;
+    let full = min(native_px, 1.0);
+    let offset = select(d, d * d / full, d < full);
+    return offset * photo_footprint / max(u.dims.zw, vec2<f32>(1.0));
 }
 
 fn native_photo_dims() -> vec2<f32> {
@@ -790,7 +817,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
         return center_rgb;
     }
 
-    let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0)) * proxy_detail_scale();
+    let texel = detail_tap(1.0);
     var rgb = max(center_rgb, vec3<f32>(0.0));
 
     // Tight 4-tap cardinal samples (fetched only when NR, Structure, Purple Fringing, or 1px Sharpening is active)
@@ -815,7 +842,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
 
     // -1. RAW highlight reconstruction of clipped channels (ratio-preserving)
     if hl_recovery > 0.001 {
-        rgb = highlight_reconstruct(rgb, img_uv, texel, hl_recovery);
+        rgb = highlight_reconstruct(rgb, img_uv, hl_recovery);
     }
 
     // 0. NR Single Pixel: hot/dead impulse suppression (median of the 8 exact neighbours)
@@ -835,7 +862,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
 
     // 1. Edge-aware bilateral Chroma + Luma Noise Reduction
     if nr > 0.001 || nr_color > 0.001 {
-        let diag = texel * 1.25;
+        let diag = detail_tap(1.25);
         let d0 = max(sample_clean_source(img_uv + vec2<f32>(-diag.x, -diag.y)), vec3<f32>(0.0));
         let d1 = max(sample_clean_source(img_uv + vec2<f32>(diag.x, -diag.y)), vec3<f32>(0.0));
         let d2 = max(sample_clean_source(img_uv + vec2<f32>(-diag.x, diag.y)), vec3<f32>(0.0));
@@ -889,8 +916,9 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
 
     // 1b. Moire: chroma-only bilateral low-pass on high-frequency colour aliasing (luma untouched)
     if moire_amount > 0.001 {
-        let mr = texel * (2.0 + 6.0 * moire_pattern);
-        let md = mr * 0.70710678;
+        let moire_px = 2.0 + 6.0 * moire_pattern;
+        let mr = detail_tap(moire_px);
+        let md = detail_tap(moire_px * 0.70710678);
         var moff = array<vec2<f32>, 8>(
             vec2<f32>(mr.x, 0.0),
             vec2<f32>(-mr.x, 0.0),
@@ -922,8 +950,8 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
 
     // 2. Spatial Clarity (broad-radius local contrast with Natural / Punch / Neutral / Classic methods)
     if abs(clarity) > 0.001 {
-        let r1 = texel * 3.0;
-        let r2 = texel * 7.0;
+        let r1 = detail_tap(3.0);
+        let r2 = detail_tap(7.0);
         let b1 = sample_clean_source(img_uv + vec2<f32>(r1.x, 0.0))
             + sample_clean_source(img_uv + vec2<f32>(-r1.x, 0.0))
             + sample_clean_source(img_uv + vec2<f32>(0.0, r1.y))
@@ -971,7 +999,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
 
     // 3. Spatial Structure (fine-radius micro-contrast texture enhancement)
     if abs(structure) > 0.001 {
-        let rs = texel * 1.65;
+        let rs = detail_tap(1.65);
         let s_diag = max(sample_clean_source(img_uv + vec2<f32>(rs.x, rs.y)), vec3<f32>(0.0))
             + max(sample_clean_source(img_uv + vec2<f32>(-rs.x, rs.y)), vec3<f32>(0.0))
             + max(sample_clean_source(img_uv + vec2<f32>(rs.x, -rs.y)), vec3<f32>(0.0))
@@ -989,7 +1017,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
     if sharpen > 0.001 {
         var blur_tight = (n_up + n_dn + n_lt + n_rt) * 0.25;
         if abs(sharpen_radius - 1.0) > 0.01 {
-            let sr = texel * sharpen_radius;
+            let sr = detail_tap(sharpen_radius);
             let s_up = max(sample_clean_source(img_uv + vec2<f32>(0.0, -sr.y)), vec3<f32>(0.0));
             let s_dn = max(sample_clean_source(img_uv + vec2<f32>(0.0, sr.y)), vec3<f32>(0.0));
             let s_lt = max(sample_clean_source(img_uv + vec2<f32>(-sr.x, 0.0)), vec3<f32>(0.0));
@@ -1018,7 +1046,7 @@ fn apply_spatial_detail(center_rgb: vec3<f32>, img_uv: vec2<f32>, ori_uv: vec2<f
         let fine_amt = diffraction * 0.85 + sharp_falloff * radial * 1.10;
         let mid_amt = diffraction * 0.30 + sharp_falloff * radial * 0.55;
         if fine_amt > 1e-4 {
-            let t2 = texel * 2.0;
+            let t2 = detail_tap(2.0);
             let y_b1 = luma709((n_up + n_dn + n_lt + n_rt) * 0.25);
             let b2 = max(sample_clean_source(img_uv + vec2<f32>(-t2.x, -t2.y)), vec3<f32>(0.0))
                 + max(sample_clean_source(img_uv + vec2<f32>(t2.x, -t2.y)), vec3<f32>(0.0))
@@ -1124,78 +1152,171 @@ fn linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
     );
 }
 
-fn hash12(p: vec2<f32>) -> f32 {
-    var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+fn pcg_hash_u32(input: u32) -> u32 {
+    let state = input * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
 }
 
-fn value_noise_2d(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = p - i;
-    let w = f * f * (3.0 - 2.0 * f);
-    let a = hash12(i);
-    let b = hash12(i + vec2<f32>(1.0, 0.0));
-    let c = hash12(i + vec2<f32>(0.0, 1.0));
-    let d = hash12(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+// Isotropic grain noise mirroring crates/core/src/film_grain.rs: random planes on a rotated
+// triangular lattice, normalised to unit variance everywhere so that no lattice shows.
+const GRAIN_E0 = vec2<f32>(0.9553365, 0.2955202);
+const GRAIN_E1 = vec2<f32>(0.22174024, 0.9751058);
+const GRAIN_SLOPE: f32 = 1.5;
+
+// Lattice cells are hashed by one PCG round over a Weyl combination of the coordinates:
+// `pcg_hash_u32(cell_key(cell, seed))`. A neighbour's key is one addition away.
+const CELL_X: u32 = 0x9E3779B1u;
+const CELL_Y: u32 = 0x85EBCA77u;
+
+fn cell_key(cell: vec2<f32>, seed: u32) -> u32 {
+    let c = bitcast<vec2<u32>>(vec2<i32>(cell));
+    return c.x * CELL_X + c.y * CELL_Y + seed;
 }
 
-fn apply_film_grain(
-    rgb: vec3<f32>,
-    px: vec2<f32>,
-    grain: f32,
-    grain_type: u32,
-    grain_size: f32,
-) -> vec3<f32> {
-    let sz = clamp(grain_size, 0.0, 1.0);
-    let grain_luma = max(luma709(rgb), 1e-5);
-    let grain_t = clamp(grain_luma / (grain_luma + 0.18), 0.0, 1.0);
-    let mid_mask = 1.0 - abs(2.0 * grain_t - 1.0);
-    let base_n = (hash12(px) - 0.5) * 2.0;
+struct GrainLattice {
+    hash: vec3<u32>,
+    weight: vec3<f32>,
+    d0: vec2<f32>,
+    d1: vec2<f32>,
+    d2: vec2<f32>,
+}
 
-    var n = base_n;
-    var amp = 0.065;
-    var tone_w = 0.35 + 0.65 * mid_mask;
+fn grain_lattice(p: vec2<f32>, seed: u32) -> GrainLattice {
+    let st = vec2<f32>(
+        1.1259552 * p.x - 0.25604357 * p.y,
+        -0.34123734 * p.x + 1.1031276 * p.y,
+    );
+    let cell = floor(st);
+    let f = st - cell;
+    let key = cell_key(cell, seed);
 
+    let d = f.x * GRAIN_E0 + f.y * GRAIN_E1;
+    var g: GrainLattice;
+    g.d0 = d - GRAIN_E0;
+    g.d1 = d - GRAIN_E1;
+    var far = 0u;
+    var w = vec3<f32>(f.x, f.y, 1.0 - f.x - f.y);
+    g.d2 = d;
+    if f.x + f.y >= 1.0 {
+        far = CELL_X + CELL_Y;
+        w = vec3<f32>(1.0 - f.y, 1.0 - f.x, f.x + f.y - 1.0);
+        g.d2 = d - GRAIN_E0 - GRAIN_E1;
+    }
+    let r2 = vec3<f32>(dot(g.d0, g.d0), dot(g.d1, g.d1), dot(g.d2, g.d2));
+    g.weight = w * inverseSqrt(dot(w * w, vec3<f32>(1.0) + GRAIN_SLOPE * GRAIN_SLOPE * r2));
+    g.hash = vec3<u32>(
+        pcg_hash_u32(key + CELL_X),
+        pcg_hash_u32(key + CELL_Y),
+        pcg_hash_u32(key + far),
+    );
+    return g;
+}
+
+fn grain_uniforms(h: u32) -> vec3<f32> {
+    let bits = vec3<u32>(h, h >> 10u, h >> 20u) & vec3<u32>(1023u);
+    return vec3<f32>(bits) * (2.0 * 1.7320508 / 1023.0) - vec3<f32>(1.7320508);
+}
+
+fn grain_plane(h: u32, d: vec2<f32>) -> f32 {
+    let r = grain_uniforms(h);
+    return r.x + GRAIN_SLOPE * dot(r.yz, d);
+}
+
+fn grain_noise(p: vec2<f32>, seed: u32) -> f32 {
+    let g = grain_lattice(p, seed);
+    return dot(
+        g.weight,
+        vec3<f32>(grain_plane(g.hash.x, g.d0), grain_plane(g.hash.y, g.d1), grain_plane(g.hash.z, g.d2)),
+    );
+}
+
+// Two noise octaves for a grain at a given pixel size (`GrainOctaves` in film_grain.rs).
+struct GrainOctaves {
+    frequency: f32,
+    seed: u32,
+    fine_weight: f32,
+    coarse_weight: f32,
+    gain: f32,
+    resolved: f32,
+}
+
+fn grain_octaves(cell: f32, coarse_variance: f32, footprint: f32, seed: u32) -> GrainOctaves {
+    let lod = min(log2(max(1.25 * footprint / cell, 1.0)), 16.0);
+    let level = floor(lod);
+    let fade = lod - level;
+    let start = select(0.0, coarse_variance, level < 0.5);
+    let coarse = start + (1.0 - start) * fade;
+    let ratio = footprint / (1.08 * cell);
+    let r2 = ratio * ratio;
+    var o: GrainOctaves;
+    o.frequency = 1.0 / (cell * f32(1u << u32(level)));
+    o.seed = seed + u32(level) * 0x9E3779B9u;
+    o.fine_weight = sqrt(1.0 - coarse);
+    o.coarse_weight = sqrt(coarse);
+    o.gain = sqrt((1.0 - coarse_variance) / (1.0 + r2) + coarse_variance / (1.0 + 0.25 * r2));
+    o.resolved = 1.0 - min(lod, 1.0);
+    return o;
+}
+
+fn grain_sample(o: GrainOctaves, p: vec2<f32>) -> f32 {
+    var n = 0.0;
+    // One loop body instead of two inlined copies keeps the shader's register use low.
+    for (var k: u32 = 0u; k < 2u; k = k + 1u) {
+        let coarse = k == 1u;
+        let weight = select(o.fine_weight, o.coarse_weight, coarse);
+        if weight > 1e-3 {
+            let q = p * (o.frequency * select(1.0, 0.5, coarse));
+            n += weight * grain_noise(q, o.seed + k * 0x9E3779B9u);
+        }
+    }
+    return n;
+}
+
+// How many output pixels the photo's full (uncropped) short edge covers; set by the entry points.
+var<private> g_photo_short_px: f32 = 4000.0;
+
+// Film grain anchored to the photo (`FilmGrain` in film_grain.rs): `p` is in units of the photo's
+// short edge, so grain keeps its size at every zoom, crop and megapixel count.
+fn apply_film_grain(rgb: vec3<f32>, p: vec2<f32>, amount: f32, grain_type: u32, grain_size: f32) -> vec3<f32> {
+    // size, clumping, hardness, skew
+    var shape = vec4<f32>(1.0, 0.20, 0.0, 0.0);
+    // norm, strength, reach
+    var level = vec3<f32>(1.0, 0.178, 0.0);
     if grain_type == 1u {
         // SilverRich
-        let c_n = (hash12(floor(px / (1.0 + sz * 2.5)) + vec2<f32>(17.0, 31.0)) - 0.5) * 2.0;
-        let m = mix(base_n, c_n, 0.35 + sz * 0.50);
-        n = sign(m) * pow(max(abs(m), 1e-6), 0.85);
-        amp = 0.085;
-        tone_w = 0.45 + 0.55 * mid_mask;
+        shape = vec4<f32>(1.15, 0.40, 0.3, 0.10);
+        level = vec3<f32>(1.269, 0.211, 0.2);
     } else if grain_type == 2u {
         // Soft
-        let sn = (value_noise_2d(px / (1.2 + sz * 2.8) + vec2<f32>(5.0, 11.0)) - 0.5) * 2.0;
-        n = mix(sn, base_n, 0.25);
-        amp = 0.060;
-        tone_w = 0.30 + 0.70 * mid_mask;
+        shape = vec4<f32>(1.6, 0.55, 0.0, 0.0);
+        level = vec3<f32>(1.0, 0.111, 0.0);
     } else if grain_type == 3u {
         // Cubic
-        let cn = (hash12(floor(px / (1.25 + sz * 2.75)) + vec2<f32>(41.0, 73.0)) - 0.5) * 2.0;
-        n = mix(base_n, cn, 0.55 + sz * 0.35);
-        amp = 0.095;
-        tone_w = 0.40 + 0.60 * mid_mask;
+        shape = vec4<f32>(1.4, 0.50, 1.0, 0.08);
+        level = vec3<f32>(1.66, 0.228, 0.1);
     } else if grain_type == 4u {
         // Tabular
-        let tn = (value_noise_2d(px / (1.0 + sz * 1.6) + vec2<f32>(23.0, 19.0)) - 0.5) * 2.0;
-        n = mix(base_n, tn, 0.30 + sz * 0.35);
-        amp = 0.070;
-        tone_w = 0.25 + 0.75 * mid_mask;
+        shape = vec4<f32>(0.8, 0.0, 0.5, 0.0);
+        level = vec3<f32>(1.41, 0.144, 0.0);
     } else if grain_type == 5u {
         // Harsh
-        let hn = (hash12(floor(px / (1.4 + sz * 3.1)) + vec2<f32>(97.0, 53.0)) - 0.5) * 2.0;
-        n = clamp(mix(base_n, hn, 0.60 + sz * 0.35) * 1.35, -1.0, 1.0);
-        amp = 0.125;
-        tone_w = 0.55 + 0.45 * mid_mask;
-    } else {
-        // Fine (default)
-        let c_n = (hash12(floor(px / (1.0 + sz * 2.5)) + vec2<f32>(17.0, 31.0)) - 0.5) * 2.0;
-        n = mix(base_n, c_n, sz * 0.45);
+        shape = vec4<f32>(1.6, 0.35, 0.8, 0.12);
+        level = vec3<f32>(1.54, 0.400, 0.5);
     }
 
-    return max(rgb + vec3<f32>(n * grain * amp * tone_w), vec3<f32>(0.0));
+    let luma = max(luma709(rgb), 0.0);
+    let t = luma / (luma + 0.18);
+    let mid = sqrt(max(4.0 * t * (1.0 - t), 0.0));
+    let tone = 4.0 * (1.0 - t) * (1.0 - t) * (mid + (1.0 - mid) * level.z);
+
+    let cell = (1.2 + 2.6 * clamp(grain_size, 0.0, 1.0)) * shape.x;
+    let octaves = grain_octaves(cell, shape.y, 4000.0 / max(g_photo_short_px, 1.0), 0x51F15EEDu);
+    var n = grain_sample(octaves, p * 4000.0);
+    // Firm, skewed specks while grains are resolved; averages of many grains are Gaussian.
+    let speck = level.x * (n / sqrt(1.0 + shape.z * n * n) - shape.w * (n * n - 1.0));
+    n = mix(n, speck, octaves.resolved);
+    return rgb * exp(n * amount * level.y * octaves.gain * tone);
 }
 
 fn apply_keystone_uv(ori_uv: vec2<f32>) -> vec2<f32> {
@@ -1673,7 +1794,7 @@ fn apply_develop_hdr(
         var local_mid_ratio = 1.0;
         var local_hp_rel = 0.0;
         if need_local_detail {
-            let texel = vec2<f32>(1.0 / max(u.dims.z, 1.0), 1.0 / max(u.dims.w, 1.0)) * proxy_detail_scale();
+            let texel = detail_tap(1.0);
             let y_src = max(luma709(src_rgb), 1e-5);
             let y_tight = 0.25 * (
                 luma709(sample_clean_source(img_uv - vec2<f32>(0.0, texel.y)))
@@ -1681,7 +1802,7 @@ fn apply_develop_hdr(
                 + luma709(sample_clean_source(img_uv - vec2<f32>(texel.x, 0.0)))
                 + luma709(sample_clean_source(img_uv + vec2<f32>(texel.x, 0.0)))
             );
-            let d2 = texel * 2.5;
+            let d2 = detail_tap(2.5);
             let y_mid = 0.25 * (
                 luma709(sample_clean_source(img_uv + vec2<f32>(-d2.x, -d2.y)))
                 + luma709(sample_clean_source(img_uv + vec2<f32>(d2.x, -d2.y)))
@@ -1734,11 +1855,12 @@ fn apply_develop_hdr(
         rgb *= vig_gain;
     }
 
-    // 12. Photographic Film Grain (6 emulsion profiles + Granularity; anchored to native photo dims)
+    // 12. Photographic Film Grain (6 emulsion profiles + Granularity; anchored to the photo frame)
     if grain > 0.001 {
         let grain_type = u32(round(u.style_modes.y));
+        let img_dims = native_photo_dims();
         let grain_size = u.style_modes.z;
-        rgb = apply_film_grain(rgb, floor(img_uv * native_photo_dims()), grain, grain_type, grain_size);
+        rgb = apply_film_grain(rgb, img_uv * img_dims / min(img_dims.x, img_dims.y), grain, grain_type, grain_size);
     }
 
     if view_range >= 0 && view_range <= 4 {
@@ -1785,6 +1907,11 @@ fn fs_develop_hdr(in: VsOut) -> @location(0) vec4<f32> {
     );
     let crop_mode = u.overlay_flags.z > 0.5;
     let frame_uv = in.slot_uv;
+    // `slot_uv` spans the target, so its derivative is one target pixel.
+    set_photo_footprint(select(ori_w * crop.z, ori_w, crop_mode) * abs(dpdx(in.slot_uv.x)));
+    // The target spans the active frame, so one texel is `dpdx` of its UV.
+    let target_w = 1.0 / max(abs(dpdx(frame_uv.x)), 1e-6);
+    g_photo_short_px = min(img_w, img_h) * target_w / max(select(ori_w * crop.z, ori_w, crop_mode), 1.0);
     let ori_uv = select(crop.xy + frame_uv * crop.zw, frame_uv, crop_mode);
     let raw_img_uv = oriented_to_source_uv(ori_uv, ori_w, ori_h);
     let hide_zoom = clamp(u.optics_ext.z, 0.25, 1.0);
@@ -2054,6 +2181,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let p_rot = vec2<f32>(p_slot.x * cs - p_slot.y * sn, p_slot.x * sn + p_slot.y * cs);
     let frame_px_size = vec2<f32>(fitted_w, fitted_h) * zoom;
     let frame_uv = p_rot / frame_px_size + vec2<f32>(0.5);
+    g_photo_short_px = min(img_w, img_h) * frame_px_size.x / frame_w;
+    if in_loupe {
+        g_photo_short_px *= max(u.loupe_params.z, 1.25);
+    }
+
+    let magnify = select(1.0, max(u.loupe_params.z, 1.25), in_loupe);
+    set_photo_footprint(frame_w / max(frame_px_size.x * magnify, 1e-3));
 
     var out_linear = matte_linear;
 
@@ -2126,11 +2260,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             // Focus Mask overlay (fast 4-tap Sobel/Laplacian acutance — zero cost when off)
             if u.overlay_flags.y > 0.5 {
                 let texel = vec2<f32>(1.0 / img_w, 1.0 / img_h);
-                let l_c = sqrt(max(luma709(src), 0.0));
-                let l_l = sqrt(max(luma709(sample_photo(img_uv - vec2<f32>(texel.x, 0.0))), 0.0));
-                let l_r = sqrt(max(luma709(sample_photo(img_uv + vec2<f32>(texel.x, 0.0))), 0.0));
-                let l_u = sqrt(max(luma709(sample_photo(img_uv - vec2<f32>(0.0, texel.y))), 0.0));
-                let l_d = sqrt(max(luma709(sample_photo(img_uv + vec2<f32>(0.0, texel.y))), 0.0));
+                let l_c = focus_tone(img_uv);
+                let l_l = focus_tone(img_uv - vec2<f32>(texel.x, 0.0));
+                let l_r = focus_tone(img_uv + vec2<f32>(texel.x, 0.0));
+                let l_u = focus_tone(img_uv - vec2<f32>(0.0, texel.y));
+                let l_d = focus_tone(img_uv + vec2<f32>(0.0, texel.y));
                 let gx = l_r - l_l;
                 let gy = l_d - l_u;
                 let lap = abs(4.0 * l_c - (l_l + l_r + l_u + l_d));

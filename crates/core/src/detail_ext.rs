@@ -24,6 +24,20 @@ pub fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Offset in rendered pixels of a spatial-detail tap `native_px` native pixels from the centre,
+/// when one native pixel covers `scale` (0..=1) rendered pixels.
+///
+/// Interpolating towards a neighbour closer than one pixel answers linearly with distance, while
+/// the detail left after downscaling falls off quadratically. Squaring the sub-pixel part makes
+/// sharpening, structure and noise reduction fade out in small renders exactly as they do when
+/// the full-size result is scaled down.
+#[inline]
+pub fn detail_tap_offset(native_px: f32, scale: f32) -> f32 {
+    let d = native_px * scale;
+    let full = native_px.min(1.0);
+    if d < full { d * d / full } else { d }
+}
+
 #[inline]
 fn luma709(rgb: [f32; 3]) -> f32 {
     0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]

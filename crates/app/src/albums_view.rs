@@ -237,8 +237,8 @@ fn facet_row(k: &Kit, title: &'static str, entries: Vec<(String, usize, AlbumRul
         let label = format!("{value} · {count}");
         let filter_label = format!("{title}: {value}");
         wrap = wrap.child(
-            chip(k, format!("facet-{title}-{i}"), label, false).on_press_tx(
-                move |s: &mut AppState, tx| {
+            chip(k, format!("facet-{title}-{i}"), label, false).on_press(
+                move |s: &mut AppState, tx: &mut rune::Tx| {
                     apply_rule_tx(s, filter_label.clone(), rule.clone(), tx);
                 },
             ),
@@ -266,13 +266,13 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
             "All photos".to_owned(),
             active_label.is_none(),
         )
-        .on_press_tx(|s: &mut AppState, tx| set_album_filter_tx(s, None, tx)),
+        .on_press(|s: &mut AppState, tx: &mut rune::Tx| set_album_filter_tx(s, None, tx)),
     );
     for (idx, album) in s.albums.albums.iter().enumerate() {
         let active = active_label.as_deref() == Some(album.name.as_str());
         list = list.child(
             chip(k, format!("album-{idx}"), album.name.clone(), active)
-                .on_press_tx(move |s: &mut AppState, tx| apply_album_tx(s, idx, tx)),
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| apply_album_tx(s, idx, tx)),
         );
     }
     card = card.child(list);

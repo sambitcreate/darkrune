@@ -13,7 +13,7 @@ use crate::tokens::{border, radius, size, space, ty};
 use crate::ui::card::{ICON_EDIT_PENCIL, ICON_MINUS, ICON_PLUS, studio_hairline};
 use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_RAIL_TILE};
 use crate::ui::theme::StudioTheme;
-use crate::workspace_state::{jiggle_pose, jiggle_seed};
+use crate::workspace_state::{Jiggle, jiggle_seed};
 
 /// Canonical width of the docked vertical inspector icon rail (points).
 pub const VERTICAL_RAIL_W: f32 = 54.0;
@@ -69,7 +69,7 @@ pub struct VerticalIconRail<T: Clone + PartialEq + 'static> {
     width: f32,
     dock_side: InspectorSide,
     edit_mode: bool,
-    jiggle_time: f64,
+    jiggle: Jiggle,
     show_edit_toggle: bool,
     on_select: Option<RailSelectCallback<T>>,
 }
@@ -83,7 +83,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
             width: VERTICAL_RAIL_W,
             dock_side: InspectorSide::Left,
             edit_mode: false,
-            jiggle_time: 0.0,
+            jiggle: Jiggle::default(),
             show_edit_toggle: true,
             on_select: None,
         }
@@ -99,9 +99,9 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
         self
     }
 
-    pub fn edit_mode(mut self, enabled: bool, jiggle_time: f64) -> Self {
+    pub fn edit_mode(mut self, enabled: bool, jiggle: Jiggle) -> Self {
         self.edit_mode = enabled;
-        self.jiggle_time = jiggle_time;
+        self.jiggle = jiggle;
         self
     }
 
@@ -225,7 +225,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
 
             if let Some(cb) = self.on_select.clone() {
                 let val = item.value;
-                tile = tile.on_press_tx(move |s: &mut AppState, tx| {
+                tile = tile.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }
@@ -260,7 +260,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                             .color(theme.ink_muted)
                             .a11y_hidden(),
                     )
-                    .on_press_tx(move |s: &mut AppState, tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                         s.open_edit_panel_editor_tx(&edit_id, tx);
                     });
                 let del_btn = row()
@@ -281,7 +281,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                     .border(border::HAIRLINE, theme.danger.alpha(0.42))
                     .mark(MARK_CONTROL)
                     .child(icon(&ICON_MINUS, 9.5).color(theme.danger).a11y_hidden())
-                    .on_press_tx(move |s: &mut AppState, tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                         s.delete_custom_panel_tx(&del_id, tx);
                     });
 
@@ -295,14 +295,10 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                 tile
             };
 
-            if self.edit_mode && self.jiggle_time > 0.0 {
-                let pose = jiggle_pose(
-                    self.jiggle_time,
-                    jiggle_seed(&format!("rail-{slug}")),
-                    1.35,
-                    0.45,
-                    0.25,
-                );
+            if self.edit_mode {
+                let pose = self
+                    .jiggle
+                    .pose(jiggle_seed(&format!("rail-{slug}")), 1.35, 0.45, 0.25);
                 if pose.angle_rad.abs() > 1e-6 || pose.dx.abs() > 1e-6 || pose.dy.abs() > 1e-6 {
                     entry = entry
                         .origin(0.5, 0.5)
@@ -337,7 +333,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                 .mark(MARK_CONTROL)
                 .child(icon(&ICON_PLUS, 13.0).color(theme.accent).a11y_hidden())
                 .child(text("New").font(label_font).color(theme.accent))
-                .on_press_tx(|s: &mut AppState, tx| {
+                .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }
@@ -419,7 +415,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                             theme.ink_muted
                         }),
                 )
-                .on_press_tx(|s: &mut AppState, tx| {
+                .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                     s.toggle_workspace_edit_mode_tx(tx);
                 });
 

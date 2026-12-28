@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 homepage = "https://darkrune.app"
@@ -28,13 +28,17 @@ darkrune-engine = { path = "crates/engine" }
 darkrune-mcp = { path = "crates/mcp" }
 
 # Rune by Anomaly (pinned dev revision)
-rune = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39", default-features = false, features = ["accessibility", "dbus", "native-file-dialog", "svg", "tooling"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
-rune-light = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["a11y-tree", "aat", "accessibility", "animated", "animated-icons", "app-drag", "autohint", "cpu-boot", "css-grid", "dbus", "desktop-shell", "headless", "icons", "jpeg", "json", "layer-effects", "macos-standard-menus", "native-file-dialog", "partial-damage", "png", "retained-paint", "svg", "svg-raster", "text-edit", "text-full", "text-selection", "tooling", "tt-hinting", "uber-shaders", "virtual-list", "wayland-csd-frame", "wayland-csd-title", "wgsl-compiler", "x11"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-light = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 
 # GPU & Imaging dependencies aligned with Rune's workspace
-wgpu = { version = "~30.0.1", default-features = false }
+# Rune retired wgpu for its own `rune-gpu` backends, which keep the wgpu API. The alias keeps
+# `wgpu::` paths in our code on exactly the device types Rune hands to the compositor.
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false }
+# Runtime WGSL compiler for our own shaders; rune-gpu no longer registers one by itself.
+rune-wgsl-gpu = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 bytemuck = { version = "1.25", features = ["derive"] }
 half = { version = "2", features = ["bytemuck"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
@@ -43,20 +47,8 @@ serde_json = "1"
 # macOS AppKit bridge for the Sparkle updater & Dock icon (same versions Rune uses)
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSBitmapImageRep", "NSDockTile", "NSImage", "NSImageRep", "NSResponder", "NSRunningApplication", "NSView"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSGeometry", "NSString", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSGeometry", "NSProcessInfo", "NSString", "objc2-core-foundation"] }
 thiserror = "2"
-
-# Required by anomalyco/rune: Cargo does not inherit [patch.crates-io] from dependencies.
-# Keep every patch pinned to the exact same Rune rev above.
-[patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "0d2cad27f83747120156c8406f6ecfd2a018bd39" }
 
 [profile.dev]
 debug = "line-tables-only"
@@ -72,9 +64,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.rune-image]
-opt-level = 3
-
-[profile.dev.package.parley_engine]
 opt-level = 3
 
 [profile.dev.package.image]

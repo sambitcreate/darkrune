@@ -227,7 +227,7 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
                 && let Some(cb) = self.on_select.clone()
             {
                 let val = seg.value;
-                seg_el = seg_el.on_press_tx(move |s: &mut AppState, tx| {
+                seg_el = seg_el.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }

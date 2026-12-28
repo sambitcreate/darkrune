@@ -528,12 +528,17 @@ pub struct DevelopGpuResources {
     bind_group: Option<wgpu::BindGroup>,
     uploaded_generation: u64,
     uploaded_size: [u32; 2],
+    /// Bumped by every upload that changes what [`Self::draw`] samples (see [`Self::content_revision`]).
+    content_revision: u64,
     creative: Option<creative_gpu::CreativeGpuState>,
     creative_active: bool,
 }
 
 impl DevelopGpuResources {
     pub fn new(device: &wgpu::Device) -> Self {
+        // Our shaders ship as WGSL, so the native backends need the runtime compiler installed
+        // before the first module is created (idempotent; later modules reuse it).
+        rune_wgsl_gpu::install();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("darkrune develop.wgsl"),
             source: wgpu::ShaderSource::Wgsl(DEVELOP_WGSL.into()),
@@ -701,6 +706,7 @@ impl DevelopGpuResources {
             bind_group: None,
             uploaded_generation: 0,
             uploaded_size: [1, 1],
+            content_revision: 0,
             creative: None,
             creative_active: false,
         }
@@ -741,6 +747,13 @@ impl DevelopGpuResources {
         let lut_f16 = recipe.curves.bake_curve_lut_f16();
         self.write_curve_lut_f16(queue, &lut_f16);
         self.uploaded_curves = Some(recipe.curves.clone());
+        self.content_revision += 1;
+    }
+
+    /// Counts uploads of the photograph, tone curves, adjustment-layer masks and camera profile.
+    /// Two draws with equal uniforms, creative layers and revision produce the same pixels.
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
     }
 
     fn active_layer_mask_atlas_view(&self) -> &wgpu::TextureView {
@@ -893,6 +906,7 @@ impl DevelopGpuResources {
             }
         }
         self.uploaded_layer_masks = Some(slice.iter().map(|l| l.masks.clone()).collect());
+        self.content_revision += 1;
     }
 
     fn write_profile_lut_3d(&self, queue: &wgpu::Queue, lut: &ProfileLut3D) {
@@ -983,6 +997,7 @@ impl DevelopGpuResources {
             self.write_profile_lut_3d(queue, &identity);
         }
         self.uploaded_profile_lut = Some((canonical, lut));
+        self.content_revision += 1;
         active
     }
 
@@ -1014,6 +1029,7 @@ impl DevelopGpuResources {
             return;
         }
 
+        let mip_count = photo_mip_level_count(image.width, image.height);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("darkrune photo rgba16f"),
             size: wgpu::Extent3d {
@@ -1021,11 +1037,13 @@ impl DevelopGpuResources {
                 height: image.height,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: mip_count,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
 
@@ -1049,12 +1067,26 @@ impl DevelopGpuResources {
             },
         );
 
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // A fitted viewer covers several photo texels per pixel; mips keep it free of shimmer and
+        // let fine detail fade as it does in a downscaled export.
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("darkrune photo mips"),
+        });
+        let has_mips = wgpu::generate_mipmaps(device, &mut encoder, &texture)
+            .inspect_err(|err| eprintln!("photo mipmaps unavailable: {err}"))
+            .is_ok();
+        queue.submit([encoder.finish()]);
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            mip_level_count: (!has_mips).then_some(1),
+            ..Default::default()
+        });
         self.photo_texture = Some(texture);
         self.photo_view = Some(view);
         self.rebuild_develop_bind_group();
         self.uploaded_generation = generation;
         self.uploaded_size = [image.width, image.height];
+        self.content_revision += 1;
     }
 
     pub fn image_size(&self) -> [u32; 2] {
@@ -1082,6 +1114,19 @@ impl DevelopGpuResources {
         released
     }
 
+    /// How often Pass 1 (develop) and Pass 2 (optics) actually ran.
+    #[cfg(test)]
+    pub(crate) fn creative_pass_runs(&self) -> [u32; 2] {
+        self.creative.as_ref().map_or([0, 0], |c| c.pass_runs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resident_textures(&self) -> Vec<&str> {
+        self.creative
+            .as_ref()
+            .map_or_else(Vec::new, creative_gpu::CreativeGpuState::resident_tiles)
+    }
+
     #[cfg(test)]
     pub(crate) fn has_creative_offscreen_vram(&self) -> bool {
         self.creative
@@ -1095,7 +1140,7 @@ impl DevelopGpuResources {
     }
 
     /// Prepares the multi-pass Creative Layer GPU pipeline (Pass 1 cached base HDR develop +
-    /// conditional Pass 2 5-level Karis spatial pyramid & linear optics + Pass 3 storage buffer).
+    /// conditional Pass 2 spatial pyramid & linear optics + Pass 3 storage buffer).
     ///
     /// Zero-cost bypass: when `recipe.creative_layers` has zero enabled layers, disables the
     /// multi-pass path immediately so [`Self::draw`] stays on the single-pass `develop.wgsl` path.
@@ -1206,6 +1251,11 @@ impl DevelopGpuResources {
     }
 }
 
+/// Mip levels of the photo texture: enough for a 6000 px proxy in a 200 px viewer.
+fn photo_mip_level_count(width: u32, height: u32) -> u32 {
+    (width.max(height).max(1).ilog2() + 1).min(6)
+}
+
 fn slice_has_spatial_adj_masks(slice: &[AdjustmentLayer]) -> bool {
     slice.iter().any(|layer| {
         layer
@@ -1216,7 +1266,15 @@ fn slice_has_spatial_adj_masks(slice: &[AdjustmentLayer]) -> bool {
 }
 
 #[cfg(test)]
+mod optics_tests;
+
+#[cfg(test)]
 mod parity_ext_tests;
+#[cfg(test)]
+mod texture_parity_tests;
+
+#[cfg(test)]
+mod procedural_tests;
 
 #[cfg(test)]
 mod soft_proof_tests;
@@ -2154,8 +2212,6 @@ mod tests {
         }
 
         // Step 12 post-vignette film grain parity across all 6 Capture One GrainType profiles + grain_size.
-        // Chaotic `fract()` in `hash12` can flip across an integer boundary on ~0.1% of coordinates due to
-        // GPU vs CPU FMA rounding; verify >=99% exact (<2e-3) pixel parity across the frame.
         for grain_type in GrainType::ALL {
             let grain_recipe = DevelopRecipe {
                 exposure: 1.0,
@@ -2195,7 +2251,7 @@ mod tests {
                 }
             }
             assert!(
-                exact_px * 100 >= total_px * 99,
+                exact_px == total_px,
                 "GPU vs CPU grain parity too low for {grain_type:?}: {exact_px}/{total_px} pixels within 2e-3"
             );
         }

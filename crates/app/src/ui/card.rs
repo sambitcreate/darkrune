@@ -10,9 +10,7 @@ use crate::state::AppState;
 use crate::tokens::{border, radius, size, space, ty};
 use crate::ui::lighting::{MARK_CARD, MARK_CONTROL, MARK_FLAT};
 use crate::ui::theme::StudioTheme;
-use crate::workspace_state::{
-    ActiveInspectorPanel, JigglePose, WorkspaceDragTarget, jiggle_pose, jiggle_seed,
-};
+use crate::workspace_state::{ActiveInspectorPanel, JigglePose, WorkspaceDragTarget, jiggle_seed};
 
 /// 6-dot `⋮⋮` vertical drag grip icon for reorderable workspace cards & toolbar items.
 pub static ICON_DRAG_GRIP: Icon = Icon {
@@ -67,7 +65,7 @@ pub fn studio_card_padded(theme: &StudioTheme, key: impl Into<String>, pad: f32)
     theme
         .apply_card_surface(
             col()
-                .key(key)
+                .key(Into::<String>::into(key))
                 .w_full()
                 .gap(space::CARD_HEADER_GAP)
                 .padding(pad),
@@ -110,7 +108,7 @@ fn studio_text_field_sized(theme: &StudioTheme, key: impl Into<String>, height: 
     theme
         .apply_recessed_field(
             row()
-                .key(key)
+                .key(Into::<String>::into(key))
                 .role("textbox")
                 .w_full()
                 .h(height)
@@ -168,7 +166,7 @@ pub fn collapsible_studio_card(
         );
     }
 
-    let toggle = toggle.on_press_tx(move |s: &mut AppState, tx| {
+    let toggle = toggle.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
         if s.appearance.haptics {
             tx.haptic(Haptic::Selection);
         }
@@ -252,7 +250,7 @@ pub fn studio_disclosure_row(
 
     let emphasized = is_open || modified_count > 0;
     let base = row()
-        .key(key)
+        .key(Into::<String>::into(key))
         .role("button")
         .label(format!("Toggle {label}"))
         .expanded(is_open)
@@ -280,7 +278,7 @@ pub fn studio_disclosure_row(
             ),
         )
         .child(right_el)
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }
@@ -317,13 +315,9 @@ pub fn editable_tool_card(
     let pose = if is_dragged {
         JigglePose::default()
     } else {
-        jiggle_pose(
-            s.workspace.jiggle_time,
-            jiggle_seed(&item_id),
-            0.35,
-            0.85,
-            0.35,
-        )
+        s.workspace
+            .jiggle
+            .pose(jiggle_seed(&item_id), 0.35, 0.85, 0.35)
     };
     let has_jiggle = pose.angle_rad.abs() > 1e-6 || pose.dx.abs() > 1e-6 || pose.dy.abs() > 1e-6;
     let icon_wobble = if has_jiggle {
@@ -444,8 +438,8 @@ pub fn editable_tool_card(
                     .a11y_hidden(),
             );
         if enabled {
-            b = b.hover(theme.recessed_hover).press_scale(0.94).on_press_tx(
-                move |s: &mut AppState, tx| {
+            b = b.hover(theme.recessed_hover).press_scale(0.94).on_press(
+                move |s: &mut AppState, tx: &mut rune::Tx| {
                     s.move_active_panel_item_tx(index, target, tx);
                 },
             );
@@ -476,7 +470,7 @@ pub fn editable_tool_card(
         .border(border::HAIRLINE, theme.danger.alpha(0.42))
         .mark(MARK_CONTROL)
         .child(minus_ic)
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             s.remove_active_panel_item_tx(index, tx);
         });
 

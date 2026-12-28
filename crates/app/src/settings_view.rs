@@ -203,7 +203,7 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                         ),
                 )
                 .child(StudioKeycap::new("Esc").compact(true).build(theme))
-                .on_press_tx(|s: &mut AppState, tx| {
+                .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }
@@ -383,17 +383,18 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                 btn = btn.child(sliding_pill);
             }
 
-            btn.child(content).on_press_tx(move |s: &mut AppState, tx| {
-                if s.appearance.haptics {
-                    tx.haptic(Haptic::Selection);
-                }
-                s.settings_section = sec;
-                if sec != SettingsSection::Shortcuts {
-                    s.recording_shortcut = None;
-                    s.recording_shortcut_error = None;
-                }
-                s.dismiss_hovered_info();
-            })
+            btn.child(content)
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                    if s.appearance.haptics {
+                        tx.haptic(Haptic::Selection);
+                    }
+                    s.settings_section = sec;
+                    if sec != SettingsSection::Shortcuts {
+                        s.recording_shortcut = None;
+                        s.recording_shortcut_error = None;
+                    }
+                    s.dismiss_hovered_info();
+                })
         };
 
     let mut sidebar = col()
@@ -461,7 +462,7 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                                 .font(ty::caption(k))
                                 .color(theme.ink_faint),
                         )
-                        .on_press_tx(move |s: &mut AppState, tx| {
+                        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                             if s.appearance.haptics {
                                 tx.haptic(Haptic::Selection);
                             }

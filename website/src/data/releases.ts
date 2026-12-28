@@ -31,6 +31,18 @@ export interface ReleaseEntry extends RawRelease {
 }
 
 const CURATED: Record<string, { title: string; summary: string; bullets: string[] }> = {
+  "v0.6.0": {
+    title: "Rebuilt textures & effects, near-zero idle power",
+    summary: "Sharper film and paper textures, effects that match between preview and export, and no GPU use at rest.",
+    bullets: [
+      "Redrew all 20 built-in textures at 1024 px and made them tone-neutral, so they add texture without washing out the photo.",
+      "Texture Scale now works the way it reads (bigger is bigger), and patterns look the same at every export size. Existing edits are converted when opened.",
+      "Rebuilt halation, bloom, lens blur, film grain, dust, light leaks, halftone, and borders.",
+      "Fixed over-sharpened small exports.",
+      "Darkrune no longer uses the GPU while idle, and moving the pointer over a photo costs far less.",
+      "Updated to the latest Rune.",
+    ],
+  },
   "v0.5.1": {
     title: "Live Dock icon fix & Settings shortcut",
     summary: "Quick polish release for v0.5's icon studio and titlebar navigation.",

@@ -1,36 +1,32 @@
-// Pass 2 — Pre-Tonemap Scene-Referred Linear Optical Stack & 5-Level Karis Spatial Pyramid.
-// Mirrors `crates/core/src/creative_math.rs` (`SPATIAL_PYRAMID_REF_LONG_EDGE`,
-// `spatial_pyramid_dims`, `spatial_pyramid_level_weights`, `build_spatial_pyramid_cpu`,
-// `sample_pyramid_tent_blur`, `pre_tonemap_blend_if_luma`, and `PreparedPreCreativeLayer`) 1:1.
+// Pass 2 — Pre-Tonemap Scene-Referred Linear Optics (halation, bloom, lens blur, dispersion).
+// Mirrors `crates/core/src/creative_math.rs` (`SpatialPyramidSpec`, `reduce_to_level0`,
+// `downsample_level`, `collapse_glow`, `extract_glow`, `sample_pyramid_blur`,
+// `PreparedPreCreativeLayer`) 1:1.
+//
+// Glow layers: extract → 6 × downsample → 6 × additive upsample → apply (4 bilinear taps).
+// Lens blur:   copy    → 4 × downsample → apply (at most 8 bilinear taps, 0 in focus).
 
-const SPATIAL_PYRAMID_REF_LONG_EDGE: f32 = 1024.0;
+const PYRAMID_LEVEL_SIGMA: f32 = 0.75;
+const GLOW_MAX_EXCESS: f32 = 16.0;
+const GLOW_HALF_LUMA: f32 = 0.4;
 
 struct SpatialPassUniform {
     // [kind, flags, mask_tile_idx, _unused]
     // kind:
-    //   0 = extract_halation_bright (with reference-size area downsample into pyr0)
-    //   1 = extract_bloom_bright (with reference-size area downsample into pyr0)
-    //   2 = downsample (karis when flags bit 0 == 1)
-    //   3 = apply_halation
-    //   4 = apply_bloom
+    //   0 = extract_glow into level 0 (halation & bloom)
+    //   1 = linear copy into level 0 (lens blur)
+    //   3 = apply_glow (halation & bloom)
     //   5 = apply_lens_blur (linear_band when flags bit 0 == 1)
     //   6 = apply_chromatic_dispersion
-    //   7 = extract_linear_copy (for LensBlur into reference-size pyr0)
     // flags:
-    //   bit 0 (1u):   karis (downsample) / linear_band (lens_blur)
+    //   bit 0 (1u):   linear_band (lens_blur) / fixed_dir (dispersion)
     //   bit 1 (2u):   mask_inverted
     //   bit 2 (4u):   has_any_mask
     //   bit 3 (8u):   has_spatial_mask
     //   bit 7 (128u): has_blend_if
     header: vec4<u32>,
-    // [dst_w, dst_h, src_w, src_h]
+    // [dst_w, dst_h, _unused, _unused]
     dims: vec4<u32>,
-    // [pyr0_w, pyr0_h, 0.0, 0.0]
-    pyr_dims_0: vec4<f32>,
-    // [pyr1_w, pyr1_h, pyr2_w, pyr2_h]
-    pyr_dims_a: vec4<f32>,
-    // [pyr3_w, pyr3_h, pyr4_w, pyr4_h]
-    pyr_dims_b: vec4<f32>,
     // Active crop rect inside HDR frame: [cx, cy, cw, ch] ([0, 0, 1, 1] outside crop tool mode)
     crop_rect: vec4<f32>,
     // BlendIfRange: [black_lo, black_hi, white_lo, white_hi]
@@ -39,8 +35,13 @@ struct SpatialPassUniform {
     mask_ops: vec4<u32>,
     // Per-item LumaRange parameters [low, high, low_falloff, high_falloff]
     luma_masks: array<vec4<f32>, 4>,
+    // Glow:       p0 = [threshold, knee_ratio, contrast_preserve, _], p1 = extract tint, p2 = gain
+    // Upsample:   p0.x = source scale
+    // Lens blur:  p0 = [max_sigma, focus_x, focus_y, focus_radius], p1 = [feather, sin, cos, texel_ref]
+    // Dispersion: p0 = [max_shift, radial_falloff, r_scale, b_scale], p1.xy = fixed direction
     p0: vec4<f32>,
     p1: vec4<f32>,
+    p2: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -221,181 +222,146 @@ fn eval_creative_mask(uv: vec2<f32>, luma_tone: f32) -> f32 {
     return clamp(out_m, 0.0, 1.0);
 }
 
-// ── Layout A Entry Points (sp + src_tex only) ───────────────────────────────
+// ── Layout A Entry Points (sp + src_tex + sampler) ──────────────────────────
 
-fn extract_pixel(raw_px: vec3<f32>, kind: u32) -> vec3<f32> {
-    let px = sanitize_hdr(raw_px);
-    if kind == 7u {
-        // Direct linear copy for LensBlur
-        return px;
-    }
+// Bright-pass colour of a linear pixel. Luminance above 0.5 is expanded by up to one stop so
+// highlights clipped at 1.0 (every JPEG) still clear the default threshold.
+fn extract_glow(px: vec3<f32>) -> vec3<f32> {
     let y = luma709_lin(px);
-    if kind == 0u {
-        // Halation bright extraction
-        let thresh = max(sp.p0.x, 0.1);
-        let red_shift = sp.p0.y;
-        let knee = thresh * 0.25;
-        let soft = clamp((y - thresh + knee) / max(2.0 * knee, 1e-4), 0.0, 1.0);
-        let excess = max(y - thresh, 0.0) + soft * soft * knee * 0.5;
-        if excess > 1e-5 {
-            let scale = excess / max(y, 1e-4);
-            return vec3<f32>(
-                px.r * scale * (1.0 + 0.8 * red_shift),
-                px.g * scale * (0.45 + 0.35 * (1.0 - red_shift)),
-                px.b * scale * 0.15,
-            );
-        }
-        return vec3<f32>(0.0);
-    }
-
-    // Bloom bright extraction (kind == 1u)
-    let thresh = max(sp.p0.x, 0.05);
-    let knee = thresh * 0.35;
-    let soft = clamp((y - thresh + knee) / max(2.0 * knee, 1e-4), 0.0, 1.0);
-    let excess = max(y - thresh, 0.0) + soft * soft * knee * 0.5;
-    if excess > 1e-5 {
-        let scale = excess / max(y, 1e-4);
-        return px * scale;
-    }
-    return vec3<f32>(0.0);
+    let e = y + smoothstep(0.5, 1.0, y);
+    let threshold = sp.p0.x;
+    let knee = threshold * sp.p0.y;
+    let soft = clamp((e - threshold + knee) / max(2.0 * knee, 1e-4), 0.0, 1.0);
+    let excess = min(select(soft * soft * knee, e - threshold, e >= threshold + knee), GLOW_MAX_EXCESS);
+    return px * (excess / max(y, 1e-4)) * sp.p1.xyz;
 }
 
+// Exact-area box reduction into level 0, then the bright pass: averaging first makes the
+// threshold independent of the HDR target size.
 @fragment
 fn fs_extract_bright(in: VsOut) -> @location(0) vec4<f32> {
     let src_dims = vec2<i32>(textureDimensions(src_tex, 0));
-    let dst_dims = vec2<i32>(i32(max(sp.dims.x, 1u)), i32(max(sp.dims.y, 1u)));
-    let dx = clamp(i32(floor(in.pos.x)), 0, dst_dims.x - 1);
-    let dy = clamp(i32(floor(in.pos.y)), 0, dst_dims.y - 1);
-    let kind = sp.header.x;
+    let dst_dims = vec2<i32>(sp.dims.xy);
+    let d = clamp(vec2<i32>(floor(in.pos.xy)), vec2<i32>(0), dst_dims - vec2<i32>(1));
 
-    if dst_dims.x == src_dims.x && dst_dims.y == src_dims.y {
-        let px = textureLoad(src_tex, vec2<i32>(dx, dy), 0).rgb;
-        return vec4<f32>(extract_pixel(px, kind), 1.0);
-    }
-
-    // Energy-conserving area/box downsample into reference pyramid level 0,
-    // matching `build_spatial_pyramid_from_fn` in `crates/core/src/creative_math.rs` 1:1.
-    let sx0 = (dx * src_dims.x + dst_dims.x - 1) / dst_dims.x;
-    let sx1 = min(max(((dx + 1) * src_dims.x + dst_dims.x - 1) / dst_dims.x, sx0 + 1), src_dims.x);
-    let sy0 = (dy * src_dims.y + dst_dims.y - 1) / dst_dims.y;
-    let sy1 = min(max(((dy + 1) * src_dims.y + dst_dims.y - 1) / dst_dims.y, sy0 + 1), src_dims.y);
-
+    // Source texel `j` spans `[j*dst, (j+1)*dst)`, destination `i` spans `[i*src, (i+1)*src)`.
+    let lo = d * src_dims;
+    let hi = lo + src_dims;
+    let s0 = lo / dst_dims;
+    let s1 = (hi - vec2<i32>(1)) / dst_dims;
     var sum = vec3<f32>(0.0);
-    var cnt = 0.0;
-    for (var sy: i32 = sy0; sy < sy1; sy = sy + 1) {
-        for (var sx: i32 = sx0; sx < sx1; sx = sx + 1) {
-            let px = textureLoad(src_tex, vec2<i32>(sx, sy), 0).rgb;
-            sum += extract_pixel(px, kind);
-            cnt += 1.0;
+    for (var sy = s0.y; sy <= s1.y; sy = sy + 1) {
+        let ky = f32(min(hi.y, (sy + 1) * dst_dims.y) - max(lo.y, sy * dst_dims.y)) / f32(src_dims.y);
+        for (var sx = s0.x; sx <= s1.x; sx = sx + 1) {
+            let kx = f32(min(hi.x, (sx + 1) * dst_dims.x) - max(lo.x, sx * dst_dims.x)) / f32(src_dims.x);
+            sum += sanitize_hdr(textureLoad(src_tex, vec2<i32>(sx, sy), 0).rgb) * (kx * ky);
         }
     }
-    let out_rgb = select(vec3<f32>(0.0), sum / max(cnt, 1.0), cnt > 0.0);
-    return vec4<f32>(out_rgb, 1.0);
+    if sp.header.x == 0u {
+        sum = extract_glow(sum);
+    }
+    return vec4<f32>(sum, 1.0);
 }
 
+// Four bilinear taps: the binomial [1 3 3 1] kernel at a 2:1 ratio, a plain copy at 1:1.
 @fragment
 fn fs_downsample(in: VsOut) -> @location(0) vec4<f32> {
-    let prev_dims = vec2<i32>(textureDimensions(src_tex, 0));
-    let max_coord = prev_dims - vec2<i32>(1);
-    let x = i32(floor(in.pos.x));
-    let y = i32(floor(in.pos.y));
-    let sx = x * 2;
-    let sy = y * 2;
-    let karis = (sp.header.y & 1u) != 0u;
+    let dst = vec2<f32>(sp.dims.xy);
+    let ratio = vec2<f32>(textureDimensions(src_tex, 0)) / dst;
+    let o = 0.375 * sqrt(max(ratio * ratio - vec2<f32>(1.0), vec2<f32>(0.0)) / 3.0) / dst;
+    let uv = floor(in.pos.xy) / dst + 0.5 / dst;
+    let c = textureSampleLevel(src_tex, linear_sampler, uv + vec2<f32>(-o.x, -o.y), 0.0).rgb
+        + textureSampleLevel(src_tex, linear_sampler, uv + vec2<f32>(o.x, -o.y), 0.0).rgb
+        + textureSampleLevel(src_tex, linear_sampler, uv + vec2<f32>(-o.x, o.y), 0.0).rgb
+        + textureSampleLevel(src_tex, linear_sampler, uv + vec2<f32>(o.x, o.y), 0.0).rgb;
+    return vec4<f32>(c * 0.25, 1.0);
+}
 
+// Cubic B-spline: C2-smooth, so coarse levels never show their texels. Sixteen texel loads
+// rather than four bilinear taps, because the sampler's 8-bit weights drift from the CPU export.
+fn sample_bspline(tex: texture_2d<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(tex, 0));
+    let hi = vec2<i32>(size) - vec2<i32>(1);
+    let p = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * size - vec2<f32>(0.5);
+    let base = floor(p);
+    let f = p - base;
+    let g = vec2<f32>(1.0) - f;
+    let w = array<vec2<f32>, 4>(
+        g * g * g / 6.0,
+        (vec2<f32>(4.0) - 6.0 * f * f + 3.0 * f * f * f) / 6.0,
+        (vec2<f32>(4.0) - 6.0 * g * g + 3.0 * g * g * g) / 6.0,
+        f * f * f / 6.0,
+    );
+    let i = vec2<i32>(base) - vec2<i32>(1);
     var sum = vec3<f32>(0.0);
-    var w_sum = 0.0;
-    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-            var base_w = 1.0;
-            if dx == 0 && dy == 0 {
-                base_w = 4.0;
-            } else if dx == 0 || dy == 0 {
-                base_w = 2.0;
-            }
-            let c_coord = clamp(vec2<i32>(sx + dx, sy + dy), vec2<i32>(0), max_coord);
-            let c = sanitize_hdr(textureLoad(src_tex, c_coord, 0).rgb);
-            var kw = base_w;
-            if karis {
-                let peak = max(max(c.r, c.g), max(c.b, 0.0));
-                kw = base_w / (1.0 + peak);
-            }
-            sum += c * kw;
-            w_sum += kw;
+    for (var y = 0; y < 4; y = y + 1) {
+        for (var x = 0; x < 4; x = x + 1) {
+            let c = clamp(i + vec2<i32>(x, y), vec2<i32>(0), hi);
+            sum += textureLoad(tex, c, 0).rgb * (w[x].x * w[y].y);
         }
     }
-    let inv = select(0.0, 1.0 / max(w_sum, 1e-6), w_sum > 1e-6);
-    return vec4<f32>(sum * inv, 1.0);
+    return sum;
+}
+
+// Adds the next coarser level into the bound one (blend state: src + dst * level_weight).
+@fragment
+fn fs_upsample(in: VsOut) -> @location(0) vec4<f32> {
+    let coord = vec2<i32>(floor(in.pos.xy));
+    var c: vec3<f32>;
+    if all(textureDimensions(src_tex, 0) == sp.dims.xy) {
+        c = textureLoad(src_tex, coord, 0).rgb;
+    } else {
+        c = sample_bspline(src_tex, (vec2<f32>(coord) + vec2<f32>(0.5)) / vec2<f32>(sp.dims.xy));
+    }
+    return vec4<f32>(c * sp.p0.x, 1.0);
 }
 
 // ── Layout B Entry Point (Apply Pre-Tonemap Optical Layer) ──────────────────
 
-fn sample_tent_level(tex: texture_2d<f32>, uv: vec2<f32>, lvl_size: vec2<f32>) -> vec3<f32> {
-    let d = vec2<f32>(1.0 / max(lvl_size.x, 1.0), 1.0 / max(lvl_size.y, 1.0));
-    let zero = vec2<f32>(0.0);
-    let one = vec2<f32>(1.0);
-    var tent = vec3<f32>(0.0);
-    tent += textureSampleLevel(tex, linear_sampler, clamp(uv + vec2<f32>(-d.x, -d.y), zero, one), 0.0).rgb * (1.0 / 16.0);
-    tent += textureSampleLevel(tex, linear_sampler, clamp(uv + vec2<f32>(0.0, -d.y), zero, one), 0.0).rgb * (2.0 / 16.0);
-    tent += textureSampleLevel(tex, linear_sampler, clamp(uv + vec2<f32>(d.x, -d.y), zero, one), 0.0).rgb * (1.0 / 16.0);
-    tent += textureSampleLevel(tex, linear_sampler, clamp(uv + vec2<f32>(-d.x, 0.0), zero, one), 0.0).rgb * (2.0 / 16.0);
-    tent += textureSampleLevel(tex, linear_sampler, clamp(uv, zero, one), 0.0).rgb * (4.0 / 16.0);
-    tent += textureSampleLevel(tex, linear_sampler, clamp(uv + vec2<f32>(d.x, 0.0), zero, one), 0.0).rgb * (2.0 / 16.0);
-    tent += textureSampleLevel(tex, linear_sampler, clamp(uv + vec2<f32>(-d.x, d.y), zero, one), 0.0).rgb * (1.0 / 16.0);
-    tent += textureSampleLevel(tex, linear_sampler, clamp(uv + vec2<f32>(0.0, d.y), zero, one), 0.0).rgb * (2.0 / 16.0);
-    tent += textureSampleLevel(tex, linear_sampler, clamp(uv + vec2<f32>(d.x, d.y), zero, one), 0.0).rgb * (1.0 / 16.0);
-    return tent;
+fn sample_level(level: u32, uv: vec2<f32>) -> vec3<f32> {
+    switch level {
+        case 0u: { return sample_bspline(pyr0_tex, uv); }
+        case 1u: { return sample_bspline(pyr1_tex, uv); }
+        case 2u: { return sample_bspline(pyr2_tex, uv); }
+        case 3u: { return sample_bspline(pyr3_tex, uv); }
+        default: { return sample_bspline(pyr4_tex, uv); }
+    }
 }
 
-fn sample_pyramid_tent_blur(uv: vec2<f32>, radius: f32) -> vec3<f32> {
-    let r = clamp(radius, 0.05, 2.0);
-    var ref_w = array<f32, 4>(
-        clamp(1.0 - abs(r - 0.25) * 0.6, 0.15, 1.0),
-        0.5 + 0.5 * min(r * 1.1, 1.0),
-        clamp(r * 0.85, 0.05, 1.0),
-        clamp((r - 0.2) * 0.95, 0.0, 1.0),
-    );
-    let pyr0_size = sp.pyr_dims_0.xy;
-    let long_edge = max(max(pyr0_size.x, pyr0_size.y), 1.0);
-    let shift = log2(max(SPATIAL_PYRAMID_REF_LONG_EDGE / long_edge, 1.0));
+// Gaussian-like blur of standard deviation `sigma` (reference pixels), continuous from the
+// untouched `sharp` pixel; variances interpolate linearly between levels.
+fn sample_pyramid_blur(sharp: vec3<f32>, uv: vec2<f32>, sigma: f32) -> vec3<f32> {
+    let q = sigma / PYRAMID_LEVEL_SIGMA;
+    let finest = max(sp.p1.w, 1.0);
+    if q <= finest {
+        let t = q / finest;
+        return mix(sharp, sample_level(0u, uv), t * t);
+    }
+    var k = 0u;
+    if q >= 8.0 {
+        k = 3u;
+    } else if q >= 4.0 {
+        k = 2u;
+    } else if q >= 2.0 {
+        k = 1u;
+    }
+    let lo = max(f32(1u << k), finest);
+    let hi = f32(2u << k);
+    let t = clamp((q * q - lo * lo) / (hi * hi - lo * lo), 0.0, 1.0);
+    return mix(sample_level(k, uv), sample_level(k + 1u, uv), t);
+}
 
-    var weights = array<f32, 5>(0.0, 0.0, 0.0, 0.0, 0.0);
-    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-        let w = ref_w[i];
-        if w <= 1e-5 {
-            continue;
-        }
-        let lvl_t = clamp(f32(i + 1u) - shift, 0.0, 4.0);
-        let lo = u32(floor(lvl_t));
-        let hi = min(lo + 1u, 4u);
-        let frac = lvl_t - f32(lo);
-        weights[lo] += w * (1.0 - frac);
-        weights[hi] += w * frac;
-    }
-
-    var sum = vec3<f32>(0.0);
-    var w_tot = 0.0;
-    if weights[0] > 1e-4 {
-        sum += sample_tent_level(pyr0_tex, uv, pyr0_size) * weights[0];
-        w_tot += weights[0];
-    }
-    if weights[1] > 1e-4 {
-        sum += sample_tent_level(pyr1_tex, uv, sp.pyr_dims_a.xy) * weights[1];
-        w_tot += weights[1];
-    }
-    if weights[2] > 1e-4 {
-        sum += sample_tent_level(pyr2_tex, uv, sp.pyr_dims_a.zw) * weights[2];
-        w_tot += weights[2];
-    }
-    if weights[3] > 1e-4 {
-        sum += sample_tent_level(pyr3_tex, uv, sp.pyr_dims_b.xy) * weights[3];
-        w_tot += weights[3];
-    }
-    if weights[4] > 1e-4 {
-        sum += sample_tent_level(pyr4_tex, uv, sp.pyr_dims_b.zw) * weights[4];
-        w_tot += weights[4];
-    }
-    return select(vec3<f32>(0.0), sum / max(w_tot, 1e-6), w_tot > 1e-6);
+// Full-precision bilinear fetch: sampler hardware keeps only 8 fractional bits, which shows on
+// the hard, dark-to-bright edges that dispersion pulls apart.
+fn load_src_bilinear(uv: vec2<f32>, dims: vec2<i32>) -> vec3<f32> {
+    let hi = dims - vec2<i32>(1);
+    let p = clamp(uv * vec2<f32>(dims) - vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(hi));
+    let i = vec2<i32>(floor(p));
+    let j = min(i + vec2<i32>(1), hi);
+    let t = p - vec2<f32>(i);
+    let top = mix(textureLoad(src_tex, i, 0).rgb, textureLoad(src_tex, vec2<i32>(j.x, i.y), 0).rgb, t.x);
+    let bot = mix(textureLoad(src_tex, vec2<i32>(i.x, j.y), 0).rgb, textureLoad(src_tex, j, 0).rgb, t.x);
+    return mix(top, bot, t.y);
 }
 
 @fragment
@@ -417,87 +383,50 @@ fn fs_apply_optics(in: VsOut) -> @location(0) vec4<f32> {
 
     let kind = sp.header.x;
     if kind == 3u {
-        // Halation
+        // Halation & bloom: scattered light lands only where the surroundings glow more than the
+        // pixel itself, so bright surfaces and overall exposure stay put (mirrors `add_glow`).
         if m <= 1e-5 {
             return cur;
         }
-        let amount = sp.p0.x;
-        let op = sp.p0.y;
-        let radius = sp.p0.z;
-        let scatter = sp.p0.w;
-        let tint = sp.p1.xyz;
-        let glow = sample_pyramid_tent_blur(uv, radius);
-        let g = amount * op * (0.65 + 0.7 * scatter) * m;
-        return vec4<f32>(max(px + glow * tint * g, vec3<f32>(0.0)), cur.a);
-    } else if kind == 4u {
-        // Bloom
-        if m <= 1e-5 {
-            return cur;
+        var glow: vec3<f32>;
+        if all(vec2<i32>(textureDimensions(pyr0_tex, 0)) == dims) {
+            glow = textureLoad(pyr0_tex, coord, 0).rgb;
+        } else {
+            glow = sample_bspline(pyr0_tex, uv);
         }
-        let amount = sp.p0.x;
-        let op = sp.p0.y;
-        let radius = sp.p0.z;
-        let warmth = sp.p0.w;
-        let contrast_preserve = sp.p1.x;
-        let tint = vec3<f32>(
-            1.0 + max(warmth, 0.0) * 0.22 - max(-warmth, 0.0) * 0.12,
-            1.0 + warmth * 0.04,
-            1.0 - max(warmth, 0.0) * 0.16 + max(-warmth, 0.0) * 0.22,
-        );
-        let glow = sample_pyramid_tent_blur(uv, radius);
-        let shadow_guard = 1.0 - contrast_preserve * (1.0 - clamp(y_lin * 4.0, 0.0, 1.0));
-        let g = amount * op * 0.6 * m * shadow_guard;
-        return vec4<f32>(max(px + glow * tint * g, vec3<f32>(0.0)), cur.a);
+        let shadow_guard = 1.0 - sp.p0.z * (1.0 - clamp(y_lin * 4.0, 0.0, 1.0));
+        let d = max(glow - extract_glow(px), vec3<f32>(0.0));
+        let r = y_lin / GLOW_HALF_LUMA;
+        let fade = 1.0 / (1.0 + r * r);
+        let add = d * d / (d + vec3<f32>(0.03)) * sp.p2.xyz * (m * shadow_guard * fade);
+        return vec4<f32>(px + add, cur.a);
     } else if kind == 5u {
-        // LensBlur
-        let amount = sp.p0.x;
-        let op = sp.p0.y;
-        let fcx = sp.p0.z;
-        let fcy = sp.p0.w;
-        let focus_radius = sp.p1.x;
-        let feath = max(sp.p1.y, 0.02);
-        let sa = sp.p1.z;
-        let ca = sp.p1.w;
+        // LensBlur: the blur radius (not a crossfade) grows with distance from the focus zone
+        let aspect = (f32(dims.x) * crop_zw.x) / max(f32(dims.y) * crop_zw.y, 1.0);
+        let dx = (creative_uv.x - sp.p0.y) * aspect;
+        let dy = creative_uv.y - sp.p0.z;
         let linear_band = (sp.header.y & 1u) != 0u;
-        let aspect = (f32(max(sp.dims.x, 1u)) * crop_zw.x)
-            / max(f32(max(sp.dims.y, 1u)) * crop_zw.y, 1.0);
-        let dx = (creative_uv.x - fcx) * aspect;
-        let dy = creative_uv.y - fcy;
-        let dist = select(sqrt(dx * dx + dy * dy), abs(dx * sa + dy * ca), linear_band);
-        let coc = clamp((dist - focus_radius) / feath, 0.0, 1.0);
-        let sm = coc * coc * (3.0 - 2.0 * coc);
-        let mix_w = clamp(sm * amount * op * m, 0.0, 1.0);
-        if mix_w <= 1e-4 {
+        let dist = select(sqrt(dx * dx + dy * dy), abs(dx * sp.p1.y + dy * sp.p1.z), linear_band);
+        let coc = clamp((dist - sp.p0.w) / sp.p1.x, 0.0, 1.0);
+        let sigma = coc * coc * (3.0 - 2.0 * coc) * sp.p0.x * m;
+        if sigma <= 1e-3 {
             return cur;
         }
-        let blurred = sample_pyramid_tent_blur(uv, 0.4 + 1.4 * mix_w);
-        return vec4<f32>(mix(px, blurred, mix_w), cur.a);
+        return vec4<f32>(sample_pyramid_blur(px, uv, sigma), cur.a);
     } else if kind == 6u {
         // ChromaticDispersion
-        let amount = sp.p0.x;
-        let op = sp.p0.y;
-        let radial_falloff = sp.p0.z;
-        let use_angle = sp.p0.w > 0.5;
-        let sa = sp.p1.x;
-        let ca = sp.p1.y;
-        let cyan_red_balance = sp.p1.z;
-        let max_shift = amount * 0.012 * op;
-        let r_scale = 1.0 + cyan_red_balance * 0.4;
-        let b_scale = 1.0 - cyan_red_balance * 0.4;
-        let dx = creative_uv.x - 0.5;
-        let dy = creative_uv.y - 0.5;
-        let r = sqrt(dx * dx + dy * dy) * 1.41421356237;
-        let fall = (1.0 - radial_falloff) + radial_falloff * r * r;
-        let dir = select(vec2<f32>(dx, dy), vec2<f32>(ca * 0.5, sa * 0.5), use_angle);
-        let shift = max_shift * fall * m;
+        let d = creative_uv - vec2<f32>(0.5);
+        let fall = (1.0 - sp.p0.y) + sp.p0.y * dot(d, d) * 2.0;
+        let dir = select(d, sp.p1.xy, (sp.header.y & 1u) != 0u);
+        let shift = sp.p0.x * fall * m;
         if shift <= 1e-6 {
             return cur;
         }
-        let tex_dir = dir * crop_zw;
-        let r_uv = clamp(uv + tex_dir * (shift * r_scale), vec2<f32>(0.0), vec2<f32>(1.0));
-        let b_uv = clamp(uv - tex_dir * (shift * b_scale), vec2<f32>(0.0), vec2<f32>(1.0));
-        let r_ch = textureSampleLevel(src_tex, linear_sampler, r_uv, 0.0).r;
-        let b_ch = textureSampleLevel(src_tex, linear_sampler, b_uv, 0.0).b;
+        let tex_dir = dir * crop_zw * shift;
+        let r_uv = clamp(uv + tex_dir * sp.p0.z, vec2<f32>(0.0), vec2<f32>(1.0));
+        let b_uv = clamp(uv - tex_dir * sp.p0.w, vec2<f32>(0.0), vec2<f32>(1.0));
+        let r_ch = load_src_bilinear(r_uv, dims).r;
+        let b_ch = load_src_bilinear(b_uv, dims).b;
         return vec4<f32>(r_ch, px.g, b_ch, cur.a);
     }
     return cur;

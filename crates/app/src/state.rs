@@ -2003,7 +2003,7 @@ impl AppState {
             false.hash(h);
         }
         (if self.workspace.edit_mode {
-            self.workspace.jiggle_tick
+            self.workspace.jiggle.tick
         } else {
             0
         })
@@ -2038,7 +2038,7 @@ impl AppState {
             false.hash(h);
         }
         (if self.workspace.edit_mode {
-            self.workspace.jiggle_tick
+            self.workspace.jiggle.tick
         } else {
             0
         })
@@ -2569,7 +2569,7 @@ impl AppState {
     /// cleanly even while the user is completely idle.
     pub fn schedule_toast_wakeup(&self, tx: &mut Tx) {
         if let Some(delay) = self.next_toast_expiry_delay(Instant::now()) {
-            tx.wake_after(delay);
+            tx.wake_after_key(crate::power::WAKE_TOAST, delay);
         }
     }
 

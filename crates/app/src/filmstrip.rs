@@ -327,7 +327,7 @@ pub fn filmstrip_bar(s: &AppState, k: &Kit) -> El {
                         .mark(MARK_FLAT)
                         .a11y_hidden(),
                 )
-                .on_press_tx(move |s: &mut AppState, tx| {
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     s.set_active_color_tag_tx(tag, tx);
                 }),
         );
@@ -625,7 +625,7 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
                             .font(ty::mono_micro(k))
                             .color(if filled { theme.amber } else { theme.ink_faint }),
                     )
-                    .on_press_tx(move |s: &mut AppState, tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                         if let Some(target) = resolve_catalog_index(s, &star_path, idx) {
                             let cur = s.catalog.entries[target].meta.rating;
                             let next = if cur == star { 0 } else { star };
@@ -668,7 +668,7 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
         )
         .child(preview.mark(MARK_FLAT))
         .child(footer.mark(MARK_FLAT))
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
                 s.switch_catalog_index_tx(target, tx);
             }

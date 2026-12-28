@@ -128,7 +128,7 @@ impl StudioSwitch {
                 sw = sw.help(h);
             }
             if let Some(cb) = self.on_toggle {
-                sw = sw.on_press_tx(move |s: &mut AppState, tx| {
+                sw = sw.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }
@@ -223,7 +223,7 @@ impl AccentSwatchPicker {
             }
 
             if let Some(cb) = self.on_select.clone() {
-                swatch_btn = swatch_btn.on_press_tx(move |s: &mut AppState, tx| {
+                swatch_btn = swatch_btn.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }

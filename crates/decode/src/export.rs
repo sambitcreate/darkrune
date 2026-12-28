@@ -20,7 +20,7 @@ use darkrune_core::creative_math::{
     PreparedPostCreativeStack, PreparedPreCreativeLayer, evaluate_creative_pre_tonemap_rows,
 };
 use darkrune_core::{
-    AdjustmentLayer, ClarityMethod, CompiledRecipe, DevelopRecipe, GrainType, HealMode, HealSpot,
+    AdjustmentLayer, ClarityMethod, CompiledRecipe, DevelopRecipe, HealMode, HealSpot,
     LayerMaskAtlas, MAX_ADJUSTMENT_LAYERS, MAX_HEAL_SPOTS, TextureBank, VignetteMethod,
     apply_local_adjustments_linear, bake_layer_mask_atlas, filmic_tonemap_with_curve,
     linear_to_srgb, srgb_to_linear,
@@ -1231,14 +1231,6 @@ impl LinearSource<'_> {
     }
 
     #[inline]
-    fn sample_clamped_px(&self, width: usize, height: usize, x: isize, y: isize) -> [f32; 3] {
-        let cx = x.clamp(0, (width - 1) as isize) as usize;
-        let cy = y.clamp(0, (height - 1) as isize) as usize;
-        let p = self.get_rgb(cy * width + cx);
-        [p[0].max(0.0), p[1].max(0.0), p[2].max(0.0)]
-    }
-
-    #[inline]
     fn sample_bilinear_px(&self, width: usize, height: usize, fx: f32, fy: f32) -> [f32; 3] {
         let cx = fx.clamp(0.0, (width - 1) as f32);
         let cy = fy.clamp(0.0, (height - 1) as f32);
@@ -1279,6 +1271,15 @@ struct ExportFrameMeta {
     /// the per-pixel source-UV reconstruction.
     lens: darkrune_core::geometry::LensParams,
     hide_zoom: f32,
+    /// Film grain prepared for the output resolution, `None` when off.
+    film_grain: Option<darkrune_core::FilmGrain>,
+}
+
+impl ExportFrameMeta {
+    /// Long edge of the whole uncropped photo at the scale of an output `out_w` pixels wide.
+    fn photo_long_px(&self, out_w: u32) -> f32 {
+        self.ori_size[0].max(self.ori_size[1]) * out_w as f32 / self.crop_size[0]
+    }
 }
 
 struct PreparedLinearSource {
@@ -1287,6 +1288,18 @@ struct PreparedLinearSource {
     detail_scale: [f32; 2],
     frame_meta: ExportFrameMeta,
     owned: Option<Vec<[f32; 3]>>,
+}
+
+/// Size of a decoded image relative to its file: below 1 for previews decoded at reduced size.
+fn decoded_scale(image: &LinearImage) -> f32 {
+    let native = image
+        .source_path
+        .as_deref()
+        .and_then(|path| crate::probe_image_dimensions(path).ok())
+        .map_or(0, |[w, h]| w.max(h));
+    let scale = image.width.max(image.height) as f32 / native.max(1) as f32;
+    // RAW headers may count a few masked border pixels that the decoder crops away.
+    if scale < 0.98 { scale } else { 1.0 }
 }
 
 fn prepare_linear_source(
@@ -1311,7 +1324,7 @@ fn prepare_linear_source(
     } else {
         ([0.0, 0.0, 1.0, 1.0], [image.width, image.height])
     };
-    let frame_meta = ExportFrameMeta {
+    let mut frame_meta = ExportFrameMeta {
         crop,
         ori_size: [ori_w.max(1) as f32, ori_h.max(1) as f32],
         crop_size: [
@@ -1325,6 +1338,7 @@ fn prepare_linear_source(
         hide_zoom: recipe
             .lens
             .hide_distorted_zoom(image.width.max(1), image.height.max(1)),
+        film_grain: None,
     };
 
     if geo_active || lens_warp_active || heal_active {
@@ -1352,10 +1366,20 @@ fn prepare_linear_source(
         }
     }
 
+    let decoded = decoded_scale(image);
     let detail_scale = [
-        cur_w as f32 / pre_resize_w.max(1) as f32,
-        cur_h as f32 / pre_resize_h.max(1) as f32,
+        decoded * cur_w as f32 / pre_resize_w.max(1) as f32,
+        decoded * cur_h as f32 / pre_resize_h.max(1) as f32,
     ];
+
+    // Grain is anchored to the uncropped photo: how many output pixels its short edge covers
+    // decides which grains are still resolved.
+    frame_meta.film_grain = darkrune_core::FilmGrain::new(
+        recipe.grain_type,
+        recipe.grain,
+        recipe.grain_size,
+        image.width.min(image.height) as f32 * cur_w as f32 / frame_meta.crop_size[0],
+    );
 
     PreparedLinearSource {
         out_w: cur_w,
@@ -1816,8 +1840,8 @@ fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 /// Evaluates Step 0 linear spatial detail (`noise_reduction`, `nr_color`, `clarity` + `clarity_method`,
 /// `structure`, `sharpen` + `radius`/`threshold`/`halo`) matching `apply_spatial_detail` in
-/// `shaders/develop.wgsl` 1:1 at full resolution, and scaling broad/medium tap radii proportionally
-/// when rendering downscaled exports/previews.
+/// `shaders/develop.wgsl` 1:1; tap radii are native pixels scaled by `detail_tap_offset` when
+/// rendering downscaled exports/previews.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn apply_spatial_detail_pixel(
@@ -1836,12 +1860,16 @@ fn apply_spatial_detail_pixel(
         return rgb;
     }
 
-    let xi = x as isize;
-    let yi = y as isize;
     let xf = x as f32;
     let yf = y as f32;
     let sx = radius_scale[0].clamp(0.0, 1.0);
     let sy = radius_scale[1].clamp(0.0, 1.0);
+    // Clean source sample at a signed offset in native pixels.
+    let tap = |dx: f32, dy: f32| {
+        let ox = darkrune_core::detail_ext::detail_tap_offset(dx.abs(), sx).copysign(dx);
+        let oy = darkrune_core::detail_ext::detail_tap_offset(dy.abs(), sy).copysign(dy);
+        src.sample_bilinear_px(width, height, xf + ox, yf + oy)
+    };
 
     // Tight 4-tap cardinal samples (fetched only when NR, Structure, or 1px Sharpening is active).
     let mut n_up = [0.0f32; 3];
@@ -1857,29 +1885,25 @@ fn apply_spatial_detail_pixel(
         || detail.diffraction > 0.001
         || (detail.sharpen > 0.001 && (detail.sharpen_radius - 1.0).abs() <= 0.01);
     if need_tight_taps {
-        n_up = src.sample_clamped_px(width, height, xi, yi - 1);
-        n_dn = src.sample_clamped_px(width, height, xi, yi + 1);
-        n_lt = src.sample_clamped_px(width, height, xi - 1, yi);
-        n_rt = src.sample_clamped_px(width, height, xi + 1, yi);
+        n_up = tap(0.0, -1.0);
+        n_dn = tap(0.0, 1.0);
+        n_lt = tap(-1.0, 0.0);
+        n_rt = tap(1.0, 0.0);
     }
 
     // -1. RAW highlight reconstruction of clipped channels (ratio-preserving)
     if detail.highlight_recovery > 0.001 {
         let r = darkrune_core::detail_ext::HIGHLIGHT_RECON_RADIUS_PX;
-        let hrx = (r * sx).max(1.0);
-        let hry = (r * sy).max(1.0);
         // Exact-texel ring at full resolution: cardinal 3px, diagonal (2px, 2px).
-        let hdx = (2.0 * sx).max(1.0);
-        let hdy = (2.0 * sy).max(1.0);
         let ring = [
-            src.sample_bilinear_px(width, height, xf + hrx, yf),
-            src.sample_bilinear_px(width, height, xf - hrx, yf),
-            src.sample_bilinear_px(width, height, xf, yf + hry),
-            src.sample_bilinear_px(width, height, xf, yf - hry),
-            src.sample_bilinear_px(width, height, xf + hdx, yf + hdy),
-            src.sample_bilinear_px(width, height, xf - hdx, yf + hdy),
-            src.sample_bilinear_px(width, height, xf + hdx, yf - hdy),
-            src.sample_bilinear_px(width, height, xf - hdx, yf - hdy),
+            tap(r, 0.0),
+            tap(-r, 0.0),
+            tap(0.0, r),
+            tap(0.0, -r),
+            tap(2.0, 2.0),
+            tap(-2.0, 2.0),
+            tap(2.0, -2.0),
+            tap(-2.0, -2.0),
         ];
         rgb =
             darkrune_core::detail_ext::highlight_reconstruct(rgb, &ring, detail.highlight_recovery);
@@ -1892,22 +1916,20 @@ fn apply_spatial_detail_pixel(
             n_dn,
             n_lt,
             n_rt,
-            src.sample_clamped_px(width, height, xi - 1, yi - 1),
-            src.sample_clamped_px(width, height, xi + 1, yi - 1),
-            src.sample_clamped_px(width, height, xi - 1, yi + 1),
-            src.sample_clamped_px(width, height, xi + 1, yi + 1),
+            tap(-1.0, -1.0),
+            tap(1.0, -1.0),
+            tap(-1.0, 1.0),
+            tap(1.0, 1.0),
         ];
         rgb = darkrune_core::detail_ext::single_pixel_suppress(rgb, nb, detail.nr_single_pixel);
     }
 
     // 1. Edge-aware bilateral Chroma + Luma Noise Reduction
     if detail.nr > 0.001 || detail.nr_color > 0.001 {
-        let dx = (1.25 * sx).max(1.0);
-        let dy = (1.25 * sy).max(1.0);
-        let d0 = src.sample_bilinear_px(width, height, xf - dx, yf - dy);
-        let d1 = src.sample_bilinear_px(width, height, xf + dx, yf - dy);
-        let d2 = src.sample_bilinear_px(width, height, xf - dx, yf + dy);
-        let d3 = src.sample_bilinear_px(width, height, xf + dx, yf + dy);
+        let d0 = tap(-1.25, -1.25);
+        let d1 = tap(1.25, -1.25);
+        let d2 = tap(-1.25, 1.25);
+        let d3 = tap(1.25, 1.25);
 
         let c_p = luma709(rgb).max(0.0).sqrt();
         let nr_eff = detail.nr.max(detail.nr_color);
@@ -1959,49 +1981,29 @@ fn apply_spatial_detail_pixel(
     // 1b. Moiré: chroma-only bilateral low-pass on high-frequency colour aliasing (luma untouched)
     if detail.moire_amount > 0.001 {
         let r = darkrune_core::detail_ext::moire_radius_px(detail.moire_pattern);
-        let mrx = (r * sx).max(1.0);
-        let mry = (r * sy).max(1.0);
-        let mdx = mrx * std::f32::consts::FRAC_1_SQRT_2;
-        let mdy = mry * std::f32::consts::FRAC_1_SQRT_2;
+        let md = r * std::f32::consts::FRAC_1_SQRT_2;
         let ring = [
-            src.sample_bilinear_px(width, height, xf + mrx, yf),
-            src.sample_bilinear_px(width, height, xf - mrx, yf),
-            src.sample_bilinear_px(width, height, xf, yf + mry),
-            src.sample_bilinear_px(width, height, xf, yf - mry),
-            src.sample_bilinear_px(width, height, xf + mdx, yf + mdy),
-            src.sample_bilinear_px(width, height, xf - mdx, yf + mdy),
-            src.sample_bilinear_px(width, height, xf + mdx, yf - mdy),
-            src.sample_bilinear_px(width, height, xf - mdx, yf - mdy),
+            tap(r, 0.0),
+            tap(-r, 0.0),
+            tap(0.0, r),
+            tap(0.0, -r),
+            tap(md, md),
+            tap(-md, md),
+            tap(md, -md),
+            tap(-md, -md),
         ];
         rgb = darkrune_core::detail_ext::moire_suppress(rgb, &ring, detail.moire_amount);
     }
 
     // 2. Spatial Clarity (broad-radius local contrast with Natural / Punch / Neutral / Classic)
     if detail.clarity.abs() > 0.001 {
-        let r1x = (3.0 * sx).max(1.0);
-        let r1y = (3.0 * sy).max(1.0);
-        let r2x = (7.0 * sx).max(2.0);
-        let r2y = (7.0 * sy).max(2.0);
-
         let b1 = add3(
-            add3(
-                src.sample_bilinear_px(width, height, xf + r1x, yf),
-                src.sample_bilinear_px(width, height, xf - r1x, yf),
-            ),
-            add3(
-                src.sample_bilinear_px(width, height, xf, yf + r1y),
-                src.sample_bilinear_px(width, height, xf, yf - r1y),
-            ),
+            add3(tap(3.0, 0.0), tap(-3.0, 0.0)),
+            add3(tap(0.0, 3.0), tap(0.0, -3.0)),
         );
         let b2 = add3(
-            add3(
-                src.sample_bilinear_px(width, height, xf + r2x, yf + r2y),
-                src.sample_bilinear_px(width, height, xf - r2x, yf + r2y),
-            ),
-            add3(
-                src.sample_bilinear_px(width, height, xf + r2x, yf - r2y),
-                src.sample_bilinear_px(width, height, xf - r2x, yf - r2y),
-            ),
+            add3(tap(7.0, 7.0), tap(-7.0, 7.0)),
+            add3(tap(7.0, -7.0), tap(-7.0, -7.0)),
         );
 
         let wide_avg = [
@@ -2058,17 +2060,9 @@ fn apply_spatial_detail_pixel(
 
     // 3. Spatial Structure (fine-radius micro-contrast texture enhancement)
     if detail.structure.abs() > 0.001 {
-        let rsx = (1.65 * sx).max(1.0);
-        let rsy = (1.65 * sy).max(1.0);
         let s_diag = add3(
-            add3(
-                src.sample_bilinear_px(width, height, xf + rsx, yf + rsy),
-                src.sample_bilinear_px(width, height, xf - rsx, yf + rsy),
-            ),
-            add3(
-                src.sample_bilinear_px(width, height, xf + rsx, yf - rsy),
-                src.sample_bilinear_px(width, height, xf - rsx, yf - rsy),
-            ),
+            add3(tap(1.65, 1.65), tap(-1.65, 1.65)),
+            add3(tap(1.65, -1.65), tap(-1.65, -1.65)),
         );
         let cardinal_sum = add3(add3(n_up, n_dn), add3(n_lt, n_rt));
         let fine_avg = [
@@ -2096,12 +2090,11 @@ fn apply_spatial_detail_pixel(
                 cardinal_sum[2] * 0.25,
             ]
         } else {
-            let srx = (detail.sharpen_radius * sx).max(0.5);
-            let sry = (detail.sharpen_radius * sy).max(0.5);
-            let s_up = src.sample_bilinear_px(width, height, xf, yf - sry);
-            let s_dn = src.sample_bilinear_px(width, height, xf, yf + sry);
-            let s_lt = src.sample_bilinear_px(width, height, xf - srx, yf);
-            let s_rt = src.sample_bilinear_px(width, height, xf + srx, yf);
+            let r = detail.sharpen_radius;
+            let s_up = tap(0.0, -r);
+            let s_dn = tap(0.0, r);
+            let s_lt = tap(-r, 0.0);
+            let s_rt = tap(r, 0.0);
             let sum = add3(add3(s_up, s_dn), add3(s_lt, s_rt));
             [sum[0] * 0.25, sum[1] * 0.25, sum[2] * 0.25]
         };
@@ -2129,19 +2122,11 @@ fn apply_spatial_detail_pixel(
             ori_uv,
         );
         if fine_amt > 1e-4 {
-            let t2x = (2.0 * sx).max(1.0);
-            let t2y = (2.0 * sy).max(1.0);
             let cardinal = add3(add3(n_up, n_dn), add3(n_lt, n_rt));
             let y_b1 = luma709([cardinal[0] * 0.25, cardinal[1] * 0.25, cardinal[2] * 0.25]);
             let b2 = add3(
-                add3(
-                    src.sample_bilinear_px(width, height, xf - t2x, yf - t2y),
-                    src.sample_bilinear_px(width, height, xf + t2x, yf - t2y),
-                ),
-                add3(
-                    src.sample_bilinear_px(width, height, xf - t2x, yf + t2y),
-                    src.sample_bilinear_px(width, height, xf + t2x, yf + t2y),
-                ),
+                add3(tap(-2.0, -2.0), tap(2.0, -2.0)),
+                add3(tap(-2.0, 2.0), tap(2.0, 2.0)),
             );
             let y_b2 = luma709([b2[0] * 0.25, b2[1] * 0.25, b2[2] * 0.25]);
             rgb = darkrune_core::detail_ext::lens_sharpen_apply(rgb, y_b1, y_b2, fine_amt, mid_amt);
@@ -2336,8 +2321,6 @@ struct ExportRowEvalCtx<'a> {
     h: usize,
     wf: f32,
     hf: f32,
-    sx: f32,
-    sy: f32,
     detail_scale: [f32; 2],
     frame_meta: ExportFrameMeta,
     recipe: &'a DevelopRecipe,
@@ -2383,8 +2366,6 @@ impl<'a> ExportRowEvalCtx<'a> {
             h: height as usize,
             wf: width.max(1) as f32,
             hf: height.max(1) as f32,
-            sx: detail_scale[0].max(0.05),
-            sy: detail_scale[1].max(0.05),
             detail_scale,
             frame_meta,
             recipe,
@@ -2428,36 +2409,20 @@ impl<'a> ExportRowEvalCtx<'a> {
         let (local_mid_ratio, local_hp_rel) = if self.need_local_detail {
             let xf = x as f32;
             let y_src = luma709(raw_px).max(1e-5);
-            let y_tight = 0.25
-                * (luma709(
+            let tap = |dx: f32, dy: f32| {
+                luma709(
                     self.src
-                        .sample_bilinear_px(self.w, self.h, xf, yf - self.sy),
-                ) + luma709(
-                    self.src
-                        .sample_bilinear_px(self.w, self.h, xf, yf + self.sy),
-                ) + luma709(
-                    self.src
-                        .sample_bilinear_px(self.w, self.h, xf - self.sx, yf),
-                ) + luma709(
-                    self.src
-                        .sample_bilinear_px(self.w, self.h, xf + self.sx, yf),
-                ));
-            let d2x = self.sx * 2.5;
-            let d2y = self.sy * 2.5;
-            let y_mid = 0.25
-                * (luma709(
-                    self.src
-                        .sample_bilinear_px(self.w, self.h, xf - d2x, yf - d2y),
-                ) + luma709(
-                    self.src
-                        .sample_bilinear_px(self.w, self.h, xf + d2x, yf - d2y),
-                ) + luma709(
-                    self.src
-                        .sample_bilinear_px(self.w, self.h, xf - d2x, yf + d2y),
-                ) + luma709(
-                    self.src
-                        .sample_bilinear_px(self.w, self.h, xf + d2x, yf + d2y),
-                ));
+                        .sample_bilinear_px(self.w, self.h, xf + dx, yf + dy),
+                )
+            };
+            let offset = |px: f32| {
+                self.detail_scale
+                    .map(|s| darkrune_core::detail_ext::detail_tap_offset(px, s.clamp(0.0, 1.0)))
+            };
+            let [ox, oy] = offset(1.0);
+            let y_tight = 0.25 * (tap(0.0, -oy) + tap(0.0, oy) + tap(-ox, 0.0) + tap(ox, 0.0));
+            let [mx, my] = offset(2.5);
+            let y_mid = 0.25 * (tap(-mx, -my) + tap(mx, -my) + tap(-mx, my) + tap(mx, my));
             (
                 (y_src + 0.02) / (y_mid + 0.02),
                 (y_src - y_tight) / y_src.max(0.02),
@@ -2615,9 +2580,13 @@ fn render_srgb_buf_par(
 
             // Phase B: Pre-tonemap optical layers (Halation, Bloom, LensBlur, Dispersion) in-place.
             for layer in &sanitized_creative {
-                if let Some(prepared) =
-                    PreparedPreCreativeLayer::prepare(layer, &srgb_buf[..w * h], width, height)
-                {
+                if let Some(prepared) = PreparedPreCreativeLayer::prepare_in_photo(
+                    layer,
+                    &srgb_buf[..w * h],
+                    width,
+                    height,
+                    frame_meta.photo_long_px(width),
+                ) {
                     srgb_buf[..w * h]
                         .par_chunks_mut(chunk_elems)
                         .enumerate()
@@ -2823,9 +2792,13 @@ fn render_rows_par<T: Send>(
 
         let srgb_chunk_elems = w.saturating_mul(CREATIVE_ROW_CHUNK).max(w);
         for layer in &sanitized_creative {
-            if let Some(prepared) =
-                PreparedPreCreativeLayer::prepare(layer, &linear_buf, width, height)
-            {
+            if let Some(prepared) = PreparedPreCreativeLayer::prepare_in_photo(
+                layer,
+                &linear_buf,
+                width,
+                height,
+                frame_meta.photo_long_px(width),
+            ) {
                 linear_buf
                     .par_chunks_mut(srgb_chunk_elems)
                     .enumerate()
@@ -3278,25 +3251,13 @@ fn evaluate_export_pixel_scene_linear(
         rgb[2] *= vig_gain;
     }
 
-    // Photographic film grain pre-tonemap (6 emulsion profiles + Granularity; matches shaders/develop.wgsl
-    // in source-pixel coordinates `floor(img_uv * src_dims)` even when cropped or resized).
-    if recipe.grain > 0.001 {
-        let grain_size = if recipe.grain_size.is_finite() {
-            recipe.grain_size.clamp(0.0, 1.0)
-        } else {
-            0.35
-        };
-        let _ = (px_x, px_y);
-        let grain_px_x = (img_u * frame_meta.src_size[0] as f32).floor();
-        let grain_px_y = (img_v * frame_meta.src_size[1] as f32).floor();
-        rgb = apply_film_grain_cpu(
-            rgb,
-            grain_px_x,
-            grain_px_y,
-            recipe.grain,
-            recipe.grain_type,
-            grain_size,
-        );
+    // Photographic film grain pre-tonemap (6 emulsion profiles + Granularity; matches
+    // shaders/develop.wgsl), anchored to the photo so crops and output sizes show the same grain.
+    let _ = (px_x, px_y);
+    if let Some(film_grain) = &frame_meta.film_grain {
+        let [src_w, src_h] = frame_meta.src_size.map(|d| d as f32);
+        let short = src_w.min(src_h);
+        rgb = film_grain.apply(rgb, [img_u * src_w / short, img_v * src_h / short]);
     }
 
     [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0)]
@@ -3359,124 +3320,9 @@ fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
 }
 
 #[inline]
-fn value_noise_2d(px: f32, py: f32) -> f32 {
-    let ix = px.floor();
-    let iy = py.floor();
-    let fx = px - ix;
-    let fy = py - iy;
-    let wx = fx * fx * (3.0 - 2.0 * fx);
-    let wy = fy * fy * (3.0 - 2.0 * fy);
-    let a = hash12(ix, iy);
-    let b = hash12(ix + 1.0, iy);
-    let c = hash12(ix, iy + 1.0);
-    let d = hash12(ix + 1.0, iy + 1.0);
-    lerp_f32(lerp_f32(a, b, wx), lerp_f32(c, d, wx), wy)
-}
-
-#[inline]
-fn apply_film_grain_cpu(
-    rgb: [f32; 3],
-    px_x: f32,
-    px_y: f32,
-    grain: f32,
-    grain_type: GrainType,
-    grain_size: f32,
-) -> [f32; 3] {
-    let sz = grain_size.clamp(0.0, 1.0);
-    let luma = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]).max(1e-5);
-    let t = (luma / (luma + 0.18)).clamp(0.0, 1.0);
-    let mid_mask = 1.0 - (2.0 * t - 1.0).abs();
-    let base_n = (hash12(px_x, px_y) - 0.5) * 2.0;
-
-    let (n, amp, tone_w) = match grain_type {
-        GrainType::Fine => {
-            let cell = 1.0 + sz * 2.5;
-            let c_n =
-                (hash12((px_x / cell).floor() + 17.0, (px_y / cell).floor() + 31.0) - 0.5) * 2.0;
-            (
-                lerp_f32(base_n, c_n, sz * 0.45),
-                0.065,
-                0.35 + 0.65 * mid_mask,
-            )
-        }
-        GrainType::SilverRich => {
-            let cell = 1.0 + sz * 2.5;
-            let c_n =
-                (hash12((px_x / cell).floor() + 17.0, (px_y / cell).floor() + 31.0) - 0.5) * 2.0;
-            let m = lerp_f32(base_n, c_n, 0.35 + sz * 0.50);
-            let sgn = if m > 0.0 {
-                1.0
-            } else if m < 0.0 {
-                -1.0
-            } else {
-                0.0
-            };
-            let shaped = sgn * m.abs().max(1e-6).powf(0.85);
-            (shaped, 0.085, 0.45 + 0.55 * mid_mask)
-        }
-        GrainType::Soft => {
-            let cell = 1.2 + sz * 2.8;
-            let sn = (value_noise_2d(px_x / cell + 5.0, px_y / cell + 11.0) - 0.5) * 2.0;
-            (lerp_f32(sn, base_n, 0.25), 0.060, 0.30 + 0.70 * mid_mask)
-        }
-        GrainType::Cubic => {
-            let cell = 1.25 + sz * 2.75;
-            let cn =
-                (hash12((px_x / cell).floor() + 41.0, (px_y / cell).floor() + 73.0) - 0.5) * 2.0;
-            (
-                lerp_f32(base_n, cn, 0.55 + sz * 0.35),
-                0.095,
-                0.40 + 0.60 * mid_mask,
-            )
-        }
-        GrainType::Tabular => {
-            let cell = 1.0 + sz * 1.6;
-            let tn = (value_noise_2d(px_x / cell + 23.0, px_y / cell + 19.0) - 0.5) * 2.0;
-            (
-                lerp_f32(base_n, tn, 0.30 + sz * 0.35),
-                0.070,
-                0.25 + 0.75 * mid_mask,
-            )
-        }
-        GrainType::Harsh => {
-            let cell = 1.4 + sz * 3.1;
-            let hn =
-                (hash12((px_x / cell).floor() + 97.0, (px_y / cell).floor() + 53.0) - 0.5) * 2.0;
-            let shaped = (lerp_f32(base_n, hn, 0.60 + sz * 0.35) * 1.35).clamp(-1.0, 1.0);
-            (shaped, 0.125, 0.55 + 0.45 * mid_mask)
-        }
-    };
-
-    let delta = n * grain * amp * tone_w;
-    [
-        (rgb[0] + delta).max(0.0),
-        (rgb[1] + delta).max(0.0),
-        (rgb[2] + delta).max(0.0),
-    ]
-}
-
-#[inline]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-#[inline]
-fn fract(x: f32) -> f32 {
-    x - x.floor()
-}
-
-/// Deterministic spatial noise hash matching `hash12` in `shaders/develop.wgsl`.
-#[inline]
-fn hash12(px: f32, py: f32) -> f32 {
-    let mut p3x = fract(px * 0.1031);
-    let mut p3y = fract(py * 0.1031);
-    let mut p3z = fract(px * 0.1031);
-    let d = p3x * (p3y + 33.33) + p3y * (p3z + 33.33) + p3z * (p3x + 33.33);
-    p3x += d;
-    p3y += d;
-    p3z += d;
-    fract((p3x + p3y) * p3z)
 }
 
 #[cfg(test)]

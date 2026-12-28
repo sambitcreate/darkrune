@@ -36,6 +36,10 @@ use crate::ui::{
 };
 use crate::widgets::{active_card_inner_w, info_badge};
 
+/// Texture `scale` slider range in stops (`log2`), so halving and doubling the pattern take the
+/// same travel. Covers the full `0.25×..=8×` recipe range.
+const TEXTURE_SCALE_STOPS: std::ops::RangeInclusive<f32> = -2.0..=3.0;
+
 #[derive(Clone, Copy)]
 struct AddLayerTemplate {
     slug: &'static str,
@@ -508,7 +512,7 @@ fn blend_mode_picker_panel(k: &Kit, theme: &StudioTheme, layer_id: &str, active:
                                 .color(if is_sel { theme.accent } else { theme.ink })
                                 .truncate_fade(),
                         )
-                        .on_press_tx(move |s: &mut AppState, tx| {
+                        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                             s.studio.blend_mode_picker_layer_id = None;
                             s.apply_creative_layer_ops_tx(
                                 &[CreativeLayerOp::Update {
@@ -646,7 +650,7 @@ fn render_layer_row(
             })
             .a11y_hidden(),
         )
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }
@@ -727,7 +731,7 @@ fn render_layer_row(
                     ),
             )
             .child(right_meta)
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }
@@ -758,7 +762,7 @@ fn render_layer_row(
             .mark(MARK_CONTROL)
             .child(eye_chip)
             .child(select_btn)
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }
@@ -803,7 +807,7 @@ fn render_layer_row(
                 .truncate_fade(),
         )
         .child(collapse_chev)
-        .on_press_tx(|s: &mut AppState, tx| {
+        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }
@@ -1021,7 +1025,7 @@ fn texture_picker_list(
                                 .color(if is_sel { theme.accent } else { theme.ink })
                                 .truncate_fade(),
                         )
-                        .on_press_tx(move |s: &mut AppState, tx| {
+                        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                             s.studio.texture_picker_open = false;
                             let tid_label = tid_c.clone();
                             s.mutate_creative_layer_tx(
@@ -1155,7 +1159,7 @@ fn layer_disclosure_row(
             ),
         )
         .child(right)
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }
@@ -1337,19 +1341,18 @@ fn layer_primary_controls(
                 StudioSlider::new(
                     "cl-tex-scale",
                     "Scale",
-                    *scale,
-                    0.25..=4.0,
+                    scale.log2(),
+                    TEXTURE_SCALE_STOPS,
                     format!("{scale:.2}×"),
                 )
-                .reset_val(1.0)
-                .unipolar(true)
+                .reset_val(0.0)
                 .width(w)
                 .capsule_height(size::CAPSULE_SLIDER_H)
                 .coalesce_recipe_undo(true)
                 .on_change(move |s: &mut AppState, v, done, tx| {
                     s.update_creative_layer_slider_tx(&lid, done, tx, |l| {
                         if let CreativeLayerKind::TextureStack { scale, .. } = &mut l.kind {
-                            *scale = v;
+                            *scale = v.exp2();
                         }
                     });
                 })
@@ -2268,7 +2271,7 @@ fn layer_advanced_controls(k: &Kit, theme: &StudioTheme, layer: &CreativeLayer, 
                                 })
                                 .truncate_fade(),
                         )
-                        .on_press_tx(move |s: &mut AppState, tx| {
+                        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                             s.mutate_creative_layer_tx(
                                 &lid_t,
                                 format!("Paper Tint: {name}"),
@@ -2328,19 +2331,18 @@ fn layer_advanced_controls(k: &Kit, theme: &StudioTheme, layer: &CreativeLayer, 
                 StudioSlider::new(
                     "cl-sub-scale",
                     "Scale",
-                    *scale,
-                    0.25..=4.0,
+                    scale.log2(),
+                    TEXTURE_SCALE_STOPS,
                     format!("{scale:.2}×"),
                 )
-                .reset_val(1.0)
-                .unipolar(true)
+                .reset_val(0.0)
                 .width(w)
                 .capsule_height(size::CAPSULE_SLIDER_H)
                 .coalesce_recipe_undo(true)
                 .on_change(move |s: &mut AppState, v, done, tx| {
                     s.update_creative_layer_slider_tx(&lid4, done, tx, |l| {
                         if let CreativeLayerKind::BaseSubstrate { scale, .. } = &mut l.kind {
-                            *scale = v;
+                            *scale = v.exp2();
                         }
                     });
                 })
@@ -3062,7 +3064,7 @@ fn selected_layer_inspector(
                     .font(ty::button_compact(k))
                     .color(if picker_open { theme.accent } else { theme.ink }),
             )
-            .on_press_tx(move |s: &mut AppState, _tx| {
+            .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
                 let same = s
                     .studio
                     .blend_mode_picker_layer_id
@@ -3264,7 +3266,7 @@ fn selected_layer_inspector(
                     .font(ty::button_compact_rest(k))
                     .color(theme.ink_muted),
             )
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 s.apply_creative_layer_ops_tx(
                     &[CreativeLayerOp::RerollSeed {
                         id: Some(lid_reroll.clone()),
@@ -3377,7 +3379,7 @@ pub fn creative_stack_card(s: &AppState, k: &Kit) -> El {
                             .font(ty::button_compact(k))
                             .color(if add_open { theme.accent } else { theme.ink }),
                     )
-                    .on_press_tx(move |s: &mut AppState, tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                         if at_cap {
                             return;
                         }

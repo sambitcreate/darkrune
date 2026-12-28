@@ -141,7 +141,7 @@ pub fn stack_badge(s: &AppState, k: &Kit, idx: usize) -> Option<El> {
                 },
             )
             .child(text(label).font(ty::badge_label(k)).color(theme.ink))
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if !s.similar.expanded.remove(&si) {
                     s.similar.expanded.insert(si);
                 }

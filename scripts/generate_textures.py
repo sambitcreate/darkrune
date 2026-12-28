@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
-"""Deterministic, zero-dependency procedural generator for 14 seamless 512x512 R8 analog textures.
+"""Deterministic, zero-dependency generator for Darkrune's 14 seamless 1024x1024 R8 textures.
 
-All textures are 100% original, MIT-licensed, mathematically seamless on the 512x512 torus
-(periodic 2D spectral synthesis + periodic domain warping + toroidal stroke splatting), and
-encoded as 8-bit grayscale (color_type=0, L / R8Unorm) PNGs with adaptive per-row filtering.
+Every tile is original, MIT-licensed and exactly periodic on the 1024x1024 torus. Materials are
+built from what they are physically made of rather than from generic noise:
+
+* film grain is a Boolean model (Newson et al. 2017): Poisson-scattered silver grains with
+  log-normal radii, whose clustering follows a density field;
+* paper is a height field (felt marks, flocs, individually drawn fibres) lit from the side;
+* laid paper has ~1 mm laid lines crossed by ~25 mm chain lines;
+* reticulation is a wrinkle network that toner and silver collect on;
+* the halftone is an amplitude-modulated 45 degree dot screen with ink gain and dot jitter.
+
+A tile normally covers 0.25..0.5 of the photo's short edge, so one texel is about one pixel of a
+4000 px short edge. Anything below `LOW_FREQ_CUTOFF` cycles per tile is removed, because a large
+soft blob is what gives a repeating tile away.
 
 Usage:
     python3 scripts/generate_textures.py
     python3 scripts/generate_textures.py --verify-only
-    python3 scripts/generate_textures.py --workers 4
+    python3 scripts/generate_textures.py --workers 4 --only paper_cotton_rag,grain_high_iso
 """
 
 from __future__ import annotations
@@ -19,1625 +29,964 @@ import json
 import math
 import multiprocessing as mp
 import os
+import random
 import struct
 import sys
 import time
 import zlib
+from cmath import rect
 from dataclasses import dataclass
+from itertools import accumulate
+from operator import add, itemgetter, mul, sub
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
-TILE_SIZE = 512
-MAX_TOTAL_BYTES = int(3.5 * 1024 * 1024)  # 3.5 MiB hard budget
+TILE_SIZE = 1024
+N = TILE_SIZE
+TAU = 2.0 * math.pi
+
+MAX_TOTAL_BYTES = 12 * 1024 * 1024
+LOW_FREQ_CUTOFF = 4.0  # cycles per tile; everything below this radius counts as "low frequency"
+MAX_LOW_FREQ_SHARE = 0.01  # share of the tile's variance allowed below the cutoff
+MAX_SEAM_Z = 3.0  # wrap-edge gradient vs. the distribution of interior gradients
+MAX_CLIPPED_SHARE = 0.005  # share of texels at exactly 0 or 255
+MIN_STD = 8.0  # anything flatter is invisible once blended
+
+Field = list[float]
 
 
 # ---------------------------------------------------------------------------
-# Deterministic cross-version PRNG (SplitMix64 + Box-Muller Gaussian)
+# Deterministic randomness
 # ---------------------------------------------------------------------------
 
-class DeterministicRng:
-    """Bit-exact SplitMix64 PRNG (independent of Python stdlib random changes)."""
+class Rng:
+    """Mersenne Twister `random()`, whose sequence Python guarantees across versions, plus the
+    derived draws we need (the stdlib's own `gauss` etc. carry no such guarantee)."""
 
-    __slots__ = ("_state", "_spare")
-
-    def __init__(self, seed: int) -> None:
-        self._state = seed & 0xFFFFFFFFFFFFFFFF
-        self._spare: float | None = None
-
-    def next_u64(self) -> int:
-        self._state = (self._state + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
-        z = self._state
-        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
-        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
-        return z ^ (z >> 31)
-
-    def uniform(self) -> float:
-        # 53-bit IEEE-754 float in [0, 1)
-        return (self.next_u64() >> 11) * (1.0 / 9007199254740992.0)
+    def __init__(self, texture_id: str) -> None:
+        digest = hashlib.sha256(f"darkrune:texture:v2:{texture_id}".encode()).digest()
+        self.uniform = random.Random(int.from_bytes(digest[:8], "little")).random
 
     def range(self, lo: float, hi: float) -> float:
         return lo + (hi - lo) * self.uniform()
 
     def gauss(self) -> float:
-        if self._spare is not None:
-            val = self._spare
-            self._spare = None
-            return val
-        while True:
-            u1 = self.uniform()
-            if u1 > 1e-15:
-                break
-        u2 = self.uniform()
-        r = math.sqrt(-2.0 * math.log(u1))
-        theta = 2.0 * math.pi * u2
-        self._spare = r * math.sin(theta)
-        return r * math.cos(theta)
-
-
-def seed_for_texture(texture_id: str) -> int:
-    digest = hashlib.sha256(f"rune-darkroom:texture:v1:{texture_id}".encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "little")
+        return math.sqrt(-2.0 * math.log(1.0 - self.uniform())) * math.cos(TAU * self.uniform())
 
 
 # ---------------------------------------------------------------------------
-# Radix-2 2D Inverse FFT (exact periodic synthesis on the N x N torus)
+# Field helpers (a field is a flat, row-major list of N*N floats on the torus)
 # ---------------------------------------------------------------------------
 
-def _make_ifft_plan(n: int) -> tuple[list[int], list[tuple[int, int, list[complex]]]]:
-    bits = n.bit_length() - 1
-    rev = [0] * n
-    for i in range(n):
-        r = 0
-        x = i
-        for _ in range(bits):
-            r = (r << 1) | (x & 1)
-            x >>= 1
-        rev[i] = r
-    stages: list[tuple[int, int, list[complex]]] = []
-    size = 2
-    while size <= n:
-        half = size >> 1
-        ang = 2.0 * math.pi / size
-        tw = [complex(math.cos(ang * k), math.sin(ang * k)) for k in range(half)]
-        stages.append((size, half, tw))
-        size <<= 1
-    return rev, stages
+def normalize(field: Field) -> Field:
+    """Zero mean, unit standard deviation."""
+    mean = math.fsum(field) / len(field)
+    var = math.fsum((v - mean) ** 2 for v in field) / len(field)
+    k = 1.0 / math.sqrt(var) if var > 1e-18 else 0.0
+    return [(v - mean) * k for v in field]
 
 
-_FFT_REV, _FFT_STAGES = _make_ifft_plan(TILE_SIZE)
-_FREQS = [k if k <= TILE_SIZE // 2 else k - TILE_SIZE for k in range(TILE_SIZE)]
+def mix(*terms: tuple[float, Field]) -> Field:
+    """Weighted sum of fields."""
+    weights = [w for w, _ in terms]
+    return [sum(map(mul, weights, vals)) for vals in zip(*(f for _, f in terms))]
 
 
-def _ifft1d(a: list[complex]) -> list[complex]:
-    n = TILE_SIZE
-    rev = _FFT_REV
-    out = [a[rev[i]] for i in range(n)]
-    for size, half, tw in _FFT_STAGES:
-        for start in range(0, n, size):
-            for k in range(half):
-                u = out[start + k]
-                v = out[start + k + half] * tw[k]
-                out[start + k] = u + v
-                out[start + k + half] = u - v
+def roll(field: Field, dx: int, dy: int) -> Field:
+    """Returns g with g(x, y) = field(x + dx, y + dy), wrapping at the edges."""
+    dy = (dy % N) * N
+    out = field[dy:] + field[:dy]
+    dx %= N
+    if dx:
+        out = [v for r in range(0, N * N, N) for v in out[r + dx : r + N] + out[r : r + dx]]
     return out
 
 
-def normalize_field(field: list[float]) -> list[float]:
-    n = len(field)
-    mean = sum(field) / n
-    centered = [v - mean for v in field]
-    var = sum(v * v for v in centered) / n
-    inv_std = 1.0 / math.sqrt(var) if var > 1e-18 else 1.0
-    return [v * inv_std for v in centered]
+def blur(field: Field, sigma: float) -> Field:
+    """Small separable Gaussian blur."""
+    rad = max(1, math.ceil(sigma * 2.5))
+    taps = [math.exp(-0.5 * (i / sigma) ** 2) for i in range(-rad, rad + 1)]
+    norm = 1.0 / sum(taps)
+    taps = [t * norm for t in taps]
+    for horizontal in (True, False):
+        shifted = [
+            roll(field, i, 0) if horizontal else roll(field, 0, i) for i in range(-rad, rad + 1)
+        ]
+        field = mix(*zip(taps, shifted))
+    return field
 
 
-def spectral_pair(
-    rng: DeterministicRng,
-    weight_fn: Callable[[int, int], float],
-) -> tuple[list[float], list[float]]:
-    """Synthesize two independent, normalized, 100% periodic 2D Gaussian random fields.
-
-    For any symmetric real spectrum S(fx, fy) = S(-fx, -fy), the real and imaginary
-    parts of IFFT2(sqrt(S) * (N(0,1) + i*N(0,1))) are independent real periodic fields
-    with exact power spectrum S(fx, fy).
-    """
-    n = TILE_SIZE
-    freqs = _FREQS
-    gauss = rng.gauss
-
-    rows_ifft: list[list[complex]] = []
-    for ky in range(n):
-        fy = freqs[ky]
-        row = [0j] * n
-        any_nz = False
-        for kx in range(n):
-            fx = freqs[kx]
-            if fx == 0 and fy == 0:
-                continue
-            w = weight_fn(fx, fy)
-            if w > 0.0:
-                row[kx] = complex(w * gauss(), w * gauss())
-                any_nz = True
-        rows_ifft.append(_ifft1d(row) if any_nz else row)
-
-    re_flat = [0.0] * (n * n)
-    im_flat = [0.0] * (n * n)
-    for x in range(n):
-        col = [rows_ifft[y][x] for y in range(n)]
-        col_out = _ifft1d(col)
-        for y in range(n):
-            c = col_out[y]
-            idx = y * n + x
-            re_flat[idx] = c.real
-            im_flat[idx] = c.imag
-
-    return normalize_field(re_flat), normalize_field(im_flat)
+def warp(field: Field, dx: Field, dy: Field, amount: float) -> Field:
+    """Bilinear domain warp by `amount` texels per unit of dx/dy."""
+    mask = N - 1
+    out = [0.0] * (N * N)
+    for i in range(N * N):
+        sx = (i & mask) + amount * dx[i] + N
+        sy = (i // N) + amount * dy[i] + N
+        x0 = int(sx)
+        y0 = int(sy)
+        fx = sx - x0
+        fy = sy - y0
+        r0 = (y0 & mask) * N
+        r1 = ((y0 + 1) & mask) * N
+        x1 = (x0 + 1) & mask
+        x0 &= mask
+        top = field[r0 + x0] * (1.0 - fx) + field[r0 + x1] * fx
+        bot = field[r1 + x0] * (1.0 - fx) + field[r1 + x1] * fx
+        out[i] = top * (1.0 - fy) + bot * fy
+    return out
 
 
-def spectral_single(
-    rng: DeterministicRng,
-    weight_fn: Callable[[int, int], float],
-) -> list[float]:
-    a, _ = spectral_pair(rng, weight_fn)
-    return a
+def relief(height: Field, strength: float = 1.0) -> Field:
+    """Lights a height field from the upper left, the way raking light shows up paper tooth."""
+    lit = [b - a for a, b in zip(roll(height, -1, -1), roll(height, 1, 1))]
+    return [strength * v for v in lit]
 
 
-# ---------------------------------------------------------------------------
-# Periodic spatial operators (toroidal warping, strokes, flecks, calibration)
-# ---------------------------------------------------------------------------
-
-def warp_periodic(
-    field: list[float],
-    dx: list[float],
-    dy: list[float],
-    amp_x: float,
-    amp_y: float,
-) -> list[float]:
-    """Bilinearly sample `field` at (x + amp_x*dx, y + amp_y*dy) mod N (exact wrap)."""
-    n = TILE_SIZE
-    mask = n - 1
-    out = [0.0] * (n * n)
-    floor = math.floor
-    for y in range(n):
-        row_off = y * n
-        for x in range(n):
-            idx = row_off + x
-            sx = x + amp_x * dx[idx]
-            sy = y + amp_y * dy[idx]
-            x0 = floor(sx)
-            y0 = floor(sy)
-            fx = sx - x0
-            fy = sy - y0
-            ix0 = x0 & mask
-            iy0 = y0 & mask
-            ix1 = (ix0 + 1) & mask
-            iy1 = (iy0 + 1) & mask
-            r0 = iy0 * n
-            r1 = iy1 * n
-            v00 = field[r0 + ix0]
-            v10 = field[r0 + ix1]
-            v01 = field[r1 + ix0]
-            v11 = field[r1 + ix1]
-            top = v00 + (v10 - v00) * fx
-            bot = v01 + (v11 - v01) * fx
-            out[idx] = top + (bot - top) * fy
-    return normalize_field(out)
-
-
-def add_periodic_fibers(
-    buf: list[float],
-    rng: DeterministicRng,
-    count: int,
-    len_range: tuple[float, float],
-    angle_center: float,
-    angle_spread: float,
-    width_range: tuple[float, float],
-    amp_range: tuple[float, float],
-    curve_amp: float = 0.015,
-    signed: bool = True,
-) -> None:
-    """Splat soft anti-aliased tapered fibers/scratches wrapping toroidally across N x N."""
-    n = TILE_SIZE
-    mask = n - 1
-    cos = math.cos
-    sin = math.sin
-    exp = math.exp
-    floor = math.floor
-
-    for _ in range(count):
-        x = rng.uniform() * n
-        y = rng.uniform() * n
-        length = rng.range(len_range[0], len_range[1])
-        angle = angle_center + rng.gauss() * angle_spread
-        width = rng.range(width_range[0], width_range[1])
-        amp = rng.range(amp_range[0], amp_range[1])
-        if signed and rng.uniform() < 0.48:
-            amp = -amp
-        curvature = rng.gauss() * curve_amp
-        steps = max(4, int(length * 1.4))
-        ds = length / steps
-        inv_2w2 = 1.0 / (2.0 * width * width)
-        rad = max(1, int(math.ceil(width * 2.4)))
-
-        for s in range(steps):
-            t = s / steps
-            # Smooth Hann-like taper at both ends
-            taper = sin(math.pi * t)
-            if taper < 1e-4:
-                continue
-            w_amp = amp * (taper ** 0.7)
-            cx = x % n
-            cy = y % n
-            ix_c = floor(cx)
-            iy_c = floor(cy)
-            for oy in range(-rad, rad + 1):
-                py = (iy_c + oy) & mask
-                dy_p = (iy_c + oy + 0.5) - cy
-                dy2 = dy_p * dy_p
-                row_off = py * n
-                for ox in range(-rad, rad + 1):
-                    dx_p = (ix_c + ox + 0.5) - cx
-                    d2 = dx_p * dx_p + dy2
-                    g = exp(-d2 * inv_2w2)
-                    if g > 0.01:
-                        px = (ix_c + ox) & mask
-                        buf[row_off + px] += w_amp * g
-            angle += curvature * ds
-            x += cos(angle) * ds
-            y += sin(angle) * ds
-
-
-def add_periodic_flecks(
-    buf: list[float],
-    rng: DeterministicRng,
-    count: int,
-    radius_range: tuple[float, float],
-    amp_range: tuple[float, float],
-    power: float = 1.0,
-    signed_prob: float = 0.0,
-) -> None:
-    """Splat soft periodic micro-flecks / dust / toner specks wrapping across N x N."""
-    n = TILE_SIZE
-    mask = n - 1
-    exp = math.exp
-    floor = math.floor
-
-    for _ in range(count):
-        cx = rng.uniform() * n
-        cy = rng.uniform() * n
-        radius = rng.range(radius_range[0], radius_range[1])
-        u = rng.uniform() ** power
-        amp = amp_range[0] + (amp_range[1] - amp_range[0]) * u
-        if signed_prob > 0.0 and rng.uniform() < signed_prob:
-            amp = -amp
-        aspect = rng.range(0.6, 1.6)
-        rx = radius * aspect
-        ry = radius / aspect
-        rad_x = max(1, int(math.ceil(rx * 2.5)))
-        rad_y = max(1, int(math.ceil(ry * 2.5)))
-        inv_2rx2 = 1.0 / (2.0 * rx * rx)
-        inv_2ry2 = 1.0 / (2.0 * ry * ry)
-        ix_c = floor(cx)
-        iy_c = floor(cy)
-
-        for oy in range(-rad_y, rad_y + 1):
-            py = (iy_c + oy) & mask
-            dy_p = (iy_c + oy + 0.5) - cy
-            ey = dy_p * dy_p * inv_2ry2
-            row_off = py * n
-            for ox in range(-rad_x, rad_x + 1):
-                dx_p = (ix_c + ox + 0.5) - cx
-                g = exp(-(dx_p * dx_p * inv_2rx2 + ey))
-                if g > 0.01:
-                    px = (ix_c + ox) & mask
-                    buf[row_off + px] += amp * g
-
-
-def calibrate_to_u8(
-    field: list[float],
-    target_mean: float,
-    target_std: float,
-) -> bytes:
-    """Monotonically calibrate float field -> uint8 hitting exact (target_mean, target_std)."""
-    z = normalize_field(field)
-    n = len(z)
-    scale = target_std
-    offset = target_mean
-
-    # Iterative fixed-point refinement accounting for [0, 255] clamping
-    for _ in range(28):
-        s1 = 0.0
-        s2 = 0.0
-        for v in z:
-            y = offset + scale * v
-            if y <= 0.0:
-                y = 0.0
-            elif y >= 255.0:
-                y = 255.0
-            s1 += y
-            s2 += y * y
-        cur_mean = s1 / n
-        cur_var = max(s2 / n - cur_mean * cur_mean, 1e-12)
-        cur_std = math.sqrt(cur_var)
-        err_m = target_mean - cur_mean
-        err_s = target_std / cur_std
-        if abs(err_m) < 0.02 and abs(cur_std - target_std) < 0.02:
-            break
-        # Damped multiplicative scale + additive offset update
-        scale *= 1.0 + 0.75 * (err_s - 1.0)
-        offset += 0.85 * err_m
-
-    out = bytearray(n)
-    for i, v in enumerate(z):
-        y = offset + scale * v
-        if y <= 0.0:
-            out[i] = 0
-        elif y >= 255.0:
-            out[i] = 255
-        else:
-            out[i] = int(y + 0.5)
-    return bytes(out)
+def remove_low_frequencies(field: Field, cutoff: float = LOW_FREQ_CUTOFF) -> Field:
+    """Subtracts every Fourier mode whose radius is below `cutoff` cycles per tile."""
+    k_max = math.ceil(cutoff) - 1
+    basis = [[1.0] * N]
+    freq = [0]
+    for k in range(1, k_max + 1):
+        basis.append([math.cos(TAU * k * i / N) for i in range(N)])
+        basis.append([math.sin(TAU * k * i / N) for i in range(N)])
+        freq += [k, k]
+    rows = [field[r : r + N] for r in range(0, N * N, N)]
+    by_kx = [[sum(map(mul, row, b)) for row in rows] for b in basis]
+    # low(y) for each horizontal mode, keeping only vertical modes inside the radius
+    low_cols = []
+    for kx, col in zip(freq, by_kx):
+        acc = [0.0] * N
+        for ky, b in zip(freq, basis):
+            if kx * kx + ky * ky < cutoff * cutoff:
+                norm = (2.0 if kx else 1.0) * (2.0 if ky else 1.0) / (N * N)
+                c = norm * sum(map(mul, col, b))
+                acc = [a + c * v for a, v in zip(acc, b)]
+        low_cols.append(acc)
+    out: Field = []
+    columns = list(zip(*basis))
+    for row, coeffs in zip(rows, zip(*low_cols)):
+        out += [v - sum(map(mul, coeffs, c)) for v, c in zip(row, columns)]
+    return out
 
 
 # ---------------------------------------------------------------------------
-# 14 Texture Generators (exact contract with core-creative)
+# Spectral synthesis: exactly periodic Gaussian fields with a chosen spectrum
 # ---------------------------------------------------------------------------
 
-def gen_paper_cotton_rag(rng: DeterministicRng) -> bytes:
-    """1. Bright textured cotton rag paper (mean ~180, std ~26, subtle horizontal anisotropy)."""
-    # Smooth warp fields
-    wx, wy = spectral_pair(
-        rng,
-        lambda fx, fy: (1.0 / ((fx * fx + fy * fy + 4.0) ** 1.15)) if (fx * fx + fy * fy) <= 225 else 0.0,
-    )
-    # Cotton pulp undulation + flocculation (slightly horizontal)
-    pulp, _ = spectral_pair(
-        rng,
-        lambda fx, fy: (
-            (1.0 / (((fx * 1.15) ** 2 + (fy * 0.82) ** 2 + 2.0) ** 0.88))
-            * math.exp(-((fx * fx + fy * fy) / (52.0 ** 2)))
-        ),
-    )
-    pulp = warp_periodic(pulp, wx, wy, 5.5, 4.0)
+_BITS = N.bit_length() - 1
+_UNSHUFFLE = itemgetter(*(int(format(i, f"0{_BITS}b")[::-1], 2) for i in range(N)))
+_TWIDDLES = [[rect(1.0, TAU * ((i >> s) << s) / N) for i in range(N // 2)] for s in range(_BITS)]
 
-    # Horizontal cotton fibers (mid-to-high frequency, anisotropic)
-    fibers, _ = spectral_pair(
-        rng,
-        lambda fx, fy: (
-            math.exp(-((fx / 36.0) ** 2))
-            * (1.0 - math.exp(-((fy / 14.0) ** 2)))
-            * math.exp(-((fy / 115.0) ** 2))
-            / (((fx * 1.6) ** 2 + (fy * 0.65) ** 2 + 12.0) ** 0.35)
-        ),
-    )
-    fibers = warp_periodic(fibers, wx, wy, 2.8, 1.8)
 
-    # Crisp cold-press paper tooth
-    tooth = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-(((fx * 1.1) ** 2 + (fy * 0.9) ** 2) / (32.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (175.0 ** 2)))
-        ),
-    )
+def _ifft(x: list[complex]) -> tuple[complex, ...]:
+    """Unnormalized inverse FFT (constant-geometry radix-2, so each stage is three `map`s)."""
+    half = N // 2
+    for tw in _TWIDDLES:
+        a, b = x[:half], x[half:]
+        y = [0j] * N
+        y[0::2] = map(add, a, b)
+        y[1::2] = map(mul, map(sub, a, b), tw)
+        x = y
+    return _UNSHUFFLE(x)
 
-    # Embedded subtle organic cotton lint strands
-    lint = [0.0] * (TILE_SIZE * TILE_SIZE)
-    add_periodic_fibers(
-        lint,
-        rng,
-        count=170,
-        len_range=(16.0, 58.0),
-        angle_center=0.0,
-        angle_spread=0.35,
-        width_range=(0.8, 1.6),
-        amp_range=(0.4, 1.0),
-        curve_amp=0.025,
-        signed=True,
-    )
-    lint = normalize_field(lint)
 
-    combined = [
-        0.44 * pulp[i] + 0.30 * fibers[i] + 0.27 * tooth[i] + 0.11 * lint[i]
-        for i in range(TILE_SIZE * TILE_SIZE)
+def spectral_pair(rng: Rng, amplitude: Callable[[float, float], float]) -> tuple[Field, Field]:
+    """Two independent unit-variance fields with amplitude spectrum `amplitude(|fx|, |fy|)`
+    (in cycles per tile). Modes below `LOW_FREQ_CUTOFF` are always zero."""
+    uniform = rng.uniform
+    log, sqrt = math.log, math.sqrt
+    half = N // 2
+    lowest = LOW_FREQ_CUTOFF**2
+    quadrant = [
+        [amplitude(fx, fy) if fx * fx + fy * fy >= lowest else 0.0 for fx in range(half + 1)]
+        for fy in range(half + 1)
     ]
-    # Subtle paper-dimple asymmetry (soft valleys, slightly broader bright crowns)
-    shaped = [v - 0.055 * (v * v - 1.0) for v in normalize_field(combined)]
-    return calibrate_to_u8(shaped, target_mean=180.0, target_std=26.0)
-
-
-def gen_paper_baryta_tooth(rng: DeterministicRng) -> bytes:
-    """2. Midtone silver-gelatin baryta paper (mean ~102, std ~14, gentle horiz fiber + fine tooth)."""
-    wx, wy = spectral_pair(
-        rng,
-        lambda fx, fy: (1.0 / ((fx * fx + fy * fy + 5.0) ** 1.15)) if (fx * fx + fy * fy) <= 256 else 0.0,
-    )
-    # Gentle baryta satin coating undulation
-    coating = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 / (((fx * 1.1) ** 2 + (fy * 0.9) ** 2 + 5.0) ** 0.95))
-            * math.exp(-((fx * fx + fy * fy) / (42.0 ** 2)))
-        ),
-    )
-    coating = warp_periodic(coating, wx, wy, 3.5, 2.5)
-
-    # Gentle horizontal machine-direction fiber
-    horiz = spectral_single(
-        rng,
-        lambda fx, fy: (
-            math.exp(-((fx / 44.0) ** 2))
-            * (1.0 - math.exp(-((fy / 12.0) ** 2)))
-            * math.exp(-((fy / 110.0) ** 2))
-        ),
-    )
-
-    # Fine baryta eggshell micro-tooth
-    tooth = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (44.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (190.0 ** 2)))
-        ),
-    )
-
-    combined = [
-        0.34 * coating[i] + 0.31 * horiz[i] + 0.38 * tooth[i]
-        for i in range(TILE_SIZE * TILE_SIZE)
-    ]
-    return calibrate_to_u8(combined, target_mean=102.0, target_std=14.0)
-
-
-def gen_paper_mottled_pulp(rng: DeterministicRng) -> bytes:
-    """3. Coarse handmade mottled pulp / darkroom wash clouds (mean ~100, std ~17)."""
-    # Strong organic domain-warp pair for darkroom wash swirls
-    wx, wy = spectral_pair(
-        rng,
-        lambda fx, fy: (1.0 / ((fx * fx + fy * fy + 2.0) ** 1.25)) if (fx * fx + fy * fy) <= 144 else 0.0,
-    )
-    # Macro wash clouds
-    clouds = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 / ((fx * fx + fy * fy + 0.8) ** 1.05))
-            * math.exp(-((fx * fx + fy * fy) / (26.0 ** 2)))
-        ),
-    )
-    clouds_w = warp_periodic(clouds, wx, wy, 15.0, 15.0)
-
-    # Mid-scale mottled pulp clumps + subtle wash drying rings
-    mid_a, mid_b = spectral_pair(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (6.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (48.0 ** 2)))
-            / ((fx * fx + fy * fy + 4.0) ** 0.45)
-        ),
-    )
-    mid_w = warp_periodic(mid_a, wx, wy, 6.5, 6.5)
-    # Subtle ridged drying-edge filaments from mid_b
-    rings = normalize_field([1.0 - abs(v) for v in mid_b])
-
-    # Organic handmade paper tooth
-    tooth = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (36.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (155.0 ** 2)))
-        ),
-    )
-
-    combined = [
-        0.54 * clouds_w[i]
-        + 0.30 * mid_w[i]
-        + 0.14 * rings[i]
-        + 0.16 * tooth[i] * (1.0 + 0.18 * max(-1.5, min(1.5, clouds_w[i])))
-        for i in range(TILE_SIZE * TILE_SIZE)
-    ]
-    return calibrate_to_u8(combined, target_mean=100.0, target_std=17.0)
-
-
-def gen_paper_laid_vertical(rng: DeterministicRng) -> bytes:
-    """4. Subtle vertically laid / roller-textured archival paper (mean ~34, std ~6)."""
-    wx, wy = spectral_pair(
-        rng,
-        lambda fx, fy: (1.0 / ((fx * fx + fy * fy + 3.0) ** 1.2)) if (fx * fx + fy * fy) <= 196 else 0.0,
-    )
-    # Strong vertical laid wire ribs & roller striations (broad in fx, very tight in fy)
-    vert_ribs = spectral_single(
-        rng,
-        lambda fx, fy: (
-            math.exp(-((fy / 7.5) ** 2))
-            * (1.0 - math.exp(-((fx / 10.0) ** 2)))
-            * math.exp(-((fx / 150.0) ** 2))
-            * (1.0 + 1.8 * math.exp(-(((abs(fx) - 64.0) / 8.0) ** 2))
-               + 1.1 * math.exp(-(((abs(fx) - 128.0) / 10.0) ** 2)))
-        ),
-    )
-    # Subtle organic warp so vertical ribs breathe like mould-made archival paper
-    vert_ribs = warp_periodic(vert_ribs, wx, wy, 1.2, 4.0)
-
-    # Fine vertical roller fiber streaks
-    vert_fibers = spectral_single(
-        rng,
-        lambda fx, fy: (
-            math.exp(-((fy / 14.0) ** 2))
-            * (1.0 - math.exp(-((fx / 24.0) ** 2)))
-            * math.exp(-((fx / 185.0) ** 2))
-        ),
-    )
-
-    # Subtle archival paper grain + very faint horizontal chain-line hint (8 cycles/512px)
-    grain = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (36.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (180.0 ** 2)))
-        ),
-    )
-
-    n = TILE_SIZE
-    two_pi_8 = 2.0 * math.pi * 8.0 / n
-    combined = [0.0] * (n * n)
-    for y in range(n):
-        chain = math.cos(two_pi_8 * y)
-        row_off = y * n
-        for x in range(n):
-            i = row_off + x
-            combined[i] = 0.52 * vert_ribs[i] + 0.32 * vert_fibers[i] + 0.20 * grain[i] + 0.06 * chain
-    return calibrate_to_u8(combined, target_mean=34.0, target_std=6.0)
-
-
-def gen_fiber_brushed_horizontal(rng: DeterministicRng) -> bytes:
-    """5. Brushed horizontal organic paper/scanner fibers (mean ~38, std ~8)."""
-    wx, wy = spectral_pair(
-        rng,
-        lambda fx, fy: (1.0 / ((fx * fx + fy * fy + 4.0) ** 1.2)) if (fx * fx + fy * fy) <= 196 else 0.0,
-    )
-    # Strong horizontal streak autocorrelation (tight in fx, broad in fy)
-    streaks = spectral_single(
-        rng,
-        lambda fx, fy: (
-            math.exp(-((fx / 6.5) ** 2))
-            * (1.0 - math.exp(-((fy / 6.0) ** 2)))
-            * math.exp(-((fy / 165.0) ** 2))
-            / ((fy * fy + 16.0) ** 0.30)
-        ),
-    )
-    streaks = warp_periodic(streaks, wx, wy, 5.0, 1.0)
-
-    # Medium organic brushed weave
-    mid_brush = spectral_single(
-        rng,
-        lambda fx, fy: (
-            math.exp(-((fx / 18.0) ** 2))
-            * (1.0 - math.exp(-((fy / 18.0) ** 2)))
-            * math.exp(-((fy / 145.0) ** 2))
-        ),
-    )
-
-    # Wrapped slender horizontal brushed fiber filaments (straight, subtly undulating)
-    filaments = [0.0] * (TILE_SIZE * TILE_SIZE)
-    add_periodic_fibers(
-        filaments,
-        rng,
-        count=280,
-        len_range=(65.0, 220.0),
-        angle_center=0.0,
-        angle_spread=0.018,
-        width_range=(0.55, 1.25),
-        amp_range=(0.35, 1.0),
-        curve_amp=0.00035,
-        signed=True,
-    )
-    filaments = normalize_field(filaments)
-
-    # Subtle scanner-bed micro-grain
-    grain = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (40.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (190.0 ** 2)))
-        ),
-    )
-
-    combined = [
-        0.52 * streaks[i] + 0.25 * mid_brush[i] + 0.24 * filaments[i] + 0.13 * grain[i]
-        for i in range(TILE_SIZE * TILE_SIZE)
-    ]
-    return calibrate_to_u8(combined, target_mean=38.0, target_std=8.0)
-
-
-def gen_fiber_ribbed_micro(rng: DeterministicRng) -> bytes:
-    """6. Fine vertical micro-ribbing + sparse bright flecks (mean ~20, std ~10)."""
-    # High-frequency vertical micro-ribs (vertical lines -> high fx, low fy)
-    micro_ribs = spectral_single(
-        rng,
-        lambda fx, fy: (
-            math.exp(-((fy / 12.0) ** 2))
-            * math.exp(-(((abs(fx) - 132.0) / 44.0) ** 2))
-            * (1.0 + 1.4 * math.exp(-(((abs(fx) - 128.0) / 8.0) ** 2)))
-        ),
-    )
-    # Slow organic modulation of rib strength
-    mod = spectral_single(
-        rng,
-        lambda fx, fy: (1.0 / ((fx * fx + fy * fy + 2.0) ** 1.15)) if (fx * fx + fy * fy) <= 144 else 0.0,
-    )
-    # Secondary fine vertical striations
-    fine_vert = spectral_single(
-        rng,
-        lambda fx, fy: (
-            math.exp(-((fy / 8.0) ** 2))
-            * (1.0 - math.exp(-((fx / 26.0) ** 2)))
-            * math.exp(-((fx / 205.0) ** 2))
-        ),
-    )
-    # Subtle fine dark-base texture grain
-    micro_grain = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (50.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (210.0 ** 2)))
-        ),
-    )
-
-    # Sparse crisp pinpoint bright flecks & tiny micro-fibers (natural darkroom dust/paper flecks)
-    flecks = [0.0] * (TILE_SIZE * TILE_SIZE)
-    add_periodic_flecks(
-        flecks,
-        rng,
-        count=320,
-        radius_range=(0.45, 1.15),
-        amp_range=(0.5, 2.8),
-        power=2.2,
-        signed_prob=0.0,
-    )
-    add_periodic_fibers(
-        flecks,
-        rng,
-        count=40,
-        len_range=(4.0, 13.0),
-        angle_center=math.pi * 0.5,
-        angle_spread=0.35,
-        width_range=(0.45, 0.75),
-        amp_range=(0.5, 1.8),
-        curve_amp=0.008,
-        signed=False,
-    )
-
-    # Build strong crisp vertical micro-ribbing substrate + sparse bright flecks
-    raw = [0.0] * (TILE_SIZE * TILE_SIZE)
-    for i in range(TILE_SIZE * TILE_SIZE):
-        rib = (
-            0.70 * micro_ribs[i] * (1.0 + 0.22 * max(-1.5, min(1.5, mod[i])))
-            + 0.38 * fine_vert[i]
-            + 0.16 * micro_grain[i]
+    rows = []
+    for ky in range(N):
+        q = quadrant[min(ky, N - ky)]
+        if max(q) < 1e-9:
+            rows.append((0j,) * N)
+            continue
+        weights = q + q[half - 1 : 0 : -1]
+        rows.append(
+            _ifft([rect(w * sqrt(-log(1.0 - uniform())), TAU * uniform()) for w in weights])
         )
-        # Positive-skewed dark ribbed base + crisp pinpoint bright flecks
-        base = 1.6 + 0.82 * rib
-        raw[i] = max(0.0, base) + 1.05 * flecks[i]
-
-    return calibrate_to_u8(raw, target_mean=20.0, target_std=10.0)
+    columns = [_ifft(list(col)) for col in zip(*rows)]
+    flat = [v for row in zip(*columns) for v in row]
+    return normalize([v.real for v in flat]), normalize([v.imag for v in flat])
 
 
-def gen_grain_fine_35mm(rng: DeterministicRng) -> bytes:
-    """7. Clean classic fine isotropic 35mm dark-base film grain (mean ~20, std ~6)."""
-    # Smooth isotropic 35mm silver-halide clump spectrum (~1.8-3.2px clumps)
-    clumps = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (34.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (155.0 ** 2)))
-        ),
-    )
-    # Gentle organic emulsion density breathing
-    breath = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (6.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (28.0 ** 2)))
-        ),
-    )
-    # Soft-damped tails -> zero harsh spikes
-    raw = [
-        math.tanh((clumps[i] * (1.0 + 0.08 * max(-1.5, min(1.5, breath[i]))) + 0.14 * breath[i]) / 2.75)
-        for i in range(TILE_SIZE * TILE_SIZE)
-    ]
-    return calibrate_to_u8(raw, target_mean=20.0, target_std=6.0)
+def band(center: float, octaves: float, stretch_x: float = 1.0) -> Callable[[float, float], float]:
+    """Log-Gaussian ring around `center` cycles per tile. `stretch_x` > 1 elongates features
+    horizontally, < 1 vertically."""
+    k = 1.0 / (octaves * octaves)
 
+    def amplitude(fx: float, fy: float) -> float:
+        f = math.hypot(fx * stretch_x, fy)
+        # Divide by sqrt(f): constant power per ring instead of per mode.
+        return math.exp(-k * math.log2(f / center) ** 2) / math.sqrt(f) if f > 0.0 else 0.0
 
-def gen_grain_high_iso(rng: DeterministicRng) -> bytes:
-    """8. Crisp high-ISO color negative grain (mean ~42, std ~24, sharp Gaussian-like)."""
-    # Crisp fine isotropic high-frequency grain + slight dye-cloud clumping
-    fine = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (38.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (240.0 ** 2)))
-        ),
-    )
-    clumps = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (18.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (95.0 ** 2)))
-        ),
-    )
-    combined = [0.82 * fine[i] + 0.34 * clumps[i] for i in range(TILE_SIZE * TILE_SIZE)]
-    return calibrate_to_u8(combined, target_mean=42.0, target_std=24.0)
-
-
-def gen_grain_velvet_matte(rng: DeterministicRng) -> bytes:
-    """9. Ultra-subtle dark matte film haze (mean ~23, std ~4, very fine velvety noise)."""
-    velvet = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (50.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (185.0 ** 2)))
-        ),
-    )
-    haze = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 / ((fx * fx + fy * fy + 4.0) ** 0.9))
-            * math.exp(-((fx * fx + fy * fy) / (26.0 ** 2)))
-        ),
-    )
-    raw = [math.tanh((0.76 * velvet[i] + 0.42 * haze[i]) / 2.6) for i in range(TILE_SIZE * TILE_SIZE)]
-    return calibrate_to_u8(raw, target_mean=23.0, target_std=4.0)
-
-
-def gen_grain_heavy_emulsion(rng: DeterministicRng) -> bytes:
-    """10. Gritty coarse analog emulsion grain + subtle macro patina (mean ~60, std ~22)."""
-    wx, wy = spectral_pair(
-        rng,
-        lambda fx, fy: (1.0 / ((fx * fx + fy * fy + 2.5) ** 1.2)) if (fx * fx + fy * fy) <= 144 else 0.0,
-    )
-    # Soft macro darkroom patina blotches
-    patina = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 / ((fx * fx + fy * fy + 1.5) ** 1.0))
-            * math.exp(-((fx * fx + fy * fy) / (22.0 ** 2)))
-        ),
-    )
-    patina = warp_periodic(patina, wx, wy, 10.0, 10.0)
-
-    # Coarse gritty analog silver-halide emulsion clumps
-    coarse_grain = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (30.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (165.0 ** 2)))
-        ),
-    )
-    # Sharp micro-grit layer
-    micro_grit = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (95.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (245.0 ** 2)))
-        ),
-    )
-
-    raw = [0.0] * (TILE_SIZE * TILE_SIZE)
-    for i in range(TILE_SIZE * TILE_SIZE):
-        g = 0.68 * coarse_grain[i] + 0.46 * micro_grit[i]
-        # Mild gritty bite
-        g_bite = g + 0.09 * g * abs(g)
-        raw[i] = 0.72 * g_bite + 0.46 * patina[i]
-    return calibrate_to_u8(raw, target_mean=60.0, target_std=22.0)
-
-
-def gen_grit_xerox_reticulation(rng: DeterministicRng) -> bytes:
-    """11. Heavy darkroom reticulation / Xerox toner grit (mean ~44, std ~38, high kurtosis)."""
-    wx, wy = spectral_pair(
-        rng,
-        lambda fx, fy: (1.0 / ((fx * fx + fy * fy + 3.0) ** 1.1)) if (fx * fx + fy * fy) <= 225 else 0.0,
-    )
-    # Worm-like darkroom gelatin reticulation network
-    retic = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (22.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (96.0 ** 2)))
-        ),
-    )
-    retic_w = warp_periodic(retic, wx, wy, 4.2, 4.2)
-
-    # Toner cluster density envelope
-    cluster = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 / ((fx * fx + fy * fy + 2.0) ** 0.9))
-            * math.exp(-((fx * fx + fy * fy) / (34.0 ** 2)))
-        ),
-    )
-    # Crisp high-frequency Xerox micro-grit
-    grit = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (55.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (235.0 ** 2)))
-        ),
-    )
-
-    # Sharp crisp Xerox toner specks (bright sparks + dark ink pores, finer micro-grit)
-    specks = [0.0] * (TILE_SIZE * TILE_SIZE)
-    add_periodic_flecks(
-        specks,
-        rng,
-        count=1100,
-        radius_range=(0.42, 1.25),
-        amp_range=(0.7, 5.8),
-        power=2.3,
-        signed_prob=0.22,
-    )
-
-    raw = [0.0] * (TILE_SIZE * TILE_SIZE)
-    for i in range(TILE_SIZE * TILE_SIZE):
-        # Nonlinear reticulation ridges + clustered heavy-tailed toner spikes -> high kurtosis
-        r_pos = max(0.0, retic_w[i] - 0.50) ** 1.65
-        r_neg = max(0.0, -retic_w[i] - 0.65) ** 1.35
-        env = max(0.22, 0.78 + 0.48 * cluster[i])
-        g = grit[i]
-        g_sharp = math.copysign(abs(g) ** 1.50, g) * env
-        raw[i] = 1.60 * r_pos - 0.75 * r_neg + 0.85 * g_sharp + 1.05 * specks[i]
-
-    return calibrate_to_u8(raw, target_mean=44.0, target_std=38.0)
-
-
-def gen_grit_scratched_print(rng: DeterministicRng) -> bytes:
-    """12. Distressed horizontal scratched print grit (mean ~82, std ~55, high contrast)."""
-    wx, wy = spectral_pair(
-        rng,
-        lambda fx, fy: (1.0 / ((fx * fx + fy * fy + 2.5) ** 1.15)) if (fx * fx + fy * fy) <= 196 else 0.0,
-    )
-    # High-contrast distressed print wear blotches
-    wear = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 / (((fx * 0.72) ** 2 + (fy * 1.35) ** 2 + 1.8) ** 0.95))
-            * math.exp(-((fx * fx + fy * fy) / (38.0 ** 2)))
-        ),
-    )
-    wear = warp_periodic(wear, wx, wy, 10.0, 4.0)
-
-    # Strong horizontal abrasion / roller drag distress
-    horiz_drag = spectral_single(
-        rng,
-        lambda fx, fy: (
-            math.exp(-((fx / 8.0) ** 2))
-            * (1.0 - math.exp(-((fy / 5.0) ** 2)))
-            * math.exp(-((fy / 175.0) ** 2))
-            / ((fy * fy + 10.0) ** 0.25)
-        ),
-    )
-
-    # Coarse print grit
-    grit = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (45.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (225.0 ** 2)))
-        ),
-    )
-
-    # Wrapped horizontal scratches (straight crisp hair scratches + ragged horizontal scuffs)
-    scratches = [0.0] * (TILE_SIZE * TILE_SIZE)
-    # Fine crisp bright & dark horizontal hair scratches (nearly straight, like film/print transport)
-    add_periodic_fibers(
-        scratches,
-        rng,
-        count=230,
-        len_range=(65.0, 340.0),
-        angle_center=0.0,
-        angle_spread=0.014,
-        width_range=(0.45, 1.15),
-        amp_range=(1.4, 4.4),
-        curve_amp=0.00022,
-        signed=True,
-    )
-    # Broader distressed horizontal abrasion streaks
-    add_periodic_fibers(
-        scratches,
-        rng,
-        count=55,
-        len_range=(90.0, 310.0),
-        angle_center=0.0,
-        angle_spread=0.022,
-        width_range=(1.4, 3.0),
-        amp_range=(0.8, 2.4),
-        curve_amp=0.00025,
-        signed=True,
-    )
-    # Small worn dust specks & emulsion pinholes
-    add_periodic_flecks(
-        scratches,
-        rng,
-        count=420,
-        radius_range=(0.5, 1.5),
-        amp_range=(1.0, 3.6),
-        power=2.0,
-        signed_prob=0.45,
-    )
-    scratches = normalize_field(scratches)
-
-    raw = [0.0] * (TILE_SIZE * TILE_SIZE)
-    for i in range(TILE_SIZE * TILE_SIZE):
-        base = math.tanh(1.35 * (0.46 * wear[i] + 0.58 * horiz_drag[i]))
-        raw[i] = 0.62 * base + 0.62 * scratches[i] + 0.28 * grit[i]
-
-    return calibrate_to_u8(raw, target_mean=82.0, target_std=55.0)
-
-
-def gen_base_organic_grain(rng: DeterministicRng) -> bytes:
-    """13. Neutral-50% gray soft-light organic film grain (mean ~128, std ~17, zero shift)."""
-    # Symmetric isotropic soft organic film clumps (~2-3.5px)
-    clumps = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (28.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (145.0 ** 2)))
-        ),
-    )
-    # Fine velvety high-freq tail
-    fine = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (110.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (215.0 ** 2)))
-        ),
-    )
-    # Gentle organic breathing
-    mid = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (8.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (36.0 ** 2)))
-        ),
-    )
-    raw = [0.76 * clumps[i] + 0.30 * fine[i] + 0.14 * mid[i] for i in range(TILE_SIZE * TILE_SIZE)]
-    return calibrate_to_u8(raw, target_mean=128.0, target_std=17.0)
-
-
-def gen_base_halftone_screen(rng: DeterministicRng) -> bytes:
-    """14. Neutral-50% gray soft-light periodic 45-deg offset halftone screen (mean ~124, std ~22)."""
-    n = TILE_SIZE
-    # M=64 divides 512 cleanly -> exact periodic 45-degree rotated offset dot lattice
-    # (8px axis period, 5.66px diagonal dot-to-dot spacing, zero seam discontinuity).
-    # Symmetric sub-cell shift (1.5 px) aligns wrap borders to mean screen slope.
-    m = 64
-    scale_ang = 2.0 * math.pi * m / n
-    shift = 1.5
-
-    # Subtle high-mid organic offset ink/paper micro-variation (even across tile, no macro clouds)
-    ink_var = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (24.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (120.0 ** 2)))
-        ),
-    )
-    paper_micro = spectral_single(
-        rng,
-        lambda fx, fy: (
-            (1.0 - math.exp(-((fx * fx + fy * fy) / (55.0 ** 2))))
-            * math.exp(-((fx * fx + fy * fy) / (185.0 ** 2)))
-        ),
-    )
-
-    cos = math.cos
-    tanh = math.tanh
-    raw = [0.0] * (n * n)
-    for y in range(n):
-        row_off = y * n
-        sy = y + shift
-        for x in range(n):
-            i = row_off + x
-            sx = x + shift
-            u = scale_ang * (sx + sy)
-            v = scale_ang * (sx - sy)
-            # Analytic 45-degree circular dot screen with soft offset dot-gain profile
-            dot = 0.5 * (cos(u) + cos(v))
-            shaped_dot = tanh(1.45 * (dot + 0.035 * ink_var[i]))
-            raw[i] = shaped_dot + 0.06 * paper_micro[i] + 0.025 * ink_var[i]
-
-    return calibrate_to_u8(raw, target_mean=124.0, target_std=22.0)
+    return amplitude
 
 
 # ---------------------------------------------------------------------------
-# Texture Specification Table (exact 14-file contract)
+# Stamping: silver grains, fibres, scratches, specks
+# ---------------------------------------------------------------------------
+
+_PAD = 24
+_STRIDE = N + 2 * _PAD
+_SUB = 4  # sub-texel positions per axis
+
+
+class Canvas:
+    """Additive accumulation buffer with a border that is folded back to wrap around."""
+
+    def __init__(self) -> None:
+        self.buf = [0.0] * (_STRIDE * _STRIDE)
+
+    def stamp(self, x: float, y: float, brush: "Brush", amp: float = 1.0) -> None:
+        qx = int((x % N) * _SUB)
+        qy = int((y % N) * _SUB)
+        base = (qy // _SUB + _PAD) * _STRIDE + qx // _SUB + _PAD
+        buf = self.buf
+        for offset, w in brush.kernels[(qy % _SUB) * _SUB + qx % _SUB]:
+            buf[base + offset] += w * amp
+
+    def field(self) -> Field:
+        buf = self.buf
+        rows = [buf[r * _STRIDE : (r + 1) * _STRIDE] for r in range(_STRIDE)]
+        for i in range(_PAD):
+            rows[N + i] = list(map(add, rows[N + i], rows[i]))
+            rows[_PAD + i] = list(map(add, rows[_PAD + i], rows[N + _PAD + i]))
+        out: Field = []
+        for row in rows[_PAD : N + _PAD]:
+            body = row[_PAD : N + _PAD]
+            body[:_PAD] = map(add, body[:_PAD], row[N + _PAD :])
+            body[-_PAD:] = map(add, body[-_PAD:], row[:_PAD])
+            out += body
+        return out
+
+
+class Brush:
+    """Anti-aliased elliptical dot, pre-rasterized at `_SUB`^2 sub-texel offsets.
+
+    `edge` is the width of the falloff in texels: ~1 is a crisp disk, larger is a soft cloud."""
+
+    def __init__(self, radius: float, edge: float = 1.0, aspect: float = 1.0, angle: float = 0.0):
+        reach = math.ceil(radius * max(aspect, 1.0) + edge) + 1
+        assert reach <= _PAD, "brush larger than the wrap border"
+        ca, sa = math.cos(angle), math.sin(angle)
+        self.kernels = []
+        for sub_y in range(_SUB):
+            for sub_x in range(_SUB):
+                cx, cy = (sub_x + 0.5) / _SUB, (sub_y + 0.5) / _SUB
+                kernel = []
+                for oy in range(-reach, reach + 1):
+                    for ox in range(-reach, reach + 1):
+                        dx, dy = ox + 0.5 - cx, oy + 0.5 - cy
+                        u = (dx * ca + dy * sa) / aspect
+                        v = -dx * sa + dy * ca
+                        t = (radius + 0.5 * edge - math.hypot(u, v)) / edge
+                        if t > 0.02:
+                            w = 1.0 if t >= 1.0 else t * t * (3.0 - 2.0 * t)
+                            kernel.append((oy * _STRIDE + ox, w))
+                self.kernels.append(kernel)
+
+
+def scatter_grains(
+    rng: Rng,
+    coverage: float,
+    radius: float,
+    sigma: float,
+    edge: float = 1.0,
+    density: Field | None = None,
+) -> Field:
+    """Boolean-model film grain: optical depth of Poisson-scattered grains.
+
+    `radius` is the median of a log-normal distribution with log-std `sigma`; `coverage` is the
+    mean number of grains over a texel; `density` (0..1) thins them out locally."""
+    sizes = 12
+    brushes = []
+    mean_area = 0.0
+    for i in range(sizes):
+        # Stratified normal quantiles via bisection of the error function.
+        lo, hi, target = -4.0, 4.0, (i + 0.5) / sizes
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if 0.5 * (1 + math.erf(mid / math.sqrt(2))) < target else (lo, mid)
+        r = radius * math.exp(sigma * lo)
+        mean_area += math.pi * r * r / sizes
+        brushes.append(Brush(r, edge))
+    uniform = rng.uniform
+    canvas = Canvas()
+    stamp = canvas.stamp
+    for _ in range(int(coverage * N * N / mean_area)):
+        x, y = uniform() * N, uniform() * N
+        if density is None or uniform() < density[int(y) * N + int(x)]:
+            stamp(x, y, brushes[int(uniform() * sizes)])
+    return canvas.field()
+
+
+def draw_fibers(
+    rng: Rng,
+    canvas: Canvas,
+    count: int,
+    length: tuple[float, float],
+    width: tuple[float, float],
+    amp: tuple[float, float],
+    angle: float = 0.0,
+    spread: float = math.pi,
+    curl: float = 0.0,
+    skip: float = 0.0,
+    edge: float = 1.0,
+) -> None:
+    """Draws tapered, gently curling strands. `curl` is the curvature noise per texel and `skip`
+    the chance per ~20 texels of the strand lifting off (as real scratches do). Starting points
+    follow the R2 low-discrepancy sequence, so strands never bunch up into bands."""
+    uniform = rng.uniform
+    widths = 5
+    brushes = [
+        Brush(0.5 * (width[0] + (width[1] - width[0]) * i / (widths - 1)), edge)
+        for i in range(widths)
+    ]
+    for i in range(count):
+        x = (i * 0.7548776662466927 % 1.0) * N + 24.0 * uniform()
+        y = (i * 0.5698402909980532 % 1.0) * N + 24.0 * uniform()
+        # Squared so that short strands dominate, as in real pulp and wear.
+        n = int(length[0] + (length[1] - length[0]) * uniform() ** 2)
+        a = angle + spread * (rng.gauss() if spread < 1.0 else uniform())
+        brush = brushes[int(uniform() * widths)]
+        strength = rng.range(*amp)
+        bend = 0.0
+        contact = 1.0
+        target = 1.0
+        for s in range(n):
+            t = s / n
+            if s % 20 == 0:
+                if curl:
+                    bend = 0.6 * bend + curl * rng.gauss()
+                if skip:
+                    target = 0.0 if uniform() < skip else rng.range(0.55, 1.0)
+            contact += 0.2 * (target - contact)
+            taper = min(1.0, 6.0 * t, 6.0 * (1.0 - t))
+            canvas.stamp(x, y, brush, strength * taper * contact)
+            a += bend
+            x += math.cos(a)
+            y += math.sin(a)
+
+
+def scatter_specks(
+    rng: Rng,
+    canvas: Canvas,
+    count: int,
+    radius: tuple[float, float],
+    amp: tuple[float, float],
+    edge: float = 1.0,
+    density: Field | None = None,
+    power: float = 3.0,
+) -> None:
+    """Irregular specks (toner, dust, bark). `power` skews sizes towards the small end."""
+    shapes = []
+    for i in range(24):
+        r = radius[0] + (radius[1] - radius[0]) * (i / 23) ** power
+        shapes.append(Brush(r, edge, rng.range(1.0, 1.7), rng.range(0.0, math.pi)))
+    uniform = rng.uniform
+    for _ in range(count):
+        x, y = uniform() * N, uniform() * N
+        if density is None or uniform() < density[int(y) * N + int(x)]:
+            shape = shapes[int(uniform() * 24)]
+            strength = rng.range(*amp)
+            canvas.stamp(x, y, shape, strength)
+            # A smaller satellite on the rim breaks up the ellipse.
+            if uniform() < 0.6:
+                a = uniform() * TAU
+                d = 0.9 * radius[0] + 0.5
+                canvas.stamp(x + d * math.cos(a), y + d * math.sin(a), shapes[0], 0.7 * strength)
+
+
+# ---------------------------------------------------------------------------
+# Tone: exact mean/std without hard clipping
+# ---------------------------------------------------------------------------
+
+def to_u8(field: Field, mean: float, std: float) -> bytes:
+    """Maps a field to 8 bits with the requested mean and std. The ends of the range are
+    approached through a soft knee, so highlights and shadows roll off instead of clipping."""
+    z = normalize(remove_low_frequencies(field))
+    lo, hi = min(z), max(z)
+    bins = 4096
+    k = (bins - 1) / (hi - lo)
+    index = [int((v - lo) * k + 0.5) for v in z]
+    counts = [0] * bins
+    for i in index:
+        counts[i] += 1
+    knee_lo = min(24.0, 0.5 * mean)
+    knee_hi = 215.0
+    room = 254.0 - knee_hi
+
+    def curve(y: float) -> float:
+        if y > knee_hi:
+            return knee_hi + room * math.tanh((y - knee_hi) / room)
+        if y < knee_lo:
+            return knee_lo - (knee_lo - 1.0) * math.tanh((knee_lo - y) / (knee_lo - 1.0))
+        return y
+
+    scale, offset = std, mean
+    table: list[float] = []
+    for _ in range(200):
+        table = [curve(offset + scale * (lo + i / k)) for i in range(bins)]
+        m = sum(map(mul, table, counts)) / len(z)
+        s = math.sqrt(sum(c * (t - m) ** 2 for c, t in zip(counts, table)) / len(z))
+        if abs(m - mean) < 0.01 and abs(s - std) < 0.01:
+            break
+        scale *= 1.0 + 0.7 * (std / s - 1.0)
+        offset += 0.8 * (mean - m)
+    levels = [int(t + 0.5) for t in table]
+    return bytes([levels[i] for i in index])
+
+
+# ---------------------------------------------------------------------------
+# Materials
+# ---------------------------------------------------------------------------
+
+def paper_cotton_rag(rng: Rng) -> Field:
+    """Cold-pressed cotton: pebbly felt marks, matted fibres, raking light."""
+    pebble, tooth = spectral_pair(rng, lambda x, y: band(40, 0.9)(x, y) + 0.25 * band(170, 0.9)(x, y))
+    # Felt leaves rounded bumps separated by narrow valleys.
+    bumps = blur([-math.exp(-0.9 * abs(v)) for v in pebble], 1.6)
+    canvas = Canvas()
+    draw_fibers(rng, canvas, 7000, (24, 150), (1.0, 2.2), (0.3, 1.0), curl=0.016)
+    draw_fibers(rng, canvas, 2600, (40, 190), (1.2, 2.6), (0.3, 1.0), spread=0.35, curl=0.010)
+    fibers = normalize([math.tanh(0.5 * v) for v in canvas.field()])
+    height = mix((1.0, normalize(bumps)), (0.62, blur(fibers, 0.8)), (0.30, tooth))
+    return mix((1.0, normalize(relief(height))), (0.55, normalize(height)), (0.20, fibers))
+
+
+def paper_baryta_tooth(rng: Rng) -> Field:
+    """Glossy gelatin over baryta: a fine, smooth pearl stipple with soft glints."""
+    peel, _ = spectral_pair(rng, lambda x, y: band(62, 1.0)(x, y) + 0.45 * band(150, 0.7)(x, y))
+    # The coating buries the paper fibres, so they only show as faint, wide swellings.
+    canvas = Canvas()
+    draw_fibers(rng, canvas, 3000, (40, 170), (3.0, 6.0), (0.4, 1.0), spread=0.5, curl=0.008, edge=4.0)
+    # Bubbles in the baryta leave shallow round pits.
+    pits = scatter_grains(rng, 0.45, 2.6, 0.30, edge=3.0)
+    height = mix((1.0, peel), (0.55, normalize(canvas.field())), (-0.38, normalize(pits)))
+    lit = normalize(relief(height))
+    # The specular side of each bump is brighter than its shadow is dark.
+    glint = normalize([math.exp(0.28 * v) for v in lit])
+    return mix((1.0, glint), (0.35, normalize(height)))
+
+
+def paper_mottled_pulp(rng: Rng) -> Field:
+    """Handmade sheet: cloudy flocs, long bast fibres and flecks of bark."""
+    cloud, curd = spectral_pair(rng, lambda x, y: band(12, 0.8)(x, y) + 0.7 * band(36, 1.0)(x, y))
+    fuzz, _ = spectral_pair(rng, lambda x, y: band(75, 1.0)(x, y) + 0.8 * band(220, 0.8)(x, y))
+    # Pulp settles in curds: soft-edged lumps of even density, with no single dominant cloud.
+    flocs = [math.tanh(0.5 * (c + 0.5 * d + 0.4 * abs(d))) for c, d in zip(cloud, curd)]
+    light = Canvas()
+    draw_fibers(rng, light, 700, (90, 420), (1.2, 3.0), (0.4, 1.1), curl=0.006, edge=1.4)
+    draw_fibers(rng, light, 6000, (16, 80), (0.9, 1.8), (0.15, 0.5), curl=0.02)
+    dark = Canvas()
+    draw_fibers(rng, dark, 130, (30, 200), (1.0, 2.0), (0.3, 0.8), curl=0.012)
+    scatter_specks(rng, dark, 700, (0.7, 3.0), (0.4, 1.1), edge=1.4)
+    strands = [math.tanh(v) for v in light.field()]
+    specks = [math.tanh(v) for v in dark.field()]
+    lit = normalize(relief(mix((1.0, strands), (0.35, fuzz))))
+    return mix((0.85, normalize(flocs)), (0.5, fuzz), (1.2, strands), (-2.2, specks), (0.45, lit))
+
+
+def paper_laid_vertical(rng: Rng) -> Field:
+    """Laid paper: 96 vertical wire marks crossed by 4 chain lines, softened by the pulp."""
+    lines, chains = 96, 4
+    wobble, floc = spectral_pair(rng, lambda x, y: band(12, 0.9)(x, y) + 0.12 * band(60, 0.8)(x, y))
+    ink, tooth = spectral_pair(rng, lambda x, y: band(30, 0.9)(x, y) + 0.7 * band(170, 0.9)(x, y))
+    canvas = Canvas()
+    draw_fibers(rng, canvas, 5200, (20, 120), (0.8, 1.7), (0.3, 1.0), curl=0.012)
+    fibers = normalize([math.tanh(0.8 * v) for v in canvas.field()])
+    # Each wire sits slightly off pitch and presses with its own weight.
+    offset = [0.10 * rng.gauss() for _ in range(lines)]
+    weight = [rng.range(0.7, 1.0) for _ in range(lines)]
+    pitch = N / chains
+    out: Field = []
+    for y in range(N):
+        d = (y + 0.5) % pitch - 0.5 * pitch
+        for x in range(N):
+            i = y * N + x
+            p = lines * (x + 0.5 + 0.35 * wobble[i]) / N
+            line = int(p) % lines
+            groove = 0.5 + 0.5 * math.cos(TAU * (p - int(p) - 0.5 + offset[line]))
+            dc = d + 0.7 * floc[i]
+            # The chain wire presses a line and lifts the laid wires beside it.
+            chain = math.exp(-((dc / 2.6) ** 2)) - 0.55 * math.exp(-(((dc - 6.0) / 3.5) ** 2))
+            fade = 1.0 - 0.55 * math.exp(-((dc / 11.0) ** 2))
+            out.append(1.25 * groove**1.5 * weight[line] * fade * (1.0 + 0.24 * ink[i]) + 0.95 * chain)
+    return mix((1.0, normalize(out)), (0.34, fibers), (0.16, floc), (0.26, tooth))
+
+
+def fiber_brushed_horizontal(rng: Rng) -> Field:
+    """Combed strands: thousands of nearly parallel hairlines, a few catching the light."""
+    canvas = Canvas()
+    draw_fibers(rng, canvas, 5200, (90, 620), (0.8, 1.8), (0.15, 0.7), spread=0.012, curl=0.0005)
+    draw_fibers(rng, canvas, 900, (120, 700), (0.8, 2.0), (0.6, 1.6), spread=0.014, curl=0.0003)
+    draw_fibers(rng, canvas, 420, (20, 90), (0.8, 1.4), (0.4, 1.1), spread=0.16, curl=0.006)
+    strands = canvas.field()
+    tooth, _ = spectral_pair(rng, band(170, 0.9, stretch_x=4.0))
+    body = normalize([math.log1p(max(v, 0.0)) for v in strands])
+    shade = normalize([a - b for a, b in zip(strands, roll(strands, 0, 1))])
+    return [math.exp(0.42 * v) for v in mix((1.0, body), (0.35, shade), (0.30, tooth))]
+
+
+def fiber_ribbed_micro(rng: Rng) -> Field:
+    """Fine corduroy: 112 rounded vertical ribs with a woven nap and stray bright lint."""
+    ribs = 112
+    wobble, nap = spectral_pair(rng, lambda x, y: band(20, 0.8, 0.7)(x, y) + 0.35 * band(200, 0.7)(x, y))
+    weight = [rng.range(0.80, 1.0) for _ in range(ribs)]
+    phase = [int(rng.uniform() * 64) for _ in range(ribs)]
+    out: Field = []
+    for y in range(N):
+        for x in range(N):
+            i = y * N + x
+            p = ribs * (x + 0.5 + 0.75 * wobble[i]) / N
+            rib = int(p) % ribs
+            t = 2.0 * (p - int(p)) - 1.0
+            # Round profile lit from the left, crossed by a fine slanted yarn twist.
+            body = math.sqrt(max(0.0, 1.0 - t * t))
+            twist = 0.5 + 0.5 * math.cos(TAU * (128 * y / N + 0.35 * t + phase[rib] / 64))
+            out.append(body * weight[rib] * (1.0 - 0.32 * t) * (0.72 + 0.28 * twist))
+    lint = Canvas()
+    draw_fibers(rng, lint, 420, (6, 34), (0.9, 1.8), (0.3, 0.9), curl=0.04)
+    base = mix((1.0, normalize(out)), (0.30, nap))
+    return [math.exp(0.40 * v) + 2.2 * f for v, f in zip(base, lint.field())]
+
+
+def grain_fine_35mm(rng: Rng) -> Field:
+    """Slow 35mm stock: small, even, crisp silver grains (~10 um clumps at 6 um per texel)."""
+    fine = scatter_grains(rng, 1.1, 0.95, 0.28, edge=1.1)
+    clumps = scatter_grains(rng, 0.35, 1.45, 0.25, edge=1.3)
+    return [(a + b) ** 0.9 for a, b in zip(fine, clumps)]
+
+
+def grain_high_iso(rng: Rng) -> Field:
+    """Pushed colour negative: large overlapping dye clouds with bright, separated cores."""
+    cluster, _ = spectral_pair(rng, band(110, 0.7))
+    density = [1.0 / (1.0 + math.exp(-1.3 * v)) for v in cluster]
+    clouds = scatter_grains(rng, 0.85, 1.55, 0.30, edge=1.5, density=density)
+    fine = scatter_grains(rng, 0.6, 0.85, 0.25, edge=1.0)
+    return [(a + 0.5 * b) ** 1.15 for a, b in zip(clouds, fine)]
+
+
+def grain_velvet_matte(rng: Rng) -> Field:
+    """Matte lacquer: a soft, dense nap with tiny scattered glints from the matting beads."""
+    nap, _ = spectral_pair(rng, band(120, 1.0))
+    beads = scatter_grains(rng, 0.30, 1.35, 0.35, edge=1.9)
+    return mix((1.0, normalize(relief(nap))), (0.9, normalize(beads)))
+
+
+def grain_heavy_emulsion(rng: Rng) -> Field:
+    """Coarse push-processed silver: grains gather into chains and leave open voids."""
+    cluster, fold = spectral_pair(rng, band(85, 0.55))
+    density = [1.0 / (1.0 + math.exp(-2.6 * (v + 0.4 * w))) for v, w in zip(cluster, fold)]
+    silver = scatter_grains(rng, 1.5, 1.55, 0.40, edge=1.0, density=density)
+    fine = scatter_grains(rng, 0.7, 0.9, 0.3, edge=1.0)
+    return [1.0 - math.exp(-0.30 * a - 0.20 * b) for a, b in zip(silver, fine)]
+
+
+def grit_xerox_reticulation(rng: Rng) -> Field:
+    """Reticulated gelatin: silver and toner collect along a network of wrinkles."""
+    wrinkle, patch = spectral_pair(rng, band(34, 0.38))
+    wx, wy = spectral_pair(rng, band(80, 0.7))
+    wrinkle = warp(wrinkle, wx, wy, 2.2)
+    # Zero crossings of a narrow-band field form the closed, worm-like cells of real reticulation.
+    # Dividing by the gradient gives every wrinkle the same width in texels.
+    slope_x = [0.5 * (b - a) for a, b in zip(roll(wrinkle, -1, 0), roll(wrinkle, 1, 0))]
+    slope_y = [0.5 * (b - a) for a, b in zip(roll(wrinkle, 0, -1), roll(wrinkle, 0, 1))]
+    ridge = [
+        math.exp(-(v * v) / (3.2 * (gx * gx + gy * gy) + 1e-4))
+        for v, gx, gy in zip(wrinkle, slope_x, slope_y)
+    ]
+    density = [min(1.0, 0.035 + r * (0.8 + 0.2 * math.tanh(p))) for r, p in zip(ridge, patch)]
+    toner = scatter_grains(rng, 5.0, 0.95, 0.35, edge=0.9, density=density)
+    specks = Canvas()
+    scatter_specks(rng, specks, 9000, (0.6, 1.9), (0.5, 1.6), density=density)
+    scatter_specks(rng, specks, 1500, (0.6, 2.2), (0.5, 1.5), power=5.0)
+    return [
+        1.0 - math.exp(-0.34 * t) + 0.75 * math.tanh(s) + 0.12 * r
+        for t, s, r in zip(toner, specks.field(), ridge)
+    ]
+
+
+def grit_scratched_print(rng: Rng) -> Field:
+    """A handled print: hairline scratches that skip, scuffed patches, chips and dust."""
+    scuff, tone = spectral_pair(rng, lambda x, y: band(16, 0.7)(x, y) + 0.4 * band(70, 0.8)(x, y))
+    light = Canvas()
+    draw_fibers(rng, light, 3000, (40, 420), (0.7, 1.3), (0.10, 0.45), spread=0.07, curl=0.0012, skip=0.25)
+    draw_fibers(rng, light, 330, (60, 520), (0.9, 1.7), (0.6, 1.3), spread=0.09, curl=0.0016, skip=0.30)
+    draw_fibers(rng, light, 90, (40, 260), (0.8, 1.5), (0.3, 0.9), curl=0.0025, skip=0.30)
+    draw_fibers(rng, light, 34, (120, 480), (1.6, 3.0), (0.9, 1.5), spread=0.08, curl=0.0012, skip=0.35)
+    scatter_specks(rng, light, 1900, (0.5, 2.0), (0.3, 1.3), power=6.0)
+    dark = Canvas()
+    draw_fibers(rng, dark, 520, (40, 380), (0.8, 1.7), (0.25, 0.8), spread=0.08, curl=0.0015, skip=0.30)
+    scatter_specks(rng, dark, 1300, (0.5, 2.0), (0.3, 0.9), power=5.0)
+    grain = normalize(scatter_grains(rng, 1.0, 1.0, 0.3))
+    # Scuffs: fine abrasion that only shows on the raised patches of the print.
+    abrasion = Canvas()
+    patch = [1.0 / (1.0 + math.exp(-3.0 * (v - 0.7))) for v in scuff]
+    scatter_specks(rng, abrasion, 60000, (0.6, 1.3), (0.3, 1.0), density=patch)
+    return [
+        0.22 * g + 0.16 * t + 2.6 * math.tanh(a) - 1.3 * math.tanh(d) + 0.75 * math.tanh(b)
+        for g, t, a, d, b in zip(grain, tone, light.field(), dark.field(), abrasion.field())
+    ]
+
+
+def base_organic_grain(rng: Rng) -> Field:
+    """Neutral grain: silver minus an independent layer, so it lightens and darkens equally."""
+    a = scatter_grains(rng, 0.9, 1.35, 0.33, edge=1.3)
+    b = scatter_grains(rng, 0.9, 1.35, 0.33, edge=1.3)
+    c, _ = spectral_pair(rng, band(260, 0.7))
+    return mix((1.0, normalize([x - y for x, y in zip(a, b)])), (0.35, c))
+
+
+def base_halftone_screen(rng: Rng) -> Field:
+    """45 degree AM screen: separate round dots with ink gain, uneven size and ragged rims."""
+    cells = 56  # screen periods per tile along each diagonal axis
+    tone, rag = spectral_pair(rng, lambda x, y: band(18, 0.8)(x, y))
+    paper, edge = spectral_pair(rng, band(190, 0.8))
+    jitter = {}
+    for i in range(2 * cells):
+        for j in range(2 * cells):
+            jitter[i, j] = (0.018 * rng.gauss(), 0.028 * rng.gauss(), 0.028 * rng.gauss(), rng.range(0.88, 1.0))
+    out: Field = []
+    for y in range(N):
+        for x in range(N):
+            i = y * N + x
+            p = cells * (x + y + 1) / N
+            q = cells * (x - y) / N + cells
+            ip, iq = int(p), int(q)
+            # Key by dot centre so the jitter wraps with the tile.
+            size, ox, oy, ink = jitter[(ip + iq) % (2 * cells), (ip - iq) % (2 * cells)]
+            r = math.hypot(p - ip - 0.5 + ox, q - iq - 0.5 + oy)
+            radius = 0.355 + size + 0.018 * tone[i] + 0.016 * edge[i]
+            cover = 0.5 - 0.5 * math.tanh((r - radius) / 0.055)
+            # Ink squeezes out to a darker rim, as in letterpress and offset dots.
+            rim = 0.14 * math.exp(-(((r - radius + 0.06) / 0.07) ** 2))
+            out.append(-cover * ink * (1.0 + rim) + 0.045 * paper[i] + 0.02 * rag[i])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Contract: ids, filenames and mean/std mirrored by `BUILTIN_TEXTURE_SPECS` in
+# crates/core/src/textures.rs. `tile_span` is the recommended tile size as a fraction of the
+# photo's short edge at scale 1.
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class TextureSpec:
-    id: str
-    filename: str
+    generator: Callable[[Rng], Field]
     category: str
-    target_mean: float
-    target_std: float
+    mean: float
+    std: float
+    tile_span: float
     description: str
-    generator: Callable[[DeterministicRng], bytes]
+
+    @property
+    def id(self) -> str:
+        return self.generator.__name__
+
+    @property
+    def filename(self) -> str:
+        return f"{self.id}.png"
 
 
 TEXTURE_SPECS: tuple[TextureSpec, ...] = (
-    TextureSpec(
-        id="paper_cotton_rag",
-        filename="paper_cotton_rag.png",
-        category="paper",
-        target_mean=180.0,
-        target_std=26.0,
-        description="Bright textured cotton rag paper with subtle horizontal fiber anisotropy and organic paper tooth",
-        generator=gen_paper_cotton_rag,
-    ),
-    TextureSpec(
-        id="paper_baryta_tooth",
-        filename="paper_baryta_tooth.png",
-        category="paper",
-        target_mean=102.0,
-        target_std=14.0,
-        description="Midtone silver-gelatin baryta paper with gentle horizontal fiber and fine eggshell tooth",
-        generator=gen_paper_baryta_tooth,
-    ),
-    TextureSpec(
-        id="paper_mottled_pulp",
-        filename="paper_mottled_pulp.png",
-        category="paper",
-        target_mean=100.0,
-        target_std=17.0,
-        description="Coarse handmade mottled pulp and darkroom wash clouds with rich multi-scale low+mid frequency clouds",
-        generator=gen_paper_mottled_pulp,
-    ),
-    TextureSpec(
-        id="paper_laid_vertical",
-        filename="paper_laid_vertical.png",
-        category="paper",
-        target_mean=34.0,
-        target_std=6.0,
-        description="Subtle vertically laid and roller-textured archival paper with strong vertical fiber anisotropy",
-        generator=gen_paper_laid_vertical,
-    ),
-    TextureSpec(
-        id="fiber_brushed_horizontal",
-        filename="fiber_brushed_horizontal.png",
-        category="fiber",
-        target_mean=38.0,
-        target_std=8.0,
-        description="Brushed horizontal organic paper and scanner fibers with strong horizontal streak autocorrelation",
-        generator=gen_fiber_brushed_horizontal,
-    ),
-    TextureSpec(
-        id="fiber_ribbed_micro",
-        filename="fiber_ribbed_micro.png",
-        category="fiber",
-        target_mean=20.0,
-        target_std=10.0,
-        description="Fine high-frequency vertical micro-ribbing with sparse bright paper and dust flecks",
-        generator=gen_fiber_ribbed_micro,
-    ),
-    TextureSpec(
-        id="grain_fine_35mm",
-        filename="grain_fine_35mm.png",
-        category="grain",
-        target_mean=20.0,
-        target_std=6.0,
-        description="Clean classic fine isotropic 35mm dark-base film grain with smooth clumps and no harsh spikes",
-        generator=gen_grain_fine_35mm,
-    ),
-    TextureSpec(
-        id="grain_high_iso",
-        filename="grain_high_iso.png",
-        category="grain",
-        target_mean=42.0,
-        target_std=24.0,
-        description="Crisp high-ISO color negative grain with fine sharp Gaussian-like dye clumps",
-        generator=gen_grain_high_iso,
-    ),
-    TextureSpec(
-        id="grain_velvet_matte",
-        filename="grain_velvet_matte.png",
-        category="grain",
-        target_mean=23.0,
-        target_std=4.0,
-        description="Ultra-subtle dark matte film haze with very fine low-amplitude velvety noise",
-        generator=gen_grain_velvet_matte,
-    ),
-    TextureSpec(
-        id="grain_heavy_emulsion",
-        filename="grain_heavy_emulsion.png",
-        category="grain",
-        target_mean=60.0,
-        target_std=22.0,
-        description="Gritty coarse analog emulsion grain with subtle dual-scale macro patina blotches",
-        generator=gen_grain_heavy_emulsion,
-    ),
-    TextureSpec(
-        id="grit_xerox_reticulation",
-        filename="grit_xerox_reticulation.png",
-        category="grit",
-        target_mean=44.0,
-        target_std=38.0,
-        description="Heavy darkroom reticulation and Xerox toner grit with high kurtosis crisp dark/bright micro-grit",
-        generator=gen_grit_xerox_reticulation,
-    ),
-    TextureSpec(
-        id="grit_scratched_print",
-        filename="grit_scratched_print.png",
-        category="grit",
-        target_mean=82.0,
-        target_std=55.0,
-        description="Distressed horizontal scratched print grit with strong horizontal scratches and high contrast",
-        generator=gen_grit_scratched_print,
-    ),
-    TextureSpec(
-        id="base_organic_grain",
-        filename="base_organic_grain.png",
-        category="base",
-        target_mean=128.0,
-        target_std=17.0,
-        description="Neutral-50% gray soft-light organic film grain with isotropic soft clumps and zero exposure shift",
-        generator=gen_base_organic_grain,
-    ),
-    TextureSpec(
-        id="base_halftone_screen",
-        filename="base_halftone_screen.png",
-        category="base",
-        target_mean=124.0,
-        target_std=22.0,
-        description="Neutral-50% gray soft-light periodic rotated 45-degree offset halftone dot screen",
-        generator=gen_base_halftone_screen,
-    ),
+    TextureSpec(paper_cotton_rag, "paper", 180, 24, 0.40,
+                "Bright cold-pressed cotton rag with pebbled felt marks and matted fibres"),
+    TextureSpec(paper_baryta_tooth, "paper", 102, 16, 0.30,
+                "Silver-gelatin baryta surface with a fine, smooth pearl stipple"),
+    TextureSpec(paper_mottled_pulp, "paper", 100, 17, 0.50,
+                "Handmade paper with cloudy pulp flocs, long bast fibres and bark flecks"),
+    TextureSpec(paper_laid_vertical, "paper", 36, 12, 0.45,
+                "Laid paper with vertical wire marks crossed by widely spaced chain lines"),
+    TextureSpec(fiber_brushed_horizontal, "fiber", 40, 15, 0.40,
+                "Combed horizontal fibres with crisp individual hairlines"),
+    TextureSpec(fiber_ribbed_micro, "fiber", 24, 14, 0.35,
+                "Fine vertical ribbed cloth with a twisted yarn and sparse bright lint"),
+    TextureSpec(grain_fine_35mm, "grain", 26, 12, 0.25,
+                "Fine, even 35mm silver grain on a dark base"),
+    TextureSpec(grain_high_iso, "grain", 42, 24, 0.28,
+                "Pushed high-ISO colour negative grain with overlapping dye clouds"),
+    TextureSpec(grain_velvet_matte, "grain", 26, 9, 0.30,
+                "Soft matte lacquer nap with tiny scattered glints"),
+    TextureSpec(grain_heavy_emulsion, "grain", 60, 28, 0.33,
+                "Coarse silver grain gathered into clumps with open voids"),
+    TextureSpec(grit_xerox_reticulation, "grit", 44, 38, 0.40,
+                "Reticulated emulsion: toner and silver collected along a network of wrinkles"),
+    TextureSpec(grit_scratched_print, "grit", 82, 42, 0.50,
+                "Handled print with skipping horizontal hairline scratches, scuffs, chips and dust"),
+    TextureSpec(base_organic_grain, "base", 128, 20, 0.28,
+                "Neutral 50% grey film grain that lightens and darkens equally"),
+    TextureSpec(base_halftone_screen, "base", 128, 32, 0.30,
+                "Neutral 50% grey 45 degree halftone of round, slightly uneven ink dots"),
 )
 
 
 # ---------------------------------------------------------------------------
-# Pure-stdlib 8-bit Grayscale PNG Encoder & Decoder (adaptive row filters)
+# 8-bit grayscale PNG
 # ---------------------------------------------------------------------------
 
-def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
-    crc = zlib.crc32(chunk_type)
-    crc = zlib.crc32(data, crc) & 0xFFFFFFFF
-    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
-
-
 def _paeth(a: int, b: int, c: int) -> int:
-    p = a + b - c
-    pa = abs(p - a)
-    pb = abs(p - b)
-    pc = abs(p - c)
-    if pa <= pb and pa <= pc:
-        return a
-    if pb <= pc:
-        return b
-    return c
+    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+    return a if pa <= pb and pa <= pc else b if pb <= pc else c
 
 
 def encode_gray8_png(pixels: bytes, width: int, height: int) -> bytes:
-    """Encode 8-bit grayscale (`L` / `R8Unorm`) PNG with adaptive None/Sub/Up/Avg/Paeth filtering."""
-    assert len(pixels) == width * height
-    filtered = bytearray()
-    prev = bytes(width)
-
-    for y in range(height):
-        row = pixels[y * width : (y + 1) * width]
-
-        # Candidate 0: None
-        best_type = 0
-        best_row = row
-        best_score = sum(b if b < 128 else 256 - b for b in row)
-
-        # Candidate 1: Sub
-        sub_row = bytearray(width)
-        s_score = 0
-        a = 0
-        for x in range(width):
-            v = (row[x] - a) & 0xFF
-            sub_row[x] = v
-            s_score += v if v < 128 else 256 - v
-            a = row[x]
-        if s_score < best_score:
-            best_score = s_score
-            best_type = 1
-            best_row = sub_row
-
-        # Candidate 2: Up
-        up_row = bytearray(width)
-        u_score = 0
-        for x in range(width):
-            v = (row[x] - prev[x]) & 0xFF
-            up_row[x] = v
-            u_score += v if v < 128 else 256 - v
-        if u_score < best_score:
-            best_score = u_score
-            best_type = 2
-            best_row = up_row
-
-        # Candidate 3: Average
-        avg_row = bytearray(width)
-        avg_score = 0
-        a = 0
-        for x in range(width):
-            v = (row[x] - ((a + prev[x]) >> 1)) & 0xFF
-            avg_row[x] = v
-            avg_score += v if v < 128 else 256 - v
-            a = row[x]
-        if avg_score < best_score:
-            best_score = avg_score
-            best_type = 3
-            best_row = avg_row
-
-        # Candidate 4: Paeth
-        paeth_row = bytearray(width)
-        p_score = 0
-        a = 0
-        c = 0
-        for x in range(width):
-            b = prev[x]
-            v = (row[x] - _paeth(a, b, c)) & 0xFF
-            paeth_row[x] = v
-            p_score += v if v < 128 else 256 - v
-            a = row[x]
-            c = b
-        if p_score < best_score:
-            best_type = 4
-            best_row = paeth_row
-
-        filtered.append(best_type)
-        filtered.extend(best_row)
-        prev = row
-
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
-    compressed = zlib.compress(bytes(filtered), level=9)
-    text_sw = b"Software\x00Rune Darkroom scripts/generate_textures.py"
-    text_lic = b"License\x00MIT"
-
-    return b"".join(
-        [
-            b"\x89PNG\r\n\x1a\n",
-            _png_chunk(b"IHDR", ihdr),
-            _png_chunk(b"tEXt", text_sw),
-            _png_chunk(b"tEXt", text_lic),
-            _png_chunk(b"IDAT", compressed),
-            _png_chunk(b"IEND", b""),
-        ]
+    """Encodes with whichever single row filter compresses best."""
+    rows = [pixels[y * width : (y + 1) * width] for y in range(height)]
+    above = [bytes(width)] + rows[:-1]
+    predictors: tuple[Callable[[bytes, bytes], Iterable[int]], ...] = (
+        lambda row, up: bytes(width),
+        lambda row, up: b"\0" + row[:-1],
+        lambda row, up: up,
+        lambda row, up: [(a + b) >> 1 for a, b in zip(b"\0" + row, up)],
+        lambda row, up: map(_paeth, b"\0" + row[:-1], up, b"\0" + up[:-1]),
     )
+    candidates = []
+    for kind, predict in enumerate(predictors):
+        raw = b"".join(
+            bytes([kind]) + bytes([(v - p) & 0xFF for v, p in zip(row, predict(row, up))])
+            for row, up in zip(rows, above)
+        )
+        candidates.append(zlib.compress(raw, 9))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    return b"".join((
+        b"\x89PNG\r\n\x1a\n",
+        chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)),
+        chunk(b"tEXt", b"Software\0Darkrune scripts/generate_textures.py"),
+        chunk(b"tEXt", b"License\0MIT"),
+        chunk(b"IDAT", min(candidates, key=len)),
+        chunk(b"IEND", b""),
+    ))
 
 
-def decode_gray8_png(png_bytes: bytes) -> tuple[int, int, int, int, bytes]:
-    """Decode and strictly verify an 8-bit grayscale PNG. Returns (w, h, bit_depth, color_type, pixels)."""
-    if png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError("Invalid PNG signature")
-    pos = 8
-    width = height = bit_depth = color_type = 0
-    idat_parts: list[bytes] = []
-    while pos < len(png_bytes):
-        length = struct.unpack(">I", png_bytes[pos : pos + 4])[0]
-        ctype = png_bytes[pos + 4 : pos + 8]
-        cdata = png_bytes[pos + 8 : pos + 8 + length]
-        crc_stored = struct.unpack(">I", png_bytes[pos + 8 + length : pos + 12 + length])[0]
-        crc_calc = zlib.crc32(cdata, zlib.crc32(ctype)) & 0xFFFFFFFF
-        if crc_stored != crc_calc:
-            raise ValueError(f"CRC mismatch in chunk {ctype!r}")
+def decode_gray8_png(png: bytes) -> tuple[int, int, bytes]:
+    """Strictly decodes an 8-bit, non-interlaced grayscale PNG, checking every CRC."""
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("invalid PNG signature")
+    pos, width, height, idat = 8, 0, 0, b""
+    while pos < len(png):
+        (length,) = struct.unpack(">I", png[pos : pos + 4])
+        tag, data = png[pos + 4 : pos + 8], png[pos + 8 : pos + 8 + length]
+        (crc,) = struct.unpack(">I", png[pos + 8 + length : pos + 12 + length])
+        if crc != zlib.crc32(tag + data):
+            raise ValueError(f"CRC mismatch in chunk {tag!r}")
         pos += 12 + length
-        if ctype == b"IHDR":
-            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", cdata)
-            if comp != 0 or filt != 0 or interlace != 0:
-                raise ValueError(f"Unsupported PNG flags: comp={comp} filt={filt} interlace={interlace}")
-        elif ctype == b"IDAT":
-            idat_parts.append(cdata)
-        elif ctype == b"IEND":
-            break
-
-    if bit_depth != 8 or color_type != 0:
-        raise ValueError(f"Expected 8-bit grayscale PNG, got bit_depth={bit_depth}, color_type={color_type}")
-
-    raw = zlib.decompress(b"".join(idat_parts))
-    stride = width + 1
-    if len(raw) != height * stride:
-        raise ValueError(f"Unexpected decompressed size: {len(raw)} != {height * stride}")
-
-    pixels = bytearray(width * height)
-    prev = bytearray(width)
+        if tag == b"IHDR":
+            width, height, *layout = struct.unpack(">IIBBBBB", data)
+            if layout != [8, 0, 0, 0, 0]:
+                raise ValueError(f"expected plain 8-bit grayscale, got {layout}")
+        elif tag == b"IDAT":
+            idat += data
+    raw = zlib.decompress(idat)
+    if len(raw) != height * (width + 1):
+        raise ValueError("unexpected decompressed size")
+    out = bytearray()
+    up = bytes(width)
     for y in range(height):
-        ftype = raw[y * stride]
-        src = raw[y * stride + 1 : (y + 1) * stride]
-        cur = bytearray(width)
-        if ftype == 0:
-            cur[:] = src
-        elif ftype == 1:
-            a = 0
-            for x in range(width):
-                a = (src[x] + a) & 0xFF
-                cur[x] = a
-        elif ftype == 2:
-            for x in range(width):
-                cur[x] = (src[x] + prev[x]) & 0xFF
-        elif ftype == 3:
-            a = 0
-            for x in range(width):
-                a = (src[x] + ((a + prev[x]) >> 1)) & 0xFF
-                cur[x] = a
-        elif ftype == 4:
-            a = 0
-            c = 0
-            for x in range(width):
-                b = prev[x]
-                a = (src[x] + _paeth(a, b, c)) & 0xFF
-                cur[x] = a
+        kind = raw[y * (width + 1)]
+        src = raw[y * (width + 1) + 1 : (y + 1) * (width + 1)]
+        if kind == 0:
+            row = src
+        elif kind == 1:
+            row = bytes(accumulate(src, lambda a, v: (a + v) & 0xFF))
+        elif kind == 2:
+            row = bytes([(v + b) & 0xFF for v, b in zip(src, up)])
+        elif kind in (3, 4):
+            cur = bytearray()
+            a = c = 0
+            for v, b in zip(src, up):
+                a = (v + ((a + b) >> 1 if kind == 3 else _paeth(a, b, c))) & 0xFF
                 c = b
+                cur.append(a)
+            row = bytes(cur)
         else:
-            raise ValueError(f"Unknown PNG filter type: {ftype}")
-        pixels[y * width : (y + 1) * width] = cur
-        prev = cur
-
-    return width, height, bit_depth, color_type, bytes(pixels)
+            raise ValueError(f"unknown PNG filter {kind}")
+        out += row
+        up = row
+    return width, height, bytes(out)
 
 
 # ---------------------------------------------------------------------------
-# Statistical & Seamlessness Verification
+# Verification
 # ---------------------------------------------------------------------------
 
-def analyze_tile(pixels: bytes, width: int, height: int) -> dict[str, float | int]:
-    n = width * height
-    s1 = sum(pixels)
-    mean = s1 / n
-    m2 = 0.0
-    m4 = 0.0
-    pmin = 255
-    pmax = 0
-    for p in pixels:
-        if p < pmin:
-            pmin = p
-        if p > pmax:
-            pmax = p
-        d = p - mean
-        d2 = d * d
-        m2 += d2
-        m4 += d2 * d2
-    var = m2 / n
-    std = math.sqrt(var)
-    kurtosis = (m4 / n) / (var * var) if var > 1e-12 else 0.0
+def low_frequency_share(pixels: bytes) -> float:
+    """Share of the tile's variance in modes below `LOW_FREQ_CUTOFF` cycles per tile."""
+    before = normalize(list(pixels))
+    after = remove_low_frequencies(before)
+    return max(0.0, 1.0 - sum(v * v for v in after) / len(after))
 
-    # Per-column and per-row gradient distributions (comparing wrap edge 511->0 against all interior edges)
-    col_diffs = [0.0] * width
-    for x in range(width):
-        nx = (x + 1) % width
-        acc = 0
-        for y in range(height):
-            row = y * width
-            acc += abs(pixels[row + nx] - pixels[row + x])
-        col_diffs[x] = acc / height
 
-    row_diffs = [0.0] * height
-    for y in range(height):
-        ny = (y + 1) % height
-        r0 = y * width
-        r1 = ny * width
-        acc = 0
-        for x in range(width):
-            acc += abs(pixels[r1 + x] - pixels[r0 + x])
-        row_diffs[y] = acc / width
+def analyze_tile(pixels: bytes) -> dict[str, float | int]:
+    mean = sum(pixels) / len(pixels)
+    var = sum((p - mean) ** 2 for p in pixels) / len(pixels)
+    rows = [pixels[r : r + N] for r in range(0, N * N, N)]
+    columns = [bytes(c) for c in zip(*rows)]
 
-    mean_int_dx = sum(col_diffs[:-1]) / (width - 1)
-    std_int_dx = math.sqrt(sum((v - mean_int_dx) ** 2 for v in col_diffs[:-1]) / (width - 1))
-    mean_seam_dx = col_diffs[-1]
+    def seam(lines: list[bytes]) -> tuple[float, float, float]:
+        """Wrap gradient against interior gradients: (ratio, z-score, mean interior gradient)."""
+        diffs = [
+            sum(map(abs, map(sub, a, b))) / N for a, b in zip(lines, lines[1:] + lines[:1])
+        ]
+        inner = diffs[:-1]
+        m = sum(inner) / len(inner)
+        sd = math.sqrt(sum((d - m) ** 2 for d in inner) / len(inner))
+        return diffs[-1] / m, (diffs[-1] - m) / max(sd, 1e-9), m
 
-    mean_int_dy = sum(row_diffs[:-1]) / (height - 1)
-    std_int_dy = math.sqrt(sum((v - mean_int_dy) ** 2 for v in row_diffs[:-1]) / (height - 1))
-    mean_seam_dy = row_diffs[-1]
-
-    seam_ratio_x = mean_seam_dx / mean_int_dx if mean_int_dx > 1e-9 else 1.0
-    seam_ratio_y = mean_seam_dy / mean_int_dy if mean_int_dy > 1e-9 else 1.0
-    seam_z_x = (mean_seam_dx - mean_int_dx) / std_int_dx if std_int_dx > 1e-9 else 0.0
-    seam_z_y = (mean_seam_dy - mean_int_dy) / std_int_dy if std_int_dy > 1e-9 else 0.0
-    # grad_xy_ratio > 1 means steeper changes along X (vertical lines/ribs);
-    # grad_xy_ratio < 1 means steeper changes along Y (horizontal fibers/scratches).
-    grad_xy_ratio = mean_int_dx / mean_int_dy if mean_int_dy > 1e-9 else 1.0
-
+    ratio_x, z_x, grad_x = seam(columns)
+    ratio_y, z_y, grad_y = seam(rows)
     return {
         "mean": round(mean, 3),
-        "std": round(std, 3),
-        "min": pmin,
-        "max": pmax,
-        "kurtosis": round(kurtosis, 3),
-        "seam_ratio_x": round(seam_ratio_x, 4),
-        "seam_ratio_y": round(seam_ratio_y, 4),
-        "seam_z_x": round(seam_z_x, 3),
-        "seam_z_y": round(seam_z_y, 3),
-        "grad_xy_ratio": round(grad_xy_ratio, 4),
+        "std": round(math.sqrt(var), 3),
+        "min": min(pixels),
+        "max": max(pixels),
+        "kurtosis": round(sum((p - mean) ** 4 for p in pixels) / len(pixels) / var**2, 3),
+        "clipped_share": round((pixels.count(0) + pixels.count(255)) / len(pixels), 6),
+        "low_freq_share": round(low_frequency_share(pixels), 6),
+        "seam_ratio_x": round(ratio_x, 4),
+        "seam_ratio_y": round(ratio_y, 4),
+        "seam_z_x": round(z_x, 3),
+        "seam_z_y": round(z_y, 3),
+        "grad_xy_ratio": round(grad_x / grad_y, 4),
     }
 
 
-def _generate_one(args: tuple[int, str]) -> dict[str, object]:
-    index, out_dir_str = args
+def _generate(job: tuple[int, str]) -> None:
+    index, out_dir = job
     spec = TEXTURE_SPECS[index]
-    t0 = time.perf_counter()
-    rng = DeterministicRng(seed_for_texture(spec.id))
-    pixels = spec.generator(rng)
-    png_bytes = encode_gray8_png(pixels, TILE_SIZE, TILE_SIZE)
-    out_path = Path(out_dir_str) / spec.filename
-    out_path.write_bytes(png_bytes)
+    started = time.perf_counter()
+    pixels = to_u8(spec.generator(Rng(spec.id)), spec.mean, spec.std)
+    (Path(out_dir) / spec.filename).write_bytes(encode_gray8_png(pixels, N, N))
+    print(f"  {spec.id} ({time.perf_counter() - started:.1f}s)", flush=True)
 
-    # Round-trip verify decoded PNG bytes
-    w, h, bd, ct, decoded = decode_gray8_png(png_bytes)
-    assert (w, h, bd, ct) == (TILE_SIZE, TILE_SIZE, 8, 0)
-    assert decoded == pixels
 
-    stats = analyze_tile(decoded, w, h)
-    elapsed = time.perf_counter() - t0
-    return {
+def _verify(job: tuple[int, str]) -> tuple[dict[str, object], list[str]]:
+    """Measures one file on disk and returns its manifest entry plus any contract violations."""
+    index, out_dir = job
+    spec = TEXTURE_SPECS[index]
+    path = Path(out_dir) / spec.filename
+    if not path.is_file():
+        return {}, [f"missing texture file: {path}"]
+    raw = path.read_bytes()
+    width, height, pixels = decode_gray8_png(raw)
+    if (width, height) != (N, N):
+        return {}, [f"{spec.id}: size {width}x{height}, expected {N}x{N}"]
+    stats = analyze_tile(pixels)
+    checks = (
+        (abs(stats["mean"] - spec.mean) <= 0.6, f"mean {stats['mean']} != {spec.mean}"),
+        (abs(stats["std"] - spec.std) <= 0.6, f"std {stats['std']} != {spec.std}"),
+        (stats["std"] >= MIN_STD, f"std {stats['std']} is nearly flat (minimum {MIN_STD})"),
+        (abs(stats["seam_z_x"]) <= MAX_SEAM_Z, f"visible X seam (z {stats['seam_z_x']})"),
+        (abs(stats["seam_z_y"]) <= MAX_SEAM_Z, f"visible Y seam (z {stats['seam_z_y']})"),
+        (stats["low_freq_share"] <= MAX_LOW_FREQ_SHARE,
+         f"low-frequency share {stats['low_freq_share']} will show tiling"),
+        (stats["clipped_share"] <= MAX_CLIPPED_SHARE, f"{stats['clipped_share']:.2%} clipped"),
+    )
+    entry = {
         "id": spec.id,
         "filename": spec.filename,
         "category": spec.category,
         "description": spec.description,
-        "width": w,
-        "height": h,
-        "target_mean": spec.target_mean,
-        "target_std": spec.target_std,
-        "mean": stats["mean"],
-        "std": stats["std"],
-        "min": stats["min"],
-        "max": stats["max"],
-        "kurtosis": stats["kurtosis"],
-        "seam_ratio_x": stats["seam_ratio_x"],
-        "seam_ratio_y": stats["seam_ratio_y"],
-        "grad_xy_ratio": stats["grad_xy_ratio"],
-        "bytes": len(png_bytes),
-        "sha256": hashlib.sha256(png_bytes).hexdigest(),
+        "tile_span": spec.tile_span,
+        "width": width,
+        "height": height,
+        **stats,
+        "bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
         "license": "MIT",
-        "elapsed_s": round(elapsed, 2),
     }
+    return entry, [f"{spec.id}: {message}" for ok, message in checks if not ok]
 
 
-def verify_directory(out_dir: Path) -> list[dict[str, object]]:
-    results: list[dict[str, object]] = []
-    total_bytes = 0
-    errors: list[str] = []
-
-    for spec in TEXTURE_SPECS:
-        p = out_dir / spec.filename
-        if not p.is_file():
-            errors.append(f"Missing texture file: {p}")
-            continue
-        raw = p.read_bytes()
-        total_bytes += len(raw)
-        w, h, bd, ct, pixels = decode_gray8_png(raw)
-        if (w, h, bd, ct) != (TILE_SIZE, TILE_SIZE, 8, 0):
-            errors.append(f"{spec.filename}: invalid format {(w, h, bd, ct)}")
-        stats = analyze_tile(pixels, w, h)
-        mean_err = abs(float(stats["mean"]) - spec.target_mean)
-        std_err = abs(float(stats["std"]) - spec.target_std)
-        szx = abs(float(stats["seam_z_x"]))
-        szy = abs(float(stats["seam_z_y"]))
-
-        if mean_err > 1.0:
-            errors.append(f"{spec.filename}: mean {stats['mean']} too far from target {spec.target_mean}")
-        if std_err > 1.0:
-            errors.append(f"{spec.filename}: std {stats['std']} too far from target {spec.target_std}")
-        if szx > 3.0:
-            errors.append(f"{spec.filename}: X wrap seam z-score {stats['seam_z_x']} exceeds 3.0 sigma")
-        if szy > 3.0:
-            errors.append(f"{spec.filename}: Y wrap seam z-score {stats['seam_z_y']} exceeds 3.0 sigma")
-
-        results.append(
-            {
-                "id": spec.id,
-                "filename": spec.filename,
-                "category": spec.category,
-                "description": spec.description,
-                "width": w,
-                "height": h,
-                "mean": stats["mean"],
-                "std": stats["std"],
-                "min": stats["min"],
-                "max": stats["max"],
-                "kurtosis": stats["kurtosis"],
-                "seam_ratio_x": stats["seam_ratio_x"],
-                "seam_ratio_y": stats["seam_ratio_y"],
-                "seam_z_x": stats["seam_z_x"],
-                "seam_z_y": stats["seam_z_y"],
-                "grad_xy_ratio": stats["grad_xy_ratio"],
-                "bytes": len(raw),
-                "sha256": hashlib.sha256(raw).hexdigest(),
-                "license": "MIT",
-            }
-        )
-
-    if total_bytes > MAX_TOTAL_BYTES:
-        errors.append(f"Total size {total_bytes} bytes exceeds budget {MAX_TOTAL_BYTES} bytes (3.5 MiB)")
-
-    if errors:
-        for e in errors:
-            print(f"ERROR: {e}", file=sys.stderr)
-        raise SystemExit(1)
-
-    return results
-
-
-def print_summary_table(entries: list[dict[str, object]]) -> None:
-    total_bytes = sum(int(e["bytes"]) for e in entries)
-    header = (
-        f"{'ID':<26} {'Cat':<6} {'Mean':>7} {'Std':>6} {'Min':>4} {'Max':>4} "
-        f"{'Kurt':>6} {'SeamX':>6} {'SeamY':>6} {'Gxy':>6} {'KB':>7}"
-    )
-    print(header)
-    print("-" * len(header))
-    for e in entries:
-        print(
-            f"{e['id']:<26} {e['category']:<6} "
-            f"{float(e['mean']):>7.2f} {float(e['std']):>6.2f} "
-            f"{int(e['min']):>4d} {int(e['max']):>4d} "
-            f"{float(e['kurtosis']):>6.2f} "
-            f"{float(e['seam_ratio_x']):>6.3f} {float(e['seam_ratio_y']):>6.3f} "
-            f"{float(e['grad_xy_ratio']):>6.3f} "
-            f"{int(e['bytes']) / 1024.0:>7.1f}"
-        )
-    print("-" * len(header))
-    print(
-        f"Total: {len(entries)} tiles | {total_bytes:,} bytes "
-        f"({total_bytes / (1024 * 1024):.2f} MiB / 3.50 MiB budget)"
-    )
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate 14 seamless 512x512 R8 analog textures.")
-    repo_root = Path(__file__).resolve().parent.parent
-    parser.add_argument(
-        "--out-dir",
-        type=Path,
-        default=repo_root / "assets" / "textures",
-        help="Output directory for PNG textures and manifest.json",
-    )
-    parser.add_argument(
-        "--workers",
-        type=int,
-        default=min(os.cpu_count() or 4, 8),
-        help="Number of parallel worker processes",
-    )
-    parser.add_argument(
-        "--verify-only",
-        action="store_true",
-        help="Only verify existing textures in --out-dir without regenerating",
-    )
-    args = parser.parse_args()
-    out_dir: Path = args.out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    if args.verify_only:
-        entries = verify_directory(out_dir)
-        print_summary_table(entries)
-        print("Verification PASSED.")
-        return
-
-    t0 = time.perf_counter()
-    tasks = [(i, str(out_dir)) for i in range(len(TEXTURE_SPECS))]
-    if args.workers > 1:
-        with mp.Pool(processes=args.workers) as pool:
-            entries = pool.map(_generate_one, tasks)
-    else:
-        entries = [_generate_one(t) for t in tasks]
-
-    # Run independent full verification pass over written files on disk
-    verified = verify_directory(out_dir)
-    total_bytes = sum(int(e["bytes"]) for e in verified)
-
-    manifest = {
-        "schema_version": 1,
+def build_manifest(entries: list[dict[str, object]]) -> dict[str, object]:
+    return {
+        "schema_version": 2,
         "license": "MIT",
         "tile_size": TILE_SIZE,
         "format": "R8Unorm",
         "generator": "scripts/generate_textures.py",
-        "total_bytes": total_bytes,
-        "textures": verified,
+        "total_bytes": sum(int(e["bytes"]) for e in entries),
+        "textures": entries,
     }
-    manifest_path = out_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    elapsed = time.perf_counter() - t0
-    print_summary_table(verified)
-    print(f"Wrote {manifest_path} in {elapsed:.2f}s. Verification PASSED.")
+
+def same_manifest(a: object, b: object) -> bool:
+    """Equality that tolerates last-digit differences between platforms' math libraries."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_manifest(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same_manifest, a, b))
+    if isinstance(a, float) and isinstance(b, (int, float)):
+        return math.isclose(a, b, abs_tol=2e-3)
+    return a == b
+
+
+def print_summary(entries: list[dict[str, object]]) -> None:
+    print(f"{'id':<26}{'mean':>7}{'std':>7}{'min':>5}{'max':>5}{'kurt':>7}{'low%':>7}"
+          f"{'clip%':>7}{'seamX':>7}{'seamY':>7}{'span':>6}{'KiB':>7}")
+    for e in entries:
+        print(f"{e['id']:<26}{e['mean']:>7.1f}{e['std']:>7.1f}{e['min']:>5}{e['max']:>5}"
+              f"{e['kurtosis']:>7.2f}{100 * e['low_freq_share']:>7.3f}{100 * e['clipped_share']:>7.3f}"
+              f"{e['seam_ratio_x']:>7.3f}{e['seam_ratio_y']:>7.3f}{e['tile_span']:>6.2f}"
+              f"{e['bytes'] / 1024:>7.0f}")
+    total = sum(int(e["bytes"]) for e in entries)
+    print(f"{len(entries)} tiles, {total / 2**20:.2f} MiB of {MAX_TOTAL_BYTES / 2**20:.0f} MiB")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out-dir", type=Path,
+                        default=Path(__file__).resolve().parent.parent / "assets" / "textures")
+    parser.add_argument("--workers", type=int, default=min(os.cpu_count() or 4, 8))
+    parser.add_argument("--verify-only", action="store_true",
+                        help="check the files and manifest on disk without regenerating")
+    parser.add_argument("--only", default="", help="comma-separated ids to regenerate")
+    args = parser.parse_args()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = args.out_dir / "manifest.json"
+    ids = [s.id for s in TEXTURE_SPECS]
+    wanted = args.only.split(",") if args.only else ids
+    if unknown := set(wanted) - set(ids):
+        parser.error(f"unknown texture ids: {', '.join(sorted(unknown))}")
+
+    started = time.perf_counter()
+    jobs = [(i, str(args.out_dir)) for i in range(len(TEXTURE_SPECS))]
+    with mp.Pool(max(1, args.workers)) as pool:
+        if not args.verify_only:
+            todo = [job for job, texture_id in zip(jobs, ids) if texture_id in wanted]
+            pool.map(_generate, todo, chunksize=1)
+        results = pool.map(_verify, jobs, chunksize=1)
+
+    entries = [entry for entry, _ in results if entry]
+    errors = [e for _, messages in results for e in messages]
+    print_summary(entries)
+    manifest = build_manifest(entries)
+    if manifest["total_bytes"] > MAX_TOTAL_BYTES:
+        errors.append(f"{manifest['total_bytes']} bytes exceeds the {MAX_TOTAL_BYTES} byte budget")
+    if args.verify_only:
+        if not manifest_path.is_file() or not same_manifest(
+            manifest, json.loads(manifest_path.read_text("utf-8"))
+        ):
+            errors.append(f"{manifest_path} does not match the files on disk")
+    elif not errors:
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    for e in errors:
+        print(f"ERROR: {e}", file=sys.stderr)
+    if errors:
+        raise SystemExit(1)
+    print(f"Verification passed in {time.perf_counter() - started:.1f}s.")
 
 
 if __name__ == "__main__":

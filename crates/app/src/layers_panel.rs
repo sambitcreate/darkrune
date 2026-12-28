@@ -89,7 +89,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                 .color(theme.ink_muted)
                 .a11y_hidden(),
         )
-        .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
             crate::context_menu::show_add_layer_menu(s, "layer-add-menu", tx);
         });
 
@@ -135,7 +135,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                     .color(if at_cap { theme.ink_faint } else { theme.ink })
                     .truncate_fade(),
             )
-            .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 if s.recipe.layers.len() < MAX_ADJUSTMENT_LAYERS {
                     on_press(s, tx);
                 }
@@ -208,7 +208,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                         .font(ty::caption(k))
                         .color(theme.accent),
                 )
-                .on_press_tx(|s: &mut AppState, tx| s.open_ai_models_settings_tx(tx)),
+                .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.open_ai_models_settings_tx(tx)),
         );
 
     let tool_row1 = row()
@@ -351,7 +351,9 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                 })
                 .a11y_hidden(),
             )
-            .on_press_tx(move |s: &mut AppState, tx| s.toggle_layer_enabled_tx(idx, tx));
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                s.toggle_layer_enabled_tx(idx, tx)
+            });
 
         let name_btn = row()
             .role("button")
@@ -391,7 +393,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                             .color(theme.ink_muted),
                     ),
             )
-            .on_press_tx(move |s: &mut AppState, tx| s.select_layer_tx(Some(idx), tx));
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| s.select_layer_tx(Some(idx), tx));
 
         let can_up = idx + 1 < layer_count;
         let up_btn = StudioIconButton::new(&ICON_ARROW_UP, "Move layer up")
@@ -540,7 +542,7 @@ pub(crate) fn layers_stack_card(s: &AppState, k: &Kit) -> El {
                     ),
             )
             .child(text("Base").font(ty::badge_label(k)).color(theme.ink_faint))
-            .on_press_tx(|s: &mut AppState, tx| s.select_layer_tx(None, tx)),
+            .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.select_layer_tx(None, tx)),
     );
 
     let mut body = col()
@@ -1015,7 +1017,7 @@ pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El 
                     } else {
                         theme.ink_muted
                     }))
-                    .on_press_tx(move |s: &mut AppState, tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                         s.set_layer_mask_op_tx(layer_idx, mask_idx, op, tx);
                     }),
             );
@@ -1060,7 +1062,7 @@ pub(crate) fn combine_masks_card(s: &AppState, k: &Kit, layer_idx: usize) -> El 
                         theme.ink_muted
                     }),
             )
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 s.toggle_layer_mask_invert_tx(layer_idx, mask_idx, tx);
             });
 

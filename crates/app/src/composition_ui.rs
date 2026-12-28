@@ -75,7 +75,7 @@ fn orient_btn(
                     .color(if active { theme.accent } else { theme.ink })
                     .truncate_fade(),
             )
-            .on_press_tx(on_press),
+            .on_press(on_press),
         theme,
         active,
     )

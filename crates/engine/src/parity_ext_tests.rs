@@ -9,7 +9,7 @@ use darkrune_core::DevelopRecipe;
 
 /// Acquires a headless wgpu device for GPU/CPU parity tests.
 /// Fails loudly if no GPU adapter/device is available unless `DARKRUNE_ALLOW_NO_GPU=1` is explicitly set.
-fn require_gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+pub(crate) fn require_gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let allow_no_gpu = std::env::var("DARKRUNE_ALLOW_NO_GPU")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -1294,7 +1294,7 @@ fn gpu_cpu_parity_creative_all_layer_kinds_masks_and_seeds() {
 /// Builds a deterministic non-square (`w × h`) HDR test scene with a bright specular sun disc
 /// at normalized `(0.35, 0.45)`, smooth color gradients, and deep shadows so spatial optics
 /// footprints, borders, Blend-If, and masks can be compared across resolutions.
-fn creative_rect_hdr_image(w: u32, h: u32) -> LinearImage {
+pub(crate) fn creative_rect_hdr_image(w: u32, h: u32) -> LinearImage {
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;
@@ -1334,7 +1334,7 @@ fn creative_rect_hdr_image(w: u32, h: u32) -> LinearImage {
 
 /// Renders an arbitrary `(w × h)` image 1:1 on GPU (inside `(w + 56) × (h + 56)` with `pad = 28`)
 /// and CPU export, returning `(max_srgb_diff, worst_pixel_report, gpu_srgb_frame)`.
-fn render_rect_creative_parity(
+pub(crate) fn render_rect_creative_parity(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     gpu: &mut DevelopGpuResources,
@@ -2225,7 +2225,8 @@ fn proxy_with_native_dims_matches_fullres_detail_and_grain() {
         "expected unscaled proxy detail to drift noticeably vs scaled proxy: scaled={diff_scaled_detail:.6}, unscaled={diff_unscaled_detail:.6}"
     );
 
-    // 2. Photographic Film Grain parity: identical grain cells on proxy and native full-res!
+    // 2. Photographic Film Grain parity: identical grain on proxy and native full-res,
+    // with or without the native dimensions.
     for grain_type in [
         GrainType::Fine,
         GrainType::SilverRich,
@@ -2267,8 +2268,8 @@ fn proxy_with_native_dims_matches_fullres_detail_and_grain() {
             "proxy + with_native_dims grain ({grain_type:?}) must match full-res within 2e-3, got {diff_scaled_grain:.6} (unscaled={diff_unscaled_grain:.6})"
         );
         assert!(
-            diff_unscaled_grain > 0.02,
-            "expected unscaled proxy grain ({grain_type:?}) to mismatch native cells: got {diff_unscaled_grain:.6}"
+            diff_unscaled_grain < 2e-3,
+            "grain ({grain_type:?}) is anchored to the frame, so it must not depend on the proxy size: got {diff_unscaled_grain:.6}"
         );
     }
     eprintln!(

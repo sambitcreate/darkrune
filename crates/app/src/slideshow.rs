@@ -1,8 +1,7 @@
 //! Capture One-style full-screen Slideshow: cycles the currently filtered photos with a
 //! configurable interval and crossfade. `Space` pauses/resumes, `←`/`→` step, `Esc` exits.
 //!
-//! Timing runs on a lightweight ticker thread that posts back through `AppHandle::update_if`
-//! (a new `session` id retires the old ticker), so the UI thread never sleeps.
+//! Timing runs on the window's own `wake_after` timer: one wake per slide, and none while paused.
 
 use std::time::{Duration, Instant};
 
@@ -26,8 +25,6 @@ pub struct SlideshowState {
     pub interval_secs: f32,
     /// Monotonic counter keyed into the slide element so each slide fades in.
     pub slide_counter: u64,
-    /// Ticker session id; a stale ticker thread exits when this changes.
-    pub session: u64,
     pub last_advance: Option<Instant>,
     /// Inspector / filmstrip visibility restored on exit.
     restore: Option<(bool, bool, bool)>,
@@ -40,7 +37,6 @@ impl Default for SlideshowState {
             paused: false,
             interval_secs: DEFAULT_INTERVAL_SECS,
             slide_counter: 0,
-            session: 0,
             last_advance: None,
             restore: None,
         }
@@ -92,7 +88,6 @@ impl AppState {
         ss.active = true;
         ss.paused = false;
         ss.interval_secs = sanitize_interval(interval_secs);
-        ss.session = ss.session.wrapping_add(1);
         ss.slide_counter = ss.slide_counter.wrapping_add(1);
         ss.last_advance = Some(Instant::now());
         self.show_grid_browser = false;
@@ -108,7 +103,6 @@ impl AppState {
         }
         ss.active = false;
         ss.paused = false;
-        ss.session = ss.session.wrapping_add(1);
         if let Some((inspector, filmstrip, grid)) = ss.restore.take() {
             self.show_inspector = inspector;
             self.show_filmstrip = filmstrip;
@@ -121,7 +115,6 @@ impl AppState {
         let started = self.start_slideshow(interval_secs);
         if started {
             tx.set_full_screen(true);
-            self.spawn_slideshow_ticker();
         }
         self.sync_window_state(tx);
         started
@@ -158,41 +151,25 @@ impl AppState {
         self.sync_window_state(tx);
     }
 
-    /// Ticker callback: advances when not paused and the interval elapsed.
-    /// Returns `false` once the ticker should stop.
-    pub fn slideshow_tick_tx(&mut self, session: u64, tx: &mut Tx) -> bool {
+    /// Time until the current slide is due, or `None` when nothing is playing.
+    fn slideshow_due_in(&self) -> Option<Duration> {
         let ss = &self.slideshow;
-        if !ss.active || ss.session != session {
-            return false;
-        }
-        let due = ss
-            .last_advance
-            .is_none_or(|t| t.elapsed().as_secs_f32() >= ss.interval_secs);
-        if !ss.paused && due {
-            self.slideshow_step_tx(true, tx);
-        }
-        true
+        (ss.active && !ss.paused).then(|| {
+            let shown = ss.last_advance.map_or(Duration::MAX, |t| t.elapsed());
+            Duration::from_secs_f32(ss.interval_secs).saturating_sub(shown)
+        })
     }
 
-    fn spawn_slideshow_ticker(&self) {
-        let Some(handle) = self.app_handle.clone() else {
-            return;
-        };
-        let session = self.slideshow.session;
-        std::thread::spawn(move || {
-            let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-            while alive.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(250));
-                let flag = alive.clone();
-                handle.update_if(move |s, tx| {
-                    let keep = s.slideshow_tick_tx(session, tx);
-                    if !keep {
-                        flag.store(false, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    keep
-                });
-            }
-        });
+    /// Advances a due slide and arms the wake for the next one. Returns whether the slide changed.
+    pub fn poll_slideshow_tx(&mut self, tx: &mut Tx) -> bool {
+        let due = self.slideshow_due_in() == Some(Duration::ZERO);
+        if due {
+            self.slideshow_step_tx(true, tx);
+        }
+        if let Some(wait) = self.slideshow_due_in() {
+            tx.wake_after_key(crate::power::WAKE_SLIDESHOW, wait);
+        }
+        due
     }
 }
 
@@ -307,9 +284,28 @@ mod tests {
         s.show_filmstrip = true;
         assert!(s.start_slideshow(3.0));
         assert!(s.slideshow.active && !s.show_inspector && !s.show_filmstrip);
-        let session = s.slideshow.session;
         s.stop_slideshow();
         assert!(!s.slideshow.active && s.show_inspector && s.show_filmstrip);
-        assert_ne!(s.slideshow.session, session, "old ticker retires");
+        assert_eq!(s.slideshow_due_in(), None);
+    }
+
+    #[test]
+    fn slideshow_wakes_once_per_slide_and_never_while_paused() {
+        let mut s = AppState::default();
+        s.catalog.entries = (0..3)
+            .map(|i| SessionEntry::new(format!("/tmp/none-{i}.jpg").into(), Default::default()))
+            .collect();
+        assert_eq!(s.slideshow_due_in(), None, "not started");
+        assert!(s.start_slideshow(3.0));
+        let wait = s.slideshow_due_in().expect("playing");
+        assert!(wait > Duration::from_secs(2) && wait <= Duration::from_secs(3));
+        s.slideshow.last_advance = Instant::now().checked_sub(Duration::from_secs(4));
+        assert_eq!(s.slideshow_due_in(), Some(Duration::ZERO), "overdue");
+        s.slideshow.paused = true;
+        assert_eq!(
+            s.slideshow_due_in(),
+            None,
+            "paused slideshows ask for nothing"
+        );
     }
 }

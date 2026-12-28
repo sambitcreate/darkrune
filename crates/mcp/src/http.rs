@@ -113,10 +113,6 @@ impl LocalMcpServer {
         let actual_addr = listener
             .local_addr()
             .map_err(|e| format!("Failed to read bound addr: {e}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("Failed to configure socket: {e}"))?;
-
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_clone = stop_flag.clone();
         let svc_clone = service.clone();
@@ -126,10 +122,11 @@ impl LocalMcpServer {
         let thread = thread::Builder::new()
             .name(format!("darkrune-mcp-http-{}", actual_addr.port()))
             .spawn(move || {
-                while !stop_clone.load(Ordering::Relaxed) {
+                // Blocks in `accept`, so an idle server never wakes the CPU; `stop` connects to it.
+                while !stop_clone.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _peer)) => {
-                            if stop_clone.load(Ordering::Relaxed) {
+                            if stop_clone.load(Ordering::SeqCst) {
                                 break;
                             }
                             let acquired = active_conns
@@ -161,9 +158,6 @@ impl LocalMcpServer {
                                     let _permit = permit;
                                     let _ = handle_connection(stream, &svc, &sess, &stop_conn);
                                 });
-                        }
-                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(20));
                         }
                         Err(ref e)
                             if matches!(
@@ -216,9 +210,20 @@ impl LocalMcpServer {
     /// Gracefully stops the listener thread and frees the local port immediately.
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(50));
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
+        let Some(handle) = self.thread.take() else {
+            return;
+        };
+        // The listener blocks in `accept`: connecting makes it return and see the flag. A connect
+        // can fail with a full backlog or no free descriptors, so try again before giving up; then
+        // leave the thread to exit on its next connection rather than hang the caller.
+        for _ in 0..20 {
+            if handle.is_finished()
+                || TcpStream::connect_timeout(&self.addr, Duration::from_millis(50)).is_ok()
+            {
+                let _ = handle.join();
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
         }
     }
 }

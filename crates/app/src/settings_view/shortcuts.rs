@@ -475,7 +475,7 @@ fn shortcut_action_row(
         );
     }
 
-    recorder = recorder.on_press_tx(move |s: &mut AppState, tx| {
+    recorder = recorder.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
         if s.appearance.haptics {
             tx.haptic(Haptic::Selection);
         }
