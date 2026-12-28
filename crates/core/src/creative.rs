@@ -1207,38 +1207,68 @@ pub(crate) const TEXTURE_SCALE_SCHEMA_VERSION: u32 = 2;
 /// Converts layers saved before [`TEXTURE_SCALE_SCHEMA_VERSION`] so their patterns keep their
 /// size. Also clears the layer blend mode of texture stacks, which those versions ignored.
 pub(crate) fn migrate_legacy_texture_layers(layers: &mut [CreativeLayer]) {
-    use crate::textures::migrate_legacy_texture_scale;
     for layer in layers {
-        match &mut layer.kind {
-            CreativeLayerKind::BaseSubstrate {
-                scale,
-                paper_texture_id,
-                ..
-            } => *scale = migrate_legacy_texture_scale(*scale, paper_texture_id),
-            CreativeLayerKind::TextureStack {
-                scale,
-                texture_id,
-                mode,
-                ..
-            } => {
-                *scale = migrate_legacy_texture_scale(*scale, texture_id);
-                if let TextureStackMode::Custom { passes } = mode {
-                    for (i, pass) in passes.iter_mut().enumerate() {
-                        // Odd passes also got a hidden quarter turn on top of their rotation.
-                        if i % 2 == 1 {
-                            pass.rotation_deg += if pass.rotation_deg > 90.0 {
-                                -270.0
-                            } else {
-                                90.0
-                            };
-                        }
-                        pass.scale = migrate_legacy_texture_scale(pass.scale, &pass.texture_id);
+        migrate_legacy_texture_kind(&mut layer.kind);
+        if matches!(layer.kind, CreativeLayerKind::TextureStack { .. }) {
+            layer.blend_mode = BlendMode::Normal;
+        }
+    }
+}
+
+/// Converts the layers a patch saved before [`TEXTURE_SCALE_SCHEMA_VERSION`] sets, adds or
+/// replaces.
+pub(crate) fn migrate_legacy_texture_patch(patch: &mut crate::RecipePatch) {
+    if let Some(layers) = &mut patch.creative_layers {
+        migrate_legacy_texture_layers(layers);
+    }
+    for op in patch.creative_ops.iter_mut().flatten() {
+        match op {
+            CreativeLayerOp::Add { layer, .. } => {
+                migrate_legacy_texture_layers(std::slice::from_mut(layer));
+            }
+            CreativeLayerOp::Update { update, .. } => {
+                if let Some(kind) = &mut update.kind {
+                    migrate_legacy_texture_kind(kind);
+                    if matches!(kind, CreativeLayerKind::TextureStack { .. }) {
+                        update.blend_mode = Some(BlendMode::Normal);
                     }
                 }
-                layer.blend_mode = BlendMode::Normal;
             }
             _ => {}
         }
+    }
+}
+
+fn migrate_legacy_texture_kind(kind: &mut CreativeLayerKind) {
+    use crate::textures::migrate_legacy_texture_scale;
+    match kind {
+        CreativeLayerKind::BaseSubstrate {
+            scale,
+            paper_texture_id,
+            ..
+        } => *scale = migrate_legacy_texture_scale(*scale, paper_texture_id),
+        CreativeLayerKind::TextureStack {
+            scale,
+            texture_id,
+            mode,
+            ..
+        } => {
+            *scale = migrate_legacy_texture_scale(*scale, texture_id);
+            if let TextureStackMode::Custom { passes } = mode {
+                for (i, pass) in passes.iter_mut().enumerate() {
+                    // Odd passes also got a hidden quarter turn on top of their rotation.
+                    if i % 2 == 1 {
+                        pass.rotation_deg += if pass.rotation_deg > 90.0 {
+                            -270.0
+                        } else {
+                            90.0
+                        };
+                    }
+                    pass.scale = migrate_legacy_texture_scale(pass.scale, &pass.texture_id);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

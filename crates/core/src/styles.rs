@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ADVANCED_COLOR_SLICE_COUNT, CoreError, DevelopRecipe, HSL_BAND_COUNT, RECIPE_SCHEMA_VERSION,
-    creative::{TEXTURE_SCALE_SCHEMA_VERSION, migrate_legacy_texture_layers},
+    creative::{TEXTURE_SCALE_SCHEMA_VERSION, migrate_legacy_texture_patch},
     patch::{RecipePatch, blend_recipes, recipe_to_sparse_patch},
     registry::{SCALAR_PARAMS, copy_recipe_groups},
     session::atomic_write_bytes,
@@ -53,10 +53,8 @@ impl Serialize for UserStyle {
 impl<'de> Deserialize<'de> for UserStyle {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut style = Self::deserialize(deserializer)?;
-        if style.schema_version < TEXTURE_SCALE_SCHEMA_VERSION
-            && let Some(layers) = &mut style.patch.creative_layers
-        {
-            migrate_legacy_texture_layers(layers);
+        if style.schema_version < TEXTURE_SCALE_SCHEMA_VERSION {
+            migrate_legacy_texture_patch(&mut style.patch);
         }
         style.schema_version = style.schema_version.max(RECIPE_SCHEMA_VERSION);
         Ok(style)

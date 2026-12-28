@@ -142,8 +142,9 @@ pub use crate::models::{
     update_ai_model_config_at,
 };
 pub use crate::patch::{
-    BatchJob, EditActor, EditHistoryEntry, EditOp, FieldDiff, HslBandId, MatchReferenceOp,
-    RecipePatch, ScalarOp, blend_recipes, recipe_to_sparse_patch, resolve_builtin_preset,
+    BATCH_SCHEMA_VERSION, BatchJob, EditActor, EditHistoryEntry, EditOp, FieldDiff, HslBandId,
+    MatchReferenceOp, RecipePatch, ScalarOp, blend_recipes, recipe_to_sparse_patch,
+    resolve_builtin_preset,
 };
 pub use crate::profile_io::{
     ALLOWED_PROFILE_EXTENSIONS, CubeLut3D, DcpHsvTable, DcpProfile, IccClut3D, IccPcs, IccProfile,

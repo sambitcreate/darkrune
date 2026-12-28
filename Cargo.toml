@@ -38,6 +38,7 @@ rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "fe9b5c
 # `wgpu::` paths in our code on exactly the device types Rune hands to the compositor.
 wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false }
 # Runtime WGSL compiler for our own shaders; rune-gpu no longer registers one by itself.
+rune-wgsl = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 rune-wgsl-gpu = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 bytemuck = { version = "1.25", features = ["derive"] }
 half = { version = "2", features = ["bytemuck"] }

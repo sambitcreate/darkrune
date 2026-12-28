@@ -598,7 +598,7 @@ impl DevelopGpuResources {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D3,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -672,13 +672,15 @@ impl DevelopGpuResources {
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D3,
+            dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let profile_lut_view =
-            profile_lut_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let profile_lut_view = profile_lut_texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
 
         Self {
             device: device.clone(),
@@ -1275,6 +1277,9 @@ mod texture_parity_tests;
 
 #[cfg(test)]
 mod procedural_tests;
+
+#[cfg(test)]
+mod shader_portability_tests;
 
 #[cfg(test)]
 mod soft_proof_tests;

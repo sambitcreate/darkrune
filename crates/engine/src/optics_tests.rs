@@ -495,3 +495,43 @@ fn zoomed_view_matches_the_native_export() {
         }
     }
 }
+
+/// Turning an effect on must not change the Before picture it is compared with.
+#[test]
+fn before_picture_is_the_same_with_and_without_an_effect() {
+    let Some(mut gpu) = Gpu::new() else { return };
+    // Fine detail that lines up with no reduction: any change in how it is sampled shows up.
+    let img = image(1800, 1200, |x, y| {
+        [if (x * 7 + y * 5) % 11 < 5 { 0.8 } else { 0.02 }; 3]
+    });
+    gpu.load(&img);
+    let mut worst = Vec::new();
+    for loupe_enabled in [false, true] {
+        let cam = ViewportCamera {
+            show_original: true,
+            loupe_enabled,
+            ..ViewportCamera::default()
+        };
+        let mut before = |recipe: &DevelopRecipe| -> Vec<[f32; 3]> {
+            render_offscreen_rgba32f(
+                &gpu.device,
+                &gpu.queue,
+                &mut gpu.res,
+                &cam,
+                recipe,
+                300 + PAD * 2,
+                200 + PAD * 2,
+            )
+            .iter()
+            .map(|p| [p[0], p[1], p[2]])
+            .collect()
+        };
+        let plain = before(&DevelopRecipe::default());
+        let with_effect = before(&with_layer(halation(1.0)));
+        worst.push(diff(&plain, &with_effect).0);
+    }
+    assert!(
+        worst.iter().all(|d| *d < 1e-4),
+        "without and with loupe: {worst:?}"
+    );
+}

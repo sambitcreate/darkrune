@@ -11,7 +11,7 @@ use crate::creative::{
     ActiveLookMeta, BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind,
     GradientStop, HalftonePattern, LightLeakStyle, MAX_CREATIVE_LAYERS,
     TEXTURE_SCALE_SCHEMA_VERSION, TextureStackMode, dedupe_creative_layer_ids,
-    migrate_legacy_texture_layers,
+    migrate_legacy_texture_layers, migrate_legacy_texture_patch,
 };
 use crate::creative_math::{hash_u32_to_f32, pcg_hash_u32, splitmix64_step};
 use crate::patch::{
@@ -32,10 +32,6 @@ pub const MAX_LOOK_BYTES: usize = 1024 * 1024;
 
 /// File extension for persisted repeatable Creative Looks.
 pub const LOOK_FILE_EXTENSION: &str = ".drlook.json";
-
-const fn default_look_schema_version() -> u32 {
-    LOOK_SCHEMA_VERSION
-}
 
 fn default_author() -> String {
     "Darkrune".to_owned()
@@ -204,7 +200,8 @@ impl LookMacro {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct CreativeLook {
-    #[serde(default = "default_look_schema_version")]
+    /// Files without it predate version 2.
+    #[serde(default)]
     pub schema_version: u32,
     pub id: String,
     pub name: String,
@@ -239,9 +236,7 @@ impl<'de> Deserialize<'de> for CreativeLook {
         let mut look = Self::deserialize(deserializer)?;
         if look.schema_version < TEXTURE_SCALE_SCHEMA_VERSION {
             migrate_legacy_texture_layers(&mut look.creative_layers);
-            if let Some(layers) = &mut look.recipe_patch.creative_layers {
-                migrate_legacy_texture_layers(layers);
-            }
+            migrate_legacy_texture_patch(&mut look.recipe_patch);
         }
         look.schema_version = look.schema_version.max(LOOK_SCHEMA_VERSION);
         Ok(look)

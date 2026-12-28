@@ -135,7 +135,7 @@ var creative_tex_array: texture_2d_array<f32>;
 var creative_mask_atlas: texture_2d_array<f32>;
 
 @group(0) @binding(7)
-var creative_lut_3d: texture_3d<f32>;
+var creative_lut: texture_2d_array<f32>;
 
 @group(0) @binding(8)
 var adj_mask_atlas: texture_2d<f32>;
@@ -431,18 +431,20 @@ fn lut_shaper_inverse(s: f32) -> f32 {
     return max(LUT_SHAPER_KNEE * (exp2(sc * LUT_SHAPER_LOG_DENOM) - 1.0), 0.0);
 }
 
-fn apply_creative_lut_3d(rgb_lin: vec3<f32>, slot: u32, total_slots: u32) -> vec3<f32> {
+fn apply_creative_lut(rgb_lin: vec3<f32>, slot: u32) -> vec3<f32> {
     let c = max(rgb_lin, vec3<f32>(0.0));
     let s = vec3<f32>(
         lut_shaper_forward(c.r),
         lut_shaper_forward(c.g),
         lut_shaper_forward(c.b),
     );
-    let uv_x = (0.5 + s.r * 32.0) / 33.0;
-    let uv_y = (0.5 + s.g * 32.0) / 33.0;
-    let depth = f32(max(total_slots, 1u) * 33u);
-    let uv_z = (f32(slot * 33u) + 0.5 + s.b * 32.0) / depth;
-    let sampled = textureSampleLevel(creative_lut_3d, linear_sampler, vec3<f32>(uv_x, uv_y, uv_z), 0.0).rgb;
+    // Each cube is stored as 33 blue slices: Rune's Vulkan compiler has no 3D textures.
+    let uv = (vec2<f32>(0.5) + s.rg * 32.0) / 33.0;
+    let slice = min(floor(s.b * 32.0), 31.0);
+    let layer = i32(slot * 33u) + i32(slice);
+    let below = textureSampleLevel(creative_lut, linear_sampler, uv, layer, 0.0).rgb;
+    let above = textureSampleLevel(creative_lut, linear_sampler, uv, layer + 1, 0.0).rgb;
+    let sampled = mix(below, above, s.b * 32.0 - slice);
     let hdr_excess = max(c - vec3<f32>(LUT_SHAPER_MAX_LINEAR), vec3<f32>(0.0));
     return max(
         vec3<f32>(
@@ -1372,7 +1374,6 @@ fn evaluate_creative_post_stack(
     }
     let wf = max(eval_w, 1.0);
     let hf = max(eval_h, 1.0);
-    let lut_slot_count = max(creative.header.w, 1u);
     let px_x = u32(clamp(floor(uv.x * wf), 0.0, max(wf - 1.0, 0.0)));
     let px_y = u32(clamp(floor(uv.y * hf), 0.0, max(hf - 1.0, 0.0)));
 
@@ -1536,7 +1537,7 @@ fn evaluate_creative_post_stack(
                 var graded = base;
                 if (flags & 128u) != 0u {
                     let lin = srgb_to_linear(base);
-                    let lut_lin = apply_creative_lut_3d(lin, layer.extra.z, lut_slot_count);
+                    let lut_lin = apply_creative_lut(lin, layer.extra.z);
                     graded = linear_to_srgb(lut_lin);
                 }
                 let span = max(1.0 - toe, 0.1);
@@ -1617,6 +1618,9 @@ fn evaluate_creative_post_stack(
 
 // ── Geometry & Viewer-Only Helpers (Mirrors develop.wgsl) ───────────────────
 
+const PHOTO_LOD_BIAS: f32 = -0.6;
+
+// The focus overlay inspects the photo's own pixels.
 fn sample_photo(uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(photo_tex, linear_sampler, uv, 0.0).rgb;
 }
@@ -2001,7 +2005,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
         if is_before {
             if raw_in_source {
-                let src = sample_photo(raw_img_uv);
+                // Same mip as develop.wgsl, so turning an effect on leaves the Before picture alone.
+                let magnify = select(1.0, max(u.loupe_params.z, 1.25), in_loupe);
+                let photo_footprint = max(frame_w / max(frame_px_size.x * magnify, 1e-3), 1.0);
+                let photo_lod = max(log2(photo_footprint) + PHOTO_LOD_BIAS, 0.0);
+                let src = textureSampleLevel(photo_tex, linear_sampler, raw_img_uv, photo_lod).rgb;
                 out_linear = filmic_tonemap(src);
             }
         } else {

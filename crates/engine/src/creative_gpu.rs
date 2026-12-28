@@ -29,8 +29,10 @@ use half::f16;
 
 use crate::DevelopUniforms;
 
-const CREATIVE_SPATIAL_WGSL: &str = include_str!("../../../shaders/creative_spatial.wgsl");
-const CREATIVE_COMPOSE_WGSL: &str = include_str!("../../../shaders/creative_compose.wgsl");
+pub(crate) const CREATIVE_SPATIAL_WGSL: &str =
+    include_str!("../../../shaders/creative_spatial.wgsl");
+pub(crate) const CREATIVE_COMPOSE_WGSL: &str =
+    include_str!("../../../shaders/creative_compose.wgsl");
 
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const CREATIVE_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -936,7 +938,7 @@ impl CreativeGpuState {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D3,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -1017,13 +1019,15 @@ impl CreativeGpuState {
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D3,
+            dimension: wgpu::TextureDimension::D2,
             format: HDR_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let creative_lut_view =
-            creative_lut_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let creative_lut_view = creative_lut_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         let identity_lut = ProfileLut3D::identity(PROFILE_LUT_SIZE);
         for slot in 0..MAX_CREATIVE_LUT_SLOTS {
             write_creative_lut_slot(queue, &creative_lut_tex, slot as u32, &identity_lut);

@@ -112,7 +112,7 @@ var curve_lut_tex: texture_2d<f32>;
 var layer_mask_atlas: texture_2d<f32>;
 
 @group(0) @binding(5)
-var profile_lut_3d: texture_3d<f32>;
+var profile_lut: texture_2d_array<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -213,8 +213,12 @@ fn apply_profile_lut(rgb: vec3<f32>, strength: f32) -> vec3<f32> {
         lut_shaper_forward(c.g),
         lut_shaper_forward(c.b),
     );
-    let uv = (vec3<f32>(0.5) + s * 32.0) / 33.0;
-    let sampled = textureSampleLevel(profile_lut_3d, photo_sampler, uv, 0.0).rgb;
+    // The cube is stored as 33 blue slices: Rune's Vulkan compiler has no 3D textures.
+    let uv = (vec2<f32>(0.5) + s.rg * 32.0) / 33.0;
+    let slice = min(floor(s.b * 32.0), 31.0);
+    let below = textureSampleLevel(profile_lut, photo_sampler, uv, i32(slice), 0.0).rgb;
+    let above = textureSampleLevel(profile_lut, photo_sampler, uv, i32(slice) + 1, 0.0).rgb;
+    let sampled = mix(below, above, s.b * 32.0 - slice);
     let hdr_excess = max(c - vec3<f32>(LUT_SHAPER_MAX_LINEAR), vec3<f32>(0.0));
     let mapped = vec3<f32>(
         lut_shaper_inverse(sampled.r),

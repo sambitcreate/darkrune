@@ -13,5 +13,8 @@ darkrune-decode.workspace = true
 rune-wgsl-gpu.workspace = true
 wgpu = { workspace = true, features = ["wgsl-compiler"] }
 
+[dev-dependencies]
+rune-wgsl.workspace = true
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 wgpu = { workspace = true, features = ["wgsl-compiler", "metal-wgsl-compiler", "metal-backend"] }

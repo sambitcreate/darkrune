@@ -3,8 +3,9 @@
 
 use darkrune_core::creative::{BlendMode, CreativeLayer, CreativeLayerKind, TextureStackMode};
 use darkrune_core::{
-    CreativeLook, DevelopRecipe, EditActor, LOOK_SCHEMA_VERSION, PhotoMeta, RECIPE_SCHEMA_VERSION,
-    UserStyle, texture_sampling,
+    BATCH_SCHEMA_VERSION, BatchJob, CreativeLook, DevelopRecipe, EditActor, EditOp,
+    LOOK_SCHEMA_VERSION, PhotoMeta, RECIPE_SCHEMA_VERSION, RecipePatch, UserStyle,
+    texture_sampling,
 };
 use serde_json::{Value, json};
 
@@ -125,4 +126,78 @@ fn legacy_user_style_without_a_version_is_converted() {
     assert_migrated(style.patch.creative_layers.as_ref().unwrap());
     let again: UserStyle = serde_json::from_str(&serde_json::to_string(&style).unwrap()).unwrap();
     assert_eq!(again, style);
+}
+
+#[test]
+fn legacy_look_file_without_a_version_is_converted() {
+    let look: CreativeLook = serde_json::from_value(json!({
+        "id": "mine", "name": "Mine", "creative_layers": legacy_layers()
+    }))
+    .unwrap();
+    assert_migrated(&look.creative_layers);
+}
+
+/// The legacy layers as operations: the first replaces an existing layer, the second is new.
+fn legacy_ops() -> Value {
+    let layers = legacy_layers();
+    json!([
+        {"op": "update", "id": "a", "blend_mode": "hard_mix", "kind": layers[0]["kind"]},
+        {"op": "add", "layer": layers[1]}
+    ])
+}
+
+fn assert_ops_migrated(patch: &RecipePatch) {
+    let mut recipe = DevelopRecipe {
+        creative_layers: vec![CreativeLayer::new(
+            "a",
+            "Paper",
+            serde_json::from_value(json!({"type": "texture_stack"})).unwrap(),
+        )],
+        ..DevelopRecipe::default()
+    };
+    patch.apply_to(&mut recipe, None).unwrap();
+    assert_migrated(&recipe.creative_layers);
+}
+
+#[test]
+fn legacy_style_operations_are_converted() {
+    let style: UserStyle = serde_json::from_value(json!({
+        "name": "Mine", "groups": ["creative"], "patch": {"creative_ops": legacy_ops()}
+    }))
+    .unwrap();
+    assert_ops_migrated(&style.patch);
+}
+
+#[test]
+fn legacy_batch_manifest_is_converted_and_current_one_is_not() {
+    let manifest = |version: u32| -> BatchJob {
+        serde_json::from_value(json!({
+            "schema_version": version,
+            "inputs": {"paths": ["a.jpg"]},
+            "pipeline": [{"ops": [
+                {"op": "patch", "creative_layers": legacy_layers()},
+                {"op": "patch", "creative_ops": legacy_ops()}
+            ]}]
+        }))
+        .unwrap()
+    };
+    let patches = |job: &BatchJob| -> Vec<RecipePatch> {
+        (job.pipeline[0].ops.iter())
+            .map(|op| match op {
+                EditOp::Patch(patch) => (**patch).clone(),
+                other => panic!("patch expected: {other:?}"),
+            })
+            .collect()
+    };
+    let legacy = manifest(1);
+    assert_eq!(legacy.schema_version, BATCH_SCHEMA_VERSION);
+    let legacy = patches(&legacy);
+    assert_migrated(legacy[0].creative_layers.as_ref().unwrap());
+    assert_ops_migrated(&legacy[1]);
+
+    let current = patches(&manifest(BATCH_SCHEMA_VERSION));
+    assert!(matches!(
+        current[0].creative_layers.as_ref().unwrap()[0].kind,
+        CreativeLayerKind::TextureStack { scale: 1.0, .. }
+    ));
 }

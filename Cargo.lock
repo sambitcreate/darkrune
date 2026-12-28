@@ -435,6 +435,7 @@ dependencies = [
  "darkrune-decode",
  "half",
  "rune-gpu",
+ "rune-wgsl",
  "rune-wgsl-gpu",
 ]
 

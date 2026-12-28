@@ -1757,9 +1757,13 @@ pub struct EditHistoryEntry {
     pub recipe_before: Option<DevelopRecipe>,
 }
 
+/// Current [`BatchJob::schema_version`]. Version 2 changed texture `scale` in patches from tiles
+/// per short edge to apparent pattern size.
+pub const BATCH_SCHEMA_VERSION: u32 = 2;
+
 /// Declarative batch manifest schema (`dr batch run <job.json>`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct BatchJob {
     pub schema_version: u32,
     #[serde(default)]
@@ -1773,6 +1777,27 @@ pub struct BatchJob {
     pub sidecar_mode: SidecarWriteMode,
     #[serde(default)]
     pub exports: Vec<ExportTargetSpec>,
+}
+
+impl Serialize for BatchJob {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for BatchJob {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut job = Self::deserialize(deserializer)?;
+        if job.schema_version < crate::creative::TEXTURE_SCALE_SCHEMA_VERSION {
+            for op in job.pipeline.iter_mut().flat_map(|rule| &mut rule.ops) {
+                if let EditOp::Patch(patch) = op {
+                    crate::creative::migrate_legacy_texture_patch(patch);
+                }
+            }
+        }
+        job.schema_version = job.schema_version.max(BATCH_SCHEMA_VERSION);
+        Ok(job)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
