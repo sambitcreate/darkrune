@@ -1119,7 +1119,7 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
                         tx.live_only();
                     }
                 })
-                .on_press_tx(move |s: &mut AppState, tx| {
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     s.execute_command_palette_item(&cmd_id, Some(tx));
                 })
                 .child(

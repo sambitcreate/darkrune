@@ -80,7 +80,10 @@ pub(crate) fn info_badge(k: &Kit, tip: InfoTip, hovered: bool) -> El {
         .on_hover_change(move |s: &mut AppState, inside, tx| {
             if inside {
                 s.begin_hover_intent(tip, Instant::now());
-                tx.wake_after(Duration::from_millis(HOVER_INTENT_DELAY_MS));
+                tx.wake_after_key(
+                    crate::power::WAKE_HOVER_INTENT,
+                    Duration::from_millis(HOVER_INTENT_DELAY_MS),
+                );
             } else {
                 s.clear_hovered_info(tip.title);
             }

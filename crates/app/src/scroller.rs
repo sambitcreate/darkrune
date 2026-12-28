@@ -18,7 +18,7 @@ pub fn darkroom_vscroll(key: impl Into<String>, k: &Kit, content: El) -> El {
 /// Vertical scroll container with custom edge-fade width in points.
 pub fn darkroom_vscroll_fade(key: impl Into<String>, k: &Kit, fade_pts: f32, content: El) -> El {
     let mut viewport = col()
-        .key(key)
+        .key(Into::<String>::into(key))
         .w_full()
         .grow(1.0)
         .min_h(0.0)

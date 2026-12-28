@@ -491,7 +491,7 @@ pub fn levels_picker_btn(s: &AppState, k: &rune_kit::Kit, white: bool) -> rune::
             } else {
                 theme.ink_muted
             }))
-            .on_press_tx(on_press),
+            .on_press(on_press),
         theme,
         armed,
     )

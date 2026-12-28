@@ -1049,7 +1049,7 @@ fn build_knowledge_base() -> CreativeKnowledgeBase {
                 "Real specular highlights exceed 1.0 linear; thresholding in HDR linear light ensures only true light sources halo while bright white shirts remain crisp.",
             ),
             parameter_guidance: s(
-                "Set Halation/Bloom threshold 0.95..1.4 in scene-linear units with Karis pyramid downsampling.",
+                "Set Halation/Bloom threshold 0.95..1.4 in scene-linear units (clipped JPEG white counts as 2.0).",
             ),
         },
         CoupledRecipeRule {

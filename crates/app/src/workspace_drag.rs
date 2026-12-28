@@ -87,7 +87,7 @@ pub fn jiggle_seed(key: &str) -> u64 {
 
 /// Computes staggered iOS-style jiggle pose around ~3.55 Hz with golden-ratio phase spread
 /// and ±5% per-item frequency detune. Returns zero pose when `t <= 0.0`.
-pub fn jiggle_pose(t: f64, item_seed: u64, max_deg: f32, sway_x: f32, sway_y: f32) -> JigglePose {
+fn jiggle_pose(t: f64, item_seed: u64, max_deg: f32, sway_x: f32, sway_y: f32) -> JigglePose {
     if t <= 0.0 || !t.is_finite() {
         return JigglePose::default();
     }
@@ -101,6 +101,83 @@ pub fn jiggle_pose(t: f64, item_seed: u64, max_deg: f32, sway_x: f32, sway_y: f3
         angle_rad: wave * max_deg.to_radians(),
         dx: wave * sway_x,
         dy: sway * sway_y,
+    }
+}
+
+/// Seconds a jiggle holds full strength after the last [`Jiggle::kick`].
+const JIGGLE_HOLD_SECS: f64 = 2.0;
+/// Seconds to fade in from rest, and back to rest once the hold is over.
+const JIGGLE_ATTACK_SECS: f32 = 0.18;
+const JIGGLE_RELEASE_SECS: f32 = 0.7;
+/// Frame spacing while jiggling (60 Hz; one cycle lasts about 280 ms).
+const JIGGLE_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// Edit Mode's jiggle: a burst that says "these can be moved", then settles so a window left in
+/// Edit Mode draws nothing. Entering Edit Mode, editing the layout, changing panels, closing a
+/// picker and focusing the window each start it again.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Jiggle {
+    kicked: bool,
+    hold_until: f64,
+    last: Option<f64>,
+    gain: f32,
+    /// Bumped with every pose change; part of the inspector and toolbar region keys.
+    pub tick: u64,
+    /// The system's Reduce Motion setting, refreshed by the compositor.
+    pub reduced_motion: bool,
+}
+
+impl Jiggle {
+    /// Starts (or extends) the burst at the next [`Self::step`].
+    pub fn kick(&mut self) {
+        self.kicked = true;
+    }
+
+    /// Back to rest at once, forgetting any pending kick.
+    pub fn stop(&mut self) {
+        self.kicked = false;
+        self.hold_until = 0.0;
+        self.last = None;
+        self.gain = 0.0;
+    }
+
+    /// Advances to clock `t`. Returns whether the pose changed, and when to step again
+    /// (`None` once settled, so nothing wakes the window).
+    pub fn step(&mut self, t: f64, allowed: bool) -> (bool, Option<std::time::Duration>) {
+        if !allowed || self.reduced_motion || !t.is_finite() {
+            let moved = self.gain > 0.0;
+            self.stop();
+            self.tick = self.tick.wrapping_add(u64::from(moved));
+            return (moved, None);
+        }
+        if std::mem::take(&mut self.kicked) {
+            self.hold_until = t + JIGGLE_HOLD_SECS;
+        }
+        let holding = t < self.hold_until;
+        if !holding && self.gain <= 0.0 {
+            self.last = None;
+            return (false, None);
+        }
+        let dt = self.last.map_or(0.016, |l| (t - l).clamp(0.001, 0.1)) as f32;
+        self.last = Some(t);
+        self.gain = if holding {
+            (self.gain + dt / JIGGLE_ATTACK_SECS).min(1.0)
+        } else {
+            (self.gain - dt / JIGGLE_RELEASE_SECS).max(0.0)
+        };
+        self.tick = self.tick.wrapping_add(1);
+        (true, (self.gain > 0.0).then_some(JIGGLE_FRAME))
+    }
+
+    /// This frame's pose for one item (see [`jiggle_pose`]); zero at rest.
+    pub fn pose(&self, item_seed: u64, max_deg: f32, sway_x: f32, sway_y: f32) -> JigglePose {
+        match self.last {
+            Some(t) if self.gain > 0.0 => {
+                let g = self.gain * self.gain * (3.0 - 2.0 * self.gain);
+                jiggle_pose(t, item_seed, max_deg * g, sway_x * g, sway_y * g)
+            }
+            _ => JigglePose::default(),
+        }
     }
 }
 

@@ -192,7 +192,7 @@ fn pill(
                     .color(if armed { theme.accent } else { theme.ink })
                     .truncate_fade(),
             )
-            .on_press_tx(on_press),
+            .on_press(on_press),
         theme,
         armed,
     )

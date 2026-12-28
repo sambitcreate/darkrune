@@ -512,7 +512,7 @@ fn theme_mode_card(s: &AppState, theme: &StudioTheme, mode: ThemeMode) -> El {
                 )
                 .child(check_badge),
         )
-        .on_press_tx(move |s: &mut AppState, tx| s.set_theme_mode_tx(mode, tx));
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| s.set_theme_mode_tx(mode, tx));
 
     if active {
         card = StudioTheme::apply_shadows(card, &theme.pill_shadows);

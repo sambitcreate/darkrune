@@ -2,10 +2,12 @@
 //! and real-time image-emitting `rune-light` 2D Radiance Cascades GI + directional bevel lighting.
 
 use darkrune_engine::{DevelopGpuResources, DevelopUniforms};
-use rune::compose::{Compositor, DeviceKey, Frame, is_glyph};
+use rune::compose::{CacheTrim, Compositor, DeviceKey, Frame, is_glyph};
 use rune::render::{Instance, Kind, NO_CLIP};
 use rune_light::{LightRenderer, Prim, Scene as LightScene};
 
+use crate::backdrop_cache::{BackdropInputs, BackdropScalars, BackdropTexture, Plan, settings_key};
+use crate::frame_stats::FrameStats;
 use crate::photo_light::PhotoLightRig;
 use crate::state::{AppState, PHOTO_VIEWPORT_MARK};
 use crate::ui::lighting::{
@@ -25,6 +27,11 @@ const LIGHT_ALLOC_BUCKET: u32 = 128;
 /// Shrink hysteresis margin (device px) so shrinking a window slightly never reallocates,
 /// while large shrinks (e.g. 4K -> compact) still reclaim VRAM cleanly.
 const LIGHT_SHRINK_HYSTERESIS: u32 = 256;
+
+/// Layers turned less than this (radians, about 1.7 degrees) still light as if upright. Edit
+/// Mode's jiggle stays below it, so cards keep their bevels and shadows while they move instead
+/// of losing them and popping back when they settle.
+const MAX_LIT_TURN: f32 = 0.03;
 
 /// Minimal fullscreen shader that converts premultiplied sRGB glyph texels (`Rgba8Unorm`,
 /// written when `srgb_blend == true`) into premultiplied linear (`Rgba16Float`) via
@@ -336,8 +343,12 @@ pub struct DarkroomCompositor {
     over_ui: Vec<Instance>,
     prims: Vec<Prim>,
     lights: Vec<rune_light::Light>,
+    /// The finished backdrop, reused by frames that repeat the one before (see [`Plan`]).
+    backdrop: BackdropInputs,
+    backdrop_tex: Option<BackdropTexture>,
     drew_own: bool,
     animating: bool,
+    stats: FrameStats,
 }
 
 fn find_photo_slot_rect(instances: &[Instance], marks: &[u32]) -> Option<[f32; 4]> {
@@ -351,7 +362,137 @@ fn find_photo_slot_rect(instances: &[Instance], marks: &[u32]) -> Option<[f32; 4
     None
 }
 
+/// Identifies everything [`DevelopGpuResources::draw`] samples besides its uniforms: the photo,
+/// curves, masks and profile by upload revision, creative layers by content.
+fn photo_key(content_revision: u64, recipe: &darkrune_core::DevelopRecipe) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    content_revision.hash(&mut h);
+    darkrune_engine::hash_creative_state(recipe, &mut h);
+    h.finish()
+}
+
+/// Whether this frame's chrome can be compared with the last one's by its instances alone. Glyphs
+/// or images still on their way to the GPU, and effects whose inputs live outside the instances,
+/// are drawn in full instead.
+fn chrome_is_comparable(f: &Frame<'_, AppState>) -> bool {
+    let atlas = &f.rt.text.atlas;
+    atlas.dirty.is_none()
+        && atlas.pages.iter().all(|p| p.dirty.is_none())
+        && !atlas.has_pending_fills()
+        && f.rt.element_shaders().is_empty()
+        && f.rt.layer_masks().is_empty()
+        && f.rt.layer_motion_blurs().is_empty()
+        && f.rt.layer_scroll_fade_blurs().is_empty()
+        && f.rt.layer_drop_shadows().is_empty()
+        && f.rt.backdrop_filters().is_empty()
+        && f.rt.effect_backdrops().is_empty()
+        && f.rt.presence_blur_cohort().is_empty()
+}
+
+/// The parts of [`BackdropScalars`] every path shares, before the photo and lighting ones.
+fn chrome_scalars(
+    f: &Frame<'_, AppState>,
+    photo: u64,
+    photo_uniforms: DevelopUniforms,
+) -> BackdropScalars {
+    let atlas = &f.rt.text.atlas;
+    let images = &f.rt.images;
+    BackdropScalars {
+        device: f.device_key(),
+        size: f.size,
+        format: f.format,
+        srgb_blend: f.srgb_blend(),
+        clear: f.rt.clear_color(),
+        fade_stops: f.rt.fade_stops(),
+        spatial: {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            for n in f.rt.spatial_nodes() {
+                (n.offset.map(f32::to_bits), n.opacity.to_bits(), n.meta).hash(&mut h);
+                (n.clip.map(f32::to_bits), n.fade).hash(&mut h);
+            }
+            h.finish()
+        },
+        glyphs: [
+            atlas.resets(),
+            atlas.rasterized(),
+            atlas.upload_gen,
+            atlas.global_clock(),
+        ],
+        images: [
+            images.atlas_id(),
+            images.dirty_epoch(),
+            images.full_sync_epoch(),
+            images.layout_gen(),
+        ],
+        photo,
+        photo_uniforms,
+        photo_scissor: None,
+        emission: 0,
+        settings: None,
+    }
+}
+
 impl DarkroomCompositor {
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> FrameStats {
+        self.stats
+    }
+
+    /// Drops the cached backdrop and its texture.
+    fn drop_backdrop(&mut self) -> bool {
+        self.backdrop.invalidate();
+        self.backdrop_tex.take().is_some()
+    }
+
+    /// The view this frame's backdrop is drawn into: the cache texture for [`Plan::Fill`] and
+    /// [`Plan::Reuse`], or `None` for the window itself.
+    fn backdrop_view(&mut self, f: &Frame<'_, AppState>, plan: Plan) -> Option<wgpu::TextureView> {
+        if plan == Plan::Direct {
+            return None;
+        }
+        let key = f.device_key();
+        if !self
+            .backdrop_tex
+            .as_ref()
+            .is_some_and(|t| t.matches(key, f.size, f.format))
+        {
+            self.backdrop_tex = Some(BackdropTexture::new(f.device, key, f.size, f.format));
+        }
+        self.backdrop_tex.as_ref().map(|t| t.view.clone())
+    }
+
+    fn blit_backdrop(&self, f: &mut Frame<'_, AppState>) {
+        if let Some(tex) = &self.backdrop_tex {
+            let mut pass = begin_pass(f.encoder, "backdrop blit", f.target, Some([0.0; 4]));
+            tex.blit(&mut pass);
+        }
+    }
+
+    /// Draws a view without a photograph (Settings, Export, the grid browser).
+    fn render_plain_ui(&mut self, f: &mut Frame<'_, AppState>) {
+        let plan = if chrome_is_comparable(f) {
+            let scalars = chrome_scalars(f, 0, bytemuck::Zeroable::zeroed());
+            self.backdrop.plan(scalars, &f.rt.instances, &[], &[], &[])
+        } else {
+            self.backdrop.invalidate();
+            Plan::Direct
+        };
+        self.animating = false;
+        self.drew_own = plan != Plan::Direct;
+        let Some(view) = self.backdrop_view(f, plan) else {
+            f.draw_ui();
+            return;
+        };
+        if plan == Plan::Fill {
+            f.prepare_ui();
+            let clear = f.rt.clear_color();
+            f.ui.draw_with(f.encoder, &view, clear, &mut |_, _| {});
+        }
+        self.blit_backdrop(f);
+    }
+
     fn render_unlit(&mut self, f: &mut Frame<'_, AppState>, base_uniforms: DevelopUniforms) {
         if self.gpu.is_none() {
             self.drew_own = false;
@@ -365,6 +506,26 @@ impl DarkroomCompositor {
         pre_uniforms.dims[0] = f.size.0 as f32;
         pre_uniforms.dims[1] = f.size.1 as f32;
         pre_uniforms.flags[3] = if f.srgb_blend() { 1.0 } else { 0.0 };
+
+        let plan = if chrome_is_comparable(f) {
+            let photo = photo_key(
+                self.gpu.as_ref().unwrap().content_revision(),
+                &f.rt.state.recipe,
+            );
+            let scalars = chrome_scalars(f, photo, pre_uniforms);
+            self.backdrop.plan(scalars, &f.rt.instances, &[], &[], &[])
+        } else {
+            self.backdrop.invalidate();
+            Plan::Direct
+        };
+        let cache_view = self.backdrop_view(f, plan);
+        if plan == Plan::Reuse {
+            self.blit_backdrop(f);
+            self.drew_own = true;
+            self.animating = false;
+            return;
+        }
+        self.stats.photo += 1;
         let pre_uploaded = pre_uniforms.slot_rect[2] > 0.0 && pre_uniforms.slot_rect[3] > 0.0;
         if pre_uploaded {
             let uniform_buf = self.gpu.as_ref().unwrap().uniform_buffer();
@@ -375,11 +536,11 @@ impl DarkroomCompositor {
         let device = f.device;
         let queue = f.queue;
         let clear = f.rt.clear_color();
-        f.ui.set_fade_stops(f.rt.fade_stops());
-        f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
+        f.prepare_ui();
 
         let mut drew_photo = false;
-        f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
+        let target = cache_view.as_ref().unwrap_or(f.target);
+        f.ui.draw_with(f.encoder, target, clear, &mut |pass, site| {
             if site.mark != PHOTO_VIEWPORT_MARK {
                 return;
             }
@@ -401,13 +562,60 @@ impl DarkroomCompositor {
             }
             gpu.draw(device, site.format, pass);
         });
-        self.drew_own = drew_photo;
+        if plan == Plan::Fill {
+            self.blit_backdrop(f);
+        }
+        self.drew_own = drew_photo || plan == Plan::Fill;
         self.animating = false;
     }
 }
 
 impl Compositor<AppState> for DarkroomCompositor {
     fn render(&mut self, f: &mut Frame<'_, AppState>) {
+        self.stats.frames += 1;
+        f.rt.state.workspace.jiggle.reduced_motion = f.rt.reduced_motion();
+        self.render_frame(f);
+        self.stats.log();
+    }
+
+    fn animating(&self) -> bool {
+        self.animating
+    }
+
+    fn draws_own(&self) -> bool {
+        self.drew_own
+    }
+
+    fn release_gpu(&mut self) {
+        self.gpu = None;
+        self.light_gpu = None;
+        self.text_lin_pipe = None;
+        self.device_key = None;
+        self.drop_backdrop();
+        self.drew_own = false;
+        self.animating = false;
+        self.light_rig.reset();
+    }
+
+    /// At rest only the backdrop copy goes: the next repeated frame refills it for one blit. An
+    /// unseen window also gives back the lighting targets, which take a visible moment to rebuild.
+    fn trim_caches(&mut self, trim: CacheTrim) -> bool {
+        let unseen = match trim {
+            CacheTrim::Rest { all } | CacheTrim::MemoryWarning { all } => all,
+            _ => return false,
+        };
+        let mut dropped = self.backdrop_tex.take().is_some();
+        self.backdrop.texture_dropped();
+        if unseen {
+            dropped |= self.light_gpu.take().is_some();
+            self.backdrop.invalidate();
+        }
+        dropped
+    }
+}
+
+impl DarkroomCompositor {
+    fn render_frame(&mut self, f: &mut Frame<'_, AppState>) {
         // Fast-path pure-UI modes (Settings, Export, Grid Browser) — release offscreen lighting
         // and creative HDR VRAM immediately so non-photo views stay lean.
         let photo_viewport_active = f.rt.state.slideshow.active
@@ -423,9 +631,7 @@ impl Compositor<AppState> for DarkroomCompositor {
                 let _ = f.device.poll(wgpu::PollType::Poll);
             }
             self.light_rig.reset();
-            self.drew_own = false;
-            self.animating = false;
-            f.draw_ui();
+            self.render_plain_ui(f);
             return;
         }
 
@@ -433,6 +639,7 @@ impl Compositor<AppState> for DarkroomCompositor {
         if self.device_key != Some(key) {
             let had_prev = self.gpu.take().is_some() || self.light_gpu.take().is_some();
             self.text_lin_pipe = None;
+            self.drop_backdrop();
             if had_prev {
                 let _ = f.device.poll(wgpu::PollType::Poll);
             }
@@ -566,7 +773,7 @@ impl Compositor<AppState> for DarkroomCompositor {
                     .copied()
                     .unwrap_or((1.0, false, NO_CLIP));
                 let eff_op = parent_op * ins.fill[3].clamp(0.0, 1.0);
-                let eff_turned = parent_turned || ins.border[1].abs() > 1e-4;
+                let eff_turned = parent_turned || ins.border[1].abs() > MAX_LIT_TURN;
                 let eff_clip = intersect_clip_rects(parent_clip, ins.clip);
                 chrome_layers.push((eff_op, eff_turned, eff_clip));
                 self.base_ui.push(*ins);
@@ -648,7 +855,8 @@ impl Compositor<AppState> for DarkroomCompositor {
         self.prims[0] = Prim::from_rune(photo_rect, [0.0; 4]).gi_hint();
 
         // Update cached + smoothly damped directional photo lights reusing `compiled_recipe`.
-        let snap_instant = rune::tooling::is_headless();
+        let headless = rune::tooling::is_headless();
+        let snap_instant = headless || f.rt.reduced_motion() || crate::power::low_power_mode();
         self.light_rig.update_compiled(
             generation,
             &f.rt.state.image,
@@ -669,7 +877,7 @@ impl Compositor<AppState> for DarkroomCompositor {
             f.rt.state.workspace.config.inspector_side,
         );
         let mut settings = lighting_settings(lighting_mode, shadow_mode, dark, photo_rect);
-        settings.time = if snap_instant { 0.0 } else { f.rt.t as f32 };
+        settings.time = if headless { 0.0 } else { f.rt.t as f32 };
 
         // Ensure offscreen lighting textures and LightRenderer cover `f.size` using 128px
         // bucketed allocations (grow-only during resize drags, hysteresis shrink) so window
@@ -691,17 +899,103 @@ impl Compositor<AppState> for DarkroomCompositor {
         let light_gpu = self.light_gpu.as_mut().unwrap();
         let gpu = self.gpu.as_mut().unwrap();
 
-        // 1. Upload partitioned UI lists & encode any isolated layers.
+        let (alloc_w, alloc_h) = light_gpu.alloc_size;
+        let (ew, eh) = light_gpu.emit_size;
+        let sx = ew as f32 / alloc_w.max(1) as f32;
+        let sy = eh as f32 / alloc_h.max(1) as f32;
+        let mut emit_uniforms = base_uniforms;
+        emit_uniforms.slot_rect = [
+            slot_inst.rect[0] * sx,
+            slot_inst.rect[1] * sy,
+            slot_inst.rect[2] * sx,
+            slot_inst.rect[3] * sy,
+        ];
+        emit_uniforms.dims[0] = ew as f32;
+        emit_uniforms.dims[1] = eh as f32;
+        emit_uniforms.flags[3] = 0.0; // Pure linear radiance!
+        emit_uniforms.overlay_flags = [0.0; 4]; // Exclude diagnostic grids/warnings from ambient light
+        emit_uniforms.viewport_extra[1] = 0.0; // Exclude loupe chrome from ambient light
+        let emit_scissor_rect = if f.rt.state.camera.rotation_deg.abs() <= 0.01 {
+            [
+                photo_rect[0] * sx,
+                photo_rect[1] * sy,
+                photo_rect[2] * sx,
+                photo_rect[3] * sy,
+            ]
+        } else {
+            emit_uniforms.slot_rect
+        };
+        let emit_scissor = clamp_scissor(emit_scissor_rect, ew, eh);
+        let photo = photo_key(gpu.content_revision(), &f.rt.state.recipe);
+        let emit_key = {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            photo.hash(&mut h);
+            (ew, eh).hash(&mut h);
+            emit_scissor.hash(&mut h);
+            bytemuck::bytes_of(&emit_uniforms).hash(&mut h);
+            h.finish()
+        };
+
+        let mut final_uniforms = base_uniforms;
+        final_uniforms.slot_rect = slot_inst.rect;
+        final_uniforms.dims[0] = f.size.0 as f32;
+        final_uniforms.dims[1] = f.size.1 as f32;
+        final_uniforms.flags[3] = if srgb_blend { 1.0 } else { 0.0 };
+        let use_tight_scissor = f.rt.state.camera.rotation_deg.abs() <= 0.01
+            && !f.rt.state.camera.crop_mode
+            && !f.rt.state.camera.loupe_enabled;
+        let draw_rect = if use_tight_scissor {
+            let x0 = (photo_rect[0] - 1.5).max(slot_inst.rect[0]);
+            let y0 = (photo_rect[1] - 1.5).max(slot_inst.rect[1]);
+            let x1 =
+                (photo_rect[0] + photo_rect[2] + 1.5).min(slot_inst.rect[0] + slot_inst.rect[2]);
+            let y1 =
+                (photo_rect[1] + photo_rect[3] + 1.5).min(slot_inst.rect[1] + slot_inst.rect[3]);
+            [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+        } else {
+            slot_inst.rect
+        };
+
+        // Everything the backdrop depends on is known here: decide whether to draw it at all.
+        let scalars = BackdropScalars {
+            photo_scissor: clamp_scissor(draw_rect, f.size.0, f.size.1),
+            emission: emit_key,
+            settings: Some(settings_key(&settings)),
+            ..chrome_scalars(f, photo, final_uniforms)
+        };
+        let plan = if chrome_is_comparable(f) {
+            self.backdrop.plan(
+                scalars,
+                &self.base_ui,
+                &self.text_ui,
+                &self.prims,
+                &self.lights,
+            )
+        } else {
+            self.backdrop.invalidate();
+            Plan::Direct
+        };
+        let cache_view = self.backdrop_view(f, plan);
+        let light_gpu = self.light_gpu.as_mut().unwrap();
+        let gpu = self.gpu.as_mut().unwrap();
+
+        // 1. Upload partitioned UI lists & encode any isolated layers. A reused backdrop needs only
+        //    what is drawn on top of it.
         let clear = f.rt.clear_color();
-        f.ui.set_fade_stops(f.rt.fade_stops());
-        let ranges = f.ui.prepare_lists(
-            f.device,
-            f.queue,
-            &mut f.rt.text.atlas,
-            &[&self.base_ui, &self.text_ui, &self.over_ui],
-            f.size,
-        );
+        let (base_list, text_list): (&[Instance], &[Instance]) = if plan == Plan::Reuse {
+            (&[], &[])
+        } else {
+            (&self.base_ui, &self.text_ui)
+        };
+        let ranges = f.prepare_ui_lists(&[base_list, text_list, &self.over_ui]);
         f.ui.encode_layers(f.encoder);
+        if plan == Plan::Reuse {
+            self.blit_backdrop(f);
+            self.draw_over_ui(f, ranges[2].clone());
+            return;
+        }
+        let target = cache_view.as_ref().unwrap_or(f.target);
 
         // 2. Pass A: draw non-glyph UI chrome (`base_raw`) and glyph chrome (`text_raw`) into
         //    8-bit sRGB-backed targets (viewport + scissor locked to exact `f.size` inside the
@@ -775,61 +1069,8 @@ impl Compositor<AppState> for DarkroomCompositor {
         //    and ~35 light-rig damping frames). Scale against `light_gpu.alloc_size` (matching
         //    `rune-light`'s `F.sf.xy` UV divisor in `gi.wgsl`) so emission aligns pixel-exact even
         //    when `alloc_size > f.size`.
-        let (alloc_w, alloc_h) = light_gpu.alloc_size;
-        let (ew, eh) = light_gpu.emit_size;
-        let sx = ew as f32 / alloc_w.max(1) as f32;
-        let sy = eh as f32 / alloc_h.max(1) as f32;
-        let mut emit_uniforms = base_uniforms;
-        emit_uniforms.slot_rect = [
-            slot_inst.rect[0] * sx,
-            slot_inst.rect[1] * sy,
-            slot_inst.rect[2] * sx,
-            slot_inst.rect[3] * sy,
-        ];
-        emit_uniforms.dims[0] = ew as f32;
-        emit_uniforms.dims[1] = eh as f32;
-        emit_uniforms.flags[3] = 0.0; // Pure linear radiance!
-        emit_uniforms.overlay_flags = [0.0; 4]; // Exclude diagnostic grids/warnings from ambient light
-        emit_uniforms.viewport_extra[1] = 0.0; // Exclude loupe chrome from ambient light
-        let emit_scissor_rect = if f.rt.state.camera.rotation_deg.abs() <= 0.01 {
-            [
-                photo_rect[0] * sx,
-                photo_rect[1] * sy,
-                photo_rect[2] * sx,
-                photo_rect[3] * sy,
-            ]
-        } else {
-            emit_uniforms.slot_rect
-        };
-        let emit_scissor = clamp_scissor(emit_scissor_rect, ew, eh);
-        let emit_key = {
-            use std::collections::hash_map::DefaultHasher;
-            use std::hash::{Hash, Hasher};
-            let mut h = DefaultHasher::new();
-            generation.hash(&mut h);
-            ew.hash(&mut h);
-            eh.hash(&mut h);
-            emit_scissor.hash(&mut h);
-            bytemuck::bytes_of(&emit_uniforms).hash(&mut h);
-            let c = &f.rt.state.recipe.curves;
-            for pts in [&c.rgb, &c.luma, &c.red, &c.green, &c.blue] {
-                pts.len().hash(&mut h);
-                for &[x, y] in pts {
-                    x.to_bits().hash(&mut h);
-                    y.to_bits().hash(&mut h);
-                }
-            }
-            f.rt.state.recipe.layers.len().hash(&mut h);
-            for layer in &f.rt.state.recipe.layers {
-                layer.enabled.hash(&mut h);
-                layer.opacity.to_bits().hash(&mut h);
-                layer.inverted.hash(&mut h);
-                layer.masks.len().hash(&mut h);
-            }
-            darkrune_engine::hash_creative_state(&f.rt.state.recipe, &mut h);
-            h.finish()
-        };
         if light_gpu.last_emission_key != Some(emit_key) {
+            self.stats.emission += 1;
             f.write_buffer(gpu.uniform_buffer(), 0, bytemuck::bytes_of(&emit_uniforms));
             let mut pass = begin_pass(
                 f.encoder,
@@ -846,6 +1087,7 @@ impl Compositor<AppState> for DarkroomCompositor {
 
         // 5. Pass D: run rune-light (surface bevel g-buffer, analytic SDF, half-res contact-hardening
         //    shadows, 5-cascade 2D Radiance Cascades GI from `emission`, and full-res composite) -> f.target!
+        self.stats.lit += 1;
         let base_view = &light_gpu.base_raw.srgb_view;
         let text_view = if srgb_blend {
             &light_gpu.text_lin.as_ref().unwrap().0.view
@@ -864,9 +1106,10 @@ impl Compositor<AppState> for DarkroomCompositor {
             },
             base_view,
             text_view,
-            f.target,
+            target,
         );
         if !lit_ok {
+            self.backdrop.invalidate();
             self.render_unlit(f, base_uniforms);
             return;
         }
@@ -875,67 +1118,37 @@ impl Compositor<AppState> for DarkroomCompositor {
         //    `f.target`. Scissor tightly to `photo_rect` (+1px studio hairline) when unrotated and
         //    without crop/loupe overlays so the surrounding canvas matte retains the real-time
         //    2D Radiance Cascades ambient halo!
-        let mut final_uniforms = base_uniforms;
-        final_uniforms.slot_rect = slot_inst.rect;
-        final_uniforms.dims[0] = f.size.0 as f32;
-        final_uniforms.dims[1] = f.size.1 as f32;
-        final_uniforms.flags[3] = if srgb_blend { 1.0 } else { 0.0 };
+        self.stats.photo += 1;
         f.write_buffer(gpu.uniform_buffer(), 0, bytemuck::bytes_of(&final_uniforms));
-        {
-            let use_tight_scissor = f.rt.state.camera.rotation_deg.abs() <= 0.01
-                && !f.rt.state.camera.crop_mode
-                && !f.rt.state.camera.loupe_enabled;
-            let draw_rect = if use_tight_scissor {
-                let x0 = (photo_rect[0] - 1.5).max(slot_inst.rect[0]);
-                let y0 = (photo_rect[1] - 1.5).max(slot_inst.rect[1]);
-                let x1 = (photo_rect[0] + photo_rect[2] + 1.5)
-                    .min(slot_inst.rect[0] + slot_inst.rect[2]);
-                let y1 = (photo_rect[1] + photo_rect[3] + 1.5)
-                    .min(slot_inst.rect[1] + slot_inst.rect[3]);
-                [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
-            } else {
-                slot_inst.rect
-            };
-            let mut pass = begin_pass(f.encoder, "photo color-accurate", f.target, None);
-            if let Some((x, y, w, h)) = clamp_scissor(draw_rect, f.size.0, f.size.1) {
+        if let Some((x, y, w, h)) = scalars.photo_scissor {
+            let mut pass = begin_pass(f.encoder, "photo color-accurate", target, None);
+            {
                 pass.set_scissor_rect(x, y, w, h);
                 gpu.draw(f.device, f.format, &mut pass);
             }
         }
 
-        // 7. Pass F: draw floating viewport HUDs and top-level overlays on top of the lit frame
-        //    with full working `backdrop_blur` and isolated layer transitions.
-        if !ranges[2].is_empty() {
+        if plan == Plan::Fill {
+            self.blit_backdrop(f);
+        }
+        self.draw_over_ui(f, ranges[2].clone());
+    }
+
+    /// Pass F: draws floating viewport HUDs and top-level overlays on top of the finished backdrop
+    /// with full working `backdrop_blur` and isolated layer transitions.
+    fn draw_over_ui(&mut self, f: &mut Frame<'_, AppState>, range: std::ops::Range<u32>) {
+        if !range.is_empty() {
             f.ui.draw_target_range_with(
                 f.encoder,
                 f.target,
                 f.format,
                 wgpu::LoadOp::Load,
-                ranges[2].clone(),
+                range,
                 &mut |_, _| {},
             );
         }
-
         self.drew_own = true;
         self.animating = self.light_rig.animating();
-    }
-
-    fn animating(&self) -> bool {
-        self.animating
-    }
-
-    fn draws_own(&self) -> bool {
-        self.drew_own
-    }
-
-    fn release_gpu(&mut self) {
-        self.gpu = None;
-        self.light_gpu = None;
-        self.text_lin_pipe = None;
-        self.device_key = None;
-        self.drew_own = false;
-        self.animating = false;
-        self.light_rig.reset();
     }
 }
 

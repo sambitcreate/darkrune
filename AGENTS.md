@@ -4,7 +4,7 @@
 > **Building or modifying UI?** Load and follow the repo UI skill [.agents/skills/darkrune-ui/SKILL.md](.agents/skills/darkrune-ui/SKILL.md) first (typography, continuous squircle radii, `Studio*` primitives, `rune-light` marking & shadow decoupling, WCAG AA contrast, focus/a11y, and `--chrome --snap` checks).
 
 ## Project Overview
-Mac-first, cross-platform-ready Capture One / Lightroom-style GPU-accelerated photo editor built in Rust on [Anomaly's Rune](https://github.com/anomalyco/rune) (`wgpu` / native `objc2-metal` backend).
+Mac-first, cross-platform-ready Capture One / Lightroom-style GPU-accelerated photo editor built in Rust on [Anomaly's Rune](https://github.com/anomalyco/rune) (`rune-gpu`, aliased as `wgpu` / native `objc2-metal` backend).
 
 - `crates/core` — UI/GPU-agnostic develop recipe, single-source parameter registry (`SCALAR_PARAMS`), typed `RecipePatch`, Fritsch-Carlson tone curves, 3-way color balance, 8-band HSL, perceptual analysis, session catalog & atomic sidecar persistence.
 - `crates/decode` — macOS `CIRAWFilter`/`ImageIO` (`OnceLock` `CIContext`) + cross-platform `rawler` RAW decoding, `<1ms` header dimension probing, fast filmstrip thumbnails, and unified `rayon` full-res/preview export (with spatial detail).
@@ -14,7 +14,7 @@ Mac-first, cross-platform-ready Capture One / Lightroom-style GPU-accelerated ph
 - `crates/app` — Anomaly OpenCode-styled (`rune-theme-opencode`) & Apple macOS HIG-compliant darkroom UI (`Titlebar`/`ChromeInsets`, native `NSMenu`, 120Hz `Compositor`).
 
 ## Build & Storage Hygiene (IMPORTANT)
-Rust + `wgpu` + `rune` build artifacts grow quickly (multi-GB `target/` directories and Cargo caches). Keep disk usage low:
+Rust + `rune` build artifacts grow quickly (multi-GB `target/` directories and Cargo caches). Keep disk usage low:
 
 1. **Keep a single active build profile:**
    - Prefer `--release`-only local verification (`cargo test --workspace --release`, `cargo clippy --workspace --all-targets --release -- -D warnings`) when disk is tight so `target/debug` and `target/release` do not coexist.

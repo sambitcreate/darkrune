@@ -229,7 +229,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                     .mark(crate::ui::lighting::MARK_FLAT)
                     .a11y_hidden(),
             )
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 let next = if tag == ColorTag::None || s.catalog.color_tag_filter == Some(tag) {
                     None
                 } else {
@@ -615,7 +615,7 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                             k.c.text_faint
                         }),
                 )
-                .on_press_tx(move |s: &mut AppState, tx| {
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if let Some(target) = resolve_catalog_index(s, &star_path, idx) {
                         let cur = s.catalog.entries[target].meta.rating;
                         let next = if cur == star { 0 } else { star };
@@ -671,7 +671,7 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
                 .truncate_fade(),
         )
         .child(footer_row)
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
                 s.switch_catalog_index_tx(target, tx);
             }

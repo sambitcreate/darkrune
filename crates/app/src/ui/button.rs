@@ -242,7 +242,7 @@ impl StudioButton {
         } else {
             btn = btn.press_scale(0.97).hover(hover_bg);
             if let Some(cb) = self.on_press {
-                btn = btn.on_press_tx(move |s: &mut AppState, tx| {
+                btn = btn.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }
@@ -416,7 +416,7 @@ impl StudioIconButton {
         } else {
             btn = btn.press_scale(0.95).hover(hover_bg);
             if let Some(cb) = self.on_press {
-                btn = btn.on_press_tx(move |s: &mut AppState, tx| {
+                btn = btn.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }

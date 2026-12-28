@@ -226,7 +226,7 @@ dr heal clear photo.ARW
 Use a JSON manifest for conditional ISO/clipping rules and multi-target exports (always test with `--dry-run` first):
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "agent": "antigravity",
   "inputs": { "paths": ["./shoot"], "picks_only": true, "min_rating": 3 },
   "pipeline": [
@@ -1126,6 +1126,8 @@ Darkrune includes a first-class, GPU↔CPU-identical analog creative engine (`cr
    - **Stage 4 — Multi-Angle Texture Interference & Special-8 Fill (`texture_stack`, `analog_grain`, `dust_and_scratches`, `light_leak`, `gradient_map`, `halftone`):**
      - Route `DarkBase` tiles (`grain_fine_35mm`, `grain_high_iso`, `grit_xerox_reticulation`, `fiber_brushed_horizontal`) to `screen_diff`; route `Midtone`/`BrightPaper` tiles (`paper_cotton_rag`, `paper_baryta_tooth`, `paper_mottled_pulp`) to `paper_burn` or `soft_weave`.
      - Modulate all 8 Adobe **Special-8** modes (`color_burn`, `linear_burn`, `color_dodge`, `linear_dodge`, `vivid_light`, `linear_light`, `hard_mix`, `difference`) via **`fill_opacity`** (scales the operand inside the nonlinear formula) instead of only `opacity`.
+     - **`scale` is the apparent pattern size** on `texture_stack`, `base_substrate`, and `custom` passes (`0.25..=8.0`, default `1.0` = natural size): `2.0` doubles the pattern, `0.5` halves it. It is a fraction of the photo's short edge, so previews and exports of any size match. Edits, Styles, `.drlook.json` files and batch manifests with `schema_version` 1 stored the inverse and are converted when loaded, as are Looks and Styles without a version: always write `"schema_version": 2` in new ones.
+     - Texture layers are tone-neutral: they add structure without shifting exposure, so do not compensate with `exposure`. Set `blend_mode` to replace the primary texture's blend in every built-in mode (`normal` keeps the mode's own); `color` is the one mode that recolours the photo.
    - **Stage 5 — Post-Texture Film LUT (`film_lut`):** Place `film_lut` AFTER `texture_stack` so `shadow_toe_crush` + `matte_white_cap` anchor and color-tint the lifted shadow texture fog inside the film curve.
    - **Final Layer — Physical Border (`border_frame`):** Always last so aspect-correct film rebates, Polaroid mounts, and deckled paper edges stay crisp.
 
@@ -1192,8 +1194,8 @@ Darkrune includes a first-class, GPU↔CPU-identical analog creative engine (`cr
 | `dr creative kb show <id>` | Full details for a single KB entry (e.g. `portra_400`, `cotton_rag_fine_art`, `special_eight_fill_vs_opacity`) |
 | `dr creative kb suggest <photo>` | Run `analyze_linear_proxy` + `suggest_looks_for_analysis` for actionable photo-specific Looks (`suggested_look_id`, `creative_ops`, `recipe_patch`) & guardrails (`--proxy-edge`) |
 | `dr creative textures list` | List 14 built-in seamless tiles, 6 `proc:*` tiles, and `user:*` PNGs (`--category paper\|fiber\|grain\|grit\|base\|procedural\|user`) |
-| `dr creative textures show <id>` | Show texture descriptor and measured tile mean/std/dimensions |
-| `dr creative textures import <file>` | Validate (max `8 MiB`, `2048×2048` PNG, normalized to `512×512` R8) and import into `~/.config/darkrune/textures/` as `user:<slug>` (`--name <slug>`) |
+| `dr creative textures show <id>` | Show texture descriptor (incl. `tile_span`: share of the short edge one tile covers at `scale` 1) and measured tile mean/std/dimensions |
+| `dr creative textures import <file>` | Validate (max `8 MiB`, `2048×2048` PNG, normalized to the built-in tile size, R8) and import into `~/.config/darkrune/textures/` as `user:<slug>` (`--name <slug>`) |
 | `dr fx schema` | Print authoritative single-source schema (`creative_kind_param_schema()`) for all 14 layer kinds, bounds/defaults, and all 17 blend modes (incl. Special-8 `vivid_light`, `linear_light`, `hard_mix`) |
 | `dr fx list <photo>` | List ordered creative layers, stages, blend modes, `is_special_eight`, fill/opacity, masks, `look_seed`, and `look_seed_str` |
 | `dr fx add <photo> --type <kind>` | Append/insert layer (`--name`, `--id`, `--blend` incl. `vivid-light`/`linear-light`/`hard-mix`, `--opacity`, `--fill`, `--blend-if b0,b1,w0,w1`, `--texture <id>`, `--seed <u64>`, `--index <i>`, repeatable `--param key=val`) |

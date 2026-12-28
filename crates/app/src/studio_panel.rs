@@ -1514,7 +1514,7 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                         .color(fg)
                         .truncate_fade(),
                 )
-                .on_press_tx(on_press)
+                .on_press(on_press)
         };
 
         let variation_label = if s.recipe.look_seed != 0 {
@@ -1759,7 +1759,7 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
                 ),
             )
             .child(right_meta)
-            .on_press_tx(|s: &mut AppState, tx| {
+            .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }
@@ -1939,7 +1939,7 @@ pub fn quick_tune_card(s: &AppState, k: &Kit) -> El {
                     .font(ty::button_compact(k))
                     .color(theme.accent),
             )
-            .on_press_tx(|s: &mut AppState, tx| {
+            .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }
@@ -1992,7 +1992,7 @@ pub fn studio_chip(
 ) -> El {
     let lbl = label.into();
     row()
-        .key(key)
+        .key(Into::<String>::into(key))
         .role("button")
         .label(lbl.clone())
         .checked(active)
@@ -2037,7 +2037,7 @@ pub fn studio_chip(
                 })
                 .truncate_fade(),
         )
-        .on_press_tx(on_press)
+        .on_press(on_press)
 }
 
 /// Tiny icon-only action button for layer rows (`↑`, `↓`, `Reroll`, `Eye`, `×`).
@@ -2051,7 +2051,7 @@ pub fn layer_row_icon_btn(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let mut btn = row()
-        .key(key)
+        .key(Into::<String>::into(key))
         .role("button")
         .label(label)
         .help(label)
@@ -2079,7 +2079,7 @@ pub fn layer_row_icon_btn(
             .focusable(true)
             .press_scale(0.94)
             .hover(theme.recessed_hover)
-            .on_press_tx(on_press);
+            .on_press(on_press);
     }
     btn
 }

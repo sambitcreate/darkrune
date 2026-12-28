@@ -150,7 +150,10 @@ fn cli_creative_kb_and_textures_hermetic() {
 
     let (ok, tex_show) = dr_cmd(&xdg, &["creative", "textures", "show", "paper_cotton_rag"]);
     assert!(ok, "{tex_show}");
-    assert_eq!(tex_show["data"]["tile_stats"]["width"], 512);
+    assert_eq!(
+        tex_show["data"]["tile_stats"]["width"],
+        darkrune_core::BUILTIN_TEXTURE_SIZE
+    );
 
     // Import custom PNG texture hermetically into XDG_CONFIG_HOME
     let (ok, tex_imp) = dr_cmd(

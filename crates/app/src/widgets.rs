@@ -157,7 +157,7 @@ pub fn studio_mini_histogram(s: &AppState, k: &Kit) -> El {
                 .help("Toggle Exposure & Shadow Clipping Warning (⌘E)")
                 .mark(MARK_CONTROL)
                 .child(text(label).font(ty::mono_micro(k)).color(fg))
-                .on_press_tx(|s: &mut AppState, tx| s.toggle_exposure_warning_tx(tx))
+                .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.toggle_exposure_warning_tx(tx))
         };
 
     let toggle_btn = row()
@@ -353,7 +353,7 @@ pub fn histogram_panel(s: &AppState, k: &Kit) -> El {
             .help("Toggle Exposure & Shadow Clipping Warning (⌘E)")
             .mark(MARK_CONTROL)
             .child(text(label).font(ty::mono_compact(k)).color(fg))
-            .on_press_tx(|s: &mut AppState, tx| s.toggle_exposure_warning_tx(tx))
+            .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.toggle_exposure_warning_tx(tx))
     };
 
     let header = row()
@@ -751,7 +751,7 @@ fn mini_auto_btn(
             .hover(theme.recessed_hover)
             .mark(MARK_CONTROL)
             .child(text("A").font(ty::badge_label(k)).color(theme.ink_muted))
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }
@@ -1697,7 +1697,7 @@ fn single_color_wheel(s: &AppState, k: &Kit, slot: WheelSlot) -> El {
                 .color(if modified { theme.ink } else { theme.ink_muted })
                 .truncate_fade(),
         )
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             s.update_slider_tx(true, tx, |r| {
                 *slot.get_mut(r) = ColorWheel::default();
             });
@@ -3103,7 +3103,7 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
             if active {
                 item = item.child(text("Active").font(ty::badge_label(k)).color(theme.accent));
             }
-            cal_group = cal_group.child(item.on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+            cal_group = cal_group.child(item.on_press(move |s: &mut AppState, tx: &mut Tx| {
                 s.set_camera_profile_tx(pid, tx);
             }));
         }
@@ -3171,7 +3171,7 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                         theme,
                         active,
                     )
-                    .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
                         s.set_camera_profile_tx(pid, tx);
                     }),
                 );
@@ -3260,7 +3260,7 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                         theme,
                         active,
                     )
-                    .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
                         s.set_camera_profile_tx(pid, tx);
                     }),
                 );
@@ -3363,7 +3363,7 @@ pub(crate) fn base_characteristics_section(s: &AppState, k: &Kit) -> El {
                     );
                 }
                 user_group =
-                    user_group.child(item.on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    user_group.child(item.on_press(move |s: &mut AppState, tx: &mut Tx| {
                         s.set_camera_profile_tx(&pid, tx);
                     }));
             }
@@ -4685,7 +4685,7 @@ pub(crate) fn crop_pill_btn(
                     })
                     .truncate_fade(),
             )
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }
@@ -5408,7 +5408,7 @@ pub(crate) fn builtin_styles_card(s: &AppState, k: &Kit) -> El {
                             .color(theme.ink_faint)
                             .truncate_fade(),
                     )
-                    .on_press_tx(move |s: &mut AppState, tx| s.apply_preset_tx(id, tx)),
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| s.apply_preset_tx(id, tx)),
                 theme,
                 active,
             );
@@ -5585,7 +5585,9 @@ pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
                             })
                             .build(theme),
                     )
-                    .on_press_tx(move |s: &mut AppState, tx| s.apply_user_style_tx(idx, tx)),
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                        s.apply_user_style_tx(idx, tx)
+                    }),
                 theme,
                 false,
             );
@@ -5850,7 +5852,7 @@ fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
                     })
                     .truncate_fade(),
             )
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }
@@ -5914,7 +5916,7 @@ fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
                 })
                 .a11y_hidden(),
         )
-        .on_press_tx(|s: &mut AppState, tx| s.toggle_workspace_edit_mode_tx(tx));
+        .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.toggle_workspace_edit_mode_tx(tx));
 
     let mut wrap = col().key("inspector-tabs").w_full().gap(space::XS).child(
         row()
@@ -5977,7 +5979,7 @@ fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
                         .shrink()
                         .truncate_fade(),
                 )
-                .on_press_tx(move |s: &mut AppState, tx| {
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     if s.appearance.haptics {
                         tx.haptic(Haptic::Selection);
                     }
@@ -6010,7 +6012,7 @@ fn inspector_tabs_nav(s: &AppState, k: &Kit) -> El {
                             .a11y_hidden(),
                     )
                     .child(text("New Panel").font(label_font).color(theme.accent))
-                    .on_press_tx(|s: &mut AppState, tx| s.open_new_panel_editor_tx(tx)),
+                    .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.open_new_panel_editor_tx(tx)),
             );
         }
         wrap = wrap.child(custom_row);
@@ -6244,7 +6246,7 @@ pub fn right_inspector_with_key(s: &AppState, k: &Kit, controls_key: u64) -> El 
         let rail = VerticalIconRail::new("inspector-icon-rail", active_panel, rail_items)
             .width(VERTICAL_RAIL_W)
             .dock_side(side)
-            .edit_mode(s.workspace.edit_mode, s.workspace.jiggle_time)
+            .edit_mode(s.workspace.edit_mode, s.workspace.jiggle)
             .on_select(|s: &mut AppState, panel, _tx| {
                 s.select_inspector_panel(panel);
             })

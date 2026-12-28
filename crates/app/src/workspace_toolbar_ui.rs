@@ -24,7 +24,7 @@ use crate::workspace_actions::{
     all_catalog_actions, custom_action_default_icon, custom_action_label, execute_custom_action_tx,
     is_custom_action_active, workspace_icon,
 };
-use crate::workspace_state::{WorkspaceDragTarget, jiggle_pose, jiggle_seed};
+use crate::workspace_state::{WorkspaceDragTarget, jiggle_seed};
 
 /// Builds the customizable `(center, right)` clusters for `top_toolbar`.
 pub fn render_toolbar_clusters(s: &AppState, k: &Kit) -> (El, El) {
@@ -172,7 +172,7 @@ fn wrap_toolbar_item(
         .border(border::HAIRLINE, theme.danger.alpha(0.45))
         .mark(MARK_CONTROL)
         .child(icon(&ICON_MINUS, 8.5).color(theme.danger).a11y_hidden())
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             s.remove_toolbar_item_tx(cluster_right, index, tx);
         });
 
@@ -220,13 +220,10 @@ fn wrap_toolbar_item(
             .offset(drag_dx, 0.0)
             .offset_motion(Anim::INSTANT)
     } else {
-        let pose = jiggle_pose(
-            s.workspace.jiggle_time,
-            jiggle_seed(&item_key),
-            1.15,
-            0.0,
-            0.55,
-        );
+        let pose = s
+            .workspace
+            .jiggle
+            .pose(jiggle_seed(&item_key), 1.15, 0.0, 0.55);
         shell
             .matched(format!("ws-tb-match-{item_key}"))
             .matched_in_place()
@@ -412,7 +409,7 @@ fn render_overlays_btn(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                 .motion(Spring::new(0.20, 0.06))
                 .a11y_hidden(),
         )
-        .on_press_tx(|s: &mut AppState, tx| {
+        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }
@@ -531,7 +528,7 @@ pub fn add_toolbar_popover_overlay(s: &AppState, k: &Kit) -> El {
                             .color(theme.accent)
                             .a11y_hidden(),
                     )
-                    .on_press_tx(move |s: &mut AppState, tx| {
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                         s.add_toolbar_item_tx(right_cluster, item_clone.clone(), tx);
                     }),
             );
@@ -599,7 +596,7 @@ pub fn add_toolbar_popover_overlay(s: &AppState, k: &Kit) -> El {
                         ),
                 )
                 .child(trailing)
-                .on_press_tx(move |s: &mut AppState, tx| {
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     s.add_toolbar_item_tx(
                         true,
                         ToolbarItemId::CustomAction {

@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::Duration;
 
 use darkrune_core::{
     BuiltInTabId, CustomButtonAction, CustomButtonSpec, CustomPanelItem, CustomPanelSpec,
@@ -15,7 +14,7 @@ use crate::state::{AppState, InspectorTab};
 
 #[path = "workspace_drag.rs"]
 mod drag;
-pub use drag::{JigglePose, WorkspaceDragState, WorkspaceDragTarget, jiggle_pose, jiggle_seed};
+pub use drag::{Jiggle, JigglePose, WorkspaceDragState, WorkspaceDragTarget, jiggle_seed};
 
 #[inline]
 pub const fn tab_to_builtin(tab: InspectorTab) -> BuiltInTabId {
@@ -99,8 +98,7 @@ pub struct WorkspaceRuntimeState {
     pub config: WorkspaceLayoutConfig,
     pub edit_mode: bool,
     pub active_panel: ActiveInspectorPanel,
-    pub jiggle_time: f64,
-    pub jiggle_tick: u64,
+    pub jiggle: Jiggle,
     pub layout_rev: u64,
     pub drag: Option<WorkspaceDragState>,
     pub item_rects: RefCell<HashMap<String, [f32; 4]>>,
@@ -125,8 +123,7 @@ impl WorkspaceRuntimeState {
             config,
             edit_mode: false,
             active_panel: ActiveInspectorPanel::BuiltIn(InspectorTab::Studio),
-            jiggle_time: 0.0,
-            jiggle_tick: 0,
+            jiggle: Jiggle::default(),
             layout_rev: 0,
             drag: None,
             item_rects: RefCell::new(HashMap::new()),
@@ -249,6 +246,7 @@ impl AppState {
             tx.haptic(Haptic::Selection);
         }
         self.bump_workspace_ui(true, true);
+        self.workspace.jiggle.kick();
         if persist && !cfg!(test) && !self.ephemeral_scene {
             let _ = self.workspace.config.save();
         }
@@ -332,7 +330,7 @@ impl AppState {
         self.workspace.add_toolbar_picker_open = false;
         self.workspace.panel_editor = None;
         self.workspace.panel_name_edit.focused = false;
-        self.workspace.jiggle_time = 0.0;
+        self.workspace.jiggle.stop();
         self.workspace.item_rects.borrow_mut().clear();
         if was_active {
             self.bump_workspace_ui(true, true);
@@ -384,11 +382,8 @@ impl AppState {
         if enabled {
             self.overlays_popover_open = false;
             self.dismiss_hovered_info();
-            if !rune::tooling::is_headless() {
-                tx.wake_after(Duration::from_millis(8));
-            }
         } else {
-            self.workspace.jiggle_time = 0.0;
+            self.workspace.jiggle.stop();
             self.workspace.item_rects.borrow_mut().clear();
         }
         self.commit_ws(false, true, tx);
@@ -552,6 +547,7 @@ impl AppState {
     }
 
     pub fn select_inspector_panel(&mut self, panel: ActiveInspectorPanel) {
+        self.workspace.jiggle.kick();
         match panel {
             ActiveInspectorPanel::BuiltIn(tab) => self.set_active_tab(tab),
             ActiveInspectorPanel::Custom(id)
@@ -828,9 +824,6 @@ impl AppState {
                 items: Vec::new(),
             });
             self.workspace.active_panel = ActiveInspectorPanel::Custom(id);
-        }
-        if self.workspace.edit_mode && !rune::tooling::is_headless() {
-            tx.wake_after(Duration::from_millis(8));
         }
         self.commit_ws(true, true, tx);
     }

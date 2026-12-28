@@ -170,7 +170,7 @@ pub fn picker_btn(
             } else {
                 theme.ink_muted
             }))
-            .on_press_tx(on_press),
+            .on_press(on_press),
         theme,
         armed,
     )

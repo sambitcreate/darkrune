@@ -23,6 +23,7 @@ pub mod curves;
 pub mod detail_ext;
 pub mod dust;
 pub mod export_output;
+pub mod film_grain;
 pub mod geometry;
 pub mod knowledge;
 pub mod layers;
@@ -78,22 +79,25 @@ pub use crate::creative::{
     dedupe_creative_layer_ids,
 };
 pub use crate::creative_math::{
-    DecodedRasterMask, PassUvTransform, PreparedLayerMasks, PreparedPostCreativeStack,
-    PreparedPreCreativeLayer, PyramidLevelCpu, SPATIAL_PYRAMID_REF_LONG_EDGE, SpatialPyramidCpu,
-    blend_rgb, build_spatial_pyramid_cpu, derive_pass_uv_transform, derive_seed_u32, eval_blend_if,
+    BLOOM_KNEE, BorderSample, DecodedRasterMask, HALATION_KNEE, LENS_BLUR_LEVELS,
+    LENS_BLUR_MAX_SIGMA, PassUvTransform, PreparedLayerMasks, PreparedPostCreativeStack,
+    PreparedPreCreativeLayer, PyramidLevelCpu, SPATIAL_PYRAMID_LEVELS,
+    SPATIAL_PYRAMID_REF_LONG_EDGE, SUBSTRATE_PASS_SCALES, SpatialPyramidCpu, SpatialPyramidSpec,
+    TexturePattern, blend_rgb, build_spatial_pyramid_cpu, derive_pass_uv_transform,
+    derive_seed_u32, derive_texture_pattern, dispersion_fixed_dir, eval_blend_if,
     eval_procedural_border, eval_procedural_brushed_fiber, eval_procedural_dust_scratches,
     eval_procedural_grain, eval_procedural_halftone, eval_procedural_light_leak,
     evaluate_creative_layer_mask, evaluate_creative_post_tonemap_cpu,
     evaluate_creative_post_tonemap_rows, evaluate_creative_pre_tonemap_cpu,
-    evaluate_creative_pre_tonemap_rows, evaluate_creative_stack_cpu, hash_u32_2d, hash_u32_to_f32,
-    pcg_hash_u32, pre_tonemap_blend_if_luma, resolve_texture_stack_passes,
-    sample_pyramid_level_bilinear, sample_pyramid_tent_blur, spatial_pyramid_dims,
-    spatial_pyramid_level_for_radius, spatial_pyramid_level_weights, splitmix64_step,
-    transform_pass_uv,
+    evaluate_creative_pre_tonemap_rows, evaluate_creative_stack_cpu, halation_extract_tint,
+    hash_u32_2d, hash_u32_to_f32, pcg_hash_u32, pre_tonemap_blend_if_luma,
+    resolve_texture_stack_passes, sample_pyramid_level_bilinear, sample_pyramid_level_bspline,
+    spatial_glow_level_weights, splitmix64_step, texture_tint_multiplier, transform_pass_uv,
 };
 pub use crate::curves::{
     CURVE_LUT_SIZE, MonotonicSpline, ToneCurves, default_curve_points, sample_curve_lut,
 };
+pub use crate::film_grain::FilmGrain;
 pub use crate::geometry::{
     CompositionGrid, CropAspect, GeometryParams, LensParams, apply_lens_distortion_uv,
     format_crop_ratio, parse_crop_ratio_str,
@@ -138,8 +142,9 @@ pub use crate::models::{
     update_ai_model_config_at,
 };
 pub use crate::patch::{
-    BatchJob, EditActor, EditHistoryEntry, EditOp, FieldDiff, HslBandId, MatchReferenceOp,
-    RecipePatch, ScalarOp, blend_recipes, recipe_to_sparse_patch, resolve_builtin_preset,
+    BATCH_SCHEMA_VERSION, BatchJob, EditActor, EditHistoryEntry, EditOp, FieldDiff, HslBandId,
+    MatchReferenceOp, RecipePatch, ScalarOp, blend_recipes, recipe_to_sparse_patch,
+    resolve_builtin_preset,
 };
 pub use crate::profile_io::{
     ALLOWED_PROFILE_EXTENSIONS, CubeLut3D, DcpHsvTable, DcpProfile, IccClut3D, IccPcs, IccProfile,
@@ -182,12 +187,13 @@ pub use crate::styles::{
 };
 pub use crate::textures::{
     BUILTIN_TEXTURE_SIZE, BUILTIN_TEXTURE_SPECS, BuiltinTextureSpec, MAX_TEXTURE_DIM,
-    MAX_USER_TEXTURE_BYTES, PROCEDURAL_TEXTURE_PREFIX, PROCEDURAL_TEXTURE_SPECS, TextureBank,
-    TextureCategory, TextureDescriptor, TextureLuminanceClass, TextureTile, USER_TEXTURE_PREFIX,
-    decode_png_to_r8, default_textures_dir, encode_r8_png, find_builtin_texture_spec,
-    import_user_texture_in_dir, is_valid_texture_id, list_builtin_textures,
-    list_user_textures_in_dir, load_user_texture_from_dir, resample_tile_bilinear,
-    sample_tile_repeat_bilinear, sanitize_texture_slug, synthesize_seamless_tile,
+    MAX_USER_TEXTURE_BYTES, MippedTexture, PROCEDURAL_TEXTURE_PREFIX, PROCEDURAL_TEXTURE_SPECS,
+    TextureBank, TextureCategory, TextureDescriptor, TextureLuminanceClass, TextureSampling,
+    TextureTile, TextureTiling, USER_TEXTURE_PREFIX, decode_png_to_r8, default_textures_dir,
+    encode_r8_png, find_builtin_texture_spec, import_user_texture_in_dir, is_valid_texture_id,
+    list_builtin_textures, list_user_textures_in_dir, load_user_texture_from_dir,
+    migrate_legacy_texture_scale, resample_tile_bilinear, sample_tile_repeat_bilinear,
+    sanitize_texture_slug, synthesize_seamless_tile, texture_sampling,
 };
 pub use crate::workspace::{
     BuiltInTabId, CustomButtonAction, CustomButtonSpec, CustomPanelItem, CustomPanelSpec,
@@ -195,7 +201,9 @@ pub use crate::workspace::{
 };
 
 /// Version tag embedded in `.darkrune-edit.json` sidecar files.
-pub const RECIPE_SCHEMA_VERSION: u32 = 1;
+///
+/// Version 2 redefined texture `scale` as pattern size; older recipes are converted on load.
+pub const RECIPE_SCHEMA_VERSION: u32 = 2;
 
 /// Number of hue bands in the 8-Band Color Editor (HSL).
 pub const HSL_BAND_COUNT: usize = 8;
@@ -555,6 +563,7 @@ impl VignetteMethod {
 /// All tone & color operations evaluate in **scene-referred linear light**
 /// (16-bit half-float `Rgba16Float`), independent of display output gamut.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct DevelopRecipe {
     pub schema_version: u32,
     /// Base Characteristics camera profile or film simulation ID (default `"auto"`).
@@ -715,6 +724,24 @@ pub struct DevelopRecipe {
     /// Active repeatable Creative Look provenance metadata, if applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_look: Option<ActiveLookMeta>,
+}
+
+impl Serialize for DevelopRecipe {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+/// Upgrades older recipes wherever they are embedded: sidecars, variants and edit history.
+impl<'de> Deserialize<'de> for DevelopRecipe {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut recipe = Self::deserialize(deserializer)?;
+        if recipe.schema_version < creative::TEXTURE_SCALE_SCHEMA_VERSION {
+            creative::migrate_legacy_texture_layers(&mut recipe.creative_layers);
+        }
+        recipe.schema_version = recipe.schema_version.max(RECIPE_SCHEMA_VERSION);
+        Ok(recipe)
+    }
 }
 
 impl Default for DevelopRecipe {

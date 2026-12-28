@@ -300,7 +300,7 @@ impl McpService {
                         {
                             "uri": "darkrune://creative/textures",
                             "name": "Seamless Analog Texture Bank",
-                            "description": "All 14 built-in 512x512 seamless R8Unorm analog texture tiles, 6 pure-procedural tiles, and imported user textures.",
+                            "description": "All 14 built-in seamless R8Unorm analog texture tiles, 6 pure-procedural tiles, and imported user textures.",
                             "mimeType": "application/json"
                         },
                         {

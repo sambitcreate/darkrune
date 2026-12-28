@@ -232,7 +232,7 @@ pub fn render_custom_action_card(
         card = card
             .press_scale(0.985)
             .hover(theme.recessed_hover)
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }

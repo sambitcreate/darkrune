@@ -185,7 +185,7 @@ fn look_card_tile(
                     .color(theme.ink_faint)
                     .a11y_hidden(),
             )
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(Haptic::Selection);
                 }
@@ -259,7 +259,7 @@ fn look_card_tile(
                         .truncate(),
                 ),
         )
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }
@@ -642,7 +642,7 @@ pub fn look_gallery_card(s: &AppState, k: &Kit) -> El {
                 })
                 .color(theme.accent),
         )
-        .on_press_tx(|s: &mut AppState, tx| {
+        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
             if s.appearance.haptics {
                 tx.haptic(Haptic::Selection);
             }

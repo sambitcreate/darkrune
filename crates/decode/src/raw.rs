@@ -187,8 +187,16 @@ pub fn load_file_with_options_info(
     max_edge: Option<u32>,
     mode: RawDecodeMode,
 ) -> Result<DecodedImageInfo, DecodeError> {
-    let max_edge = max_edge.map(|m| m.max(1));
+    let mut info = decode_with_options_info(path, max_edge.map(|m| m.max(1)), mode)?;
+    info.image.clear_non_finite();
+    Ok(info)
+}
 
+fn decode_with_options_info(
+    path: &Path,
+    max_edge: Option<u32>,
+    mode: RawDecodeMode,
+) -> Result<DecodedImageInfo, DecodeError> {
     if is_raw_extension(path) {
         return decode_raw_or_heif_info(path, max_edge, mode);
     }

@@ -114,7 +114,7 @@ pub(super) fn agent_mcp_section(s: &AppState, theme: &StudioTheme) -> El {
         copy_url_btn =
             copy_url_btn.child(text("Copied!").font(ty::mono_micro(k)).color(theme.green));
     }
-    let copy_url_btn = copy_url_btn.on_press_tx(move |s: &mut AppState, tx| {
+    let copy_url_btn = copy_url_btn.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
         tx.copy(endpoint_for_copy.clone());
         if s.appearance.haptics {
             tx.haptic(Haptic::Selection);

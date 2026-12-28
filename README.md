@@ -7,7 +7,7 @@
 
 **A Mac-first, cross-platform-ready, GPU-accelerated RAW photo editor built in Rust on [Anomaly's Rune](https://github.com/anomalyco/rune).**
 
-Inspired by **Capture One** and **Lightroom**, Darkrune runs a single-pass scene-referred linear `Rgba16Float` WGSL develop pipeline directly on Rune's native `objc2-metal` backend (with portable `wgpu` for DX12/Vulkan) inside an Anomaly OpenCode-styled, Apple macOS HIG-compliant darkroom interface.
+Inspired by **Capture One** and **Lightroom**, Darkrune runs a single-pass scene-referred linear `Rgba16Float` WGSL develop pipeline directly on Rune's native `objc2-metal` backend (with portable `rune-gpu` for DX12/Vulkan) inside an Anomaly OpenCode-styled, Apple macOS HIG-compliant darkroom interface.
 
 <p align="center">
   <img src="docs/assets/darkroom-default.png" alt="Darkrune — Dark Mode workspace with real-time image-emitting ambient lighting, Spectral White Balance, Vertical Icon Rail, and Filmstrip" width="100%" />
@@ -126,7 +126,7 @@ darkrune/
 │   ├── core/      # UI/GPU-agnostic DevelopRecipe, Fritsch-Carlson ToneCurves, 3-Way Color Balance,
 │   │              # 8-Band HSL, SessionCatalog, sidecar serialization, and CPU reference color math
 │   ├── decode/    # macOS CIRAWFilter/ImageIO + portable rawler RAW decode, fast thumbnails, rayon export
-│   ├── engine/    # Portable wgpu Compositor backend, Rgba16Float image & 256x1 curve LUT textures
+│   ├── engine/    # Portable rune-gpu Compositor backend, Rgba16Float image & 256x1 curve LUT textures
 │   └── app/       # Anomaly OpenCode-styled Rune UI, macOS Titlebar/NSMenu, interactive pro widgets
 └── shaders/
     └── develop.wgsl  # Single-pass linear Rgba16Float WGSL develop pipeline

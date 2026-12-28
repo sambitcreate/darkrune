@@ -186,7 +186,7 @@ pub fn proof_space_row(s: &AppState, k: &Kit) -> El {
                         .a11y_hidden(),
                 ),
         )
-        .on_press_tx(|s: &mut AppState, tx| s.cycle_proof_profile_tx(tx))
+        .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.cycle_proof_profile_tx(tx))
 }
 
 /// `--scene soft-proof`: CMYK proof + gamut warning with the Overlays popover open.

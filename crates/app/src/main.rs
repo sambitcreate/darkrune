@@ -14,6 +14,7 @@
 mod albums_view;
 mod app_icon;
 mod assist_ui;
+mod backdrop_cache;
 mod browser;
 mod capsule_slider;
 mod color_probe;
@@ -26,6 +27,7 @@ mod creative_stack_ui;
 mod export_output_view;
 mod export_view;
 mod filmstrip;
+mod frame_stats;
 mod info_popover;
 mod layers_panel;
 mod list_view;
@@ -37,6 +39,7 @@ mod metadata_view;
 mod normalize_ui;
 mod photo_light;
 mod pickers_ui;
+mod power;
 mod proof_ui;
 mod scroller;
 mod session_templates_ui;
@@ -1207,7 +1210,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
                             .font(mono)
                             .color(theme.ink),
                     )
-                    .on_press_tx(|s: &mut AppState, tx| s.cycle_proof_margin_tx(tx)),
+                    .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.cycle_proof_margin_tx(tx)),
             )
             .child(status_divider(theme));
     }
@@ -1232,7 +1235,7 @@ fn status_bar(s: &AppState, k: &Kit) -> El {
                         .font(mono)
                         .color(theme.ink_muted),
                 )
-                .on_press_tx(|s: &mut AppState, tx| {
+                .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                     s.reset_zoom_to_fit();
                     s.bump_chrome_rev();
                     s.bump_status_rev();
@@ -1491,9 +1494,7 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if s.workspace.panel_editor.is_some() {
                 s.close_panel_editor();
-                if s.workspace.edit_mode && !rune::tooling::is_headless() {
-                    tx.wake_after(std::time::Duration::from_millis(8));
-                }
+                s.workspace.jiggle.kick();
                 return true;
             }
             if s.any_text_input_focused() && s.blur_all_text_inputs() {
@@ -1507,9 +1508,7 @@ fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if s.workspace.add_tool_picker_open || s.workspace.add_toolbar_picker_open {
                 s.set_add_tool_picker_open(false);
                 s.set_add_toolbar_picker_open(false);
-                if s.workspace.edit_mode && !rune::tooling::is_headless() {
-                    tx.wake_after(std::time::Duration::from_millis(8));
-                }
+                s.workspace.jiggle.kick();
                 return true;
             }
             if s.show_settings {
@@ -1941,7 +1940,7 @@ fn variant_strip_bar(s: &AppState, k: &Kit) -> El {
                 } else {
                     theme.ink_muted
                 }))
-                .on_press_tx(move |s: &mut AppState, tx| s.select_variant_tx(idx, tx)),
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| s.select_variant_tx(idx, tx)),
         );
     }
     left = left
@@ -3054,6 +3053,7 @@ fn scene_workspace_edit(s: &mut AppState) {
     });
     s.workspace.edit_mode = true;
     s.status_message = Some("Workspace Edit Mode • Drag cards, custom panels & toolbar".to_owned());
+    s.workspace.jiggle.kick();
 }
 
 fn scene_studio(s: &mut AppState) {
@@ -3176,11 +3176,9 @@ fn scene_inspector_right(s: &mut AppState) {
 }
 
 /// Frame poll handler: advances 180ms hover-intent popovers without requiring extra mouse
-/// movement, drives Workspace Edit Mode jiggle at 120 Hz, and prunes expired floating toasts.
+/// movement, steps Workspace Edit Mode's jiggle until it settles, and prunes expired floating toasts.
 fn poll_app(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
-    if !app_icon::sync_dock_icon_if_needed(s.appearance.app_icon) {
-        tx.wake_after(std::time::Duration::from_millis(40));
-    }
+    app_icon::sync_dock_icon_or_retry(s.appearance.app_icon, tx);
     let now = std::time::Instant::now();
     s.maybe_request_fullres_promotion();
     let mut changed = s.poll_fullres_promotion_tx(tx);
@@ -3193,32 +3191,110 @@ fn poll_app(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
         let elapsed = now.saturating_duration_since(since);
         let delay = std::time::Duration::from_millis(crate::state::HOVER_INTENT_DELAY_MS);
         if elapsed < delay {
-            tx.wake_after(delay - elapsed);
+            tx.wake_after_key(power::WAKE_HOVER_INTENT, delay - elapsed);
         }
     }
     changed |= s.prune_expired_toasts_at(now);
     if let Some(delay) = s.next_toast_expiry_delay(now) {
-        tx.wake_after(delay);
+        tx.wake_after_key(power::WAKE_TOAST, delay);
     }
-    if s.workspace.edit_mode
-        && s.window_focused
-        && !s.show_settings
-        && !s.show_export
-        && !s.show_grid_browser
-        && !s.slideshow.active
-        && !s.workspace.any_modal_or_picker_open()
-        && !s.command_palette.open
-        && !s.show_about
-        && !s.confirm_close
-        && !rune::tooling::is_headless()
-    {
-        s.workspace.jiggle_time = t;
-        s.workspace.jiggle_tick = s.workspace.jiggle_tick.wrapping_add(1);
-        tx.wake_after(std::time::Duration::from_millis(8));
-        changed = true;
+    if !rune::tooling::is_headless() {
+        changed |= s.poll_slideshow_tx(tx);
+    }
+    if s.workspace.edit_mode {
+        let allowed = s.window_focused
+            && !s.show_settings
+            && !s.show_export
+            && !s.show_grid_browser
+            && !s.slideshow.active
+            && !s.workspace.any_modal_or_picker_open()
+            && !s.command_palette.open
+            && !s.show_about
+            && !s.confirm_close
+            && !rune::tooling::is_headless();
+        let (moved, next) = s.workspace.jiggle.step(t, allowed);
+        changed |= moved;
+        if let Some(delay) = next {
+            tx.wake_after_key(power::WAKE_JIGGLE, delay);
+        }
     }
     changed
 }
+
+/// Named states for `--scene`, `--snap` and the at-rest tests.
+#[allow(clippy::type_complexity)]
+const SCENES: &[(&str, fn(&mut AppState))] = &[
+    ("default", |_| {}),
+    ("studio", scene_studio),
+    ("creative-stack", scene_creative_stack),
+    ("look-remix", scene_look_remix),
+    ("editorial", scene_editorial),
+    ("color", scene_color),
+    ("color-master", scene_color_master),
+    ("color-advanced", scene_color_advanced),
+    ("skin-tone", scene_skin_tone),
+    ("tone-curve", scene_tone_curve),
+    ("split", scene_split),
+    ("filmstrip", scene_filmstrip),
+    ("grid-browser", scene_grid_browser),
+    ("list-view", scene_list_view),
+    ("ai-review", scene_ai_review),
+    ("compare-variant", scene_compare_variant),
+    ("clipboard-styles", scene_clipboard_styles),
+    ("export-recipes", scene_export_recipes),
+    ("export-output", scene_export_output),
+    ("loupe", scene_loupe),
+    ("layers", scene_layers_ai_select),
+    ("layers-ai-select", scene_layers_ai_select),
+    ("layers-mask", scene_layers_mask),
+    ("layers-magic", crate::masks_ui::scene_layers_magic),
+    ("layers-auto-mask", crate::masks_ui::scene_layers_auto_mask),
+    (
+        "layers-magic-masks",
+        crate::masks_ui::scene_layers_magic_masks,
+    ),
+    ("layers-grayscale", scene_layers_grayscale),
+    ("heal-clone", scene_heal_clone),
+    ("film-negative", scene_film_negative),
+    ("camera-profiles", scene_camera_profiles),
+    ("proof-margin", scene_proof_margin),
+    ("settings-ai-models", scene_settings_ai_models),
+    ("settings-shortcuts", scene_settings_shortcuts),
+    ("settings-appearance-light", scene_settings_appearance_light),
+    ("settings-appearance-dark", scene_settings_appearance_dark),
+    ("settings-mcp-light", scene_settings_mcp_light),
+    ("editorial-light", scene_editorial_light),
+    ("color-light", scene_color_light),
+    ("editorial-paddle-light", scene_editorial_paddle_light),
+    ("ambient-studio", scene_ambient_studio),
+    ("ambient-flipped", scene_ambient_flipped),
+    ("ambient-warm", scene_ambient_warm),
+    ("ambient-cool", scene_ambient_cool),
+    ("ambient-light-mode", scene_ambient_light_mode),
+    ("ambient-off", scene_ambient_off),
+    ("workspace-edit", scene_workspace_edit),
+    ("inspector-right", scene_inspector_right),
+    ("crop", scene_crop),
+    ("crop-spiral", scene_crop_spiral),
+    ("lens-keystone", scene_lens_keystone),
+    ("levels", scene_levels),
+    ("bw", scene_bw),
+    ("detail", scene_detail),
+    ("grain", scene_grain),
+    ("warnings", scene_warnings),
+    ("settings", scene_settings),
+    ("metadata", crate::metadata_view::scene_metadata),
+    ("soft-proof", crate::proof_ui::scene_soft_proof),
+    ("color-midtone", |s| {
+        scene_color(s);
+        s.color_balance_view = ColorBalanceView::Midtones;
+    }),
+    ("warm-film", |s| s.apply_preset("warm_film")),
+    ("editorial-bw", |s| s.apply_preset("editorial_bw")),
+    ("slideshow", |s| {
+        s.start_slideshow(4.0);
+    }),
+];
 
 fn main() {
     rune::text::set_pretty_wrap(true);
@@ -3227,78 +3303,7 @@ fn main() {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         poll: Some(poll_app),
-        scenes: &[
-            ("default", |_| {}),
-            ("studio", scene_studio),
-            ("creative-stack", scene_creative_stack),
-            ("look-remix", scene_look_remix),
-            ("editorial", scene_editorial),
-            ("color", scene_color),
-            ("color-master", scene_color_master),
-            ("color-advanced", scene_color_advanced),
-            ("skin-tone", scene_skin_tone),
-            ("tone-curve", scene_tone_curve),
-            ("split", scene_split),
-            ("filmstrip", scene_filmstrip),
-            ("grid-browser", scene_grid_browser),
-            ("list-view", scene_list_view),
-            ("ai-review", scene_ai_review),
-            ("compare-variant", scene_compare_variant),
-            ("clipboard-styles", scene_clipboard_styles),
-            ("export-recipes", scene_export_recipes),
-            ("export-output", scene_export_output),
-            ("loupe", scene_loupe),
-            ("layers", scene_layers_ai_select),
-            ("layers-ai-select", scene_layers_ai_select),
-            ("layers-mask", scene_layers_mask),
-            ("layers-magic", crate::masks_ui::scene_layers_magic),
-            ("layers-auto-mask", crate::masks_ui::scene_layers_auto_mask),
-            (
-                "layers-magic-masks",
-                crate::masks_ui::scene_layers_magic_masks,
-            ),
-            ("layers-grayscale", scene_layers_grayscale),
-            ("heal-clone", scene_heal_clone),
-            ("film-negative", scene_film_negative),
-            ("camera-profiles", scene_camera_profiles),
-            ("proof-margin", scene_proof_margin),
-            ("settings-ai-models", scene_settings_ai_models),
-            ("settings-shortcuts", scene_settings_shortcuts),
-            ("settings-appearance-light", scene_settings_appearance_light),
-            ("settings-appearance-dark", scene_settings_appearance_dark),
-            ("settings-mcp-light", scene_settings_mcp_light),
-            ("editorial-light", scene_editorial_light),
-            ("color-light", scene_color_light),
-            ("editorial-paddle-light", scene_editorial_paddle_light),
-            ("ambient-studio", scene_ambient_studio),
-            ("ambient-flipped", scene_ambient_flipped),
-            ("ambient-warm", scene_ambient_warm),
-            ("ambient-cool", scene_ambient_cool),
-            ("ambient-light-mode", scene_ambient_light_mode),
-            ("ambient-off", scene_ambient_off),
-            ("workspace-edit", scene_workspace_edit),
-            ("inspector-right", scene_inspector_right),
-            ("crop", scene_crop),
-            ("crop-spiral", scene_crop_spiral),
-            ("lens-keystone", scene_lens_keystone),
-            ("levels", scene_levels),
-            ("bw", scene_bw),
-            ("detail", scene_detail),
-            ("grain", scene_grain),
-            ("warnings", scene_warnings),
-            ("settings", scene_settings),
-            ("metadata", crate::metadata_view::scene_metadata),
-            ("soft-proof", crate::proof_ui::scene_soft_proof),
-            ("color-midtone", |s| {
-                scene_color(s);
-                s.color_balance_view = ColorBalanceView::Midtones;
-            }),
-            ("warm-film", |s| s.apply_preset("warm_film")),
-            ("editorial-bw", |s| s.apply_preset("editorial_bw")),
-            ("slideshow", |s| {
-                s.start_slideshow(4.0);
-            }),
-        ],
+        scenes: SCENES,
         ..AppSpec::new("Darkrune", size::WINDOW_DEFAULT, AppState::default, view)
     };
 
@@ -3324,6 +3329,10 @@ fn main() {
         .tab_visits_controls(true)
         .macos_window(MacWindowOptions::default().color_space(MacColorSpace::Srgb))
         .prewarm_effects(PrewarmEffects::BACKDROP_BLUR)
+        // Motion nobody is steering (light fades, settling panels) looks the same at 60 Hz and
+        // costs half of 120. An unfocused window needs less still.
+        .ambient_fps(60.0)
+        .unfocused_fps(30.0)
         .compositor(DarkroomCompositor::default())
         .on_rest(|s, _tx| s.on_rest_reclaim())
         .on_modifiers(|s, mods, tx| {
@@ -3339,9 +3348,7 @@ fn main() {
                 s.end_speed_edit_tx(tx);
             } else {
                 app_icon::refresh_dock_tile_display();
-                if s.workspace.edit_mode && !rune::tooling::is_headless() {
-                    tx.wake_after(std::time::Duration::from_millis(8));
-                }
+                s.workspace.jiggle.kick();
             }
         })
         .on_close_request(|s, _| {
@@ -3417,6 +3424,8 @@ fn main() {
     .run();
 }
 
+#[cfg(test)]
+mod power_tests;
 #[cfg(test)]
 mod scroll_tests;
 #[cfg(test)]

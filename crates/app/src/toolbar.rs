@@ -69,7 +69,7 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
             s.appearance.app_icon,
             size::ICON_LG,
         ))
-        .on_press_tx(|s: &mut AppState, tx| {
+        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
             if s.appearance.haptics {
                 tx.haptic(rune::Haptic::Selection);
             }
@@ -243,7 +243,7 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
             .hover(theme.recessed_hover)
             .child(left)
             .child(right)
-            .on_press_tx(move |s: &mut AppState, tx| {
+            .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                 if s.appearance.haptics {
                     tx.haptic(rune::Haptic::Selection);
                 }
@@ -358,7 +358,7 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                                     .a11y_hidden(),
                             ),
                     )
-                    .on_press_tx(|s: &mut AppState, tx| {
+                    .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                         if !s.camera.crop_mode && !s.camera.grid_overlay_always {
                             s.camera.grid_overlay_always = true;
                             if s.recipe.geometry.grid == CompositionGrid::None {
@@ -610,7 +610,7 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                                 .a11y_hidden(),
                         ),
                 )
-                .on_press_tx(|s: &mut AppState, tx| s.open_appearance_settings_tx(tx));
+                .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.open_appearance_settings_tx(tx));
 
             col()
                 .w_full()

@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::creative::{
     ActiveLookMeta, BlendIfRange, BlendMode, BorderStyle, CreativeLayer, CreativeLayerKind,
-    GradientStop, HalftonePattern, LightLeakStyle, MAX_CREATIVE_LAYERS, TextureStackMode,
-    dedupe_creative_layer_ids,
+    GradientStop, HalftonePattern, LightLeakStyle, MAX_CREATIVE_LAYERS,
+    TEXTURE_SCALE_SCHEMA_VERSION, TextureStackMode, dedupe_creative_layer_ids,
+    migrate_legacy_texture_layers, migrate_legacy_texture_patch,
 };
 use crate::creative_math::{hash_u32_to_f32, pcg_hash_u32, splitmix64_step};
 use crate::patch::{
@@ -22,17 +23,15 @@ use crate::textures::{TextureCategory, USER_TEXTURE_PREFIX, find_builtin_texture
 use crate::{CoreError, DevelopRecipe, FilmCurve, WbPreset};
 
 /// Schema version tag embedded in `.drlook.json` files.
-pub const LOOK_SCHEMA_VERSION: u32 = 1;
+///
+/// Version 2 redefined texture `scale` as pattern size; older files are converted on load.
+pub const LOOK_SCHEMA_VERSION: u32 = 2;
 
 /// Maximum serialized `.drlook.json` size accepted when loading or importing (`1 MiB`).
 pub const MAX_LOOK_BYTES: usize = 1024 * 1024;
 
 /// File extension for persisted repeatable Creative Looks.
 pub const LOOK_FILE_EXTENSION: &str = ".drlook.json";
-
-const fn default_look_schema_version() -> u32 {
-    LOOK_SCHEMA_VERSION
-}
 
 fn default_author() -> String {
     "Darkrune".to_owned()
@@ -199,8 +198,10 @@ impl LookMacro {
 
 /// Repeat-pliable Creative Look persisted as `.drlook.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct CreativeLook {
-    #[serde(default = "default_look_schema_version")]
+    /// Files without it predate version 2.
+    #[serde(default)]
     pub schema_version: u32,
     pub id: String,
     pub name: String,
@@ -222,6 +223,24 @@ pub struct CreativeLook {
     pub creative_layers: Vec<CreativeLayer>,
     #[serde(default)]
     pub macros: Vec<LookMacro>,
+}
+
+impl Serialize for CreativeLook {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CreativeLook {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut look = Self::deserialize(deserializer)?;
+        if look.schema_version < TEXTURE_SCALE_SCHEMA_VERSION {
+            migrate_legacy_texture_layers(&mut look.creative_layers);
+            migrate_legacy_texture_patch(&mut look.recipe_patch);
+        }
+        look.schema_version = look.schema_version.max(LOOK_SCHEMA_VERSION);
+        Ok(look)
+    }
 }
 
 /// Strips photo-specific correction fields from a [`RecipePatch`] so repeatable Looks carry
@@ -2145,7 +2164,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                             secondary_texture_id: Some(s("grain_fine_35mm")),
                             mode: TextureStackMode::ScreenDiff,
                             pass_count: 3,
-                            scale: 1.2,
+                            scale: 0.83,
                             contrast: 0.12,
                             randomize_passes: true,
                             tint: [0.90, 0.97, 1.0],
@@ -2324,7 +2343,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                             secondary_texture_id: Some(s("grain_heavy_emulsion")),
                             mode: TextureStackMode::ScreenDiff,
                             pass_count: 3,
-                            scale: 1.1,
+                            scale: 0.91,
                             contrast: 0.35,
                             randomize_passes: true,
                             tint: [0.98, 0.96, 0.92],
@@ -2445,7 +2464,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                             secondary_texture_id: None,
                             mode: TextureStackMode::ScreenDiff,
                             pass_count: 2,
-                            scale: 1.15,
+                            scale: 0.87,
                             contrast: 0.08,
                             randomize_passes: true,
                             tint: [1.0, 0.95, 0.85],
@@ -2667,7 +2686,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                             secondary_texture_id: Some(s("paper_cotton_rag")),
                             mode: TextureStackMode::SoftWeave,
                             pass_count: 2,
-                            scale: 0.9,
+                            scale: 1.1,
                             contrast: 0.05,
                             randomize_passes: true,
                             tint: [1.0, 0.96, 0.88],
@@ -3119,7 +3138,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                             secondary_texture_id: Some(s("grain_heavy_emulsion")),
                             mode: TextureStackMode::ScreenDiff,
                             pass_count: 3,
-                            scale: 1.05,
+                            scale: 0.95,
                             contrast: 0.18,
                             randomize_passes: true,
                             tint: [0.88, 0.98, 0.93],
@@ -3207,7 +3226,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                             secondary_texture_id: Some(s("paper_baryta_tooth")),
                             mode: TextureStackMode::PaperBurn,
                             pass_count: 2,
-                            scale: 0.95,
+                            scale: 1.05,
                             contrast: 0.20,
                             randomize_passes: true,
                             tint: [0.98, 0.95, 0.89],
@@ -3328,7 +3347,7 @@ fn build_builtin_looks() -> Vec<CreativeLook> {
                             secondary_texture_id: Some(s("paper_mottled_pulp")),
                             mode: TextureStackMode::SoftWeave,
                             pass_count: 2,
-                            scale: 0.95,
+                            scale: 1.05,
                             contrast: 0.14,
                             randomize_passes: true,
                             tint: [0.95, 0.96, 0.99],

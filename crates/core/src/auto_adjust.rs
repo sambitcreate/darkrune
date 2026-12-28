@@ -645,7 +645,7 @@ fn predicted_convergence(geo: &GeometryParams, vertical: bool, w: f32, h: f32) -
     let my = samples.iter().map(|s| s.1).sum::<f32>() / n;
     let sxy: f32 = samples.iter().map(|s| (s.0 - 0.5 - mx) * (s.1 - my)).sum();
     let sxx: f32 = samples.iter().map(|s| (s.0 - 0.5 - mx).powi(2)).sum();
-    (sxx > 1e-9).then(|| sxy / sxx)
+    (sxx > 1e-9).then_some(sxy / sxx)
 }
 
 fn solve_keystone(

@@ -1,6 +1,6 @@
 //! Multi-pass GPU Creative Pipeline:
 //! - Pass 1: Cached Base Develop HDR (`fs_develop_hdr` in `shaders/develop.wgsl`)
-//! - Pass 2: Conditional 5-Level Karis Spatial Pyramid & Pre-Tonemap Linear Optics (`shaders/creative_spatial.wgsl`)
+//! - Pass 2: Conditional 7-Level Spatial Pyramid & Pre-Tonemap Linear Optics (`shaders/creative_spatial.wgsl`)
 //! - Pass 3: Ordered Post-Tonemap Creative Stack & Viewer Compositor (`shaders/creative_compose.wgsl`)
 
 use std::collections::HashMap;
@@ -12,24 +12,27 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use darkrune_core::creative::{
     CreativeLayer, CreativeLayerKind, CreativeStage, MAX_CREATIVE_LAYERS, MAX_GRADIENT_MAP_STOPS,
-    MAX_TEXTURE_PASSES, TextureStackMode,
+    MAX_TEXTURE_PASSES, TexturePassSpec, TextureStackMode,
 };
 use darkrune_core::creative_math::{
-    PassUvTransform, derive_pass_uv_transform, derive_seed_u32, resolve_texture_stack_passes,
-    spatial_pyramid_dims,
+    BLOOM_KNEE, HALATION_KNEE, LENS_BLUR_LEVELS, LENS_BLUR_MAX_SIGMA, SPATIAL_PYRAMID_LEVELS,
+    SUBSTRATE_PASS_SCALES, SpatialPyramidSpec, TexturePattern, derive_seed_u32,
+    derive_texture_pattern, dispersion_fixed_dir, halation_extract_tint,
+    resolve_texture_stack_passes, spatial_glow_level_weights, texture_tint_multiplier,
 };
 use darkrune_core::{
-    BUILTIN_TEXTURE_SIZE, BUILTIN_TEXTURE_SPECS, DevelopRecipe, LAYER_MASK_TILE_SIZE,
-    LayerMaskItem, MAX_MASKS_PER_LAYER, MaskShape, PROCEDURAL_TEXTURE_SPECS, PROFILE_LUT_SIZE,
-    ProfileLut3D, TextureBank, TextureTile, canonical_profile_id, evaluate_spatial_mask_shape,
-    resolve_profile_lut, sample_tile_repeat_bilinear,
+    BUILTIN_TEXTURE_SIZE, DevelopRecipe, LAYER_MASK_TILE_SIZE, LayerMaskItem, MAX_MASKS_PER_LAYER,
+    MaskShape, MippedTexture, PROFILE_LUT_SIZE, ProfileLut3D, TextureBank, canonical_profile_id,
+    evaluate_spatial_mask_shape, resolve_profile_lut,
 };
 use half::f16;
 
 use crate::DevelopUniforms;
 
-const CREATIVE_SPATIAL_WGSL: &str = include_str!("../../../shaders/creative_spatial.wgsl");
-const CREATIVE_COMPOSE_WGSL: &str = include_str!("../../../shaders/creative_compose.wgsl");
+pub(crate) const CREATIVE_SPATIAL_WGSL: &str =
+    include_str!("../../../shaders/creative_spatial.wgsl");
+pub(crate) const CREATIVE_COMPOSE_WGSL: &str =
+    include_str!("../../../shaders/creative_compose.wgsl");
 
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const CREATIVE_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -43,11 +46,8 @@ const ZOOM_HYSTERESIS_MIN_RATIO: f32 = 0.75;
 /// far fewer reallocation boundaries.
 const ZOOM_GROW_HEADROOM: f32 = 1.25;
 const MAX_CREATIVE_LUT_SLOTS: usize = 4;
-const BUILTIN_TEX_COUNT: usize = 14;
-const PROC_TEX_COUNT: usize = 6;
-const USER_TEX_SLOTS: usize = 4;
-const TOTAL_TEX_ARRAY_LAYERS: u32 = (BUILTIN_TEX_COUNT + PROC_TEX_COUNT + USER_TEX_SLOTS) as u32;
-const MAX_SPATIAL_STEPS: usize = MAX_CREATIVE_LAYERS * 6;
+/// Worst case per layer: extract + downsample chain + upsample chain + apply.
+const MAX_SPATIAL_STEPS: usize = MAX_CREATIVE_LAYERS * (2 * SPATIAL_PYRAMID_LEVELS);
 const NO_TEX_SLOT: u32 = 0xFFFF_FFFF;
 
 /// Returns `true` if `recipe` contains at least one enabled creative layer that can affect output.
@@ -136,30 +136,30 @@ fn hash_mask_items<H: Hasher>(masks: &[LayerMaskItem], h: &mut H) {
                 data_b64,
             } => {
                 5u8.hash(h);
-                hash_raster_b64_compact(*width, *height, data_b64, h);
+                hash_raster_b64(*width, *height, data_b64, h);
             }
         }
     }
 }
 
-/// Compact O(1)-bounded content fingerprint for raster masks so 120Hz frame hashing never
-/// scans multi-megabyte `data_b64` strings every frame.
-fn hash_raster_b64_compact<H: Hasher>(width: u32, height: u32, data_b64: &str, h: &mut H) {
+/// Content fingerprint of a raster mask. Reads every byte, so an edit anywhere in the mask is seen;
+/// the word-at-a-time mix keeps a full-size mask cheap enough to check on each drawn frame.
+fn hash_raster_b64<H: Hasher>(width: u32, height: u32, data_b64: &str, h: &mut H) {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
     width.hash(h);
     height.hash(h);
     let bytes = data_b64.as_bytes();
     bytes.len().hash(h);
-    if bytes.len() <= 4096 {
-        bytes.hash(h);
-        return;
+    let mut lanes = [K, !K, K.rotate_left(17), K.rotate_left(41)];
+    let (words, tail) = bytes.as_chunks::<8>();
+    for (i, word) in words.iter().enumerate() {
+        let lane = &mut lanes[i % 4];
+        *lane = (*lane ^ u64::from_le_bytes(*word))
+            .wrapping_mul(K)
+            .rotate_left(29);
     }
-    const WINDOWS: usize = 64;
-    const WIN_LEN: usize = 64;
-    let max_start = bytes.len() - WIN_LEN;
-    for i in 0..WINDOWS {
-        let start = (i * max_start) / (WINDOWS - 1);
-        bytes[start..start + WIN_LEN].hash(h);
-    }
+    lanes.hash(h);
+    tail.hash(h);
 }
 
 fn hash_creative_layer<H: Hasher>(layer: &CreativeLayer, h: &mut H) {
@@ -474,15 +474,13 @@ pub fn hash_creative_state<H: Hasher>(recipe: &DevelopRecipe, h: &mut H) {
 pub struct SpatialPassUniform {
     pub header: [u32; 4],
     pub dims: [u32; 4],
-    pub pyr_dims_0: [f32; 4],
-    pub pyr_dims_a: [f32; 4],
-    pub pyr_dims_b: [f32; 4],
     pub crop_rect: [f32; 4],
     pub blend_if: [f32; 4],
     pub mask_ops: [u32; 4],
     pub luma_masks: [[f32; 4]; MAX_MASKS_PER_LAYER],
     pub p0: [f32; 4],
     pub p1: [f32; 4],
+    pub p2: [f32; 4],
 }
 
 #[repr(C)]
@@ -507,6 +505,8 @@ pub struct CreativeTexPassGpu {
     pub xf_b: [u32; 4],
     pub meta: [u32; 4],
     pub params: [f32; 4],
+    pub tone: [f32; 4],
+    pub tiling: [u32; 4],
 }
 
 #[repr(C)]
@@ -519,9 +519,9 @@ pub struct CreativeStackBuffer {
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<SpatialPassUniform>() == 224);
+    assert!(std::mem::size_of::<SpatialPassUniform>() == 192);
     assert!(std::mem::size_of::<CreativeLayerGpu>() == 208);
-    assert!(std::mem::size_of::<CreativeTexPassGpu>() == 64);
+    assert!(std::mem::size_of::<CreativeTexPassGpu>() == 96);
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -558,7 +558,8 @@ struct SpatialBindGroupCache {
     key: (u64, bool, bool),
     extract_dev: Option<wgpu::BindGroup>,
     extract_opt_a: Option<wgpu::BindGroup>,
-    downsample: Option<[wgpu::BindGroup; 4]>,
+    /// Pyramid level `i` as the source of the pass writing level `i + 1` or `i - 1`.
+    levels: Option<[wgpu::BindGroup; SPATIAL_PYRAMID_LEVELS]>,
     apply_dev: wgpu::BindGroup,
     apply_opt_a: Option<wgpu::BindGroup>,
 }
@@ -599,56 +600,18 @@ impl HdrTarget {
 }
 
 struct SpatialPyramidGpu {
-    levels: [HdrTarget; 5],
+    spec: SpatialPyramidSpec,
+    levels: [HdrTarget; SPATIAL_PYRAMID_LEVELS],
 }
 
 impl SpatialPyramidGpu {
-    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let (w0, h0) = spatial_pyramid_dims(width, height);
-        let w1 = w0.div_ceil(2).max(1);
-        let h1 = h0.div_ceil(2).max(1);
-        let w2 = w1.div_ceil(2).max(1);
-        let h2 = h1.div_ceil(2).max(1);
-        let w3 = w2.div_ceil(2).max(1);
-        let h3 = h2.div_ceil(2).max(1);
-        let w4 = w3.div_ceil(2).max(1);
-        let h4 = h3.div_ceil(2).max(1);
+    fn new(device: &wgpu::Device, spec: SpatialPyramidSpec) -> Self {
         Self {
-            levels: [
-                HdrTarget::new(device, "creative pyr0", w0, h0),
-                HdrTarget::new(device, "creative pyr1", w1, h1),
-                HdrTarget::new(device, "creative pyr2", w2, h2),
-                HdrTarget::new(device, "creative pyr3", w3, h3),
-                HdrTarget::new(device, "creative pyr4", w4, h4),
-            ],
+            spec,
+            levels: spec
+                .dims
+                .map(|[w, h]| HdrTarget::new(device, "creative pyramid level", w, h)),
         }
-    }
-
-    fn dims_0(&self) -> [f32; 4] {
-        [
-            self.levels[0].width as f32,
-            self.levels[0].height as f32,
-            0.0,
-            0.0,
-        ]
-    }
-
-    fn dims_a(&self) -> [f32; 4] {
-        [
-            self.levels[1].width as f32,
-            self.levels[1].height as f32,
-            self.levels[2].width as f32,
-            self.levels[2].height as f32,
-        ]
-    }
-
-    fn dims_b(&self) -> [f32; 4] {
-        [
-            self.levels[3].width as f32,
-            self.levels[3].height as f32,
-            self.levels[4].width as f32,
-            self.levels[4].height as f32,
-        ]
     }
 }
 
@@ -660,6 +623,8 @@ pub(crate) struct CreativeGpuState {
     hdr_bind_group: Option<wgpu::BindGroup>,
     hdr_bind_group_key: Option<(u64, u64)>, // (photo_gen, adj_mask_atlas_gen)
     developed_hdr: Option<HdrTarget>,
+    #[cfg(test)]
+    pub(crate) pass_runs: [u32; 2],
     developed_hdr_clobbered: bool,
     hdr_alloc_gen: u64,
     hdr_cache_key: Option<u64>,
@@ -669,6 +634,7 @@ pub(crate) struct CreativeGpuState {
     spatial_bgl_b: wgpu::BindGroupLayout,
     extract_pipeline: wgpu::RenderPipeline,
     downsample_pipeline: wgpu::RenderPipeline,
+    upsample_pipeline: wgpu::RenderPipeline,
     apply_optics_pipeline: wgpu::RenderPipeline,
     spatial_uniform_buffer: wgpu::Buffer,
     spatial_stride: u32,
@@ -690,10 +656,9 @@ pub(crate) struct CreativeGpuState {
 
     // Shared Creative Textures & Atlases
     repeat_sampler: wgpu::Sampler,
-    creative_tex_array: wgpu::Texture,
-    creative_tex_array_view: wgpu::TextureView,
-    user_tex_slots: [Option<String>; USER_TEX_SLOTS],
-    user_tex_next_slot: usize,
+    creative_tex_dummy_view: wgpu::TextureView,
+    /// Mipmapped tiles used by the current stack; `None` until a texture layer needs one.
+    creative_tiles: Option<TileArray>,
     _creative_mask_dummy_tex: wgpu::Texture,
     creative_mask_dummy_view: wgpu::TextureView,
     creative_mask_atlas: Option<(wgpu::Texture, wgpu::TextureView, u32)>,
@@ -788,7 +753,13 @@ impl CreativeGpuState {
                     },
                     count: None,
                 },
-                tex2d_entry(1, false),
+                tex2d_entry(1, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
 
@@ -841,7 +812,10 @@ impl CreativeGpuState {
             immediate_size: 0,
         });
 
-        let make_spatial_pipe = |label: &str, layout: &wgpu::PipelineLayout, fs_entry: &str| {
+        let make_spatial_pipe = |label: &str,
+                                 layout: &wgpu::PipelineLayout,
+                                 fs_entry: &str,
+                                 blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -857,7 +831,7 @@ impl CreativeGpuState {
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: HDR_FORMAT,
-                        blend: None,
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -876,13 +850,34 @@ impl CreativeGpuState {
             "creative extract bright",
             &spatial_layout_a,
             "fs_extract_bright",
+            None,
         );
-        let downsample_pipeline =
-            make_spatial_pipe("creative downsample", &spatial_layout_a, "fs_downsample");
+        let downsample_pipeline = make_spatial_pipe(
+            "creative downsample",
+            &spatial_layout_a,
+            "fs_downsample",
+            None,
+        );
+        // Accumulates glow in place: `level = level * weight (blend constant) + coarser levels`.
+        let accumulate = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::Constant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let upsample_pipeline = make_spatial_pipe(
+            "creative upsample",
+            &spatial_layout_a,
+            "fs_upsample",
+            Some(wgpu::BlendState {
+                color: accumulate,
+                alpha: accumulate,
+            }),
+        );
         let apply_optics_pipeline = make_spatial_pipe(
             "creative apply optics",
             &spatial_layout_b,
             "fs_apply_optics",
+            None,
         );
 
         // Pass 3 (`shaders/creative_compose.wgsl`)
@@ -943,7 +938,7 @@ impl CreativeGpuState {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D3,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -987,38 +982,8 @@ impl CreativeGpuState {
             ..Default::default()
         });
 
-        // 512x512 R8Unorm texture_2d_array for 14 built-in + 6 proc:* + 4 user:* seamless tiles
-        let creative_tex_array = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("darkrune creative textures 512x512x24 r8unorm"),
-            size: wgpu::Extent3d {
-                width: BUILTIN_TEXTURE_SIZE,
-                height: BUILTIN_TEXTURE_SIZE,
-                depth_or_array_layers: TOTAL_TEX_ARRAY_LAYERS,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let creative_tex_array_view =
-            creative_tex_array.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                ..Default::default()
-            });
-
-        // Populate all 14 built-in + 6 procedural seamless tiles lazily once on creation
-        let bank = TextureBank::global();
-        for (idx, spec) in BUILTIN_TEXTURE_SPECS
-            .iter()
-            .chain(PROCEDURAL_TEXTURE_SPECS.iter())
-            .enumerate()
-        {
-            if let Some(tile) = bank.resolve(spec.id) {
-                upload_r8_tile_to_array(queue, &creative_tex_array, idx as u32, &tile);
-            }
-        }
+        // Bound while no texture layer is active, so tiles cost no VRAM until they are used.
+        let creative_tex_dummy_view = create_tile_texture(device, 1, 1, 1).1;
 
         // 1x1x1 dummy Rgba16Float D2Array used when no creative layer has spatial masks (0 B idle VRAM).
         // The real compact 512x512xN Rgba16Float array (N = active spatial layers only, 2 MiB/slice vs
@@ -1054,13 +1019,15 @@ impl CreativeGpuState {
             },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D3,
+            dimension: wgpu::TextureDimension::D2,
             format: HDR_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let creative_lut_view =
-            creative_lut_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let creative_lut_view = creative_lut_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         let identity_lut = ProfileLut3D::identity(PROFILE_LUT_SIZE);
         for slot in 0..MAX_CREATIVE_LUT_SLOTS {
             write_creative_lut_slot(queue, &creative_lut_tex, slot as u32, &identity_lut);
@@ -1072,6 +1039,8 @@ impl CreativeGpuState {
             hdr_bind_group: None,
             hdr_bind_group_key: None,
             developed_hdr: None,
+            #[cfg(test)]
+            pass_runs: [0, 0],
             developed_hdr_clobbered: false,
             hdr_alloc_gen: 0,
             hdr_cache_key: None,
@@ -1079,6 +1048,7 @@ impl CreativeGpuState {
             spatial_bgl_b,
             extract_pipeline,
             downsample_pipeline,
+            upsample_pipeline,
             apply_optics_pipeline,
             spatial_uniform_buffer,
             spatial_stride,
@@ -1096,10 +1066,8 @@ impl CreativeGpuState {
             creative_stack_buffer,
             post_cache_key: None,
             repeat_sampler,
-            creative_tex_array,
-            creative_tex_array_view,
-            user_tex_slots: std::array::from_fn(|_| None),
-            user_tex_next_slot: 0,
+            creative_tex_dummy_view,
+            creative_tiles: None,
             _creative_mask_dummy_tex: creative_mask_dummy_tex,
             creative_mask_dummy_view,
             creative_mask_atlas: None,
@@ -1111,14 +1079,15 @@ impl CreativeGpuState {
         }
     }
 
-    /// Releases offscreen HDR render targets, the 5-level spatial pyramid, and the creative
+    /// Releases offscreen HDR render targets, the spatial pyramid, and the creative
     /// mask atlas when the creative stack is empty/disabled so idle VRAM is returned immediately.
     /// Returns `true` if any offscreen textures were dropped.
     pub(crate) fn release_idle_vram(&mut self) -> bool {
         let had_resources = self.developed_hdr.is_some()
             || self.optics_a.is_some()
             || self.pyramid.is_some()
-            || self.creative_mask_atlas.is_some();
+            || self.creative_mask_atlas.is_some()
+            || self.creative_tiles.is_some();
         if !had_resources {
             return false;
         }
@@ -1128,6 +1097,7 @@ impl CreativeGpuState {
         self.pyramid = None;
         self.spatial_bg_cache = None;
         self.creative_mask_atlas = None;
+        self.creative_tiles = None;
         self.uploaded_creative_masks_hash = None;
         self.creative_mask_meta = [CreativeMaskMeta::default(); MAX_CREATIVE_LAYERS];
         self.hdr_cache_key = None;
@@ -1146,6 +1116,18 @@ impl CreativeGpuState {
             || self.optics_a.is_some()
             || self.pyramid.is_some()
             || self.creative_mask_atlas.is_some()
+            || self.creative_tiles.is_some()
+    }
+
+    /// Texture IDs currently resident on the GPU.
+    #[cfg(test)]
+    pub(crate) fn resident_tiles(&self) -> Vec<&str> {
+        self.creative_tiles
+            .iter()
+            .flat_map(|t| &t.slots)
+            .flatten()
+            .map(|(id, _)| id.as_str())
+            .collect()
     }
 
     fn active_mask_atlas_view(&self) -> &wgpu::TextureView {
@@ -1154,33 +1136,89 @@ impl CreativeGpuState {
             .map_or(&self.creative_mask_dummy_view, |(_, v, _)| v)
     }
 
-    fn resolve_tex_slot(&mut self, queue: &wgpu::Queue, id: &str) -> u32 {
-        let key = id.trim();
-        if key.is_empty() {
-            return NO_TEX_SLOT;
+    /// Uploads the tiles `layers` sample that are not resident yet, reusing slots of tiles no
+    /// longer in use and growing the array only when it is full.
+    fn ensure_tiles_uploaded(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layers: &[CreativeLayer],
+    ) {
+        let mut needed: Vec<String> = layers.iter().flat_map(layer_texture_ids).collect();
+        needed.sort_unstable();
+        needed.dedup();
+        if needed.is_empty() {
+            return;
         }
-        if let Some(pos) = BUILTIN_TEXTURE_SPECS.iter().position(|s| s.id == key) {
-            return pos as u32;
+        if self
+            .creative_tiles
+            .as_ref()
+            .is_none_or(|t| t.slots.len() < needed.len())
+        {
+            let capacity = needed.len().next_power_of_two();
+            let levels = BUILTIN_TEXTURE_SIZE.ilog2() + 1;
+            let (texture, view) =
+                create_tile_texture(device, BUILTIN_TEXTURE_SIZE, capacity as u32, levels);
+            self.creative_tiles = Some(TileArray {
+                texture,
+                view,
+                slots: vec![None; capacity],
+            });
+            self.compose_bind_group = None;
+            self.compose_bg_key = None;
         }
-        if let Some(pos) = PROCEDURAL_TEXTURE_SPECS.iter().position(|s| s.id == key) {
-            return (BUILTIN_TEX_COUNT + pos) as u32;
-        }
-        // Check already-uploaded user texture slots
-        for (i, slot) in self.user_tex_slots.iter().enumerate() {
-            if slot.as_deref() == Some(key) {
-                return (BUILTIN_TEX_COUNT + PROC_TEX_COUNT + i) as u32;
+        let Some(tiles) = self.creative_tiles.as_mut() else {
+            return;
+        };
+        for id in &needed {
+            if tiles.slot(id).is_some() {
+                continue;
+            }
+            let free = tiles.slots.iter().position(|s| {
+                s.as_ref()
+                    .is_none_or(|(resident, _)| needed.binary_search(resident).is_err())
+            });
+            if let (Some(slot), Some(tex)) = (free, TextureBank::global().resolve_mipped(id)) {
+                upload_mipped_tile(queue, &tiles.texture, slot as u32, &tex);
+                tiles.slots[slot] = Some((id.clone(), tex));
             }
         }
-        // Resolve user texture from TextureBank::global() and upload into a dynamic slot
-        let Some(tile) = TextureBank::global().resolve(key) else {
-            return NO_TEX_SLOT;
-        };
-        let slot_idx = self.user_tex_next_slot % USER_TEX_SLOTS;
-        self.user_tex_next_slot = (slot_idx + 1) % USER_TEX_SLOTS;
-        let array_layer = (BUILTIN_TEX_COUNT + PROC_TEX_COUNT + slot_idx) as u32;
-        upload_r8_tile_to_array(queue, &self.creative_tex_array, array_layer, &tile);
-        self.user_tex_slots[slot_idx] = Some(key.to_owned());
-        array_layer
+    }
+
+    /// Packs a texture pass, or an empty one when its texture is missing.
+    fn pack_tex_pass(&self, spec: &TexturePassSpec, pattern: TexturePattern) -> CreativeTexPassGpu {
+        let resident = self
+            .creative_tiles
+            .as_ref()
+            .and_then(|t| t.slot(&spec.texture_id));
+        let (slot, tone) = resident.map_or((NO_TEX_SLOT, [0.0; 4]), |(slot, tex)| {
+            let correlation = tex.patch_correlation(pattern.tiling);
+            (slot, [tex.mean, tex.gain, correlation, pattern.lod_base])
+        });
+        let xf = pattern.xf;
+        CreativeTexPassGpu {
+            xf_a: [xf.offset[0], xf.offset[1], xf.scale, xf.angle_rad],
+            xf_b: [
+                u32::from(xf.rot_90),
+                u32::from(xf.flip_x),
+                u32::from(xf.flip_y),
+                u32::from(spec.flip_x),
+            ],
+            meta: [
+                u32::from(spec.flip_y),
+                slot,
+                spec.blend_mode.to_uniform_u32(),
+                u32::from(spec.invert),
+            ],
+            params: [
+                spec.opacity,
+                spec.fill_opacity,
+                spec.contrast,
+                spec.exposure_bias,
+            ],
+            tone,
+            tiling: [pattern.tiling.to_uniform_u32(), pattern.seed, 0, 0],
+        }
     }
 
     fn ensure_creative_masks_uploaded(
@@ -1499,12 +1537,13 @@ impl CreativeGpuState {
                     self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
                 }
                 if need_pyramid {
-                    let (want_pw, want_ph) = spatial_pyramid_dims(hdr_w, hdr_h);
-                    let need_pyr_alloc = self.pyramid.as_ref().is_none_or(|p| {
-                        p.levels[0].width != want_pw || p.levels[0].height != want_ph
-                    });
-                    if need_pyr_alloc {
-                        self.pyramid = Some(SpatialPyramidGpu::new(device, hdr_w, hdr_h));
+                    let spec = SpatialPyramidSpec::new(
+                        hdr_w,
+                        hdr_h,
+                        photo_long_in_hdr_px(image_size, base_uniforms, hdr_w),
+                    );
+                    if self.pyramid.as_ref().is_none_or(|p| p.spec != spec) {
+                        self.pyramid = Some(SpatialPyramidGpu::new(device, spec));
                         self.spatial_bg_cache = None;
                         self.hdr_alloc_gen = self.hdr_alloc_gen.wrapping_add(1);
                     }
@@ -1520,13 +1559,7 @@ impl CreativeGpuState {
                 let mut cur_src = ActiveHdrSource::DevelopedHdr;
                 let mut clobbers_dev_hdr = false;
 
-                let (pyr_dims_0, pyr_dims_a, pyr_dims_b) = self
-                    .pyramid
-                    .as_ref()
-                    .map(|p| (p.dims_0(), p.dims_a(), p.dims_b()))
-                    .unwrap_or(([1.0, 1.0, 0.0, 0.0], [1.0; 4], [1.0; 4]));
-                let pyr0_w = self.pyramid.as_ref().map_or(1, |p| p.levels[0].width);
-                let pyr0_h = self.pyramid.as_ref().map_or(1, |p| p.levels[0].height);
+                let pyr_spec = self.pyramid.as_ref().map(|p| p.spec);
 
                 for &layer_idx in &pre_indices {
                     let layer = &sanitized[layer_idx];
@@ -1546,7 +1579,46 @@ impl CreativeGpuState {
                     let bif = layer.blend_if_underlying.unwrap_or_default();
                     let blend_if_vec = [bif.black_lo, bif.black_hi, bif.white_lo, bif.white_hi];
 
-                    match &layer.kind {
+                    let blank = SpatialPassUniform {
+                        crop_rect,
+                        ..SpatialPassUniform::zeroed()
+                    };
+                    let apply_base = SpatialPassUniform {
+                        header: [0, base_mask_flags, mask_meta.mask_slice, 0],
+                        dims: [hdr_w, hdr_h, 0, 0],
+                        blend_if: blend_if_vec,
+                        mask_ops: mask_meta.mask_ops,
+                        luma_masks: mask_meta.luma_masks,
+                        ..blank
+                    };
+                    let level_dims = |level: usize| {
+                        let [w, h] = pyr_spec.map_or([1, 1], |s| s.dims[level]);
+                        [w, h, 0, 0]
+                    };
+                    // Level 0 + downsample chain; `extract` holds the bright-pass uniforms.
+                    let mut build_pyramid = |extract: SpatialPassUniform, levels: usize| {
+                        encoded_ops.push(SpatialOp::Extract {
+                            src: cur_src,
+                            step: uniform_steps.len() as u32,
+                        });
+                        uniform_steps.push(SpatialPassUniform {
+                            dims: level_dims(0),
+                            ..extract
+                        });
+                        for level in 1..levels {
+                            encoded_ops.push(SpatialOp::Downsample {
+                                dst_level: level,
+                                step: uniform_steps.len() as u32,
+                            });
+                            uniform_steps.push(SpatialPassUniform {
+                                dims: level_dims(level),
+                                ..blank
+                            });
+                        }
+                    };
+
+                    // `glow = (radius, uniforms shared by the bright pass and the apply pass)`
+                    let glow = match &layer.kind {
                         CreativeLayerKind::Halation {
                             amount,
                             threshold,
@@ -1555,59 +1627,14 @@ impl CreativeGpuState {
                             red_shift,
                             tint,
                         } => {
-                            let step = uniform_steps.len() as u32;
-                            uniform_steps.push(SpatialPassUniform {
-                                header: [0, 0, 0, 0],
-                                dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
-                                pyr_dims_0,
-                                pyr_dims_a,
-                                pyr_dims_b,
-                                crop_rect,
-                                blend_if: [0.0; 4],
-                                mask_ops: [0; 4],
-                                luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
-                                p0: [*threshold, *red_shift, 0.0, 0.0],
-                                p1: [0.0; 4],
-                            });
-                            encoded_ops.push(SpatialOp::Extract { src: cur_src, step });
-
-                            for mip in 1..5usize {
-                                let step = uniform_steps.len() as u32;
-                                uniform_steps.push(SpatialPassUniform {
-                                    header: [2, if mip == 1 { 1 } else { 0 }, 0, 0],
-                                    dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
-                                    pyr_dims_0,
-                                    pyr_dims_a,
-                                    pyr_dims_b,
-                                    crop_rect,
-                                    blend_if: [0.0; 4],
-                                    mask_ops: [0; 4],
-                                    luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
-                                    p0: [0.0; 4],
-                                    p1: [0.0; 4],
-                                });
-                                encoded_ops.push(SpatialOp::Downsample { dst_mip: mip, step });
-                            }
-
-                            let step = uniform_steps.len() as u32;
-                            uniform_steps.push(SpatialPassUniform {
-                                header: [3, base_mask_flags, mask_meta.mask_slice, 0],
-                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
-                                pyr_dims_0,
-                                pyr_dims_a,
-                                pyr_dims_b,
-                                crop_rect,
-                                blend_if: blend_if_vec,
-                                mask_ops: mask_meta.mask_ops,
-                                luma_masks: mask_meta.luma_masks,
-                                p0: [*amount, layer.opacity, *radius, *scatter],
-                                p1: [tint[0], tint[1], tint[2], 0.0],
-                            });
-                            encoded_ops.push(SpatialOp::Apply {
-                                src: cur_src,
-                                dst,
-                                step,
-                            });
+                            let gain = *amount * layer.opacity * (0.65 + 0.7 * scatter);
+                            let [r, g, b] = halation_extract_tint(*red_shift);
+                            Some((
+                                *radius,
+                                [threshold.max(0.1), HALATION_KNEE, 0.0, 0.0],
+                                [r, g, b, 0.0],
+                                [tint[0] * gain, tint[1] * gain, tint[2] * gain, 0.0],
+                            ))
                         }
                         CreativeLayerKind::Bloom {
                             amount,
@@ -1616,154 +1643,113 @@ impl CreativeGpuState {
                             warmth,
                             contrast_preserve,
                         } => {
-                            let step = uniform_steps.len() as u32;
-                            uniform_steps.push(SpatialPassUniform {
-                                header: [1, 0, 0, 0],
-                                dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
-                                pyr_dims_0,
-                                pyr_dims_a,
-                                pyr_dims_b,
-                                crop_rect,
-                                blend_if: [0.0; 4],
-                                mask_ops: [0; 4],
-                                luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
-                                p0: [*threshold, 0.0, 0.0, 0.0],
-                                p1: [0.0; 4],
+                            let gain = *amount * layer.opacity * 0.6;
+                            let (warm, cool) = (warmth.max(0.0), (-warmth).max(0.0));
+                            Some((
+                                *radius,
+                                [threshold.max(0.05), BLOOM_KNEE, *contrast_preserve, 0.0],
+                                [1.0, 1.0, 1.0, 0.0],
+                                [
+                                    gain * (1.0 + warm * 0.22 - cool * 0.12),
+                                    gain * (1.0 + warmth * 0.04),
+                                    gain * (1.0 - warm * 0.16 + cool * 0.22),
+                                    0.0,
+                                ],
+                            ))
+                        }
+                        _ => None,
+                    };
+                    let apply = if let Some((radius, p0, p1, p2)) = glow {
+                        let extract = SpatialPassUniform { p0, p1, ..blank };
+                        build_pyramid(extract, SPATIAL_PYRAMID_LEVELS);
+                        let weights = spatial_glow_level_weights(radius);
+                        for level in (0..SPATIAL_PYRAMID_LEVELS - 1).rev() {
+                            // The coarsest level enters scaled; finer ones arrive accumulated.
+                            let coarsest = level + 2 == SPATIAL_PYRAMID_LEVELS;
+                            let scale = if coarsest { weights[level + 1] } else { 1.0 };
+                            encoded_ops.push(SpatialOp::Upsample {
+                                dst_level: level,
+                                weight: weights[level],
+                                step: uniform_steps.len() as u32,
                             });
-                            encoded_ops.push(SpatialOp::Extract { src: cur_src, step });
-
-                            for mip in 1..5usize {
-                                let step = uniform_steps.len() as u32;
-                                uniform_steps.push(SpatialPassUniform {
-                                    header: [2, if mip == 1 { 1 } else { 0 }, 0, 0],
-                                    dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
-                                    pyr_dims_0,
-                                    pyr_dims_a,
-                                    pyr_dims_b,
-                                    crop_rect,
-                                    blend_if: [0.0; 4],
-                                    mask_ops: [0; 4],
-                                    luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
-                                    p0: [0.0; 4],
-                                    p1: [0.0; 4],
-                                });
-                                encoded_ops.push(SpatialOp::Downsample { dst_mip: mip, step });
+                            uniform_steps.push(SpatialPassUniform {
+                                dims: level_dims(level),
+                                p0: [scale, 0.0, 0.0, 0.0],
+                                ..blank
+                            });
+                        }
+                        SpatialPassUniform {
+                            header: [3, base_mask_flags, mask_meta.mask_slice, 0],
+                            p0,
+                            p1,
+                            p2,
+                            ..apply_base
+                        }
+                    } else {
+                        match &layer.kind {
+                            CreativeLayerKind::LensBlur {
+                                amount,
+                                focus_center,
+                                focus_radius,
+                                feather,
+                                tilt_deg,
+                                linear_band,
+                            } => {
+                                let copy = SpatialPassUniform {
+                                    header: [1, 0, 0, 0],
+                                    ..blank
+                                };
+                                build_pyramid(copy, LENS_BLUR_LEVELS);
+                                let (sin, cos) = tilt_deg.to_radians().sin_cos();
+                                let flags = base_mask_flags | u32::from(*linear_band);
+                                let max_sigma = *amount * layer.opacity * LENS_BLUR_MAX_SIGMA;
+                                let texel_ref = pyr_spec.map_or(1.0, |s| s.texel_ref);
+                                SpatialPassUniform {
+                                    header: [5, flags, mask_meta.mask_slice, 0],
+                                    p0: [
+                                        max_sigma,
+                                        focus_center[0],
+                                        focus_center[1],
+                                        *focus_radius,
+                                    ],
+                                    p1: [feather.max(0.02), sin, cos, texel_ref],
+                                    ..apply_base
+                                }
                             }
-
-                            let step = uniform_steps.len() as u32;
-                            uniform_steps.push(SpatialPassUniform {
-                                header: [4, base_mask_flags, mask_meta.mask_slice, 0],
-                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
-                                pyr_dims_0,
-                                pyr_dims_a,
-                                pyr_dims_b,
-                                crop_rect,
-                                blend_if: blend_if_vec,
-                                mask_ops: mask_meta.mask_ops,
-                                luma_masks: mask_meta.luma_masks,
-                                p0: [*amount, layer.opacity, *radius, *warmth],
-                                p1: [*contrast_preserve, 0.0, 0.0, 0.0],
-                            });
-                            encoded_ops.push(SpatialOp::Apply {
-                                src: cur_src,
-                                dst,
-                                step,
-                            });
-                        }
-                        CreativeLayerKind::LensBlur {
-                            amount,
-                            focus_center,
-                            focus_radius,
-                            feather,
-                            tilt_deg,
-                            linear_band,
-                        } => {
-                            let step = uniform_steps.len() as u32;
-                            uniform_steps.push(SpatialPassUniform {
-                                header: [7, 0, 0, 0],
-                                dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
-                                pyr_dims_0,
-                                pyr_dims_a,
-                                pyr_dims_b,
-                                crop_rect,
-                                blend_if: [0.0; 4],
-                                mask_ops: [0; 4],
-                                luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
-                                p0: [0.0; 4],
-                                p1: [0.0; 4],
-                            });
-                            encoded_ops.push(SpatialOp::Extract { src: cur_src, step });
-
-                            for mip in 1..5usize {
-                                let step = uniform_steps.len() as u32;
-                                uniform_steps.push(SpatialPassUniform {
-                                    header: [2, 0, 0, 0],
-                                    dims: [pyr0_w, pyr0_h, hdr_w, hdr_h],
-                                    pyr_dims_0,
-                                    pyr_dims_a,
-                                    pyr_dims_b,
-                                    crop_rect,
-                                    blend_if: [0.0; 4],
-                                    mask_ops: [0; 4],
-                                    luma_masks: [[0.0; 4]; MAX_MASKS_PER_LAYER],
-                                    p0: [0.0; 4],
-                                    p1: [0.0; 4],
-                                });
-                                encoded_ops.push(SpatialOp::Downsample { dst_mip: mip, step });
+                            CreativeLayerKind::ChromaticDispersion {
+                                amount,
+                                radial_falloff,
+                                angle_deg,
+                                cyan_red_balance,
+                            } => {
+                                let dir = dispersion_fixed_dir(
+                                    *angle_deg,
+                                    hdr_w as f32 * crop_rect[2],
+                                    hdr_h as f32 * crop_rect[3],
+                                );
+                                let flags = base_mask_flags | u32::from(dir.is_some());
+                                let [dir_x, dir_y] = dir.unwrap_or_default();
+                                SpatialPassUniform {
+                                    header: [6, flags, mask_meta.mask_slice, 0],
+                                    p0: [
+                                        *amount * 0.012 * layer.opacity,
+                                        *radial_falloff,
+                                        1.0 + cyan_red_balance * 0.4,
+                                        1.0 - cyan_red_balance * 0.4,
+                                    ],
+                                    p1: [dir_x, dir_y, 0.0, 0.0],
+                                    ..apply_base
+                                }
                             }
-
-                            let (sa, ca) = tilt_deg.to_radians().sin_cos();
-                            let flags = base_mask_flags | u32::from(*linear_band);
-                            let step = uniform_steps.len() as u32;
-                            uniform_steps.push(SpatialPassUniform {
-                                header: [5, flags, mask_meta.mask_slice, 0],
-                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
-                                pyr_dims_0,
-                                pyr_dims_a,
-                                pyr_dims_b,
-                                crop_rect,
-                                blend_if: blend_if_vec,
-                                mask_ops: mask_meta.mask_ops,
-                                luma_masks: mask_meta.luma_masks,
-                                p0: [*amount, layer.opacity, focus_center[0], focus_center[1]],
-                                p1: [*focus_radius, *feather, sa, ca],
-                            });
-                            encoded_ops.push(SpatialOp::Apply {
-                                src: cur_src,
-                                dst,
-                                step,
-                            });
+                            _ => continue,
                         }
-                        CreativeLayerKind::ChromaticDispersion {
-                            amount,
-                            radial_falloff,
-                            angle_deg,
-                            cyan_red_balance,
-                        } => {
-                            let (sa, ca) = angle_deg.to_radians().sin_cos();
-                            let use_angle = if angle_deg.abs() > 1e-4 { 1.0 } else { 0.0 };
-                            let step = uniform_steps.len() as u32;
-                            uniform_steps.push(SpatialPassUniform {
-                                header: [6, base_mask_flags, mask_meta.mask_slice, 0],
-                                dims: [hdr_w, hdr_h, hdr_w, hdr_h],
-                                pyr_dims_0,
-                                pyr_dims_a,
-                                pyr_dims_b,
-                                crop_rect,
-                                blend_if: blend_if_vec,
-                                mask_ops: mask_meta.mask_ops,
-                                luma_masks: mask_meta.luma_masks,
-                                p0: [*amount, layer.opacity, *radial_falloff, use_angle],
-                                p1: [sa, ca, *cyan_red_balance, 0.0],
-                            });
-                            encoded_ops.push(SpatialOp::Apply {
-                                src: cur_src,
-                                dst,
-                                step,
-                            });
-                        }
-                        _ => continue,
-                    }
+                    };
+                    encoded_ops.push(SpatialOp::Apply {
+                        src: cur_src,
+                        dst,
+                        step: uniform_steps.len() as u32,
+                    });
+                    uniform_steps.push(apply);
 
                     cur_src = dst;
                 }
@@ -1814,6 +1800,7 @@ impl CreativeGpuState {
         };
 
         if self.post_cache_key != Some(post_key) {
+            self.ensure_tiles_uploaded(device, queue, &sanitized);
             let stack_buf = self.build_creative_stack_buffer(
                 queue,
                 hdr_w,
@@ -1834,6 +1821,11 @@ impl CreativeGpuState {
         // Phase B: Encode Pass 1 & Pass 2 render passes on `encoder` using
         // cached bind groups (zero per-frame bind-group churn).
         // ════════════════════════════════════════════════════════════════════
+        #[cfg(test)]
+        {
+            self.pass_runs[0] += u32::from(need_pass1);
+            self.pass_runs[1] += u32::from(need_pass2);
+        }
         if need_pass1 {
             let dev_hdr = self.developed_hdr.as_ref().unwrap();
             let hdr_bg = self.hdr_bind_group.as_ref().unwrap();
@@ -1880,15 +1872,39 @@ impl CreativeGpuState {
                         pass.set_bind_group(0, bg, &[step * self.spatial_stride]);
                         pass.draw(0..3, 0..1);
                     }
-                    SpatialOp::Downsample { dst_mip, step } => {
+                    SpatialOp::Downsample { dst_level, step } => {
                         let pyr = self.pyramid.as_ref().unwrap();
-                        let bg = &cache.downsample.as_ref().unwrap()[dst_mip - 1];
+                        let bg = &cache.levels.as_ref().unwrap()[dst_level - 1];
                         let mut pass = begin_hdr_pass(
                             encoder,
                             "creative downsample",
-                            &pyr.levels[dst_mip].view,
+                            &pyr.levels[dst_level].view,
                         );
                         pass.set_pipeline(&self.downsample_pipeline);
+                        pass.set_bind_group(0, bg, &[step * self.spatial_stride]);
+                        pass.draw(0..3, 0..1);
+                    }
+                    SpatialOp::Upsample {
+                        dst_level,
+                        weight,
+                        step,
+                    } => {
+                        let pyr = self.pyramid.as_ref().unwrap();
+                        let bg = &cache.levels.as_ref().unwrap()[dst_level + 1];
+                        let mut pass = begin_hdr_pass_with_load(
+                            encoder,
+                            "creative upsample",
+                            &pyr.levels[dst_level].view,
+                            wgpu::LoadOp::Load,
+                        );
+                        let k = f64::from(weight);
+                        pass.set_pipeline(&self.upsample_pipeline);
+                        pass.set_blend_constant(wgpu::Color {
+                            r: k,
+                            g: k,
+                            b: k,
+                            a: 0.0,
+                        });
                         pass.set_bind_group(0, bg, &[step * self.spatial_stride]);
                         pass.draw(0..3, 0..1);
                     }
@@ -1926,52 +1942,60 @@ impl CreativeGpuState {
                 ActiveHdrSource::DevelopedHdr => &self.developed_hdr.as_ref().unwrap().view,
                 ActiveHdrSource::OpticsA => &self.optics_a.as_ref().unwrap().view,
             };
-            self.compose_bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("darkrune creative compose bg"),
-                layout: &self.compose_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: viewport_uniform_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(photo_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(linear_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&self.repeat_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(hdr_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&self.creative_tex_array_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(self.active_mask_atlas_view()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(&self.creative_lut_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::TextureView(adj_mask_atlas_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: self.creative_stack_buffer.as_entire_binding(),
-                    },
-                ],
-            }));
+            self.compose_bind_group = Some(
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("darkrune creative compose bg"),
+                    layout: &self.compose_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: viewport_uniform_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(photo_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(linear_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.repeat_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(hdr_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(
+                                self.creative_tiles
+                                    .as_ref()
+                                    .map_or(&self.creative_tex_dummy_view, |t| &t.view),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(
+                                self.active_mask_atlas_view(),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: wgpu::BindingResource::TextureView(&self.creative_lut_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(adj_mask_atlas_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: self.creative_stack_buffer.as_entire_binding(),
+                        },
+                    ],
+                }),
+            );
             self.compose_bg_key = Some(want_bg_key);
         }
     }
@@ -2013,6 +2037,10 @@ impl CreativeGpuState {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(view),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(linear_sampler),
+                    },
                 ],
             })
         };
@@ -2021,11 +2049,10 @@ impl CreativeGpuState {
         let opt_a_view = self.optics_a.as_ref().map(|t| &t.view);
         let mask_atlas_view = self.active_mask_atlas_view();
 
-        let (extract_dev, extract_opt_a, downsample) = if let Some(ref pyr) = self.pyramid {
+        let (extract_dev, extract_opt_a, levels) = if let Some(ref pyr) = self.pyramid {
             let ex_dev = Some(make_bgl_a("creative extract dev bg", dev_view));
             let ex_opt = opt_a_view.map(|v| make_bgl_a("creative extract opt_a bg", v));
-            let ds =
-                std::array::from_fn(|i| make_bgl_a("creative downsample bg", &pyr.levels[i].view));
+            let ds = std::array::from_fn(|i| make_bgl_a("creative level bg", &pyr.levels[i].view));
             (ex_dev, ex_opt, Some(ds))
         } else {
             (None, None, None)
@@ -2096,7 +2123,7 @@ impl CreativeGpuState {
             key: want_key,
             extract_dev,
             extract_opt_a,
-            downsample,
+            levels,
             apply_dev,
             apply_opt_a,
         });
@@ -2235,116 +2262,31 @@ impl CreativeGpuState {
                     if *orthogonal_weave {
                         gpu_layer.header[3] |= 1 << 6;
                     }
-                    let g_slot = if *grain_opacity > 1e-4 {
-                        self.resolve_tex_slot(queue, grain_texture_id)
-                    } else {
-                        NO_TEX_SLOT
-                    };
-                    let h_slot = if *halftone_opacity > 1e-4 {
-                        self.resolve_tex_slot(queue, halftone_texture_id)
-                    } else {
-                        NO_TEX_SLOT
-                    };
-                    let p_slot = if *paper_opacity > 1e-4 {
-                        self.resolve_tex_slot(queue, paper_texture_id)
-                    } else {
-                        NO_TEX_SLOT
-                    };
-                    let p_mean = if *paper_opacity > 1e-4 {
-                        TextureBank::global()
-                            .resolve(paper_texture_id)
-                            .map(|t| t.mean_u8() * (1.0 / 255.0))
-                            .unwrap_or(0.5)
-                    } else {
-                        0.5
-                    };
-                    gpu_layer.p0 = [*grain_opacity, *halftone_opacity, *paper_opacity, p_mean];
-
+                    gpu_layer.p0 = [*grain_opacity, *halftone_opacity, *paper_opacity, 0.0];
                     let pass_base = out_idx * MAX_TEXTURE_PASSES;
-                    let g_xf = derive_pass_uv_transform(
-                        look_seed,
-                        layer.seed,
-                        0,
-                        *scale * 1.6,
-                        0.0,
-                        true,
-                        false,
-                    );
-                    let h_xf = derive_pass_uv_transform(
-                        look_seed,
-                        layer.seed,
-                        1,
-                        *scale * 1.25,
-                        0.0,
-                        true,
-                        false,
-                    );
-                    let p_xf_a = derive_pass_uv_transform(
-                        look_seed,
-                        layer.seed,
-                        2,
-                        *scale,
-                        0.0,
-                        true,
-                        *orthogonal_weave,
-                    );
-                    let p_xf_b = derive_pass_uv_transform(
-                        look_seed,
-                        layer.seed,
-                        3,
-                        *scale * 1.12,
-                        0.0,
-                        true,
-                        *orthogonal_weave,
-                    );
-                    buf.tex_passes[pass_base] = pack_tex_pass(
-                        g_xf,
-                        g_slot,
-                        4,
-                        false,
-                        false,
-                        false,
-                        *grain_opacity,
-                        1.0,
-                        0.0,
-                        0.0,
-                    );
-                    buf.tex_passes[pass_base + 1] = pack_tex_pass(
-                        h_xf,
-                        h_slot,
-                        4,
-                        false,
-                        false,
-                        false,
-                        *halftone_opacity,
-                        1.0,
-                        0.0,
-                        0.0,
-                    );
-                    buf.tex_passes[pass_base + 2] = pack_tex_pass(
-                        p_xf_a,
-                        p_slot,
-                        4,
-                        false,
-                        false,
-                        false,
-                        *paper_opacity,
-                        1.0,
-                        0.0,
-                        0.0,
-                    );
-                    buf.tex_passes[pass_base + 3] = pack_tex_pass(
-                        p_xf_b,
-                        p_slot,
-                        4,
-                        false,
-                        false,
-                        false,
-                        *paper_opacity,
-                        1.0,
-                        0.0,
-                        0.0,
-                    );
+                    let ids = [
+                        grain_texture_id,
+                        halftone_texture_id,
+                        paper_texture_id,
+                        paper_texture_id,
+                    ];
+                    for (i, id) in ids.into_iter().enumerate() {
+                        let pattern = derive_texture_pattern(
+                            look_seed,
+                            layer.seed,
+                            i as u32,
+                            id,
+                            *scale * SUBSTRATE_PASS_SCALES[i],
+                            0.0,
+                            true,
+                            (i >= 2).then(|| i as u8 - 2),
+                        );
+                        let spec = TexturePassSpec {
+                            texture_id: id.clone(),
+                            ..TexturePassSpec::default()
+                        };
+                        buf.tex_passes[pass_base + i] = self.pack_tex_pass(&spec, pattern);
+                    }
                 }
                 CreativeLayerKind::TextureStack {
                     texture_id,
@@ -2358,7 +2300,8 @@ impl CreativeGpuState {
                     tint_strength,
                 } => {
                     gpu_layer.header[0] = 12;
-                    gpu_layer.p0 = [tint[0], tint[1], tint[2], *tint_strength];
+                    let tint_mul = texture_tint_multiplier(*tint, *tint_strength);
+                    gpu_layer.p0 = [tint_mul[0], tint_mul[1], tint_mul[2], 0.0];
                     let passes = resolve_texture_stack_passes(
                         texture_id,
                         secondary_texture_id.as_deref(),
@@ -2367,35 +2310,26 @@ impl CreativeGpuState {
                         *scale,
                         *contrast,
                         layer.fill_opacity,
+                        layer.blend_mode,
                     );
                     let pass_base = out_idx * MAX_TEXTURE_PASSES;
                     let mut valid_passes = 0usize;
                     for (pi, spec) in passes.into_iter().take(MAX_TEXTURE_PASSES).enumerate() {
-                        let slot = self.resolve_tex_slot(queue, &spec.texture_id);
-                        if slot == NO_TEX_SLOT {
-                            continue;
-                        }
-                        let xf = derive_pass_uv_transform(
+                        let pattern = derive_texture_pattern(
                             look_seed,
                             layer.seed,
                             pi as u32,
+                            &spec.texture_id,
                             spec.scale,
                             spec.rotation_deg,
                             *randomize_passes,
-                            true,
+                            Some(0),
                         );
-                        buf.tex_passes[pass_base + valid_passes] = pack_tex_pass(
-                            xf,
-                            slot,
-                            spec.blend_mode.to_uniform_u32(),
-                            spec.flip_x,
-                            spec.flip_y,
-                            spec.invert,
-                            spec.opacity,
-                            spec.fill_opacity,
-                            spec.contrast,
-                            spec.exposure_bias,
-                        );
+                        let packed = self.pack_tex_pass(&spec, pattern);
+                        if packed.meta[1] == NO_TEX_SLOT {
+                            continue;
+                        }
+                        buf.tex_passes[pass_base + valid_passes] = packed;
                         valid_passes += 1;
                     }
                     if valid_passes == 0 {
@@ -2522,7 +2456,12 @@ enum SpatialOp {
         step: u32,
     },
     Downsample {
-        dst_mip: usize,
+        dst_level: usize,
+        step: u32,
+    },
+    Upsample {
+        dst_level: usize,
+        weight: f32,
         step: u32,
     },
     Apply {
@@ -2532,34 +2471,93 @@ enum SpatialOp {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pack_tex_pass(
-    xf: PassUvTransform,
-    tex_slot: u32,
-    blend_mode: u32,
-    spec_flip_x: bool,
-    spec_flip_y: bool,
-    invert: bool,
-    opacity: f32,
-    fill_opacity: f32,
-    contrast: f32,
-    exposure_bias: f32,
-) -> CreativeTexPassGpu {
-    CreativeTexPassGpu {
-        xf_a: [xf.offset[0], xf.offset[1], xf.scale, xf.angle_rad],
-        xf_b: [
-            u32::from(xf.rot_90),
-            u32::from(xf.flip_x),
-            u32::from(xf.flip_y),
-            u32::from(spec_flip_x),
-        ],
-        meta: [
-            u32::from(spec_flip_y),
-            tex_slot,
-            blend_mode,
-            u32::from(invert),
-        ],
-        params: [opacity, fill_opacity, contrast, exposure_bias],
+/// Mipmapped `R8Unorm` tiles as a texture array, one slot per tile in use.
+struct TileArray {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    slots: Vec<Option<(String, Arc<MippedTexture>)>>,
+}
+
+impl TileArray {
+    fn slot(&self, id: &str) -> Option<(u32, &MippedTexture)> {
+        let id = id.trim();
+        self.slots.iter().enumerate().find_map(|(i, s)| match s {
+            Some((resident, tex)) if resident == id => Some((i as u32, tex.as_ref())),
+            _ => None,
+        })
+    }
+}
+
+fn create_tile_texture(
+    device: &wgpu::Device,
+    size: u32,
+    layers: u32,
+    mip_level_count: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("darkrune creative texture tiles r8unorm"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    (texture, view)
+}
+
+/// Texture IDs a layer samples, trimmed as [`TextureBank`] does.
+fn layer_texture_ids(layer: &CreativeLayer) -> Vec<String> {
+    if !layer.enabled || layer.opacity <= 1e-5 || layer.fill_opacity <= 1e-5 {
+        return Vec::new();
+    }
+    match &layer.kind {
+        CreativeLayerKind::BaseSubstrate {
+            grain_texture_id,
+            grain_opacity,
+            halftone_texture_id,
+            halftone_opacity,
+            paper_texture_id,
+            paper_opacity,
+            ..
+        } => [
+            (grain_texture_id, *grain_opacity),
+            (halftone_texture_id, *halftone_opacity),
+            (paper_texture_id, *paper_opacity),
+        ]
+        .into_iter()
+        .filter(|(_, opacity)| *opacity > 1e-4)
+        .map(|(id, _)| id.trim().to_owned())
+        .collect(),
+        CreativeLayerKind::TextureStack {
+            texture_id,
+            secondary_texture_id,
+            mode,
+            pass_count,
+            ..
+        } => resolve_texture_stack_passes(
+            texture_id,
+            secondary_texture_id.as_deref(),
+            mode,
+            *pass_count,
+            1.0,
+            0.0,
+            1.0,
+            layer.blend_mode,
+        )
+        .into_iter()
+        .map(|p| p.texture_id.trim().to_owned())
+        .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -2582,6 +2580,16 @@ fn begin_hdr_pass<'e>(
     label: &'static str,
     view: &'e wgpu::TextureView,
 ) -> wgpu::RenderPass<'e> {
+    let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+    begin_hdr_pass_with_load(encoder, label, view, clear)
+}
+
+fn begin_hdr_pass_with_load<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &'static str,
+    view: &'e wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> wgpu::RenderPass<'e> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2589,7 +2597,7 @@ fn begin_hdr_pass<'e>(
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                load,
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -2598,6 +2606,21 @@ fn begin_hdr_pass<'e>(
         timestamp_writes: None,
         multiview_mask: None,
     })
+}
+
+/// Long edge of the whole uncropped photo measured in HDR target pixels: the size reference of
+/// the optics pyramid, so a crop (or the crop tool) never resizes a glow relative to the subject.
+fn photo_long_in_hdr_px(image_size: [u32; 2], uniforms: &DevelopUniforms, hdr_w: u32) -> f32 {
+    let swap = (uniforms.geo_xform[1].round() as u32) % 2 == 1;
+    let long = image_size[0].max(image_size[1]).max(1) as f32;
+    let ori_w = image_size[usize::from(swap)].max(1) as f32;
+    let crop_w = if uniforms.overlay_flags[2] > 0.5 {
+        1.0
+    } else {
+        let cx = uniforms.geo_crop[0].clamp(0.0, 0.99);
+        uniforms.geo_crop[2].clamp(0.01, (1.0 - cx).max(0.01))
+    };
+    long * hdr_w as f32 / (ori_w * crop_w).max(1.0)
 }
 
 struct HdrSizingContext {
@@ -2877,56 +2900,37 @@ fn compute_hdr_cache_key(
     h.finish()
 }
 
-fn upload_r8_tile_to_array(
+fn upload_mipped_tile(
     queue: &wgpu::Queue,
-    tex: &wgpu::Texture,
+    texture: &wgpu::Texture,
     array_layer: u32,
-    tile: &TextureTile,
+    tile: &MippedTexture,
 ) {
-    let sz = BUILTIN_TEXTURE_SIZE as usize;
-    let owned;
-    let bytes: &[u8] = if tile.width == BUILTIN_TEXTURE_SIZE
-        && tile.height == BUILTIN_TEXTURE_SIZE
-        && tile.data.len() >= sz * sz
-    {
-        &tile.data[..sz * sz]
-    } else {
-        let mut resampled = vec![128u8; sz * sz];
-        for y in 0..sz {
-            let v = (y as f32 + 0.5) / sz as f32;
-            for x in 0..sz {
-                let u = (x as f32 + 0.5) / sz as f32;
-                let s = sample_tile_repeat_bilinear(tile, u, v);
-                resampled[y * sz + x] = (s * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-        owned = resampled;
-        &owned
-    };
-
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: tex,
-            mip_level: 0,
-            origin: wgpu::Origin3d {
-                x: 0,
-                y: 0,
-                z: array_layer,
+    for (mip_level, level) in tile.levels.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: mip_level as u32,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: array_layer,
+                },
+                aspect: wgpu::TextureAspect::All,
             },
-            aspect: wgpu::TextureAspect::All,
-        },
-        bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(BUILTIN_TEXTURE_SIZE),
-            rows_per_image: Some(BUILTIN_TEXTURE_SIZE),
-        },
-        wgpu::Extent3d {
-            width: BUILTIN_TEXTURE_SIZE,
-            height: BUILTIN_TEXTURE_SIZE,
-            depth_or_array_layers: 1,
-        },
-    );
+            &level.data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(level.width),
+                rows_per_image: Some(level.height),
+            },
+            wgpu::Extent3d {
+                width: level.width,
+                height: level.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
 }
 
 fn write_creative_lut_slot(
@@ -3074,4 +3078,25 @@ fn sample_raster_u8_local(bytes: &[u8], width: u32, height: u32, u: f32, v: f32)
     let a = get(x0, y0) + (get(x1, y0) - get(x0, y0)) * tx;
     let b = get(x0, y1) + (get(x1, y1) - get(x0, y1)) * tx;
     (a + (b - a) * ty).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod mask_fingerprint_tests {
+    use std::hash::{DefaultHasher, Hasher};
+
+    #[test]
+    fn a_one_character_mask_edit_changes_the_fingerprint_wherever_it_is() {
+        let fingerprint = |data: &str| {
+            let mut h = DefaultHasher::new();
+            super::hash_raster_b64(256, 256, data, &mut h);
+            h.finish()
+        };
+        let mask = "A".repeat(87_381);
+        let before = fingerprint(&mask);
+        for at in (0..mask.len()).step_by(997).chain([mask.len() - 1]) {
+            let mut edited = mask.clone();
+            edited.replace_range(at..=at, "B");
+            assert_ne!(fingerprint(&edited), before, "edit at {at} went unseen");
+        }
+    }
 }

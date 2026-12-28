@@ -348,6 +348,7 @@ pub struct TexturePassSpec {
     pub opacity: f32,
     #[serde(default = "default_one")]
     pub fill_opacity: f32,
+    /// Pattern size relative to natural (`0.25..=8.0`); larger is a larger pattern.
     #[serde(default = "default_one")]
     pub scale: f32,
     pub rotation_deg: f32,
@@ -629,6 +630,7 @@ pub enum CreativeLayerKind {
         paper_texture_id: String,
         #[serde(default = "default_base_paper_op")]
         paper_opacity: f32,
+        /// Pattern size relative to natural (`0.25..=8.0`); larger is a larger pattern.
         #[serde(default = "default_one")]
         scale: f32,
         #[serde(default = "default_true")]
@@ -645,6 +647,7 @@ pub enum CreativeLayerKind {
         mode: TextureStackMode,
         #[serde(default = "default_pass_count")]
         pass_count: u8,
+        /// Pattern size relative to natural (`0.25..=8.0`); larger is a larger pattern.
         #[serde(default = "default_one")]
         scale: f32,
         #[serde(default)]
@@ -1197,6 +1200,78 @@ pub struct CreativeLayer {
     pub kind: CreativeLayerKind,
 }
 
+/// Recipe, look and style schema version that changed texture `scale` from tiles per short edge
+/// (larger number, smaller pattern) to apparent pattern size.
+pub(crate) const TEXTURE_SCALE_SCHEMA_VERSION: u32 = 2;
+
+/// Converts layers saved before [`TEXTURE_SCALE_SCHEMA_VERSION`] so their patterns keep their
+/// size. Also clears the layer blend mode of texture stacks, which those versions ignored.
+pub(crate) fn migrate_legacy_texture_layers(layers: &mut [CreativeLayer]) {
+    for layer in layers {
+        migrate_legacy_texture_kind(&mut layer.kind);
+        if matches!(layer.kind, CreativeLayerKind::TextureStack { .. }) {
+            layer.blend_mode = BlendMode::Normal;
+        }
+    }
+}
+
+/// Converts the layers a patch saved before [`TEXTURE_SCALE_SCHEMA_VERSION`] sets, adds or
+/// replaces.
+pub(crate) fn migrate_legacy_texture_patch(patch: &mut crate::RecipePatch) {
+    if let Some(layers) = &mut patch.creative_layers {
+        migrate_legacy_texture_layers(layers);
+    }
+    for op in patch.creative_ops.iter_mut().flatten() {
+        match op {
+            CreativeLayerOp::Add { layer, .. } => {
+                migrate_legacy_texture_layers(std::slice::from_mut(layer));
+            }
+            CreativeLayerOp::Update { update, .. } => {
+                if let Some(kind) = &mut update.kind {
+                    migrate_legacy_texture_kind(kind);
+                    if matches!(kind, CreativeLayerKind::TextureStack { .. }) {
+                        update.blend_mode = Some(BlendMode::Normal);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn migrate_legacy_texture_kind(kind: &mut CreativeLayerKind) {
+    use crate::textures::migrate_legacy_texture_scale;
+    match kind {
+        CreativeLayerKind::BaseSubstrate {
+            scale,
+            paper_texture_id,
+            ..
+        } => *scale = migrate_legacy_texture_scale(*scale, paper_texture_id),
+        CreativeLayerKind::TextureStack {
+            scale,
+            texture_id,
+            mode,
+            ..
+        } => {
+            *scale = migrate_legacy_texture_scale(*scale, texture_id);
+            if let TextureStackMode::Custom { passes } = mode {
+                for (i, pass) in passes.iter_mut().enumerate() {
+                    // Odd passes also got a hidden quarter turn on top of their rotation.
+                    if i % 2 == 1 {
+                        pass.rotation_deg += if pass.rotation_deg > 90.0 {
+                            -270.0
+                        } else {
+                            90.0
+                        };
+                    }
+                    pass.scale = migrate_legacy_texture_scale(pass.scale, &pass.texture_id);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl CreativeLayer {
     /// Creates a sensibly configured creative layer with default opacity/blend for `kind`.
     pub fn new(id: impl Into<String>, name: impl Into<String>, kind: CreativeLayerKind) -> Self {
@@ -1622,20 +1697,20 @@ pub fn creative_kind_param_schema() -> serde_json::Value {
                 {"name": "halftone_opacity", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.15},
                 {"name": "paper_texture_id", "type": "texture_id", "default": "paper_cotton_rag"},
                 {"name": "paper_opacity", "type": "f32", "min": 0.0, "max": 1.0, "default": 0.30},
-                {"name": "scale", "type": "f32", "min": 0.25, "max": 8.0, "default": 1.0},
+                {"name": "scale", "type": "f32", "min": 0.25, "max": 8.0, "default": 1.0, "description": "Pattern size relative to natural. Larger is a larger pattern; the same at every export size."},
                 {"name": "orthogonal_weave", "type": "bool", "default": true}
             ]
         },
         {
             "type": "texture_stack",
             "stage": "post_tonemap_display",
-            "description": "Multi-pass analog texture interference stack with Special-8 fill opacity and deterministic dihedral randomization.",
+            "description": "Multi-pass, tone-neutral analog texture stack with Special-8 fill opacity and deterministic dihedral randomization. The layer blend_mode replaces the primary texture's blend when it is not normal.",
             "params": [
                 {"name": "texture_id", "type": "texture_id", "default": "paper_cotton_rag"},
                 {"name": "secondary_texture_id", "type": "optional_texture_id", "default": null},
                 {"name": "mode", "type": "enum", "values": ["screen_diff", "paper_burn", "soft_weave", "single", "custom"], "default": "screen_diff"},
                 {"name": "pass_count", "type": "u8", "min": 1, "max": MAX_TEXTURE_PASSES, "default": 3},
-                {"name": "scale", "type": "f32", "min": 0.25, "max": 8.0, "default": 1.0},
+                {"name": "scale", "type": "f32", "min": 0.25, "max": 8.0, "default": 1.0, "description": "Pattern size relative to natural. Larger is a larger pattern; the same at every export size."},
                 {"name": "contrast", "type": "f32", "min": -1.0, "max": 1.0, "default": 0.0},
                 {"name": "randomize_passes", "type": "bool", "default": true},
                 {"name": "tint", "type": "rgb", "min": 0.0, "max": 1.0, "default": [1.0, 1.0, 1.0]},

@@ -184,6 +184,28 @@ mod tests {
     }
 
     #[test]
+    fn stop_wakes_an_idle_listener_and_frees_the_port() {
+        for client_open in [false, true] {
+            let svc = Arc::new(McpService::new(Arc::new(HeadlessHostBridge)));
+            let mut server = LocalMcpServer::start(0, svc).expect("bind ephemeral port");
+            let port = server.port();
+            let client = client_open
+                .then(|| std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect"));
+            // Long enough that the listener is blocked in `accept`.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let started = std::time::Instant::now();
+            server.stop();
+            assert!(started.elapsed() < std::time::Duration::from_secs(1));
+            assert!(
+                std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+                "nothing listens on the port any more"
+            );
+            drop(client);
+            server.stop();
+        }
+    }
+
+    #[test]
     fn streamable_http_end_to_end_spec_compliance() {
         let svc = Arc::new(McpService::new(Arc::new(HeadlessHostBridge)));
         let mut server = LocalMcpServer::start(0, svc).expect("bind ephemeral port");

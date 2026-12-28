@@ -86,6 +86,21 @@ pub struct LinearImage {
 }
 
 impl LinearImage {
+    /// Replaces infinities (highlights beyond half-float range) with the largest finite value and
+    /// NaN with black. One such texel would otherwise blacken every neighbour whose clarity,
+    /// structure or noise-reduction taps reach it.
+    pub fn clear_non_finite(&mut self) {
+        for v in &mut self.rgba16f {
+            if !v.is_finite() {
+                *v = if *v == f16::INFINITY {
+                    f16::MAX
+                } else {
+                    f16::ZERO
+                };
+            }
+        }
+    }
+
     pub fn byte_slice(&self) -> &[u8] {
         bytemuck::cast_slice(&self.rgba16f)
     }

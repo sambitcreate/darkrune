@@ -24,7 +24,7 @@ rune-theme-opencode.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rune = { workspace = true, features = ["metal-backend"] }
+rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler"] }
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true

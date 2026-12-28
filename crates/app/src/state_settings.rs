@@ -341,9 +341,8 @@ impl AppState {
 
     fn finish_appearance_change(&mut self, tx: &mut Tx) {
         tx.set_color_scheme(self.appearance.window_color_scheme());
-        if !crate::app_icon::sync_dock_icon_if_needed(self.appearance.app_icon) {
-            tx.wake_after(std::time::Duration::from_millis(40));
-        }
+        crate::app_icon::reset_dock_icon_retries();
+        crate::app_icon::sync_dock_icon_or_retry(self.appearance.app_icon, tx);
         self.persist_appearance_if_live();
         self.bump_all_ui_revs();
         self.sync_window_state(tx);
