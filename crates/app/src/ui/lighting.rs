@@ -1290,7 +1290,6 @@ mod tests {
         use crate::ui::appearance::{AmbientLightingMode, SliderStyle};
         use crate::workspace_state::ActiveInspectorPanel;
         use rune::compose::is_glyph;
-        use rune::render::{KIND_LAYER, KIND_LAYER_END};
         use rune::{Env, Runtime};
 
         let mut app = AppState::default();
@@ -1324,12 +1323,12 @@ mod tests {
         let mut top_level_glyphs = 0usize;
         let mut layered_glyphs = 0usize;
         for ins in &rt.instances {
-            let kind = ins.params[1];
-            if kind == KIND_LAYER {
+            let kind = ins.kind();
+            if kind == Some(Kind::Layer) {
                 layer_depth += 1;
                 continue;
             }
-            if kind == KIND_LAYER_END {
+            if kind == Some(Kind::LayerEnd) {
                 layer_depth = layer_depth.saturating_sub(1);
                 continue;
             }

@@ -278,6 +278,81 @@ impl AppState {
             false
         }
     }
+
+    /// Quietly flushes a dirty sidecar and synchronizes UI revisions, toolbar `"Edited"` badge,
+    /// macOS document-edited dot, and native menus when a save occurs.
+    pub(crate) fn flush_dirty_sidecar_quiet_tx(&mut self, tx: &mut Tx) -> bool {
+        if self.flush_dirty_sidecar_quiet() {
+            self.bump_all_ui_revs();
+            self.sync_window_state(tx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Applies CLI launch arguments (from startup `extra_args` or `App::on_open_args` forwarded
+    /// by `single_instance_with`) by resolving relative paths against `cwd`, opening the photo
+    /// or folder, and honoring `--slideshow`.
+    pub(crate) fn apply_launch_args_tx(
+        &mut self,
+        args: &[String],
+        cwd: Option<&std::path::Path>,
+        tx: &mut Tx,
+    ) -> bool {
+        let (target_path, slideshow_interval) = parse_launch_target_and_slideshow(args, cwd);
+        let mut changed = false;
+        if let Some(path) = target_path {
+            if path.is_dir() {
+                self.open_folder_tx(path, tx);
+            } else {
+                self.open_image_path_tx(path, tx);
+            }
+            changed = true;
+        }
+        if let Some(interval) = slideshow_interval {
+            self.start_slideshow_tx(interval, tx);
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// Parses a target photo/folder path (resolving relative paths against `cwd`) and optional
+/// `--slideshow` interval from CLI arguments shared by startup and `App::on_open_args`.
+pub(crate) fn parse_launch_target_and_slideshow(
+    args: &[String],
+    cwd: Option<&std::path::Path>,
+) -> (Option<PathBuf>, Option<f32>) {
+    let slideshow_interval = crate::slideshow::parse_launch_args(args);
+    let mut skip_next = false;
+    let mut target_path = None;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if matches!(arg.as_str(), "--scene" | "--snap") {
+            skip_next = true;
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        let raw = PathBuf::from(arg);
+        let candidate = if raw.is_absolute() {
+            raw
+        } else if let Some(base) = cwd {
+            base.join(raw)
+        } else {
+            raw
+        };
+        if candidate.exists() {
+            target_path = Some(candidate);
+            break;
+        }
+    }
+    (target_path, slideshow_interval)
 }
 
 #[cfg(test)]
@@ -338,5 +413,35 @@ mod tests {
             Some(SplitDragEffect::Cancel { restore, .. }) if (restore - initial_w).abs() < 0.01
         ));
         assert!(st.is_idle());
+    }
+
+    #[test]
+    fn parse_launch_args_resolves_relative_paths_and_slideshow_interval() {
+        let dir =
+            std::env::temp_dir().join(format!("darkrune_launch_args_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let photo = dir.join("sample.jpg");
+        std::fs::write(&photo, b"stub").expect("write stub photo");
+
+        let args = vec![
+            "--slideshow".to_owned(),
+            "--slideshow-interval=4".to_owned(),
+            "sample.jpg".to_owned(),
+        ];
+        let (path, interval) = parse_launch_target_and_slideshow(&args, Some(&dir));
+        assert_eq!(path.as_deref(), Some(photo.as_path()));
+        assert_eq!(interval, Some(4.0));
+
+        // Missing file returns None path while preserving slideshow flag + interval.
+        let args_only = vec![
+            "--slideshow".to_owned(),
+            "--slideshow-interval=2.5".to_owned(),
+            "nonexistent.arw".to_owned(),
+        ];
+        let (path2, interval2) = parse_launch_target_and_slideshow(&args_only, Some(&dir));
+        assert!(path2.is_none());
+        assert_eq!(interval2, Some(2.5));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

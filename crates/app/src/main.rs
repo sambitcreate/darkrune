@@ -3301,14 +3301,18 @@ fn main() {
     let has_scene = std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="));
     if !headless_snap && !has_scene {
         rune::promote_launch_qos();
-        // Keep a single live Darkrune GUI instance so `dr open <photo>` or double-clicking a
-        // photo routes into the active window instead of colliding on Local MCP / sidecars.
-        if !rune::single_instance("app.darkrune.desktop") {
+        // Keep a single live Darkrune GUI instance (including bundled macOS `.app` launches via
+        // `dr open <photo>`) so secondary invocations forward args into the live window instead of
+        // colliding on Local MCP / sidecars.
+        if !rune::single_instance_with(
+            "app.darkrune.desktop",
+            rune::SingleInstanceOptions::new().macos_bundled(true),
+        ) {
             return;
         }
         rune::prewarm_gpu();
-        // Dirty sidecars are flushed on `on_visibility(false)`, `on_power`, and `on_close_request`
-        // (which prompts/saves before allowing close) so fast_exit never skips unsaved edits.
+        // Dirty sidecars are flushed on `on_visibility(false)`, `on_power`,
+        // `on_quit_request_with_reason` (SessionEnd), and `on_quit` before `fast_exit` runs.
         rune::fast_exit(|| {});
     }
 
@@ -3351,13 +3355,13 @@ fn main() {
         .compositor(DarkroomCompositor::default())
         .on_rest(|s, _tx| s.on_rest_reclaim())
         .on_active_trim(|s, _tx| s.on_active_trim())
-        .on_visibility(|s, visible, _tx| {
+        .on_visibility(|s, visible, tx| {
             if !visible {
-                s.flush_dirty_sidecar_quiet();
+                s.flush_dirty_sidecar_quiet_tx(tx);
             }
         })
-        .on_power(|s, _event, _tx| {
-            s.flush_dirty_sidecar_quiet();
+        .on_power(|s, _event, tx| {
+            s.flush_dirty_sidecar_quiet_tx(tx);
         })
         .on_placement(|s, placement, _tx| {
             if !s.ephemeral_scene {
@@ -3386,10 +3390,24 @@ fn main() {
                 s.confirm_close = true;
                 CloseResponse::Defer
             } else {
-                s.flush_dirty_sidecar_quiet();
                 s.cancel_all_model_downloads();
                 CloseResponse::Close
             }
+        })
+        .on_quit_request_with_reason(|s, reason, tx| {
+            if reason.is_session_end() {
+                s.flush_dirty_sidecar_quiet_tx(tx);
+                rune::QuitResponse::Quit
+            } else if s.is_dirty() && s.image.source_path.is_some() {
+                s.confirm_close = true;
+                rune::QuitResponse::Defer
+            } else {
+                rune::QuitResponse::Quit
+            }
+        })
+        .on_quit(|s, tx| {
+            s.flush_dirty_sidecar_quiet_tx(tx);
+            s.cancel_all_model_downloads();
         })
         .on_open_files(|s, files, tx| {
             if let Some(first) = files.first() {
@@ -3399,6 +3417,14 @@ fn main() {
                     s.open_image_path_tx(first.clone(), tx);
                 }
             }
+        })
+        .on_open_args(|s, launch, tx| {
+            let args: Vec<String> = launch
+                .args()
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            s.apply_launch_args_tx(&args, launch.cwd(), tx);
         });
 
     if !headless_snap
@@ -3427,35 +3453,14 @@ fn main() {
         if !headless_snap {
             initial_state.init_mcp_if_enabled();
         }
-        let slideshow_interval = slideshow::parse_launch_args(rune::tooling::extra_args());
-        if !headless_snap
-            && !has_scene
-            && let Some(target_path) = rune::tooling::extra_args()
-                .iter()
-                .filter(|arg| !arg.starts_with('-'))
-                .map(std::path::PathBuf::from)
-                .find(|p| p.exists())
-        {
-            handle.update_if(move |s, tx| {
-                if target_path.is_dir() {
-                    s.open_folder_tx(target_path, tx);
-                } else {
-                    s.open_image_path_tx(target_path, tx);
-                }
-                if let Some(interval) = slideshow_interval {
-                    s.start_slideshow_tx(interval, tx);
-                }
-                true
-            });
-        } else if !headless_snap
-            && !has_scene
-            && let Some(interval) = slideshow_interval
-        {
-            // `dr open --slideshow` without a path: run the slideshow over the current catalog.
-            handle.update_if(move |s, tx| {
-                s.start_slideshow_tx(interval, tx);
-                true
-            });
+        if !headless_snap && !has_scene {
+            let extra = rune::tooling::extra_args().to_vec();
+            let cwd = std::env::current_dir().ok();
+            let (has_target, has_slideshow) =
+                lifecycle::parse_launch_target_and_slideshow(&extra, cwd.as_deref());
+            if has_target.is_some() || has_slideshow.is_some() {
+                handle.update_if(move |s, tx| s.apply_launch_args_tx(&extra, cwd.as_deref(), tx));
+            }
         }
         initial_state
     })
