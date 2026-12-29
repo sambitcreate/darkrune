@@ -932,6 +932,7 @@ mod tests {
 
     impl Drop for ScopedModelsDir {
         fn drop(&mut self) {
+            // SAFETY: serialized via ENV_LOCK across tests in this crate.
             unsafe {
                 if let Some(ref prev) = self.prev {
                     std::env::set_var(DARKRUNE_MODELS_DIR_ENV, prev);

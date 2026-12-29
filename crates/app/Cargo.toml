@@ -28,3 +28,9 @@ rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler"] }
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rune = { workspace = true, features = ["dbus", "x11", "wayland-csd-frame", "wayland-csd-title"] }
+
+[lints]
+workspace = true

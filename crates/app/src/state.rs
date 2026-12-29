@@ -1889,8 +1889,13 @@ impl AppState {
 
     /// Removes `path` from the prefetch cache and its mode map.
     pub(crate) fn evict_prefetch_path(&self, path: &Path) {
-        if let Ok(mut cache) = self.prefetch_cache.lock() {
-            cache.remove(path);
+        let removed = self
+            .prefetch_cache
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.remove(path));
+        if let Some(img) = removed {
+            crate::drop_off_ui::drop_off_ui(img);
         }
         if let Ok(mut modes) = self.prefetch_modes.lock() {
             modes.remove(path);
@@ -2708,13 +2713,24 @@ impl AppState {
             .take(MAX_PREFETCH_CACHE_ENTRIES)
             .collect();
 
+        let mut evicted: Vec<Arc<LinearImage>> = Vec::new();
         if let Ok(mut cache) = self.prefetch_cache.lock() {
-            cache.retain(|path, _| keep.contains(path));
+            let stale: Vec<PathBuf> = cache
+                .keys()
+                .filter(|path| !keep.contains(*path))
+                .cloned()
+                .collect();
+            for path in stale {
+                if let Some(removed) = cache.remove(&path) {
+                    evicted.push(removed);
+                }
+            }
             let mut total_bytes: usize = cache.values().map(|img| linear_image_bytes(img)).sum();
             while total_bytes > MAX_PREFETCH_CACHE_BYTES && !cache.is_empty() {
                 if let Some(victim) = cache.keys().next().cloned() {
                     if let Some(removed) = cache.remove(&victim) {
                         total_bytes = total_bytes.saturating_sub(linear_image_bytes(&removed));
+                        evicted.push(removed);
                     }
                 } else {
                     break;
@@ -2723,6 +2739,9 @@ impl AppState {
             if let Ok(mut modes) = self.prefetch_modes.lock() {
                 modes.retain(|path, _| cache.contains_key(path));
             }
+        }
+        if !evicted.is_empty() {
+            crate::drop_off_ui::drop_off_ui(evicted);
         }
 
         // Flush macOS CoreImage compiled/intermediate caches during genuine idle rests rather
@@ -3656,7 +3675,8 @@ impl AppState {
         };
         if let Ok(decoded) = load_file_proxy_with_mode(&path, max_edge, desired_mode) {
             self.cancel_pending_fullres_promotion();
-            self.image = Arc::new(decoded);
+            let prev = std::mem::replace(&mut self.image, Arc::new(decoded));
+            crate::drop_off_ui::drop_off_ui(prev);
             self.image_generation = self.image_generation.wrapping_add(1);
             self.active_raw_decode_mode = desired_mode;
             self.refresh_user_profiles();
@@ -7259,6 +7279,7 @@ impl AppState {
         {
             Some(img)
         } else {
+            crate::drop_off_ui::drop_off_ui(img);
             None
         }
     }
@@ -7267,8 +7288,13 @@ impl AppState {
     fn cancel_pending_fullres_promotion(&mut self) {
         self.fullres_promo_seq.fetch_add(1, Ordering::AcqRel);
         self.fullres_promo_in_flight = None;
-        if let Ok(mut slot) = self.fullres_promo_result.lock() {
-            *slot = None;
+        let stale = self
+            .fullres_promo_result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(prev) = stale {
+            crate::drop_off_ui::drop_off_ui(prev);
         }
     }
 
@@ -7403,7 +7429,8 @@ impl AppState {
         self.fullres_promo_in_flight = None;
         match res.result {
             Ok(img) => {
-                self.image = img;
+                let prev = std::mem::replace(&mut self.image, img);
+                crate::drop_off_ui::drop_off_ui(prev);
                 self.active_image_is_working_proxy = false;
                 self.active_image_native_dims = Some([self.image.width, self.image.height]);
                 self.image_generation = self.image_generation.wrapping_add(1);
@@ -7480,7 +7507,8 @@ impl AppState {
                 }
                 let [disp_w, disp_h] = self.active_display_dims();
                 let dims = format!("{disp_w}×{disp_h}");
-                self.image = decoded;
+                let prev = std::mem::replace(&mut self.image, decoded);
+                crate::drop_off_ui::drop_off_ui(prev);
                 self.image_generation = self.image_generation.wrapping_add(1);
                 self.active_raw_decode_mode = decode_mode;
                 self.recipe = restored_meta.recipe.clone();
@@ -7523,8 +7551,14 @@ impl AppState {
                 self.thumbnails.clear();
                 self.thumbnail_lru.clear();
                 self.prefetch_gen.fetch_add(1, Ordering::AcqRel);
-                if let Ok(mut cache) = self.prefetch_cache.lock() {
-                    cache.clear();
+                let evicted: Vec<Arc<LinearImage>> = self
+                    .prefetch_cache
+                    .lock()
+                    .ok()
+                    .map(|mut cache| cache.drain().map(|(_, v)| v).collect())
+                    .unwrap_or_default();
+                if !evicted.is_empty() {
+                    crate::drop_off_ui::drop_off_ui(evicted);
                 }
                 if let Ok(mut modes) = self.prefetch_modes.lock() {
                     modes.clear();
@@ -7698,7 +7732,8 @@ impl AppState {
                 }
                 let [disp_w, disp_h] = self.active_display_dims();
                 let dims = format!("{disp_w}×{disp_h}");
-                self.image = decoded;
+                let prev = std::mem::replace(&mut self.image, decoded);
+                crate::drop_off_ui::drop_off_ui(prev);
                 self.image_generation = self.image_generation.wrapping_add(1);
                 self.active_raw_decode_mode = decode_mode;
                 self.recipe = entry.meta.recipe.clone();
@@ -8573,10 +8608,16 @@ pub(crate) fn insert_prefetch_bounded(
 ) -> bool {
     let incoming_bytes = linear_image_bytes(&img);
     if incoming_bytes > MAX_PREFETCH_CACHE_BYTES {
-        cache.remove(&path);
+        if let Some(removed) = cache.remove(&path) {
+            crate::drop_off_ui::drop_off_ui(removed);
+        }
+        crate::drop_off_ui::drop_off_ui(img);
         return false;
     }
-    cache.remove(&path);
+    let mut evicted: Vec<Arc<LinearImage>> = Vec::new();
+    if let Some(removed) = cache.remove(&path) {
+        evicted.push(removed);
+    }
     let mut total_bytes: usize = cache.values().map(|v| linear_image_bytes(v)).sum();
     while cache.len() >= MAX_PREFETCH_CACHE_ENTRIES
         || (total_bytes.saturating_add(incoming_bytes) > MAX_PREFETCH_CACHE_BYTES
@@ -8590,12 +8631,16 @@ pub(crate) fn insert_prefetch_bounded(
         if let Some(k) = victim {
             if let Some(removed) = cache.remove(&k) {
                 total_bytes = total_bytes.saturating_sub(linear_image_bytes(&removed));
+                evicted.push(removed);
             }
         } else {
             break;
         }
     }
     cache.insert(path, img);
+    if !evicted.is_empty() {
+        crate::drop_off_ui::drop_off_ui(evicted);
+    }
     true
 }
 

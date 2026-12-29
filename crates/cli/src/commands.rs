@@ -7140,7 +7140,9 @@ DOMAIN_MAX 1.0 1.0 1.0
         impl Drop for ModelsDirGuard {
             fn drop(&mut self) {
                 match &self.prev {
+                    // SAFETY: serialized via ENV_LOCK across tests in this module.
                     Some(v) => unsafe { std::env::set_var(DARKRUNE_MODELS_DIR_ENV, v) },
+                    // SAFETY: serialized via ENV_LOCK across tests in this module.
                     None => unsafe { std::env::remove_var(DARKRUNE_MODELS_DIR_ENV) },
                 }
             }
@@ -7153,6 +7155,7 @@ DOMAIN_MAX 1.0 1.0 1.0
         let _env_guard = ModelsDirGuard {
             prev: std::env::var_os(DARKRUNE_MODELS_DIR_ENV),
         };
+        // SAFETY: serialized via ENV_LOCK across tests in this module.
         unsafe { std::env::set_var(DARKRUNE_MODELS_DIR_ENV, &models_dir) };
 
         let opts = test_runtime_opts();

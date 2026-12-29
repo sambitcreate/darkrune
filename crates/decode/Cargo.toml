@@ -29,3 +29,6 @@ objc2-vision = { version = "0.3.2", features = ["VNRequest", "VNRequestHandler",
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[lints]
+workspace = true

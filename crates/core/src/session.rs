@@ -649,6 +649,9 @@ pub struct SessionEntry {
     pub sidecar_corrupt: bool,
 }
 
+// Compile-time size lock on catalog entries (measured: 1576 B on 64-bit).
+const _: () = assert!(std::mem::size_of::<SessionEntry>() <= 1600);
+
 impl SessionEntry {
     pub fn new(path: PathBuf, meta: PhotoMeta) -> Self {
         let color_tag = meta.color_tag;

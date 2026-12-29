@@ -24,6 +24,7 @@ mod composition_ui;
 mod compositor;
 mod context_menu;
 mod creative_stack_ui;
+mod drop_off_ui;
 mod export_output_view;
 mod export_view;
 mod filmstrip;
@@ -104,7 +105,7 @@ use crate::ui::{
 };
 use crate::widgets::{floating_info_popover, right_inspector_with_key};
 
-/// Compact translucent dual-theme pill for active viewer diagnostics (`Clipping`, `Focus Mask`, `Crop`).
+/// Compact high-contrast dual-theme pill for active viewer diagnostics (`Clipping`, `Focus Mask`, `Crop`).
 fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Color) -> El {
     let theme = tokens::active_theme();
     StudioTheme::apply_shadows(
@@ -113,8 +114,7 @@ fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Colo
             .py(space::TINY)
             .radius(theme.pill_radius)
             .continuous_corners()
-            .backdrop_blur(size::HUD_BLUR)
-            .fill(theme.hud_bg)
+            .fill(color::hud_surface_strong(k))
             .border(border::HAIRLINE, fg)
             .child(text(label).font(ty::badge_label(k)).color(fg)),
         &theme.pill_shadows,
@@ -452,8 +452,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .py(space::XS)
                 .radius(theme.pill_radius)
                 .continuous_corners()
-                .backdrop_blur(size::HUD_BLUR)
-                .fill(color::hud_surface(k))
+                .fill(color::hud_surface_strong(k))
                 .border(border::HAIRLINE, theme.hud_border)
                 .child(
                     text("Before")
@@ -469,8 +468,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .py(space::XS)
                 .radius(theme.pill_radius)
                 .continuous_corners()
-                .backdrop_blur(size::HUD_BLUR)
-                .fill(color::hud_surface(k))
+                .fill(color::hud_surface_strong(k))
                 .border(border::HAIRLINE, theme.accent.alpha(0.5))
                 .child(text("After").font(ty::group_label(k)).color(theme.accent)),
             &theme.pill_shadows,
@@ -2005,7 +2003,6 @@ fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
             .py(space::TINY)
             .radius(theme.pill_radius)
             .continuous_corners()
-            .backdrop_blur(size::HUD_BLUR)
             .fill(color::compare_reference_bg())
             .border(border::REGULAR, color::compare_reference_border())
             .child(
@@ -3328,7 +3325,7 @@ fn main() {
         .standard_menus()
         .tab_visits_controls(true)
         .macos_window(MacWindowOptions::default().color_space(MacColorSpace::Srgb))
-        .prewarm_effects(PrewarmEffects::BACKDROP_BLUR)
+        .prewarm_effects(PrewarmEffects::NONE)
         // Motion nobody is steering (light fades, settling panels) looks the same at 60 Hz and
         // costs half of 120. An unfocused window needs less still.
         .ambient_fps(60.0)

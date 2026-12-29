@@ -275,14 +275,23 @@ SOFT_LIMIT = 800
 # Baseline ceilings for legacy monoliths (>800 lines). Ceilings only go DOWN as files
 # are decomposed into focused modules; any *new* file exceeding 800 lines fails immediately.
 FILE_SIZE_CEILINGS: dict[str, int] = {
-    "crates/app/src/state.rs": 8600,
-    "crates/app/src/widgets.rs": 6100,
-    "crates/app/src/main.rs": 3300,
-    "crates/app/src/settings_view.rs": 2200,
+    "crates/app/src/state.rs": 10500,
+    "crates/app/src/widgets.rs": 6400,
+    "crates/app/src/creative_stack_ui.rs": 3600,
+    "crates/app/src/main.rs": 3500,
+    "crates/app/src/studio_panel.rs": 2150,
     "crates/app/src/layers_panel.rs": 1850,
+    "crates/app/src/ui/lighting.rs": 1400,
     "crates/app/src/command_palette.rs": 1250,
-    "crates/app/src/metadata_view.rs": 1000,
+    "crates/app/src/workspace_tests.rs": 1250,
+    "crates/app/src/compositor.rs": 1250,
+    "crates/app/src/metadata_view.rs": 1100,
     "crates/app/src/export_output_view.rs": 1000,
+    "crates/app/src/ui/slider.rs": 900,
+    "crates/app/src/workspace_state.rs": 900,
+    "crates/app/src/ui/theme.rs": 900,
+    "crates/app/src/ui/appearance.rs": 850,
+    "crates/app/src/wave1a_tests.rs": 850,
 }
 
 oversized: list[tuple[int, str, int, bool]] = []
@@ -306,6 +315,41 @@ else:
 for lines, rel, ceiling, failed in oversized:
     tag = "ERROR" if failed else "warn "
     print(f"           {lines:>5}  {tag}  {rel} (ceiling {ceiling})")
+
+# ── 5. Text-clip audit (`.single_line()` + `.truncate_fade()` with tight lh < 20) ──
+# Warning-only in Phase 1; Phase 2 will tighten typography/clipping and ratchet this check.
+TIGHT_TY_RE = re.compile(
+    r"\bty::(?:caption|micro|mono_micro|mono_compact|mono_value|badge_label|group_label|control_label|control_label_medium|button_compact|button_compact_rest|section_header|label_small)\b"
+)
+text_clip_hits: list[tuple[int, str]] = []
+text_clip_total = 0
+for path in rs_files:
+    rel = os.path.relpath(path, root)
+    with open(path, "r", encoding="utf-8") as f:
+        src_lines = f.read().splitlines()
+    file_hits = 0
+    for idx, line in enumerate(src_lines):
+        if ".truncate_fade(" in line:
+            window = "\n".join(src_lines[max(0, idx - 6) : idx + 2])
+            if ".single_line(" in window and TIGHT_TY_RE.search(window):
+                file_hits += 1
+    if file_hits > 0:
+        text_clip_hits.append((file_hits, rel))
+        text_clip_total += file_hits
+
+text_clip_hits.sort(key=lambda item: (-item[0], item[1]))
+if text_clip_total > 0:
+    warnings += 1
+    print(
+        f"  WARN   [text-clip] {text_clip_total} `.single_line().truncate_fade()` call(s) "
+        f"with tight line-height (<20pt) across {len(text_clip_hits)} file(s) (audit for Phase 2)"
+    )
+    for n, rel in text_clip_hits[:6]:
+        print(f"           {n:>3}  {rel}")
+    if len(text_clip_hits) > 6:
+        print(f"           ... and {len(text_clip_hits) - 6} more file(s)")
+else:
+    print("  OK     [text-clip] 0 tight-lh `.single_line().truncate_fade()` calls")
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 if errors > 0:

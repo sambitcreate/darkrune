@@ -43,6 +43,7 @@ pub fn detect_faces(image: &LinearImage) -> (FaceDetection, Vec<FaceEyes>) {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(clippy::undocumented_unsafe_blocks)]
 mod apple {
     use darkrune_core::cull_score::{FaceEyes, NormRect};
     use objc2::AllocAnyThread;

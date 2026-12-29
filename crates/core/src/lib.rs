@@ -2048,6 +2048,10 @@ pub enum CoreError {
     CorruptSidecar { path: PathBuf, message: String },
 }
 
+// Compile-time size lock on hot core develop recipe (measured: 1064 B on 64-bit).
+// Box large optional sub-configs instead of inflating every cloned recipe in history/catalog.
+const _: () = assert!(std::mem::size_of::<DevelopRecipe>() <= 1120);
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,6 +6,8 @@
 //! Falls back cleanly to `VNGeneratePersonSegmentationRequest` (Accurate quality) on macOS 12–13
 //! using runtime class & selector checks so older macOS versions never crash.
 
+#![allow(clippy::undocumented_unsafe_blocks)]
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr;
