@@ -7387,13 +7387,16 @@ impl AppState {
                 if seq_atomic.load(Ordering::Acquire) != seq {
                     return;
                 }
-                if let Ok(mut slot) = result_slot.lock() {
-                    *slot = Some(FullResPromotionResult {
+                let overwritten = result_slot.lock().ok().and_then(|mut slot| {
+                    slot.replace(FullResPromotionResult {
                         seq,
                         path,
                         mode,
                         result,
-                    });
+                    })
+                });
+                if let Some(prev) = overwritten {
+                    crate::drop_off_ui::drop_off_ui(prev);
                 }
                 if let Some(h) = handle {
                     h.update_if(|s, tx| s.poll_fullres_promotion_tx(tx));
@@ -7424,6 +7427,7 @@ impl AppState {
             && self.active_raw_decode_mode == res.mode
             && !self.demo_mode;
         if !matches_active {
+            crate::drop_off_ui::drop_off_ui(res);
             return false;
         }
         self.fullres_promo_in_flight = None;
@@ -8169,8 +8173,10 @@ impl AppState {
                         if let Ok(img) = decoded
                             && let Ok(mut guard) = cache.lock()
                         {
-                            if let Some(active) = job.active_path.as_deref() {
-                                guard.remove(active);
+                            if let Some(active) = job.active_path.as_deref()
+                                && let Some(removed) = guard.remove(active)
+                            {
+                                crate::drop_off_ui::drop_off_ui(removed);
                             }
                             let inserted = insert_prefetch_bounded(
                                 &mut guard,

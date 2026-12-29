@@ -73,6 +73,16 @@ pub fn compare_reference_bg() -> Color {
     }
 }
 
+/// WCAG AA (>= 4.5:1) foreground text color for the Compare Reference pill over `compare_reference_bg()`.
+#[inline]
+pub fn compare_reference_fg() -> Color {
+    if active_theme().dark {
+        srgb(0.91, 0.48, 0.16)
+    } else {
+        srgb(0.62, 0.27, 0.04)
+    }
+}
+
 /// High-contrast ring accent for pinned canvas Color Readout markers (`#1..#4`).
 #[inline]
 pub fn pin_marker_ring() -> Color {

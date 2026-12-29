@@ -319,7 +319,7 @@ for lines, rel, ceiling, failed in oversized:
 # ── 5. Text-clip audit (`.single_line()` + `.truncate_fade()` with tight lh < 20) ──
 # Warning-only in Phase 1; Phase 2 will tighten typography/clipping and ratchet this check.
 TIGHT_TY_RE = re.compile(
-    r"\bty::(?:caption|micro|mono_micro|mono_compact|mono_value|badge_label|group_label|control_label|control_label_medium|button_compact|button_compact_rest|section_header|label_small)\b"
+    r"\bty::(?:brand_title|section_header|dialog_body|control_label_medium|control_label|button_compact|button_compact_rest|group_label|caption|badge_label|rail_label|mono_probe|mono_micro|mono_compact|mono_value|mono_status|mono_hud|code_block|code_inline)\b"
 )
 text_clip_hits: list[tuple[int, str]] = []
 text_clip_total = 0

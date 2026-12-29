@@ -2008,7 +2008,7 @@ fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
             .child(
                 text(format!("Reference · {} · {}", cmp.variant_tag, cmp.label))
                     .font(ty::group_label(k))
-                    .color(color::compare_reference_border()),
+                    .color(color::compare_reference_fg()),
             ),
         &theme.pill_shadows,
     );
