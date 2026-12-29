@@ -2,37 +2,33 @@
 //!
 //! Dropping large `rgba16f` pixel buffers synchronously on the UI thread—or worse, while
 //! holding `prefetch_cache.lock()`—can stall 120 Hz frames on allocator `munmap` / `free`.
-//! Sending evicted buffers to a single lightweight background thread keeps UI frame pacing
-//! smooth and lock hold times minimal.
+//! Uses Rune's serial `rune::task::queue("bg-drop", ...)` so workers are borrowed only
+//! while drops are pending (zero idle threads at rest).
 
 use std::any::Any;
-use std::sync::{OnceLock, mpsc};
+use std::ops::ControlFlow;
+use std::sync::OnceLock;
 
-fn drop_sender() -> &'static mpsc::Sender<Box<dyn Any + Send + 'static>> {
-    static TX: OnceLock<mpsc::Sender<Box<dyn Any + Send + 'static>>> = OnceLock::new();
-    TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Box<dyn Any + Send + 'static>>();
-        let _ = std::thread::Builder::new()
-            .name("darkrune-drop".to_owned())
-            .spawn(move || {
-                while let Ok(item) = rx.recv() {
-                    drop(item);
-                }
-            });
-        tx
+fn drop_queue() -> &'static rune::task::Queue<Box<dyn Any + Send + 'static>> {
+    static Q: OnceLock<rune::task::Queue<Box<dyn Any + Send + 'static>>> = OnceLock::new();
+    Q.get_or_init(|| {
+        rune::task::queue("bg-drop", |item: Box<dyn Any + Send + 'static>| {
+            drop(item);
+            ControlFlow::Continue(())
+        })
     })
 }
 
-/// Hands `value` to a background thread to be dropped off the UI thread.
+/// Hands `value` to Rune's serial `"bg-drop"` task queue to be dropped off the UI thread.
 ///
 /// Falls back to dropping inline if `T` does not need drop or if the background
-/// worker could not be started (e.g. during process teardown).
+/// queue is shutting down.
 #[inline]
 pub(crate) fn drop_off_ui<T: Send + 'static>(value: T) {
     if !std::mem::needs_drop::<T>() {
         return;
     }
-    if let Err(err) = drop_sender().send(Box::new(value)) {
+    if let Err(err) = drop_queue().send(Box::new(value)) {
         drop(err.0);
     }
 }
@@ -77,7 +73,7 @@ mod tests {
         assert!(done.load(Ordering::SeqCst), "probe was not dropped in time");
         assert!(
             dropped_off_caller.load(Ordering::SeqCst),
-            "probe was dropped on caller thread instead of background drop thread"
+            "probe was dropped on caller thread instead of background drop queue"
         );
     }
 }

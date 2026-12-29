@@ -31,6 +31,7 @@ mod filmstrip;
 mod frame_stats;
 mod info_popover;
 mod layers_panel;
+mod lifecycle;
 mod list_view;
 mod look_gallery_ui;
 mod masks_ui;
@@ -60,6 +61,7 @@ mod toolbar;
 mod ui;
 mod updater;
 mod widgets;
+mod window_placement;
 mod workspace_actions;
 mod workspace_cards;
 mod workspace_edit_ui;
@@ -2043,19 +2045,8 @@ fn filmstrip_resize_handle(k: &Kit) -> El {
         .hit()
         .cursor(Cursor::ResizeRow)
         .hover(k.c.border_focus.alpha(0.30))
-        .on_drag(|s: &mut AppState, d: &mut Drag, tx| match d.phase {
-            Phase::Down => s.start_filmstrip_resize(),
-            Phase::Move => {
-                s.drag_filmstrip_resize(d.dy);
-                tx.instant();
-            }
-            Phase::Up => {
-                if d.cancelled() {
-                    s.cancel_rail_resize();
-                } else {
-                    s.end_rail_resize();
-                }
-            }
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx| {
+            s.step_filmstrip_split_drag(d, tx);
         })
         .a11y_hidden()
 }
@@ -2072,19 +2063,8 @@ fn inspector_resize_handle(k: &Kit, side: InspectorSide) -> El {
         .hit()
         .cursor(Cursor::ResizeColumn)
         .hover(k.c.border_focus.alpha(0.30))
-        .on_drag(|s: &mut AppState, d: &mut Drag, tx| match d.phase {
-            Phase::Down => s.start_inspector_resize(),
-            Phase::Move => {
-                s.drag_inspector_resize(d.dx);
-                tx.instant();
-            }
-            Phase::Up => {
-                if d.cancelled() {
-                    s.cancel_rail_resize();
-                } else {
-                    s.end_rail_resize();
-                }
-            }
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx| {
+            s.step_inspector_split_drag(d, tx);
         })
         .a11y_hidden()
 }
@@ -2162,8 +2142,8 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 stage_col = stage_col.child(photo_viewport(s, k));
             }
             if s.show_filmstrip {
-                let filmstrip_motion = if matches!(s.rail_resize, RailResizeState::Filmstrip { .. })
-                {
+                let resizing_filmstrip = matches!(s.rail_resize, RailResizeState::Filmstrip { .. });
+                let filmstrip_motion = if resizing_filmstrip {
                     Spring::NONE
                 } else {
                     tokens::PANEL_SPRING
@@ -2172,7 +2152,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     rune::region_with("filmstrip-bar", s.filmstrip_region_key(), || {
                         filmstrip_bar(s, k)
                     });
-                let filmstrip_rail = col()
+                let mut filmstrip_rail = col()
                     .key("filmstrip-rail")
                     .w_full()
                     .h(s.filmstrip_h
@@ -2180,12 +2160,16 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     .motion(filmstrip_motion)
                     .child(filmstrip_el)
                     .child(filmstrip_resize_handle(k));
+                if resizing_filmstrip {
+                    filmstrip_rail = filmstrip_rail.live_height(&s.filmstrip_live_h);
+                }
                 stage_col = stage_col.child(filmstrip_rail);
             }
         }
 
         let inspector_rail = s.show_inspector.then(|| {
-            let inspector_motion = if matches!(s.rail_resize, RailResizeState::Inspector { .. }) {
+            let resizing_inspector = matches!(s.rail_resize, RailResizeState::Inspector { .. });
+            let inspector_motion = if resizing_inspector {
                 Spring::NONE
             } else {
                 tokens::PANEL_SPRING
@@ -2200,7 +2184,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 InspectorSide::Left => "inspector-rail-left",
                 InspectorSide::Right => "inspector-rail-right",
             };
-            row()
+            let mut rail = row()
                 .key(rail_key)
                 .w(s.inspector_w
                     .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W))
@@ -2211,7 +2195,11 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(inspector_resize_handle(
                     k,
                     s.workspace.config.inspector_side,
-                ))
+                ));
+            if resizing_inspector {
+                rail = rail.live_width(&s.inspector_live_w);
+            }
+            rail
         });
 
         let mut workspace = row().key("workspace-body").w_full().grow(1.0).min_h(0.0);
@@ -3201,8 +3189,14 @@ fn poll_app(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.prune_expired_toasts_at(now);
-    if let Some(delay) = s.next_toast_expiry_delay(now) {
-        tx.wake_after_key(power::WAKE_TOAST, delay);
+    match s.next_toast_expiry_instant() {
+        Some(deadline) => {
+            if s.toast_wake_deadline.get() != Some(deadline) {
+                s.toast_wake_deadline.set(Some(deadline));
+                tx.wake_after_key(power::WAKE_TOAST, deadline.saturating_duration_since(now));
+            }
+        }
+        None => s.toast_wake_deadline.set(None),
     }
     if !rune::tooling::is_headless() {
         changed |= s.poll_slideshow_tx(tx);
@@ -3303,6 +3297,21 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
 ];
 
 fn main() {
+    let headless_snap = std::env::args().any(|a| a == "--snap" || a.starts_with("--snap="));
+    let has_scene = std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="));
+    if !headless_snap && !has_scene {
+        rune::promote_launch_qos();
+        // Keep a single live Darkrune GUI instance so `dr open <photo>` or double-clicking a
+        // photo routes into the active window instead of colliding on Local MCP / sidecars.
+        if !rune::single_instance("app.darkrune.desktop") {
+            return;
+        }
+        rune::prewarm_gpu();
+        // Dirty sidecars are flushed on `on_visibility(false)`, `on_power`, and `on_close_request`
+        // (which prompts/saves before allowing close) so fast_exit never skips unsaved edits.
+        rune::fast_exit(|| {});
+    }
+
     rune::text::set_pretty_wrap(true);
     let spec = AppSpec::<AppState> {
         min_size: Some(size::WINDOW_MIN),
@@ -3313,8 +3322,6 @@ fn main() {
         ..AppSpec::new("Darkrune", size::WINDOW_DEFAULT, AppState::default, view)
     };
 
-    let headless_snap = std::env::args().any(|a| a == "--snap" || a.starts_with("--snap="));
-    let has_scene = std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="));
     let mut initial_state = AppState::default();
     if headless_snap || has_scene {
         initial_state.appearance = crate::ui::UiAppearanceConfig::default();
@@ -3339,8 +3346,25 @@ fn main() {
         // costs half of 120. An unfocused window needs less still.
         .ambient_fps(60.0)
         .unfocused_fps(30.0)
+        .release_gpu_when_minimized(std::time::Duration::from_secs(30))
+        .trim_c_heap_at_rest(true)
         .compositor(DarkroomCompositor::default())
         .on_rest(|s, _tx| s.on_rest_reclaim())
+        .on_active_trim(|s, _tx| s.on_active_trim())
+        .on_visibility(|s, visible, _tx| {
+            if !visible {
+                s.flush_dirty_sidecar_quiet();
+            }
+        })
+        .on_power(|s, _event, _tx| {
+            s.flush_dirty_sidecar_quiet();
+        })
+        .on_placement(|s, placement, _tx| {
+            if !s.ephemeral_scene {
+                window_placement::save_window_placement(placement);
+            }
+            false
+        })
         .on_modifiers(|s, mods, tx| {
             s.current_mods = mods;
             tx.live_only();
@@ -3362,6 +3386,7 @@ fn main() {
                 s.confirm_close = true;
                 CloseResponse::Defer
             } else {
+                s.flush_dirty_sidecar_quiet();
                 s.cancel_all_model_downloads();
                 CloseResponse::Close
             }
@@ -3375,6 +3400,13 @@ fn main() {
                 }
             }
         });
+
+    if !headless_snap
+        && !has_scene
+        && let Some(saved) = window_placement::load_window_placement()
+    {
+        app = app.window_placement(saved);
+    }
 
     for item in initial_menus {
         app = app.menu_item(item);

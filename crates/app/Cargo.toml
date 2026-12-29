@@ -24,13 +24,13 @@ rune-theme-opencode.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler"] }
+rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler", "wgpu-metal-fallback"] }
 objc2.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rune = { workspace = true, features = ["dbus", "x11", "wayland-csd-frame", "wayland-csd-title"] }
+rune = { workspace = true, features = ["dbus", "gles", "x11", "wayland-csd-frame", "wayland-csd-title"] }
 
 [lints]
 workspace = true

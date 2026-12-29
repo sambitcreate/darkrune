@@ -586,6 +586,10 @@ impl Compositor<AppState> for DarkroomCompositor {
         self.drew_own
     }
 
+    fn partial_frames(&self) -> bool {
+        true
+    }
+
     fn release_gpu(&mut self) {
         self.gpu = None;
         self.light_gpu = None;
@@ -631,6 +635,7 @@ impl DarkroomCompositor {
                 let _ = f.device.poll(wgpu::PollType::Poll);
             }
             self.light_rig.reset();
+            f.effects_unchanged();
             self.render_plain_ui(f);
             return;
         }
