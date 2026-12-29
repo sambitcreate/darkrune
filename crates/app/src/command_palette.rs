@@ -1007,7 +1007,7 @@ pub fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Computes UTF-8 byte-offset `ColorSpan`s highlighting query matches in `title`.
-fn query_match_color_spans(
+pub(crate) fn query_match_color_spans(
     title: &str,
     query: &str,
     accent: Color,
@@ -1160,7 +1160,6 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
                 .role("option")
                 .label(item.title.clone())
                 .description(item.subtitle.clone())
-                .checked(active)
                 .focus_selected(active)
                 .position_in_set(pos + 1, visible_len)
                 .preserve_focus_on_press(true)

@@ -175,6 +175,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                 48.0
             };
 
+            use crate::ui::FocusExt as _;
             let mut tile = el()
                 .key(format!("{}-item-{slug}", self.group_key))
                 .role("tab")
@@ -183,11 +184,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                 .cursor(Cursor::Default)
                 .checked(is_active)
                 .focusable(true)
-                .focus_ring(
-                    crate::ui::focus::WIDTH,
-                    crate::ui::focus::INSET,
-                    crate::ui::focus::color(theme),
-                )
+                .focus_inset(theme)
                 .press_scale(0.96)
                 .w_full()
                 .h(tile_h)

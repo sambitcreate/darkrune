@@ -612,12 +612,13 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
     let press_path = entry_path.clone();
     let menu_path = entry_path.clone();
 
+    use crate::ui::FocusExt as _;
     let select_btn = col()
         .key(format!("filmstrip-card-{idx}"))
         .role("button")
         .label(format!("Select photo {name}"))
         .focusable(true)
-        .focus_ring(border::FOCUS_RING, -border::FOCUS_RING, k.c.border_focus)
+        .focus_inset(theme)
         .press_scale(0.98)
         .w_full()
         .gap(space::XS)

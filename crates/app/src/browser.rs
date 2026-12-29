@@ -477,8 +477,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
             .virtual_overscan(1.0, 0.5)
     };
 
-    let scroll_vp = crate::scroller::darkroom_vscroll("grid-browser-scroll", k, content)
-        .scroll_margin(size::SCROLL_FADE);
+    let scroll_vp = crate::scroller::darkroom_vscroll("grid-browser-scroll", k, content);
 
     let mut root = col()
         .key("grid-browser-view")
@@ -628,12 +627,13 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
     let press_path = entry_path.clone();
     let menu_path = entry_path;
 
+    use crate::ui::FocusExt as _;
     let select_btn = col()
         .key(format!("grid-card-{idx}"))
         .role("button")
         .label(format!("Select photo {name}"))
         .focusable(true)
-        .focus_ring(border::FOCUS_RING, -border::FOCUS_RING, k.c.border_focus)
+        .focus_inset(theme)
         .press_scale(0.99)
         .w_full()
         .gap(space::SM)

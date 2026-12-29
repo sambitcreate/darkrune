@@ -244,4 +244,86 @@ fn command_palette_combobox_listbox_aria_and_query_highlighting() {
         .find(|e| e.key.as_deref() == Some("cmd-row-0"))
         .expect("cmd-row-0 rendered");
     assert_eq!(row0.role, "option");
+
+    // Verify UTF-8 safe query-match ColorSpan generation across substring, fuzzy, and multi-byte text.
+    let accent = rune::Color::WHITE;
+    assert!(
+        crate::command_palette::query_match_color_spans("Exposure", "", accent).is_none(),
+        "empty query should produce no spans"
+    );
+    let sub = crate::command_palette::query_match_color_spans("Exposure & Tone", "EXPO", accent)
+        .expect("case-insensitive substring match");
+    assert_eq!(sub.len(), 1);
+    assert_eq!((sub[0].start, sub[0].end), (0, 4));
+
+    let utf8 = crate::command_palette::query_match_color_spans("Light — Exposure", "exp", accent)
+        .expect("substring match after multi-byte em-dash");
+    assert_eq!(utf8.len(), 1);
+    assert_eq!(
+        &"Light — Exposure"[utf8[0].start as usize..utf8[0].end as usize],
+        "Exp"
+    );
+
+    let fuzzy = crate::command_palette::query_match_color_spans("Split Compare", "sc", accent)
+        .expect("ordered fuzzy subsequence match");
+    assert_eq!(fuzzy.len(), 2);
+    assert_eq!((fuzzy[0].start, fuzzy[0].end), (0, 1));
+    assert_eq!((fuzzy[1].start, fuzzy[1].end), (6, 7));
+
+    assert!(
+        crate::command_palette::query_match_color_spans("Exposure", "zzz", accent).is_none(),
+        "non-matching query should return None"
+    );
+}
+
+#[test]
+fn list_view_trailing_columns_select_photo_and_stars_rate_independently() {
+    let s = AppState {
+        show_grid_browser: true,
+        browser_list_view: true,
+        ..Default::default()
+    };
+    let mut rt = Runtime::new(s, crate::view, (1360.0, 860.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let els = rt.elements();
+    let row1 = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("list-row-1"))
+        .expect("list-row-1 rendered");
+    let star3 = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("list-1-star-3"))
+        .expect("list-1-star-3 rendered");
+    // Full-bleed row button must span nearly the full window width (covering Flag/Tag/Edits).
+    assert!(
+        row1.rect[2] > 900.0,
+        "list-row-1 must cover trailing columns, got width {}",
+        row1.rect[2]
+    );
+
+    // Clicking the far-right trailing column (Edits/Flag) must select catalog index 1.
+    let trailing_x = row1.rect[0] + row1.rect[2] - 24.0;
+    let trailing_y = row1.rect[1] + row1.rect[3] * 0.5;
+    rt.pointer_move(trailing_x, trailing_y);
+    rt.pointer_down(trailing_x, trailing_y);
+    rt.pointer_up(trailing_x, trailing_y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.catalog.active_index,
+        Some(1),
+        "clicking trailing column of list-row-1 must select photo 1"
+    );
+
+    // Clicking star 3 on row 1 must rate photo 1 without nesting issues.
+    let star_x = star3.rect[0] + star3.rect[2] * 0.5;
+    let star_y = star3.rect[1] + star3.rect[3] * 0.5;
+    rt.pointer_move(star_x, star_y);
+    rt.pointer_down(star_x, star_y);
+    rt.pointer_up(star_x, star_y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.catalog.entries[1].meta.rating, 3,
+        "clicking list-1-star-3 must set rating to 3"
+    );
 }

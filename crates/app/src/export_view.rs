@@ -5,7 +5,7 @@
 use darkrune_decode::{ExportColorSpace, ExportFormat, WatermarkPosition};
 use rune::file_dialog::FileDialogOptions;
 use rune::{El, Tx, col, el, icon, row, text, text_input};
-use rune_kit::{Kit, ScrollBar as _, ScrollBarStyle};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::menu::trigger_export_dialog;
@@ -58,8 +58,7 @@ pub fn export_view(s: &AppState, k: &Kit) -> El {
             .child(content),
     )
     .h_full()
-    .min_w(0.0)
-    .scroll_margin(size::SCROLL_FADE);
+    .min_w(0.0);
 
     row()
         .key("export-view")
@@ -70,7 +69,7 @@ pub fn export_view(s: &AppState, k: &Kit) -> El {
         .min_h(0.0)
         .fill(k.c.page)
         .child(sidebar)
-        .child(scroll_viewport.scroll_bar_styled(ScrollBarStyle::scroll_view(k)))
+        .child(scroll_viewport)
 }
 
 fn export_sidebar(s: &AppState, k: &Kit, enabled_count: usize, out_w: u32, out_h: u32) -> El {

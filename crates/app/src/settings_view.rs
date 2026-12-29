@@ -144,8 +144,7 @@ pub fn settings_view(s: &AppState, k: &Kit) -> El {
 
     let scroll_viewport = crate::scroller::darkroom_vscroll("settings-scroll", k, scroll_content)
         .h_full()
-        .min_w(0.0)
-        .scroll_margin(size::SCROLL_FADE);
+        .min_w(0.0);
 
     row()
         .key("settings-workspace")

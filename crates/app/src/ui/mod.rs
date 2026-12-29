@@ -30,7 +30,6 @@ pub use card::{
     studio_disclosure_row, studio_hairline, studio_text_field, studio_text_field_compact,
     studio_v_divider,
 };
-#[allow(unused_imports)]
 pub use focus::FocusExt;
 pub use rail::{HoverActionRow, RailItem, VERTICAL_RAIL_W, VerticalIconRail};
 pub use segmented::{StudioSegment, StudioSegmented};

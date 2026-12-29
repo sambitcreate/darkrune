@@ -26,7 +26,7 @@ pub fn darkroom_vscroll_fade(key: impl Into<String>, k: &Kit, fade_pts: f32, con
         .on_layout_tx(|_: &mut AppState, _, tx| tx.live_only())
         .child(content);
     if fade_pts > 0.0 {
-        viewport = viewport.scroll_edge_fade(fade_pts);
+        viewport = viewport.scroll_edge_fade(fade_pts).scroll_margin(fade_pts);
     }
     viewport.scroll_bar_styled(ScrollBarStyle::scroll_view(k))
 }

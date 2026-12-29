@@ -230,17 +230,14 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                 .build(theme),
         );
 
+        use crate::ui::FocusExt as _;
         row()
             .key(key)
             .role("menuitemcheckbox")
             .label(label)
             .checked(active)
             .focusable(true)
-            .focus_ring(
-                crate::ui::focus::WIDTH,
-                crate::ui::focus::INSET,
-                crate::ui::focus::color(theme),
-            )
+            .focus_inset(theme)
             .w_full()
             .h(size::ACTION_PILL_H)
             .px(space::SM)
