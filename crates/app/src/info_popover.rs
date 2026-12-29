@@ -53,6 +53,7 @@ pub(crate) fn info_badge(k: &Kit, tip: InfoTip, hovered: bool) -> El {
         .key(info_badge_anchor_key(tip.title))
         .role("button")
         .label(format!("Info: {}", tip.title))
+        .focusable(true)
         .cursor(Cursor::Default)
         .size(sz, sz)
         .center()
@@ -149,7 +150,6 @@ pub fn floating_info_popover(s: &AppState, k: &Kit) -> Option<El> {
         .continuous_corners()
         .backdrop_blur(size::HUD_BLUR_STRONG)
         .fill(theme.popover_bg)
-        .border(border::HAIRLINE, theme.border_strong)
         // Register an interactive hit so Rune's tooltip occluder suppresses any `.help(...)`
         // control underneath the popover and clicking the popover cleanly dismisses it.
         .on_press(|s: &mut AppState| s.dismiss_hovered_info())

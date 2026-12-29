@@ -14,7 +14,7 @@ use crate::ui::{
 };
 use crate::widgets::info_badge;
 
-use super::{section_header, settings_card, soft_recessed_surface, with_disabled_cursor};
+use super::{section_header, settings_card, soft_recessed_surface};
 
 pub(super) fn ai_models_section(s: &AppState, theme: &StudioTheme) -> El {
     let k = &theme.kit;
@@ -385,7 +385,7 @@ fn downloadable_model_row(
         .disabled(cancelling)
         .on_press_tx(move |s: &mut AppState, tx| s.cancel_model_download_tx(id, tx))
         .build(theme);
-        actions = actions.child(with_disabled_cursor(cancel_btn, cancelling));
+        actions = actions.child(cancel_btn);
     } else {
         if !is_installed {
             let dl_label = if is_partial { "Resume" } else { "Download" };
@@ -401,7 +401,7 @@ fn downloadable_model_row(
                 })
                 .on_press_tx(move |s: &mut AppState, tx| s.start_model_download_tx(id, tx))
                 .build(theme);
-            actions = actions.child(with_disabled_cursor(dl_btn, !can_acquire));
+            actions = actions.child(dl_btn);
         }
 
         let import_title = format!(
@@ -428,7 +428,7 @@ fn downloadable_model_row(
                 });
             })
             .build(theme);
-        actions = actions.child(with_disabled_cursor(import_btn, !can_acquire));
+        actions = actions.child(import_btn);
 
         if is_installed || is_partial {
             actions = actions.child(

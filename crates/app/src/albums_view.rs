@@ -307,7 +307,7 @@ pub fn albums_card(s: &AppState, k: &Kit) -> El {
             .child(
                 el().grow(1.0).min_w(0.0).child(
                     studio_text_field_compact(theme, "albums-name-field").child(
-                        text_input(&s.albums.name_edit, ty::control_label(k))
+                        text_input(&s.albums.name_edit, ty::input_text(k))
                             .key("albums-name-input")
                             .role("textbox")
                             .label("Smart Album name")

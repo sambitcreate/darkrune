@@ -476,7 +476,8 @@ fn knowledge_drawer_body(s: &AppState, k: &Kit, theme: &StudioTheme) -> El {
                                     text(sub.name.clone())
                                         .font(ty::control_label_medium(k))
                                         .color(theme.ink)
-                                        .truncate_fade(),
+                                        .truncate_fade()
+                                        .help_when_truncated(sub.name.clone()),
                                 )
                                 .child(studio_chip(
                                     k,

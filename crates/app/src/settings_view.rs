@@ -12,14 +12,11 @@ mod workflow;
 mod workspace_ergonomics;
 
 use darkrune_core::ModelId;
-use rune::{
-    Color, El, Haptic, Icon, ScrollSpec, Spring, TextEdit, col, el, icon, row, text, text_input,
-};
-use rune_kit::{Kit, ScrollBar as _, ScrollBarStyle};
+use rune::{Color, El, Haptic, Icon, Spring, TextEdit, col, el, icon, row, text, text_input};
+use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip, SettingsSection, ShortcutAction};
-pub(crate) use crate::tokens::with_disabled_cursor;
 use crate::tokens::{self, border, radius, size, space, ty};
 use crate::ui::lighting::{MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
@@ -145,17 +142,10 @@ pub fn settings_view(s: &AppState, k: &Kit) -> El {
             .child(content),
     );
 
-    let scroll_viewport = col()
-        .key("settings-scroll")
-        .grow(1.0)
+    let scroll_viewport = crate::scroller::darkroom_vscroll("settings-scroll", k, scroll_content)
         .h_full()
         .min_w(0.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(size::SCROLL_FADE)
-        .scroll_margin(size::SCROLL_FADE)
-        .on_layout_tx(|_: &mut AppState, _, tx| tx.live_only())
-        .child(scroll_content);
+        .scroll_margin(size::SCROLL_FADE);
 
     row()
         .key("settings-workspace")
@@ -164,7 +154,7 @@ pub fn settings_view(s: &AppState, k: &Kit) -> El {
         .min_h(0.0)
         .fill(theme.canvas_bg)
         .child(sidebar)
-        .child(scroll_viewport.scroll_bar_styled(ScrollBarStyle::scroll_view(k)))
+        .child(scroll_viewport)
 }
 
 fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
@@ -224,7 +214,7 @@ fn settings_sidebar(s: &AppState, theme: &StudioTheme) -> El {
                 .a11y_hidden(),
         )
         .child(
-            text_input(&s.settings_search, ty::control_label(k))
+            text_input(&s.settings_search, ty::input_text(k))
                 .key("settings-sidebar-search-input")
                 .role("searchbox")
                 .label("Search settings")

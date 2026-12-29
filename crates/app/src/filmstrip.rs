@@ -602,13 +602,60 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
         );
     }
 
-    let mut footer = col().w_full().gap(space::XXS).child(
-        text(&name)
-            .w_full()
-            .font(ty::caption(k))
-            .color(if active { theme.ink } else { theme.ink_muted })
-            .truncate_fade(),
-    );
+    let name_label = text(&name)
+        .w_full()
+        .font(ty::caption(k))
+        .color(if active { theme.ink } else { theme.ink_muted })
+        .truncate_fade()
+        .help_when_truncated(name.clone());
+
+    let press_path = entry_path.clone();
+    let menu_path = entry_path.clone();
+
+    let select_btn = col()
+        .key(format!("filmstrip-card-{idx}"))
+        .role("button")
+        .label(format!("Select photo {name}"))
+        .focusable(true)
+        .focus_ring(border::FOCUS_RING, -border::FOCUS_RING, k.c.border_focus)
+        .press_scale(0.98)
+        .w_full()
+        .gap(space::XS)
+        .child(preview.mark(MARK_FLAT))
+        .child(name_label.mark(MARK_FLAT))
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+            if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
+                s.switch_catalog_index_tx(target, tx);
+            }
+        });
+
+    let mut card = col()
+        .role("group")
+        .label(name.clone())
+        .w(size::THUMB_CARD_W)
+        .gap(space::XXS)
+        .padding(space::TIGHT)
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .fill(if active {
+            theme.accent_soft
+        } else {
+            theme.card_bg
+        })
+        .hover(theme.recessed_hover)
+        .border(
+            if active {
+                border::ACTIVE
+            } else {
+                border::HAIRLINE
+            },
+            if active { theme.accent } else { theme.border },
+        )
+        .child(select_btn)
+        .on_secondary_press(move |s: &mut AppState, at, tx| {
+            open_photo_context_menu_by_path(s, &menu_path, idx, at, tx);
+        });
+
     if show_stars {
         let mut stars = row().items_center().gap(space::MICRO);
         for star in 1..=5u8 {
@@ -634,48 +681,8 @@ fn thumbnail_card(s: &AppState, k: &Kit, idx: usize, preview_h: f32, show_stars:
                     }),
             );
         }
-        footer = footer.child(stars);
+        card = card.child(stars.mark(MARK_FLAT));
     }
-
-    let press_path = entry_path.clone();
-    let menu_path = entry_path;
-
-    let card = col()
-        .key(format!("filmstrip-card-{idx}"))
-        .role("button")
-        .label(format!("Select photo {name}"))
-        .focusable(true)
-        .focus_ring(border::FOCUS_RING, -border::FOCUS_RING, k.c.border_focus)
-        .press_scale(0.98)
-        .w(size::THUMB_CARD_W)
-        .gap(space::XS)
-        .padding(space::TIGHT)
-        .radius(theme.pill_radius)
-        .continuous_corners()
-        .fill(if active {
-            theme.accent_soft
-        } else {
-            theme.card_bg
-        })
-        .hover(theme.recessed_hover)
-        .border(
-            if active {
-                border::ACTIVE
-            } else {
-                border::HAIRLINE
-            },
-            if active { theme.accent } else { theme.border },
-        )
-        .child(preview.mark(MARK_FLAT))
-        .child(footer.mark(MARK_FLAT))
-        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
-            if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
-                s.switch_catalog_index_tx(target, tx);
-            }
-        })
-        .on_secondary_press(move |s: &mut AppState, at, tx| {
-            open_photo_context_menu_by_path(s, &menu_path, idx, at, tx);
-        });
 
     if rejected && !active {
         card.layer_opacity(color::REJECT_CARD_OPACITY)

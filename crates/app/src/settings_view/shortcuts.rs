@@ -13,7 +13,7 @@ use crate::ui::{
 };
 use crate::widgets::info_badge;
 
-use super::{section_header, settings_card, soft_recessed_surface, with_disabled_cursor};
+use super::{section_header, settings_card, soft_recessed_surface};
 
 const WORKFLOW_FIXED_SHORTCUTS: [(&str, &str); 8] = [
     ("Command Palette", "⌘K"),
@@ -78,7 +78,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
         .items_center()
         .gap(space::SM)
         .child(crate::shortcuts_export::export_shortcuts_button())
-        .child(with_disabled_cursor(reset_btn, reset_disabled));
+        .child(reset_btn);
 
     let header = section_header(
         theme,
@@ -108,7 +108,7 @@ pub(super) fn shortcuts_section(s: &AppState, theme: &StudioTheme) -> El {
                 .a11y_hidden(),
         )
         .child(
-            text_input(&s.settings_shortcut_filter, ty::control_label(k))
+            text_input(&s.settings_shortcut_filter, ty::input_text(k))
                 .key("settings-shortcut-filter-input")
                 .role("searchbox")
                 .label("Filter keyboard shortcuts")

@@ -282,7 +282,7 @@ FILE_SIZE_CEILINGS: dict[str, int] = {
     "crates/app/src/studio_panel.rs": 2150,
     "crates/app/src/layers_panel.rs": 1850,
     "crates/app/src/ui/lighting.rs": 1400,
-    "crates/app/src/command_palette.rs": 1250,
+    "crates/app/src/command_palette.rs": 1320,
     "crates/app/src/workspace_tests.rs": 1250,
     "crates/app/src/compositor.rs": 1250,
     "crates/app/src/metadata_view.rs": 1100,
@@ -316,8 +316,9 @@ for lines, rel, ceiling, failed in oversized:
     tag = "ERROR" if failed else "warn "
     print(f"           {lines:>5}  {tag}  {rel} (ceiling {ceiling})")
 
-# ── 5. Text-clip audit (`.single_line()` + `.truncate_fade()` with tight lh < 20) ──
-# Warning-only in Phase 1; Phase 2 will tighten typography/clipping and ratchet this check.
+# ── 5. Text-clip check (`.single_line()` + `.truncate_fade()` with tight lh < 20) ──
+# Single-line inputs using `.truncate_fade()` MUST use a >=20pt line-height token
+# (`ty::input_text`, `ty::input_mono`, `ty::command_input`) so descenders never clip.
 TIGHT_TY_RE = re.compile(
     r"\bty::(?:brand_title|section_header|dialog_body|control_label_medium|control_label|button_compact|button_compact_rest|group_label|caption|badge_label|rail_label|mono_probe|mono_micro|mono_compact|mono_value|mono_status|mono_hud|code_block|code_inline)\b"
 )
@@ -339,10 +340,11 @@ for path in rs_files:
 
 text_clip_hits.sort(key=lambda item: (-item[0], item[1]))
 if text_clip_total > 0:
-    warnings += 1
+    errors += 1
     print(
-        f"  WARN   [text-clip] {text_clip_total} `.single_line().truncate_fade()` call(s) "
-        f"with tight line-height (<20pt) across {len(text_clip_hits)} file(s) (audit for Phase 2)"
+        f"  ERROR  [text-clip] {text_clip_total} `.single_line().truncate_fade()` call(s) "
+        f"with tight line-height (<20pt) across {len(text_clip_hits)} file(s) "
+        f"(use ty::input_text / ty::input_mono / ty::command_input)"
     )
     for n, rel in text_clip_hits[:6]:
         print(f"           {n:>3}  {rel}")

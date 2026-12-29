@@ -66,6 +66,9 @@ mod workspace_edit_ui;
 mod workspace_state;
 mod workspace_toolbar_ui;
 
+#[cfg(test)]
+mod a11y_tests;
+
 use darkrune_core::{
     AdjustmentLayer, ClarityMethod, ColorTag, ColorWheel, CompositionGrid, CropAspect, CullFlag,
     CustomButtonAction, CustomButtonSpec, CustomPanelItem, CustomPanelSpec, FilmCurve,
@@ -429,6 +432,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 Color::TRANSPARENT
             },
         )
+        .accepts_files(|p| p.is_dir() || darkrune_decode::raw::is_supported_photo(p))
         .on_drop_hover_within(|s: &mut AppState, over, _| {
             s.drop_hover = over;
         })
@@ -1282,7 +1286,6 @@ fn about_dialog_overlay(k: &Kit, win_size: (f32, f32), app_icon: app_icon::AppIc
             .radius(theme.card_radius)
             .continuous_corners()
             .fill(theme.card_bg)
-            .border(border::HAIRLINE, theme.border_strong)
             .transition(Transition::scale(0.97))
             .motion(tokens::PANEL_SPRING)
             .modal(true, |s: &mut AppState| s.show_about = false)
@@ -1348,7 +1351,6 @@ fn close_confirm_overlay(k: &Kit, win_size: (f32, f32)) -> El {
             .radius(theme.card_radius)
             .continuous_corners()
             .fill(theme.card_bg)
-            .border(border::HAIRLINE, theme.border_strong)
             .transition(Transition::scale(0.97))
             .motion(tokens::PANEL_SPRING)
             .modal(true, |s: &mut AppState| s.confirm_close = false)
@@ -2097,10 +2099,17 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .map_or(size::WINDOW_DEFAULT, |[w, h]| (w, h));
 
     cx.foreground(k.c.text_base);
+    cx.caption_color(theme.chrome_bg);
+    cx.reduced_motion(cx.system_reduced_motion());
+    cx.zoom(cx.system_text_scale().clamp(0.75, 2.0));
     cx.focus_ring(border::FOCUS_RING, border::FOCUS_OFFSET, k.c.border_focus);
     cx.web_focus();
     let tip = TooltipStyle::from_kit(k, TooltipAppearance::Compact);
-    let mut help_look = tip.help_look().on_focus(false);
+    let mut help_look = tip
+        .help_look()
+        .on_focus(false)
+        .keycaps(theme.recessed_bg, theme.ink, ty::mono_micro(k), false)
+        .keycap_shape(18.0, 5.0, theme.thumb_radius, 4.0, 6.0);
     if info_popover::is_info_popover_visible(s) {
         // Never allow a built-in `.help(...)` tooltip to appear alongside the custom info popover.
         help_look = help_look.delay(3600.0).skip_delay(0.0);

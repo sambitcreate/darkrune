@@ -8,22 +8,11 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::color::srgb_decode;
-use rune::{Color, Cursor, El, Spring, TextStyle};
+use rune::{Color, Spring, TextStyle};
 use rune_kit::Kit;
 
 use crate::ui::appearance::UiAppearanceConfig;
 pub use crate::ui::theme::{StudioTheme, studio_theme};
-
-/// Applies `Cursor::NotAllowed` to a disabled control while leaving enabled controls
-/// on the default macOS arrow cursor.
-#[inline]
-pub(crate) fn with_disabled_cursor(el: El, disabled: bool) -> El {
-    if disabled {
-        el.cursor(Cursor::NotAllowed)
-    } else {
-        el
-    }
-}
 
 /// Standardized modal dialog footprints clamped to the active window (`opencode-rune` parity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -439,6 +428,24 @@ pub mod ty {
     #[inline]
     pub fn code_inline(_k: &Kit) -> TextStyle {
         mono_code(11.0, 450.0, 15.5)
+    }
+
+    /// Single-line text inputs (`lh >= 20pt` prevents descender clipping under `.truncate_fade()`).
+    #[inline]
+    pub fn input_text(_k: &Kit) -> TextStyle {
+        sans(12.5, 450.0, 20.0, -0.06, FEAT_UI)
+    }
+
+    /// Single-line tabular numeric/template text inputs (`lh >= 20pt` prevents descender clipping).
+    #[inline]
+    pub fn input_mono(_k: &Kit) -> TextStyle {
+        sans(11.5, 500.0, 20.0, -0.02, FEAT_TNUM)
+    }
+
+    /// Command palette search input (`lh = 21pt` prevents descender clipping under `.truncate_fade()`).
+    #[inline]
+    pub fn command_input(_k: &Kit) -> TextStyle {
+        sans(13.0, 420.0, 21.0, -0.06, FEAT_PROSE)
     }
 }
 

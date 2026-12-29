@@ -21,7 +21,7 @@ use rune::{El, LiveRegion, Tx, row, text};
 use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{self, border, color, space, ty, with_disabled_cursor};
+use crate::tokens::{self, border, color, space, ty};
 use crate::ui::{StudioButton, StudioButtonVariant, StudioSwitch};
 
 /// GUI state for AI Review (one field on `AppState`).
@@ -112,7 +112,7 @@ pub fn assist_actions(s: &AppState, _k: &Kit) -> Option<El> {
     let mut r = row().key("grid-ai-actions").items_center().gap(space::SM);
     {
         r = r
-            .child(with_disabled_cursor(
+            .child(
                 header_btn(
                     if s.assist.sort_by_sharpness {
                         "Sort: Sharpness".to_owned()
@@ -126,17 +126,15 @@ pub fn assist_actions(s: &AppState, _k: &Kit) -> Option<El> {
                     s.sync_window_state(tx);
                 })
                 .build(theme),
-                s.assist.computing,
-            ))
-            .child(with_disabled_cursor(
+            )
+            .child(
                 header_btn(
                     format!("Reject blurry < {:.0}", s.assist.reject_threshold),
                     reject_disabled,
                 )
                 .on_press_tx(|s: &mut AppState, tx| s.auto_reject_blurry_tx(tx))
                 .build(theme),
-                reject_disabled,
-            ));
+            );
         if !s.assist.last_auto_reject.is_empty() {
             r = r.child(
                 header_btn("Undo reject".to_owned(), false)
@@ -216,15 +214,14 @@ pub fn dust_row(s: &AppState, _k: &Kit) -> El {
                 .on_press_tx(|s: &mut AppState, tx| s.remove_dust_tx(tx))
                 .build(theme),
         )
-        .child(with_disabled_cursor(
+        .child(
             StudioButton::new(format!("Copy Dust → {targets}"))
                 .variant(StudioButtonVariant::Secondary)
                 .compact(true)
                 .disabled(copy_disabled)
                 .on_press_tx(|s: &mut AppState, tx| s.copy_dust_to_visible_tx(tx))
                 .build(theme),
-            copy_disabled,
-        ))
+        )
 }
 
 /// Headless `--scene ai-review`: seeds display-only scores on the (non-file) demo catalog.

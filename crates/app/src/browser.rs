@@ -10,9 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use darkrune_core::{ColorTag, CullFilter, CullFlag};
-use rune::{
-    Color, El, GrowthSpec, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text, text_input,
-};
+use rune::{Color, El, GrowthSpec, SurfaceFit, Tx, col, el, icon, row, text, text_input};
 use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
@@ -215,7 +213,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                     border::NONE
                 },
                 if active {
-                    k.c.border_focus
+                    theme.accent
                 } else {
                     Color::TRANSPARENT
                 },
@@ -247,7 +245,7 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
                 .a11y_hidden(),
         )
         .child(
-            text_input(&s.browser_search_edit, ty::control_label(k))
+            text_input(&s.browser_search_edit, ty::input_text(k))
                 .key("browser-search-input")
                 .role("searchbox")
                 .label("Search file, camera, lens")
@@ -479,15 +477,8 @@ pub fn grid_browser_view(s: &AppState, k: &Kit) -> El {
             .virtual_overscan(1.0, 0.5)
     };
 
-    let scroll_vp = col()
-        .key("grid-browser-scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(size::SCROLL_FADE)
-        .scroll_margin(size::SCROLL_FADE)
-        .child(content);
+    let scroll_vp = crate::scroller::darkroom_vscroll("grid-browser-scroll", k, content)
+        .scroll_margin(size::SCROLL_FADE);
 
     let mut root = col()
         .key("grid-browser-view")
@@ -637,14 +628,42 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
     let press_path = entry_path.clone();
     let menu_path = entry_path;
 
+    let select_btn = col()
+        .key(format!("grid-card-{idx}"))
+        .role("button")
+        .label(format!("Select photo {name}"))
+        .focusable(true)
+        .focus_ring(border::FOCUS_RING, -border::FOCUS_RING, k.c.border_focus)
+        .press_scale(0.99)
+        .w_full()
+        .gap(space::SM)
+        .child(preview.mark(crate::ui::lighting::MARK_FLAT))
+        .child(
+            text(&name)
+                .w_full()
+                .font(ty::control_label_medium(k))
+                .color(if active { theme.ink } else { theme.ink_muted })
+                .truncate_fade()
+                .help_when_truncated(name.clone()),
+        )
+        .child(
+            text(meta_line)
+                .w_full()
+                .font(ty::mono_micro(k))
+                .color(theme.ink_faint)
+                .truncate_fade(),
+        )
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+            if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
+                s.switch_catalog_index_tx(target, tx);
+            }
+        });
+
     let mut card = theme
         .apply_card_surface(
             col()
-                .key(format!("grid-card-{idx}"))
-                .role("button")
-                .label(format!("Select photo {name}"))
-                .focusable(true)
-                .press_scale(0.99)
+                .role("group")
+                .label(name)
                 .w(size::GRID_CARD_W)
                 .gap(space::SM)
                 .padding(space::MD),
@@ -655,27 +674,8 @@ fn grid_photo_card(s: &AppState, k: &Kit, idx: usize) -> El {
     }
     let card = card
         .mark(crate::ui::lighting::MARK_THUMB)
-        .child(preview.mark(crate::ui::lighting::MARK_FLAT))
-        .child(
-            text(&name)
-                .w_full()
-                .font(ty::control_label_medium(k))
-                .color(if active { theme.ink } else { theme.ink_muted })
-                .truncate_fade(),
-        )
-        .child(
-            text(meta_line)
-                .w_full()
-                .font(ty::mono_micro(k))
-                .color(theme.ink_faint)
-                .truncate_fade(),
-        )
+        .child(select_btn)
         .child(footer_row)
-        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
-            if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
-                s.switch_catalog_index_tx(target, tx);
-            }
-        })
         .on_secondary_press(move |s: &mut AppState, at, tx| {
             open_photo_context_menu_by_path(s, &menu_path, idx, at, tx);
         });

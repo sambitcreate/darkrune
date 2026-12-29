@@ -4,13 +4,13 @@
 
 use darkrune_decode::{ExportColorSpace, ExportFormat, WatermarkPosition};
 use rune::file_dialog::FileDialogOptions;
-use rune::{El, ScrollSpec, Tx, col, el, icon, row, text, text_input};
+use rune::{El, Tx, col, el, icon, row, text, text_input};
 use rune_kit::{Kit, ScrollBar as _, ScrollBarStyle};
 use rune_theme_opencode::icons;
 
 use crate::menu::trigger_export_dialog;
 use crate::state::AppState;
-use crate::tokens::{self, border, size, space, ty, with_disabled_cursor};
+use crate::tokens::{self, border, size, space, ty};
 use crate::ui::lighting::{MARK_CARD, MARK_CONTROL, MARK_FLAT, MARK_PILL};
 use crate::ui::{
     StudioBadge, StudioBadgeTone, StudioButton, StudioButtonVariant, StudioSegment,
@@ -47,24 +47,19 @@ pub fn export_view(s: &AppState, k: &Kit) -> El {
         .child(crate::export_output_view::contact_sheet_card(s, k))
         .child(export_action_bar(s, k, enabled_count));
 
-    let scroll_viewport = col()
-        .key("export-scroll")
-        .grow(1.0)
-        .h_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(size::SCROLL_FADE)
-        .scroll_margin(size::SCROLL_FADE)
-        .on_layout_tx(|_: &mut AppState, _, tx| tx.live_only())
-        .child(
-            col()
-                .w_full()
-                .px(space::MODAL_PAD)
-                .py(space::MODAL_PAD)
-                .items_center()
-                .child(content),
-        );
+    let scroll_viewport = crate::scroller::darkroom_vscroll(
+        "export-scroll",
+        k,
+        col()
+            .w_full()
+            .px(space::MODAL_PAD)
+            .py(space::MODAL_PAD)
+            .items_center()
+            .child(content),
+    )
+    .h_full()
+    .min_w(0.0)
+    .scroll_margin(size::SCROLL_FADE);
 
     row()
         .key("export-view")
@@ -405,7 +400,7 @@ fn naming_card(s: &AppState, k: &Kit) -> El {
         )
         .child(
             studio_text_field(theme, "export-naming-field").child(
-                text_input(&s.export_naming_edit, ty::control_label(k))
+                text_input(&s.export_naming_edit, ty::input_text(k))
                     .key("export-naming-input")
                     .role("textbox")
                     .label("Output naming template")
@@ -539,7 +534,7 @@ fn watermark_card(s: &AppState, k: &Kit) -> El {
                     .child(
                         el().grow(1.0).min_w(0.0).child(
                             studio_text_field(theme, "export-watermark-field").child(
-                                text_input(&s.export_watermark_edit, ty::control_label(k))
+                                text_input(&s.export_watermark_edit, ty::input_text(k))
                                     .key("export-watermark-input")
                                     .role("textbox")
                                     .label("Watermark text")
@@ -691,12 +686,11 @@ fn export_action_bar(s: &AppState, k: &Kit, enabled_count: usize) -> El {
         )
         .child({
             let export_disabled = enabled_count == 0;
-            let btn = StudioButton::new(format!("Export {enabled_count} Recipe(s)…"))
+            StudioButton::new(format!("Export {enabled_count} Recipe(s)…"))
                 .variant(StudioButtonVariant::PrimaryCta)
                 .icon(&icons::SHARE)
                 .disabled(export_disabled)
                 .on_press_tx(|_: &mut AppState, tx| trigger_multi_recipe_folder_export(tx))
-                .build(theme);
-            with_disabled_cursor(btn, export_disabled)
+                .build(theme)
         })
 }

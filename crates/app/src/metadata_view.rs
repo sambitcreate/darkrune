@@ -16,7 +16,7 @@ use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, InfoTip};
-use crate::tokens::{self, border, space, ty, with_disabled_cursor};
+use crate::tokens::{self, border, space, ty};
 use crate::ui::lighting::MARK_FLAT;
 use crate::ui::{
     StudioButton, StudioButtonVariant, StudioIconButton, StudioSwitch, studio_text_field_compact,
@@ -359,7 +359,7 @@ fn field_row(s: &AppState, k: &Kit, idx: usize) -> El {
         .child(text(spec.label).font(ty::caption(k)).color(theme.ink_muted))
         .child(
             studio_text_field_compact(theme, format!("meta-field-box-{}", spec.id)).child(
-                text_input(&s.meta_editor.fields[idx], ty::control_label(k))
+                text_input(&s.meta_editor.fields[idx], ty::input_text(k))
                     .key(format!("meta-field-input-{}", spec.id))
                     .role("textbox")
                     .label(spec.label)
@@ -595,7 +595,7 @@ pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
         .gap(space::SM)
         .child(
             studio_text_field_compact(theme, "meta-rename-field").child(
-                text_input(&s.meta_editor.rename_edit, ty::control_label(k))
+                text_input(&s.meta_editor.rename_edit, ty::input_text(k))
                     .key("meta-rename-input")
                     .role("textbox")
                     .label("Batch rename template")
@@ -626,15 +626,14 @@ pub(crate) fn rename_card(s: &AppState, k: &Kit) -> El {
         );
     }
     let rename_disabled = s.demo_mode || count == 0;
-    let body = card.child(with_disabled_cursor(
+    let body = card.child(
         StudioButton::new(format!("Rename {count} photo(s)"))
             .variant(StudioButtonVariant::Secondary)
             .compact(true)
             .disabled(rename_disabled)
             .on_press_tx(batch_rename_filtered_tx)
             .build(theme),
-        rename_disabled,
-    ));
+    );
     crate::widgets::collapsible_section_card(
         k,
         "card-batch-rename",
@@ -680,7 +679,7 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
         .child(
             el().grow(1.0).min_w(0.0).child(
                 studio_text_field_compact(theme, "meta-kw-field").child(
-                    text_input(&s.meta_editor.keyword_edit, ty::control_label(k))
+                    text_input(&s.meta_editor.keyword_edit, ty::input_text(k))
                         .key("meta-kw-input")
                         .role("textbox")
                         .label("Add keyword")
@@ -751,15 +750,12 @@ pub(crate) fn iptc_metadata_card(s: &AppState, k: &Kit) -> El {
         )
         .child({
             let paste_disabled = s.meta_editor.clipboard.is_none() || filtered == 0;
-            with_disabled_cursor(
-                StudioButton::new(format!("Paste ({filtered})"))
-                    .variant(StudioButtonVariant::Secondary)
-                    .compact(true)
-                    .disabled(paste_disabled)
-                    .on_press_tx(paste_metadata_to_filtered_tx)
-                    .build(theme),
-                paste_disabled,
-            )
+            StudioButton::new(format!("Paste ({filtered})"))
+                .variant(StudioButtonVariant::Secondary)
+                .compact(true)
+                .disabled(paste_disabled)
+                .on_press_tx(paste_metadata_to_filtered_tx)
+                .build(theme)
         });
 
     let xmp_row = row()

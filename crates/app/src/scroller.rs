@@ -30,3 +30,15 @@ pub fn darkroom_vscroll_fade(key: impl Into<String>, k: &Kit, fade_pts: f32, con
     }
     viewport.scroll_bar_styled(ScrollBarStyle::scroll_view(k))
 }
+
+/// Chromeless vertical scroll container (no overlay scrollbar thumb) for narrow icon rails.
+pub fn darkroom_vscroll_chromeless(key: impl Into<String>, content: El) -> El {
+    col()
+        .key(Into::<String>::into(key))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .on_layout_tx(|_: &mut AppState, _, tx| tx.live_only())
+        .child(content)
+}

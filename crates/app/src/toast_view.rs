@@ -9,7 +9,7 @@ use rune_kit::Kit;
 use rune_theme_opencode::icons;
 
 use crate::state::{AppState, ToastItem, ToastTone};
-use crate::tokens::{self, border, radius, size, space, ty};
+use crate::tokens::{self, radius, size, space, ty};
 use crate::ui::{StudioButton, StudioButtonVariant, StudioTheme};
 
 const TOAST_W: f32 = 340.0;
@@ -68,6 +68,8 @@ fn toast_card(toast: &ToastItem, k: &Kit) -> El {
         .role("button")
         .label("Dismiss notification")
         .help("Dismiss")
+        .focusable(true)
+        .preserve_focus_on_press(true)
         .cursor(Cursor::Default)
         .size(20.0, 20.0)
         .center()
@@ -93,7 +95,7 @@ fn toast_card(toast: &ToastItem, k: &Kit) -> El {
 
     let card = row()
         .key(format!("toast-card-{id}"))
-        .role("status")
+        .role("group")
         .label(toast.title.clone())
         .w(TOAST_W)
         .gap(space::MD)
@@ -102,10 +104,9 @@ fn toast_card(toast: &ToastItem, k: &Kit) -> El {
         .continuous_corners()
         .backdrop_blur(size::HUD_BLUR)
         .fill(theme.popover_bg)
-        .border(border::HAIRLINE, theme.border_strong)
         .transition(Transition::scale(0.96))
         .motion(tokens::PANEL_SPRING)
-        .on_press(|_: &mut AppState| {})
+        .hit()
         .child(lead_dot)
         .child(body)
         .child(dismiss_btn);

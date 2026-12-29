@@ -1616,7 +1616,7 @@ pub fn look_dna_card(s: &AppState, k: &Kit) -> El {
             .child(
                 el().grow(1.0).min_w(0.0).child(
                     studio_text_field_compact(theme, "studio-save-look-field").child(
-                        text_input(&s.studio.save_look_name_edit, ty::control_label(k))
+                        text_input(&s.studio.save_look_name_edit, ty::input_text(k))
                             .key("studio-save-look-input")
                             .role("textbox")
                             .label("Look name")

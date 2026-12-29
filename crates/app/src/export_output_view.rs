@@ -18,7 +18,7 @@ use rune::{El, TextEdit, col, el, row, text, text_input};
 use rune_kit::Kit;
 
 use crate::state::AppState;
-use crate::tokens::{self, border, size, space, ty, with_disabled_cursor};
+use crate::tokens::{self, border, size, space, ty};
 use crate::ui::lighting::{MARK_CARD, MARK_CONTROL, MARK_PILL};
 use crate::ui::{
     StudioButton, StudioButtonVariant, StudioSegment, StudioSegmented, StudioSlider, StudioSwitch,
@@ -267,7 +267,7 @@ fn value_input(
     let theme = tokens::active_theme();
     el().w(96.0).child(
         studio_text_field_compact(theme, format!("export-input-field-{label}")).child(
-            text_input(edit, ty::mono_compact(k))
+            text_input(edit, ty::input_mono(k))
                 .key(format!("export-input-{label}"))
                 .role("textbox")
                 .label(label)
@@ -905,7 +905,7 @@ pub fn contact_sheet_card(s: &AppState, k: &Kit) -> El {
                 .child({
                     let theme = tokens::active_theme();
                     let disabled = ui.sheet_busy || count == 0;
-                    let btn = StudioButton::new(if ui.sheet_busy {
+                    StudioButton::new(if ui.sheet_busy {
                         "Rendering…"
                     } else {
                         "Export Contact Sheet…"
@@ -914,8 +914,7 @@ pub fn contact_sheet_card(s: &AppState, k: &Kit) -> El {
                     .compact(true)
                     .disabled(disabled)
                     .on_press_tx(|_: &mut AppState, tx| choose_contact_sheet_dest(tx))
-                    .build(theme);
-                    with_disabled_cursor(btn, disabled)
+                    .build(theme)
                 }),
         )
         .child(studio_hairline(tokens::active_theme()))

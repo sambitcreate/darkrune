@@ -1006,6 +1006,55 @@ pub fn handle_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+/// Computes UTF-8 byte-offset `ColorSpan`s highlighting query matches in `title`.
+fn query_match_color_spans(
+    title: &str,
+    query: &str,
+    accent: Color,
+) -> Option<std::rc::Rc<[rune::ColorSpan]>> {
+    if query.is_empty() || title.is_empty() {
+        return None;
+    }
+    let q_chars: Vec<char> = query.chars().flat_map(|c| c.to_lowercase()).collect();
+    if q_chars.is_empty() {
+        return None;
+    }
+    let t_chars: Vec<(u32, u32, char)> = title
+        .char_indices()
+        .filter_map(|(i, c)| {
+            let start = u32::try_from(i).ok()?;
+            let end = u32::try_from(i + c.len_utf8()).ok()?;
+            Some((start, end, c.to_lowercase().next().unwrap_or(c)))
+        })
+        .collect();
+    if q_chars.len() <= t_chars.len() {
+        for win in t_chars.windows(q_chars.len()) {
+            if win.iter().zip(&q_chars).all(|(t, q)| t.2 == *q) {
+                let start = win[0].0;
+                let end = win[win.len() - 1].1;
+                return Some(std::rc::Rc::from([rune::ColorSpan::new(
+                    start, end, accent,
+                )]));
+            }
+        }
+    }
+    let mut spans: Vec<rune::ColorSpan> = Vec::new();
+    let mut qi = 0;
+    for &(start, end, ch) in &t_chars {
+        if qi < q_chars.len() && ch == q_chars[qi] {
+            if let Some(last) = spans.last_mut()
+                && last.end == start
+            {
+                last.end = end;
+            } else {
+                spans.push(rune::ColorSpan::new(start, end, accent));
+            }
+            qi += 1;
+        }
+    }
+    (qi == q_chars.len() && !spans.is_empty()).then(|| std::rc::Rc::from(spans))
+}
+
 /// Renders the `⌘K` Command Palette modal overlay (`DialogSize::Large` 680×600, top-anchored).
 pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
     if !s.command_palette.open {
@@ -1025,9 +1074,12 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
     let top_inset = DialogSize::Large.top(win_size.1).min(88.0);
 
     let theme = tokens::active_theme();
-    let search_input = text_input(&s.command_palette.query_edit, ty::dialog_body(k))
+    let query_trimmed = s.command_palette.query_edit.text.trim();
+    let mut search_input = text_input(&s.command_palette.query_edit, ty::command_input(k))
         .key("command-palette-input")
         .role("combobox")
+        .has_popup(rune::HasPopup::Listbox)
+        .auto_complete(rune::AutoComplete::List)
         .label("Search commands, tools, styles, and profiles")
         .single_line()
         .truncate_fade()
@@ -1045,6 +1097,9 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
             s.command_palette.selected = 0;
         })
         .on_input_key(handle_key);
+    if visible_len > 0 {
+        search_input = search_input.active_descendant(format!("cmd-row-{selected_idx}"));
+    }
 
     let search_bar = row()
         .key("command-palette-search")
@@ -1087,11 +1142,28 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
             let active = pos == selected_idx;
             let cmd_id = item.id.clone();
 
+            let mut title_el = text(item.title.clone())
+                .font(if active {
+                    ty::control_label_medium(k)
+                } else {
+                    ty::control_label(k)
+                })
+                .color(if active { theme.ink } else { theme.ink_muted })
+                .shrink()
+                .truncate_fade();
+            if let Some(spans) = query_match_color_spans(&item.title, query_trimmed, theme.accent) {
+                title_el = title_el.color_spans_shared(spans);
+            }
+
             let mut row_el = row()
                 .key(format!("cmd-row-{pos}"))
                 .role("option")
                 .label(item.title.clone())
+                .description(item.subtitle.clone())
                 .checked(active)
+                .focus_selected(active)
+                .position_in_set(pos + 1, visible_len)
+                .preserve_focus_on_press(true)
                 .cursor(Cursor::Default)
                 .w_full()
                 .h(38.0)
@@ -1138,17 +1210,7 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
                                 })
                                 .build(theme),
                         )
-                        .child(
-                            text(item.title.clone())
-                                .font(if active {
-                                    ty::control_label_medium(k)
-                                } else {
-                                    ty::control_label(k)
-                                })
-                                .color(if active { theme.ink } else { theme.ink_muted })
-                                .shrink()
-                                .truncate_fade(),
-                        )
+                        .child(title_el)
                         .child(
                             text(item.subtitle.clone())
                                 .font(ty::caption(k))
@@ -1217,7 +1279,6 @@ pub fn overlay(s: &AppState, k: &Kit, win_size: (f32, f32)) -> Option<El> {
             .radius(theme.card_radius)
             .continuous_corners()
             .fill(theme.card_bg)
-            .border(border::HAIRLINE, theme.border_strong)
             .transition(Transition::scale(0.98))
             .motion(tokens::PANEL_SPRING)
             .modal_tx(true, |s: &mut AppState, tx| {

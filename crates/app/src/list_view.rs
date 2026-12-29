@@ -239,6 +239,7 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
             el().key(format!("list-{idx}-star-{star}"))
                 .role("button")
                 .label(format!("Rate {name} {star} stars"))
+                .focusable(true)
                 .child(
                     text(if filled { "★" } else { "☆" })
                         .font(ty::caption(k))
@@ -266,12 +267,51 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
     let press_path = entry_path.clone();
     let menu_path = entry_path;
 
-    let mut r = row()
+    let mut select_btn = row()
         .key(format!("list-row-{idx}"))
         .role("button")
         .label(format!("Select photo {name}"))
         .focusable(true)
         .focus_ring(border::FOCUS_RING, -border::FOCUS_RING, k.c.border_focus)
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .gap(layout.col_gap)
+        .child(thumb.mark(crate::ui::lighting::MARK_FLAT))
+        .child(
+            row().grow(1.0).min_w(0.0).child(
+                text(&name)
+                    .w_full()
+                    .font(ty::control_label_medium(k))
+                    .color(if active {
+                        k.c.text_base
+                    } else {
+                        k.c.text_muted
+                    })
+                    .truncate_fade()
+                    .help_when_truncated(name.clone()),
+            ),
+        );
+    if layout.show_camera {
+        select_btn = select_btn.child(
+            row().grow(1.0).min_w(0.0).child(
+                text(meta_line)
+                    .w_full()
+                    .font(ty::mono_micro(k))
+                    .color(k.c.text_faint)
+                    .truncate_fade(),
+            ),
+        );
+    }
+    let select_btn = select_btn.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+        if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
+            s.switch_catalog_index_tx(target, tx);
+        }
+    });
+
+    let mut r = row()
+        .role("group")
+        .label(name)
         .w_full()
         .items_center()
         .gap(layout.col_gap)
@@ -294,36 +334,13 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
             },
         )
         .mark(crate::ui::lighting::MARK_CONTROL)
-        .child(thumb.mark(crate::ui::lighting::MARK_FLAT))
+        .child(select_btn)
+        .child(stars)
         .child(
-            row().grow(1.0).min_w(0.0).child(
-                text(&name)
-                    .w_full()
-                    .font(ty::control_label_medium(k))
-                    .color(if active {
-                        k.c.text_base
-                    } else {
-                        k.c.text_muted
-                    })
-                    .truncate_fade(),
-            ),
+            row()
+                .w(layout.flag_w)
+                .child(text(flag_label).font(ty::mono_micro(k)).color(flag_color)),
         );
-    if layout.show_camera {
-        r = r.child(
-            row().grow(1.0).min_w(0.0).child(
-                text(meta_line)
-                    .w_full()
-                    .font(ty::mono_micro(k))
-                    .color(k.c.text_faint)
-                    .truncate_fade(),
-            ),
-        );
-    }
-    r = r.child(stars).child(
-        row()
-            .w(layout.flag_w)
-            .child(text(flag_label).font(ty::mono_micro(k)).color(flag_color)),
-    );
     if layout.show_tag {
         let mut tag_cell = row().w(layout.tag_w).items_center().gap(space::XS);
         if tag != ColorTag::None {
@@ -357,15 +374,9 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
             ),
         );
     }
-    let r = r
-        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
-            if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
-                s.switch_catalog_index_tx(target, tx);
-            }
-        })
-        .on_secondary_press(move |s: &mut AppState, at, tx| {
-            open_photo_context_menu_by_path(s, &menu_path, idx, at, tx);
-        });
+    let r = r.on_secondary_press(move |s: &mut AppState, at, tx| {
+        open_photo_context_menu_by_path(s, &menu_path, idx, at, tx);
+    });
     if entry.meta.flag == CullFlag::Reject && !active {
         r.layer_opacity(color::REJECT_CARD_OPACITY)
     } else {
