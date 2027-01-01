@@ -1,7 +1,16 @@
 import appFacts from "../data/app-facts.json";
-import { LATEST_RELEASE, REPO_URL } from "../data/releases";
+import { COMPARISON_LAST_CHECKED } from "../data/comparison";
+import { DARKROOM_MEDIA } from "../data/media";
+import { LATEST_RELEASE, REPO_URL, formatBytes } from "../data/releases";
 import { FAQ_ITEMS } from "./faq";
-import { LICENSE_URL, OG_IMAGE_ALT, OG_IMAGE_URL } from "./site.config";
+import {
+  LICENSE_URL,
+  OG_IMAGE_ALT,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_TYPE,
+  OG_IMAGE_URL,
+  OG_IMAGE_WIDTH,
+} from "./site.config";
 
 export const SITE_URL = "https://darkrune.app";
 
@@ -140,13 +149,16 @@ export function canonicalUrl(path: string): string {
 
 function softwareApplicationLd(route: RouteSeo): Record<string, unknown> {
   const dmg = LATEST_RELEASE.assets.dmg;
+  const fileSize = dmg?.sizeBytes ? formatBytes(dmg.sizeBytes) : undefined;
   return {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     name: "Darkrune",
     description: route.description,
     applicationCategory: "MultimediaApplication",
+    applicationSubCategory: "PhotoEditor",
     operatingSystem: `macOS ${minMacOS}`,
+    processorRequirements: "Apple Silicon",
     offers: {
       "@type": "Offer",
       price: "0",
@@ -155,10 +167,13 @@ function softwareApplicationLd(route: RouteSeo): Record<string, unknown> {
     isAccessibleForFree: true,
     license: LICENSE_URL,
     softwareVersion: LATEST_RELEASE.version,
+    datePublished: LATEST_RELEASE.publishedAt.slice(0, 10),
+    releaseNotes: `${SITE_URL}/changelog#${LATEST_RELEASE.tag}`,
     downloadUrl: dmg?.url ?? `${REPO_URL}/releases/tag/${LATEST_RELEASE.tag}`,
+    ...(fileSize ? { fileSize } : {}),
     url: `${SITE_URL}/`,
     image: OG_IMAGE_URL,
-    codeRepository: REPO_URL,
+    screenshot: DARKROOM_MEDIA.default.url,
     sameAs: [REPO_URL],
   };
 }
@@ -168,7 +183,39 @@ function websiteLd(): Record<string, unknown> {
     "@context": "https://schema.org",
     "@type": "WebSite",
     name: "Darkrune",
+    description: HOME_DESCRIPTION,
+    inLanguage: "en-US",
     url: `${SITE_URL}/`,
+    publisher: {
+      "@type": "Organization",
+      name: "Darkrune",
+      url: `${SITE_URL}/`,
+      logo: `${SITE_URL}/favicon-192.png`,
+      sameAs: [REPO_URL],
+    },
+  };
+}
+
+function webPageLd(route: RouteSeo): Record<string, unknown> {
+  const dateModified =
+    route.canonicalPath === "/changelog"
+      ? LATEST_RELEASE.publishedAt.slice(0, 10)
+      : route.canonicalPath === "/compare"
+        ? COMPARISON_LAST_CHECKED
+        : undefined;
+  return {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    name: route.title,
+    description: route.description,
+    url: canonicalUrl(route.canonicalPath),
+    inLanguage: "en-US",
+    ...(dateModified ? { dateModified } : {}),
+    isPartOf: {
+      "@type": "WebSite",
+      name: "Darkrune",
+      url: `${SITE_URL}/`,
+    },
   };
 }
 
@@ -205,12 +252,12 @@ export function jsonLdForRoute(route: RouteSeo): Record<string, unknown>[] {
   if (route.canonicalPath === "/") {
     return [websiteLd(), softwareApplicationLd(route), faqPageLd()];
   }
-  return [breadcrumbLd(route)];
+  return [webPageLd(route), breadcrumbLd(route)];
 }
 
 export function robotsContent(route: RouteSeo): string {
   if (route.noindex) return "noindex, follow";
-  return "index, follow, max-image-preview:large";
+  return "index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1";
 }
 
-export { OG_IMAGE_ALT, OG_IMAGE_URL };
+export { OG_IMAGE_ALT, OG_IMAGE_HEIGHT, OG_IMAGE_TYPE, OG_IMAGE_URL, OG_IMAGE_WIDTH };

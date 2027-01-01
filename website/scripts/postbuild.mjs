@@ -36,13 +36,69 @@ const redirects = [
 ].join("\n");
 fs.writeFileSync(path.join(distDir, "_redirects"), redirects, "utf8");
 
-// 2. Generate multi-size favicons in dist/ from the real Cobalt & Ochre app icon (0 PNGs committed to git)
+// 2. Generate multi-size favicons (including /favicon.ico) & site.webmanifest in dist/ from the real Cobalt & Ochre app icon
+function buildIco(frames) {
+  const headerSize = 6;
+  const entrySize = 16;
+  let offset = headerSize + frames.length * entrySize;
+  const header = Buffer.alloc(headerSize);
+  header.writeUInt16LE(0, 0); // reserved
+  header.writeUInt16LE(1, 2); // type: ICO
+  header.writeUInt16LE(frames.length, 4);
+
+  const entries = frames.map(({ size, buf }) => {
+    const entry = Buffer.alloc(entrySize);
+    entry.writeUInt8(size >= 256 ? 0 : size, 0);
+    entry.writeUInt8(size >= 256 ? 0 : size, 1);
+    entry.writeUInt8(0, 2); // color palette
+    entry.writeUInt8(0, 3); // reserved
+    entry.writeUInt16LE(1, 4); // color planes
+    entry.writeUInt16LE(32, 6); // bits per pixel
+    entry.writeUInt32LE(buf.length, 8);
+    entry.writeUInt32LE(offset, 12);
+    offset += buf.length;
+    return entry;
+  });
+
+  return Buffer.concat([header, ...entries, ...frames.map((f) => f.buf)]);
+}
+
 const realIcon = path.join(repoRoot, "assets/icons/dock/cobalt-ochre.png");
-await Promise.all([
+const [ico16, ico32] = await Promise.all([
+  sharp(realIcon).resize(16, 16).png().toBuffer(),
+  sharp(realIcon).resize(32, 32).png().toBuffer(),
   sharp(realIcon).resize(180, 180).png().toFile(path.join(distDir, "favicon.png")),
   sharp(realIcon).resize(48, 48).png().toFile(path.join(distDir, "favicon-48.png")),
   sharp(realIcon).resize(192, 192).png().toFile(path.join(distDir, "favicon-192.png")),
+  sharp(realIcon).resize(512, 512).png().toFile(path.join(distDir, "favicon-512.png")),
 ]);
+fs.writeFileSync(
+  path.join(distDir, "favicon.ico"),
+  buildIco([
+    { size: 16, buf: ico16 },
+    { size: 32, buf: ico32 },
+  ])
+);
+
+const webManifest = {
+  name: "Darkrune",
+  short_name: "Darkrune",
+  description:
+    "Free, open-source RAW photo editor and analog darkroom studio for Apple Silicon Macs.",
+  start_url: "/",
+  display: "standalone",
+  theme_color: "#11100E",
+  background_color: "#11100E",
+  icons: [
+    { src: "/favicon-192.png", sizes: "192x192", type: "image/png" },
+    { src: "/favicon-512.png", sizes: "512x512", type: "image/png" },
+  ],
+};
+fs.writeFileSync(
+  path.join(distDir, "site.webmanifest"),
+  `${JSON.stringify(webManifest, null, 2)}\n`,
+  "utf8"
+);
 
 // 3. Write RSS feed
 function escXml(str) {
@@ -58,20 +114,23 @@ const rssItems = data.releases
     (rel) => `    <item>
       <title>${escXml(`Darkrune ${rel.tag}`)}</title>
       <link>https://darkrune.app/changelog#${escXml(rel.tag)}</link>
-      <guid>https://darkrune.app/changelog#${escXml(rel.tag)}</guid>
+      <guid isPermaLink="true">https://darkrune.app/changelog#${escXml(rel.tag)}</guid>
       <pubDate>${new Date(rel.publishedAt).toUTCString()}</pubDate>
       <description>${escXml(rel.name)}</description>
     </item>`
   )
   .join("\n");
 
+const latestPubDate = new Date(latest?.publishedAt ?? new Date().toISOString()).toUTCString();
 const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0">
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>Darkrune Changelog</title>
     <link>https://darkrune.app/changelog</link>
+    <atom:link href="https://darkrune.app/rss.xml" rel="self" type="application/rss+xml" />
     <description>macOS releases and updates for Darkrune.</description>
     <language>en-us</language>
+    <lastBuildDate>${latestPubDate}</lastBuildDate>
 ${rssItems}
   </channel>
 </rss>
@@ -188,5 +247,5 @@ ${data.releases
 fs.writeFileSync(path.join(distDir, "llms-full.txt"), llmsFullTxt, "utf8");
 
 console.log(
-  `[postbuild] Wrote dist/_redirects, favicons (48/180/192), dist/rss.xml, dist/sitemap.xml, dist/llms.txt, dist/llms-full.txt (latest: ${latest.tag}).`
+  `[postbuild] Wrote dist/_redirects, favicons (ico/48/180/192/512), dist/site.webmanifest, dist/rss.xml, dist/sitemap.xml, dist/llms.txt, dist/llms-full.txt (latest: ${latest.tag}).`
 );

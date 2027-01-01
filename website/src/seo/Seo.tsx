@@ -2,7 +2,10 @@ import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import {
   OG_IMAGE_ALT,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_TYPE,
   OG_IMAGE_URL,
+  OG_IMAGE_WIDTH,
   canonicalUrl,
   getRouteSeo,
   jsonLdForRoute,
@@ -29,6 +32,10 @@ function upsertLink(rel: string, href: string) {
   el.setAttribute("href", href);
 }
 
+function removeLink(rel: string) {
+  document.head.querySelector(`link[rel="${rel}"]`)?.remove();
+}
+
 function syncJsonLd(blocks: Record<string, unknown>[]) {
   for (const old of document.head.querySelectorAll('script[data-seo="jsonld"]')) {
     old.remove();
@@ -51,13 +58,22 @@ export function Seo() {
     document.title = route.title;
     upsertMeta("name", "description", route.description);
     upsertMeta("name", "robots", robotsContent(route));
-    upsertLink("canonical", canonical);
+    if (route.noindex) {
+      removeLink("canonical");
+    } else {
+      upsertLink("canonical", canonical);
+    }
     upsertMeta("property", "og:title", route.ogTitle);
     upsertMeta("property", "og:description", route.ogDescription);
     upsertMeta("property", "og:url", canonical);
     upsertMeta("property", "og:image", OG_IMAGE_URL);
+    upsertMeta("property", "og:image:secure_url", OG_IMAGE_URL);
+    upsertMeta("property", "og:image:type", OG_IMAGE_TYPE);
+    upsertMeta("property", "og:image:width", String(OG_IMAGE_WIDTH));
+    upsertMeta("property", "og:image:height", String(OG_IMAGE_HEIGHT));
     upsertMeta("property", "og:image:alt", OG_IMAGE_ALT);
     upsertMeta("property", "og:locale", "en_US");
+    upsertMeta("name", "twitter:url", canonical);
     upsertMeta("name", "twitter:title", route.ogTitle);
     upsertMeta("name", "twitter:description", route.ogDescription);
     upsertMeta("name", "twitter:image", OG_IMAGE_URL);
