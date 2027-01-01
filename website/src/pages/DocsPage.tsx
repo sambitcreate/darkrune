@@ -26,8 +26,8 @@ export function DocsPage() {
       </section>
 
       <div className="docs-layout">
-        <aside className="docs-sidebar" aria-label="Guide sections">
-          <nav>
+        <aside className="docs-sidebar">
+          <nav aria-label="Guide sections">
             <ul>
               {SECTIONS.map((s) => (
                 <li key={s.id}>

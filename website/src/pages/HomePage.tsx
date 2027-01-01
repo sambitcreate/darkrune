@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type KeyboardEvent, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { DownloadLink } from "../components/DownloadLink";
 import appFacts from "../data/app-facts.json";
@@ -10,6 +10,24 @@ import { FAQ_ITEMS } from "../seo/faq";
 export function HomePage() {
   const [heroTheme, setHeroTheme] = useState<"dark" | "light">("dark");
   const [selectedIcon, setSelectedIcon] = useState(STUDIO_ICONS[0]);
+  const iconButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  function handleIconKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (index + 1) % STUDIO_ICONS.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (index - 1 + STUDIO_ICONS.length) % STUDIO_ICONS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = STUDIO_ICONS.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    setSelectedIcon(STUDIO_ICONS[nextIndex]);
+    iconButtonRefs.current[nextIndex]?.focus();
+  }
 
   const heroMedia = heroTheme === "dark" ? DARKROOM_MEDIA.default : DARKROOM_MEDIA.light;
   const recentReleases = RELEASES.slice(0, 4);
@@ -220,19 +238,27 @@ export function HomePage() {
             </div>
             <div>
               <div className="icon-strip" role="radiogroup" aria-label="Preview Darkrune Dock icons">
-                {STUDIO_ICONS.map((icon) => (
-                  <button
-                    key={icon.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selectedIcon.id === icon.id}
-                    aria-label={icon.name}
-                    className={`icon-chip${selectedIcon.id === icon.id ? " is-active" : ""}`}
-                    onClick={() => setSelectedIcon(icon)}
-                  >
-                    <img src={icon.src} alt="" width={34} height={34} loading="lazy" />
-                  </button>
-                ))}
+                {STUDIO_ICONS.map((icon, index) => {
+                  const isSelected = selectedIcon.id === icon.id;
+                  return (
+                    <button
+                      key={icon.id}
+                      ref={(el) => {
+                        iconButtonRefs.current[index] = el;
+                      }}
+                      type="button"
+                      role="radio"
+                      tabIndex={isSelected ? 0 : -1}
+                      aria-checked={isSelected}
+                      aria-label={icon.name}
+                      className={`icon-chip${isSelected ? " is-active" : ""}`}
+                      onClick={() => setSelectedIcon(icon)}
+                      onKeyDown={(event) => handleIconKeyDown(event, index)}
+                    >
+                      <img src={icon.src} alt="" width={34} height={34} loading="lazy" />
+                    </button>
+                  );
+                })}
               </div>
               <span className="icon-strip-label">{selectedIcon.name}</span>
             </div>

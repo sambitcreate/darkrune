@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { STUDIO_ICONS } from "../data/icons";
 import { APPCAST_URL, REPO_URL } from "../data/releases";
@@ -6,53 +6,153 @@ import { Seo } from "../seo/Seo";
 import { DownloadLink } from "./DownloadLink";
 
 const APP_ICON_SRC = STUDIO_ICONS[0].src;
+const MOBILE_NAV_MEDIA_QUERY = "(max-width: 820px)";
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getVisibleFocusables(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.hidden) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    return el.getClientRects().length > 0;
+  });
+}
 
 export function Layout() {
   const { pathname, hash } = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
+  const closeMenu = useCallback((restoreFocus = false) => {
+    document.documentElement.classList.remove("nav-drawer-open");
     setMobileMenuOpen(false);
-    if (!hash) {
-      window.scrollTo({ top: 0, behavior: "auto" });
-    } else {
-      const target = document.getElementById(hash.slice(1));
-      if (target) target.scrollIntoView({ behavior: "smooth" });
+    if (restoreFocus && window.matchMedia(MOBILE_NAV_MEDIA_QUERY).matches) {
+      menuButtonRef.current?.focus();
     }
-  }, [pathname, hash]);
+  }, []);
 
   useEffect(() => {
     if (!mobileMenuOpen) {
-      document.body.classList.remove("nav-drawer-open");
+      document.documentElement.classList.remove("nav-drawer-open");
       return;
     }
 
-    document.body.classList.add("nav-drawer-open");
+    const mql = window.matchMedia(MOBILE_NAV_MEDIA_QUERY);
+    if (!mql.matches) {
+      document.documentElement.classList.remove("nav-drawer-open");
+      setMobileMenuOpen(false);
+      return;
+    }
 
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+    document.documentElement.classList.add("nav-drawer-open");
+
+    const initialDrawerFocusables = getVisibleFocusables(drawerRef.current);
+    initialDrawerFocusables[0]?.focus();
+
+    const onMediaChange = (event: MediaQueryListEvent) => {
+      if (!event.matches) {
+        document.documentElement.classList.remove("nav-drawer-open");
         setMobileMenuOpen(false);
-        menuButtonRef.current?.focus();
       }
     };
 
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMenu(true);
+        return;
+      }
+
+      if (event.key !== "Tab") return;
+
+      const focusables = [
+        ...getVisibleFocusables(headerRef.current),
+        ...getVisibleFocusables(drawerRef.current),
+      ];
+      if (focusables.length === 0) return;
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+      if (event.shiftKey) {
+        if (!active || active === first || !focusables.includes(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !focusables.includes(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    mql.addEventListener("change", onMediaChange);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      mql.removeEventListener("change", onMediaChange);
       window.removeEventListener("keydown", onKeyDown);
-      document.body.classList.remove("nav-drawer-open");
+      document.documentElement.classList.remove("nav-drawer-open");
     };
-  }, [mobileMenuOpen]);
+  }, [mobileMenuOpen, closeMenu]);
+
+  useEffect(() => {
+    document.documentElement.classList.remove("nav-drawer-open");
+    setMobileMenuOpen(false);
+    if (!hash) {
+      window.scrollTo({ top: 0, behavior: "auto" });
+      return;
+    }
+
+    let id = hash.slice(1);
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      // Keep raw hash fragment if percent-encoding is malformed
+    }
+    const target = document.getElementById(id);
+    if (target) {
+      const behavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "auto"
+        : "smooth";
+      target.scrollIntoView({ behavior });
+    }
+  }, [pathname, hash]);
+
+  const handleToggleClick = () => {
+    if (mobileMenuOpen) {
+      closeMenu(true);
+    } else if (window.matchMedia(MOBILE_NAV_MEDIA_QUERY).matches) {
+      setMobileMenuOpen(true);
+    }
+  };
+
+  const handleDrawerLinkClick = (targetPath?: string) => {
+    const isSameRoute = targetPath === undefined || pathname === targetPath;
+    closeMenu(isSameRoute);
+  };
 
   return (
     <>
       <Seo />
-      <header className={`nav${mobileMenuOpen ? " is-menu-open" : ""}`}>
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+
+      <header ref={headerRef} className={`nav${mobileMenuOpen ? " is-menu-open" : ""}`}>
         <div className="wrap nav-inner">
-          <Link to="/" className="brand" aria-label="Darkrune home">
+          <Link
+            to="/"
+            className="brand"
+            aria-label="Darkrune home"
+            onClick={() => closeMenu(false)}
+          >
             <img
               src={APP_ICON_SRC}
-              alt="Darkrune icon"
+              alt=""
               width={26}
               height={26}
               className="brand-icon"
@@ -96,7 +196,11 @@ export function Layout() {
             >
               GitHub
             </a>
-            <DownloadLink href="/download/macos" className="pill pill-sm pill-primary">
+            <DownloadLink
+              href="/download/macos"
+              className="pill pill-sm pill-primary"
+              onClick={() => closeMenu(false)}
+            >
               Download
             </DownloadLink>
             <button
@@ -106,7 +210,7 @@ export function Layout() {
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-nav-drawer"
               aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
-              onClick={() => setMobileMenuOpen((open) => !open)}
+              onClick={handleToggleClick}
             >
               <span className="nav-menu-icon" aria-hidden="true">
                 <span />
@@ -115,83 +219,85 @@ export function Layout() {
             </button>
           </div>
         </div>
-
-        <div
-          className="nav-mobile-backdrop"
-          hidden={!mobileMenuOpen}
-          aria-hidden="true"
-          onClick={() => {
-            setMobileMenuOpen(false);
-            menuButtonRef.current?.focus();
-          }}
-        />
-
-        <nav
-          id="mobile-nav-drawer"
-          className="nav-mobile-drawer"
-          aria-label="Mobile navigation"
-          hidden={!mobileMenuOpen}
-        >
-          <div className="wrap nav-mobile-drawer-inner">
-            <div className="nav-mobile-links">
-              <NavLink
-                to="/"
-                end
-                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                Home
-              </NavLink>
-              <NavLink
-                to="/docs"
-                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                Docs
-              </NavLink>
-              <NavLink
-                to="/compare"
-                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                Compare
-              </NavLink>
-              <NavLink
-                to="/agents"
-                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                Agents
-              </NavLink>
-              <NavLink
-                to="/changelog"
-                className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                Changelog
-              </NavLink>
-              <a
-                href={REPO_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="nav-mobile-link nav-mobile-link-external"
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                <span>GitHub</span>
-                <span aria-hidden="true">↗</span>
-              </a>
-            </div>
-
-            <div className="nav-mobile-cta">
-              <DownloadLink href="/download/macos" className="pill pill-primary nav-mobile-download">
-                Download for macOS ↓
-              </DownloadLink>
-            </div>
-          </div>
-        </nav>
       </header>
 
-      <main inert={mobileMenuOpen || undefined}>
+      <div
+        className="nav-mobile-backdrop"
+        hidden={!mobileMenuOpen}
+        aria-hidden="true"
+        onClick={() => closeMenu(true)}
+      />
+
+      <nav
+        ref={drawerRef}
+        id="mobile-nav-drawer"
+        className="nav-mobile-drawer"
+        aria-label="Mobile navigation"
+        hidden={!mobileMenuOpen}
+      >
+        <div className="wrap nav-mobile-drawer-inner">
+          <div className="nav-mobile-links">
+            <NavLink
+              to="/"
+              end
+              className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+              onClick={() => handleDrawerLinkClick("/")}
+            >
+              Home
+            </NavLink>
+            <NavLink
+              to="/docs"
+              className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+              onClick={() => handleDrawerLinkClick("/docs")}
+            >
+              Docs
+            </NavLink>
+            <NavLink
+              to="/compare"
+              className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+              onClick={() => handleDrawerLinkClick("/compare")}
+            >
+              Compare
+            </NavLink>
+            <NavLink
+              to="/agents"
+              className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+              onClick={() => handleDrawerLinkClick("/agents")}
+            >
+              Agents
+            </NavLink>
+            <NavLink
+              to="/changelog"
+              className={({ isActive }) => `nav-mobile-link${isActive ? " is-active" : ""}`}
+              onClick={() => handleDrawerLinkClick("/changelog")}
+            >
+              Changelog
+            </NavLink>
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="nav-mobile-link nav-mobile-link-external"
+              onClick={() => handleDrawerLinkClick()}
+            >
+              <span>GitHub</span>
+              <span aria-hidden="true">↗</span>
+            </a>
+          </div>
+
+          <div className="nav-mobile-cta">
+            <DownloadLink
+              href="/download/macos"
+              className="pill pill-primary nav-mobile-download"
+              onClick={() => closeMenu(true)}
+            >
+              Download for macOS ↓
+            </DownloadLink>
+          </div>
+        </div>
+      </nav>
+
+      <main id="main-content" tabIndex={-1} inert={mobileMenuOpen || undefined}>
         <Outlet />
       </main>
 
@@ -215,7 +321,7 @@ export function Layout() {
             </div>
 
             <div className="footer-col">
-              <h4>Product</h4>
+              <h2>Product</h2>
               <ul>
                 <li><Link to="/">Home</Link></li>
                 <li><Link to="/docs">Docs &amp; Guide</Link></li>
@@ -226,7 +332,7 @@ export function Layout() {
             </div>
 
             <div className="footer-col">
-              <h4>Updates</h4>
+              <h2>Updates</h2>
               <ul>
                 <li><Link to="/changelog">Changelog</Link></li>
                 <li><a href="/rss.xml">RSS Feed</a></li>
@@ -239,7 +345,7 @@ export function Layout() {
             </div>
 
             <div className="footer-col">
-              <h4>Open Source</h4>
+              <h2>Open Source</h2>
               <ul>
                 <li>
                   <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
