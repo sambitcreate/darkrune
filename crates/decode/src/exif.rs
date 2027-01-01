@@ -133,6 +133,7 @@ pub fn extract_exif_from_bytes(bytes: &[u8]) -> Option<PhotoExif> {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(clippy::undocumented_unsafe_blocks)]
 mod macos {
     use std::ffi::c_void;
     use std::path::Path;

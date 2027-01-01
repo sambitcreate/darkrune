@@ -3,22 +3,12 @@
 use super::*;
 
 pub const REJECT_CARD_OPACITY: f32 = 0.55;
-pub const HUD_ALPHA: f32 = 0.78;
 pub const HUD_STRONG_ALPHA: f32 = 0.86;
 pub const CURVE_GHOST_ALPHA: f32 = 0.32;
 
 #[inline]
 pub fn curve_ghost(base: Color) -> Color {
     base.alpha(CURVE_GHOST_ALPHA)
-}
-
-#[inline]
-pub fn hud_surface(k: &Kit) -> Color {
-    if k.dark {
-        srgb(0.086, 0.098, 0.118).alpha(HUD_ALPHA)
-    } else {
-        srgb(1.0, 1.0, 1.0).alpha(0.84)
-    }
 }
 
 #[inline]
@@ -76,7 +66,21 @@ pub fn compare_reference_border() -> Color {
 
 #[inline]
 pub fn compare_reference_bg() -> Color {
-    srgb(0.91, 0.48, 0.16).alpha(0.14)
+    if active_theme().dark {
+        srgb(0.14, 0.10, 0.08).alpha(0.92)
+    } else {
+        srgb(1.0, 0.96, 0.92).alpha(0.94)
+    }
+}
+
+/// WCAG AA (>= 4.5:1) foreground text color for the Compare Reference pill over `compare_reference_bg()`.
+#[inline]
+pub fn compare_reference_fg() -> Color {
+    if active_theme().dark {
+        srgb(0.91, 0.48, 0.16)
+    } else {
+        srgb(0.62, 0.27, 0.04)
+    }
 }
 
 /// High-contrast ring accent for pinned canvas Color Readout markers (`#1..#4`).

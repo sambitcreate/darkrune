@@ -64,7 +64,8 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         } else {
             crate::ui::lighting::MARK_CONTROL
         })
-        .help("Darkrune — Open Settings, Style Lab & Local MCP (⌘,)")
+        .help("Darkrune — Open Settings, Style Lab & Local MCP")
+        .help_keys(["⌘", ","])
         .child(crate::app_icon::brand_icon_el(
             s.appearance.app_icon,
             size::ICON_LG,
@@ -110,15 +111,17 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
         .child(brand_btn);
 
     if !edit_mode {
+        let display_name = s.active_display_name();
         left = left
             .child(studio_v_divider(theme, size::DIVIDER_TOOLBAR_H))
             .child(
-                text(s.active_display_name())
+                text(display_name)
                     .font(ty::control_label(k))
                     .color(theme.ink_muted)
                     .min_w(0.0)
                     .shrink()
-                    .truncate_fade(),
+                    .truncate_fade()
+                    .help_when_truncated(display_name),
             );
         if s.is_dirty() {
             left = left.child(
@@ -147,7 +150,7 @@ pub fn top_toolbar(s: &AppState, k: &Kit, insets: ChromeInsets) -> El {
             [border::NONE, border::NONE, border::REGULAR, border::NONE],
             theme.divider,
         )
-        .window_drag()
+        .window_drag_thresholded()
         .child(left)
         .child(center)
         .child(right)
@@ -227,12 +230,14 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
                 .build(theme),
         );
 
+        use crate::ui::FocusExt as _;
         row()
             .key(key)
             .role("menuitemcheckbox")
             .label(label)
             .checked(active)
             .focusable(true)
+            .focus_inset(theme)
             .w_full()
             .h(size::ACTION_PILL_H)
             .px(space::SM)
@@ -653,7 +658,6 @@ pub fn overlays_popover_overlay(s: &AppState, k: &Kit) -> El {
             .continuous_corners()
             .backdrop_blur(size::HUD_BLUR_STRONG)
             .fill(theme.popover_bg)
-            .border(border::HAIRLINE, theme.border_strong)
             .child(tab_switcher)
             .child(body),
         &theme.card_shadows,

@@ -8,6 +8,7 @@ use rune::{Cursor, El, Haptic, Spring, Tx, el, row, text};
 use crate::state::AppState;
 use crate::tokens::{space, ty};
 use crate::ui::appearance::CardSurface;
+use crate::ui::focus::FocusExt as _;
 use crate::ui::lighting::{MARK_CONTROL, MARK_PILL};
 use crate::ui::theme::StudioTheme;
 
@@ -136,7 +137,11 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
             track = track.label(lbl);
         }
         if self.disabled {
-            track = track.cursor(Cursor::NotAllowed).opacity(0.48);
+            track = track
+                .disabled(true)
+                .hit()
+                .cursor(Cursor::NotAllowed)
+                .opacity(0.48);
         }
 
         track = match theme.cfg.card_surface {
@@ -186,6 +191,7 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
                 .role(item_role)
                 .checked(is_active)
                 .focusable(!self.disabled)
+                .focus_inset(theme)
                 .h(seg_h)
                 .center()
                 .radius(inner_r)
@@ -198,7 +204,7 @@ impl<T: Copy + PartialEq + 'static> StudioSegmented<T> {
                 seg_el = seg_el.grow(1.0).min_w(0.0);
             }
             if self.disabled {
-                seg_el = seg_el.cursor(Cursor::NotAllowed);
+                seg_el = seg_el.disabled(true).hit().cursor(Cursor::NotAllowed);
             } else {
                 seg_el = seg_el.press_scale(0.98);
                 if !is_active {

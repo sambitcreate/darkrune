@@ -1458,6 +1458,8 @@ pub struct AppState {
     pub(crate) fullres_promo_seq: Arc<AtomicU64>,
     pub(crate) fullres_promo_in_flight: Option<(PathBuf, RawDecodeMode, u64)>,
     pub(crate) fullres_promo_result: Arc<Mutex<Option<FullResPromotionResult>>>,
+    /// Lock-free fast-path flag set when `fullres_promo_result` contains a completed decode.
+    pub(crate) fullres_promo_ready: Arc<AtomicBool>,
 
     // Pointer / drag & drop interaction state
     pub drag_undo_snapshot: Option<DevelopRecipe>,
@@ -1482,6 +1484,8 @@ pub struct AppState {
     pub mcp_last_activity: Option<String>,
     pub mcp_copied_tag: Option<String>,
     pub app_handle: Option<AppHandle<AppState>>,
+    /// Latched `true` when the host platform returns `MenuError::Unsupported`.
+    pub(crate) native_menu_unsupported: Cell<bool>,
 
     // AI Segmentation Models & Download Manager state (Settings → AI Models)
     pub ai_model_config: AiModelConfig,
@@ -1503,9 +1507,15 @@ pub struct AppState {
     pub ui_cursor_rev: u64,
     pub inspector_w: f32,
     pub filmstrip_h: f32,
+    pub(crate) inspector_live_w: rune::Live<f32>,
+    pub(crate) filmstrip_live_h: rune::Live<f32>,
+    pub(crate) inspector_split_drag: Cell<rune_kit::headless::split_drag::SplitDragState>,
+    pub(crate) filmstrip_split_drag: Cell<rune_kit::headless::split_drag::SplitDragState>,
     pub rail_resize: RailResizeState,
     pub toasts: Vec<ToastItem>,
     pub toast_next_id: u64,
+    /// Armed deadline for `WAKE_TOAST` so `poll_app` does not re-arm the timer every frame.
+    pub(crate) toast_wake_deadline: Cell<Option<Instant>>,
     pub command_palette: CommandPaletteState,
     pub hover_intent: HoverIntentState,
 }
@@ -1790,6 +1800,7 @@ impl Default for AppState {
             fullres_promo_seq: Arc::new(AtomicU64::new(0)),
             fullres_promo_in_flight: None,
             fullres_promo_result: Arc::new(Mutex::new(None)),
+            fullres_promo_ready: Arc::new(AtomicBool::new(false)),
             drag_undo_snapshot: None,
             last_drag_pos: None,
             drop_hover: false,
@@ -1809,6 +1820,7 @@ impl Default for AppState {
             mcp_last_activity: None,
             mcp_copied_tag: None,
             app_handle: None,
+            native_menu_unsupported: Cell::new(false),
             ai_model_config,
             ai_model_statuses,
             ai_engine_summary,
@@ -1824,9 +1836,14 @@ impl Default for AppState {
             ui_cursor_rev: 1,
             inspector_w: crate::tokens::size::INSPECTOR_W,
             filmstrip_h: crate::tokens::size::FILMSTRIP_H,
+            inspector_live_w: rune::Live::new(crate::tokens::size::INSPECTOR_W),
+            filmstrip_live_h: rune::Live::new(crate::tokens::size::FILMSTRIP_H),
+            inspector_split_drag: Cell::new(rune_kit::headless::split_drag::SplitDragState::Idle),
+            filmstrip_split_drag: Cell::new(rune_kit::headless::split_drag::SplitDragState::Idle),
             rail_resize: RailResizeState::Idle,
             toasts: Vec::new(),
             toast_next_id: 1,
+            toast_wake_deadline: Cell::new(None),
             command_palette: CommandPaletteState::default(),
             hover_intent: HoverIntentState::default(),
         }
@@ -1889,8 +1906,13 @@ impl AppState {
 
     /// Removes `path` from the prefetch cache and its mode map.
     pub(crate) fn evict_prefetch_path(&self, path: &Path) {
-        if let Ok(mut cache) = self.prefetch_cache.lock() {
-            cache.remove(path);
+        let removed = self
+            .prefetch_cache
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.remove(path));
+        if let Some(img) = removed {
+            crate::drop_off_ui::drop_off_ui(img);
         }
         if let Ok(mut modes) = self.prefetch_modes.lock() {
             modes.remove(path);
@@ -2420,6 +2442,7 @@ impl AppState {
     }
 
     /// Starts resizing the right inspector rail from its left divider handle.
+    #[cfg(test)]
     pub fn start_inspector_resize(&mut self) {
         self.rail_resize = RailResizeState::Inspector {
             start_w: self.inspector_w,
@@ -2429,6 +2452,7 @@ impl AppState {
     /// Updates `inspector_w` from cumulative horizontal drag delta.
     /// Left-docked inspector widens when dragging right (`+delta_x`);
     /// Right-docked inspector widens when dragging left (`-delta_x`).
+    #[cfg(test)]
     pub fn drag_inspector_resize(&mut self, delta_x: f32) {
         if let RailResizeState::Inspector { start_w } = self.rail_resize {
             let raw = match self.workspace.config.inspector_side {
@@ -2441,12 +2465,14 @@ impl AppState {
             );
             if (next - self.inspector_w).abs() > 0.25 {
                 self.inspector_w = next;
+                self.inspector_live_w.set(next);
                 self.bump_inspector_rev();
             }
         }
     }
 
     /// Starts resizing the bottom filmstrip rail from its top divider handle.
+    #[cfg(test)]
     pub fn start_filmstrip_resize(&mut self) {
         self.rail_resize = RailResizeState::Filmstrip {
             start_h: self.filmstrip_h,
@@ -2454,6 +2480,7 @@ impl AppState {
     }
 
     /// Updates `filmstrip_h` from cumulative vertical drag delta (dragging up tallens filmstrip).
+    #[cfg(test)]
     pub fn drag_filmstrip_resize(&mut self, delta_y: f32) {
         if let RailResizeState::Filmstrip { start_h } = self.rail_resize {
             let next = (start_h - delta_y).clamp(
@@ -2462,33 +2489,47 @@ impl AppState {
             );
             if (next - self.filmstrip_h).abs() > 0.25 {
                 self.filmstrip_h = next;
+                self.filmstrip_live_h.set(next);
                 self.bump_filmstrip_rev();
             }
         }
     }
 
     /// Commits the active rail resize gesture.
+    #[cfg(test)]
     pub fn end_rail_resize(&mut self) {
         self.rail_resize = RailResizeState::Idle;
+        self.inspector_split_drag
+            .set(rune_kit::headless::split_drag::SplitDragState::Idle);
+        self.filmstrip_split_drag
+            .set(rune_kit::headless::split_drag::SplitDragState::Idle);
     }
 
     /// Cancels an active rail resize gesture and restores the rail's starting dimension.
     pub fn cancel_rail_resize(&mut self) {
+        self.inspector_split_drag
+            .set(rune_kit::headless::split_drag::SplitDragState::Idle);
+        self.filmstrip_split_drag
+            .set(rune_kit::headless::split_drag::SplitDragState::Idle);
         match self.rail_resize {
             RailResizeState::Idle => {}
             RailResizeState::Inspector { start_w } => {
-                self.inspector_w = start_w.clamp(
+                let clamped = start_w.clamp(
                     crate::tokens::size::INSPECTOR_MIN_W,
                     crate::tokens::size::INSPECTOR_MAX_W,
                 );
+                self.inspector_w = clamped;
+                self.inspector_live_w.set(clamped);
                 self.rail_resize = RailResizeState::Idle;
                 self.bump_inspector_rev();
             }
             RailResizeState::Filmstrip { start_h } => {
-                self.filmstrip_h = start_h.clamp(
+                let clamped = start_h.clamp(
                     crate::tokens::size::FILMSTRIP_MIN_H,
                     crate::tokens::size::FILMSTRIP_MAX_H,
                 );
+                self.filmstrip_h = clamped;
+                self.filmstrip_live_h.set(clamped);
                 self.rail_resize = RailResizeState::Idle;
                 self.bump_filmstrip_rev();
             }
@@ -2500,6 +2541,8 @@ impl AppState {
     pub fn reset_workspace_layout(&mut self) {
         self.inspector_w = crate::tokens::size::INSPECTOR_W;
         self.filmstrip_h = crate::tokens::size::FILMSTRIP_H;
+        self.inspector_live_w.set(crate::tokens::size::INSPECTOR_W);
+        self.filmstrip_live_h.set(crate::tokens::size::FILMSTRIP_H);
         self.rail_resize = RailResizeState::Idle;
         self.show_inspector = true;
         self.show_filmstrip = false;
@@ -2562,6 +2605,13 @@ impl AppState {
             .map(|t| {
                 Self::toast_ttl(t.tone).saturating_sub(now.saturating_duration_since(t.created_at))
             })
+            .min()
+    }
+
+    pub(crate) fn next_toast_expiry_instant(&self) -> Option<Instant> {
+        self.toasts
+            .iter()
+            .map(|t| t.created_at + Self::toast_ttl(t.tone))
             .min()
     }
 
@@ -2708,13 +2758,24 @@ impl AppState {
             .take(MAX_PREFETCH_CACHE_ENTRIES)
             .collect();
 
+        let mut evicted: Vec<Arc<LinearImage>> = Vec::new();
         if let Ok(mut cache) = self.prefetch_cache.lock() {
-            cache.retain(|path, _| keep.contains(path));
+            let stale: Vec<PathBuf> = cache
+                .keys()
+                .filter(|path| !keep.contains(*path))
+                .cloned()
+                .collect();
+            for path in stale {
+                if let Some(removed) = cache.remove(&path) {
+                    evicted.push(removed);
+                }
+            }
             let mut total_bytes: usize = cache.values().map(|img| linear_image_bytes(img)).sum();
             while total_bytes > MAX_PREFETCH_CACHE_BYTES && !cache.is_empty() {
                 if let Some(victim) = cache.keys().next().cloned() {
                     if let Some(removed) = cache.remove(&victim) {
                         total_bytes = total_bytes.saturating_sub(linear_image_bytes(&removed));
+                        evicted.push(removed);
                     }
                 } else {
                     break;
@@ -2723,6 +2784,9 @@ impl AppState {
             if let Ok(mut modes) = self.prefetch_modes.lock() {
                 modes.retain(|path, _| cache.contains_key(path));
             }
+        }
+        if !evicted.is_empty() {
+            crate::drop_off_ui::drop_off_ui(evicted);
         }
 
         // Flush macOS CoreImage compiled/intermediate caches during genuine idle rests rather
@@ -3474,11 +3538,19 @@ impl AppState {
     }
 
     pub fn sync_native_menu(&self) {
+        if self.native_menu_unsupported.get() {
+            return;
+        }
         if let Some(handle) = &self.app_handle {
             let hash = self.menu_state_hash();
             if self.last_menu_hash.get() != hash {
                 self.last_menu_hash.set(hash);
-                let _ = handle.set_menu(build_menu_items(self));
+                if matches!(
+                    handle.set_menu(build_menu_items(self)),
+                    Err(rune::MenuError::Unsupported)
+                ) {
+                    self.native_menu_unsupported.set(true);
+                }
             }
         }
     }
@@ -3656,7 +3728,8 @@ impl AppState {
         };
         if let Ok(decoded) = load_file_proxy_with_mode(&path, max_edge, desired_mode) {
             self.cancel_pending_fullres_promotion();
-            self.image = Arc::new(decoded);
+            let prev = std::mem::replace(&mut self.image, Arc::new(decoded));
+            crate::drop_off_ui::drop_off_ui(prev);
             self.image_generation = self.image_generation.wrapping_add(1);
             self.active_raw_decode_mode = desired_mode;
             self.refresh_user_profiles();
@@ -7259,6 +7332,7 @@ impl AppState {
         {
             Some(img)
         } else {
+            crate::drop_off_ui::drop_off_ui(img);
             None
         }
     }
@@ -7267,8 +7341,14 @@ impl AppState {
     fn cancel_pending_fullres_promotion(&mut self) {
         self.fullres_promo_seq.fetch_add(1, Ordering::AcqRel);
         self.fullres_promo_in_flight = None;
-        if let Ok(mut slot) = self.fullres_promo_result.lock() {
-            *slot = None;
+        self.fullres_promo_ready.store(false, Ordering::Release);
+        let stale = self
+            .fullres_promo_result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(prev) = stale {
+            crate::drop_off_ui::drop_off_ui(prev);
         }
     }
 
@@ -7348,6 +7428,7 @@ impl AppState {
         self.fullres_promo_in_flight = Some((path.clone(), mode, seq));
         let seq_atomic = Arc::clone(&self.fullres_promo_seq);
         let result_slot = Arc::clone(&self.fullres_promo_result);
+        let ready_flag = Arc::clone(&self.fullres_promo_ready);
         let handle = self.app_handle.clone();
         let spawned = std::thread::Builder::new()
             .name("darkrune-fullres-promote".to_owned())
@@ -7361,13 +7442,17 @@ impl AppState {
                 if seq_atomic.load(Ordering::Acquire) != seq {
                     return;
                 }
-                if let Ok(mut slot) = result_slot.lock() {
-                    *slot = Some(FullResPromotionResult {
+                let overwritten = result_slot.lock().ok().and_then(|mut slot| {
+                    slot.replace(FullResPromotionResult {
                         seq,
                         path,
                         mode,
                         result,
-                    });
+                    })
+                });
+                ready_flag.store(true, Ordering::Release);
+                if let Some(prev) = overwritten {
+                    crate::drop_off_ui::drop_off_ui(prev);
                 }
                 if let Some(h) = handle {
                     h.update_if(|s, tx| s.poll_fullres_promotion_tx(tx));
@@ -7384,6 +7469,9 @@ impl AppState {
     /// the active photo and decode mode; clears `fullres_promo_in_flight` and reports a clean
     /// status message on failure so subsequent zoom/loupe retries are never permanently wedged.
     pub(crate) fn apply_fullres_promotion_if_ready(&mut self) -> bool {
+        if !self.fullres_promo_ready.swap(false, Ordering::AcqRel) {
+            return false;
+        }
         let ready = self
             .fullres_promo_result
             .lock()
@@ -7398,12 +7486,14 @@ impl AppState {
             && self.active_raw_decode_mode == res.mode
             && !self.demo_mode;
         if !matches_active {
+            crate::drop_off_ui::drop_off_ui(res);
             return false;
         }
         self.fullres_promo_in_flight = None;
         match res.result {
             Ok(img) => {
-                self.image = img;
+                let prev = std::mem::replace(&mut self.image, img);
+                crate::drop_off_ui::drop_off_ui(prev);
                 self.active_image_is_working_proxy = false;
                 self.active_image_native_dims = Some([self.image.width, self.image.height]);
                 self.image_generation = self.image_generation.wrapping_add(1);
@@ -7480,7 +7570,8 @@ impl AppState {
                 }
                 let [disp_w, disp_h] = self.active_display_dims();
                 let dims = format!("{disp_w}×{disp_h}");
-                self.image = decoded;
+                let prev = std::mem::replace(&mut self.image, decoded);
+                crate::drop_off_ui::drop_off_ui(prev);
                 self.image_generation = self.image_generation.wrapping_add(1);
                 self.active_raw_decode_mode = decode_mode;
                 self.recipe = restored_meta.recipe.clone();
@@ -7523,8 +7614,14 @@ impl AppState {
                 self.thumbnails.clear();
                 self.thumbnail_lru.clear();
                 self.prefetch_gen.fetch_add(1, Ordering::AcqRel);
-                if let Ok(mut cache) = self.prefetch_cache.lock() {
-                    cache.clear();
+                let evicted: Vec<Arc<LinearImage>> = self
+                    .prefetch_cache
+                    .lock()
+                    .ok()
+                    .map(|mut cache| cache.drain().map(|(_, v)| v).collect())
+                    .unwrap_or_default();
+                if !evicted.is_empty() {
+                    crate::drop_off_ui::drop_off_ui(evicted);
                 }
                 if let Ok(mut modes) = self.prefetch_modes.lock() {
                     modes.clear();
@@ -7698,7 +7795,8 @@ impl AppState {
                 }
                 let [disp_w, disp_h] = self.active_display_dims();
                 let dims = format!("{disp_w}×{disp_h}");
-                self.image = decoded;
+                let prev = std::mem::replace(&mut self.image, decoded);
+                crate::drop_off_ui::drop_off_ui(prev);
                 self.image_generation = self.image_generation.wrapping_add(1);
                 self.active_raw_decode_mode = decode_mode;
                 self.recipe = entry.meta.recipe.clone();
@@ -8134,8 +8232,10 @@ impl AppState {
                         if let Ok(img) = decoded
                             && let Ok(mut guard) = cache.lock()
                         {
-                            if let Some(active) = job.active_path.as_deref() {
-                                guard.remove(active);
+                            if let Some(active) = job.active_path.as_deref()
+                                && let Some(removed) = guard.remove(active)
+                            {
+                                crate::drop_off_ui::drop_off_ui(removed);
                             }
                             let inserted = insert_prefetch_bounded(
                                 &mut guard,
@@ -8573,10 +8673,16 @@ pub(crate) fn insert_prefetch_bounded(
 ) -> bool {
     let incoming_bytes = linear_image_bytes(&img);
     if incoming_bytes > MAX_PREFETCH_CACHE_BYTES {
-        cache.remove(&path);
+        if let Some(removed) = cache.remove(&path) {
+            crate::drop_off_ui::drop_off_ui(removed);
+        }
+        crate::drop_off_ui::drop_off_ui(img);
         return false;
     }
-    cache.remove(&path);
+    let mut evicted: Vec<Arc<LinearImage>> = Vec::new();
+    if let Some(removed) = cache.remove(&path) {
+        evicted.push(removed);
+    }
     let mut total_bytes: usize = cache.values().map(|v| linear_image_bytes(v)).sum();
     while cache.len() >= MAX_PREFETCH_CACHE_ENTRIES
         || (total_bytes.saturating_add(incoming_bytes) > MAX_PREFETCH_CACHE_BYTES
@@ -8590,12 +8696,16 @@ pub(crate) fn insert_prefetch_bounded(
         if let Some(k) = victim {
             if let Some(removed) = cache.remove(&k) {
                 total_bytes = total_bytes.saturating_sub(linear_image_bytes(&removed));
+                evicted.push(removed);
             }
         } else {
             break;
         }
     }
     cache.insert(path, img);
+    if !evicted.is_empty() {
+        crate::drop_off_ui::drop_off_ui(evicted);
+    }
     true
 }
 
@@ -10128,6 +10238,7 @@ LUT_3D_SIZE 2
             mode: s.active_raw_decode_mode,
             result: Ok(Arc::clone(&export_img)),
         });
+        s.fullres_promo_ready.store(true, Ordering::Release);
         assert!(!s.apply_fullres_promotion_if_ready());
         assert!(s.active_image_is_working_proxy);
         assert_eq!((s.image.width, s.image.height), (16, 12));
@@ -10140,6 +10251,7 @@ LUT_3D_SIZE 2
             mode: s.active_raw_decode_mode,
             result: Err("simulated I/O error".to_owned()),
         });
+        s.fullres_promo_ready.store(true, Ordering::Release);
         assert!(s.apply_fullres_promotion_if_ready());
         assert!(s.fullres_promo_in_flight.is_none());
         assert!(s.active_image_is_working_proxy);
@@ -10156,6 +10268,7 @@ LUT_3D_SIZE 2
             mode: s.active_raw_decode_mode,
             result: Ok(Arc::clone(&export_img)),
         });
+        s.fullres_promo_ready.store(true, Ordering::Release);
         assert!(s.apply_fullres_promotion_if_ready());
         assert!(!s.active_image_is_working_proxy);
         assert_eq!((s.image.width, s.image.height), (64, 48));

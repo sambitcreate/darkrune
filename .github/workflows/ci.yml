@@ -103,6 +103,10 @@ jobs:
             cargo clean -p ort-sys -v
           fi
 
+      - name: Run zero-compile guardrails
+        if: steps.changes.outputs.run_rust == 'true'
+        run: ./scripts/guardrails.sh
+
       - name: Verify seamless analog texture bank
         if: steps.changes.outputs.run_rust == 'true'
         run: python3 scripts/generate_textures.py --verify-only

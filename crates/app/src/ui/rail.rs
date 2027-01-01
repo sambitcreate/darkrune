@@ -175,6 +175,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                 48.0
             };
 
+            use crate::ui::FocusExt as _;
             let mut tile = el()
                 .key(format!("{}-item-{slug}", self.group_key))
                 .role("tab")
@@ -183,6 +184,7 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
                 .cursor(Cursor::Default)
                 .checked(is_active)
                 .focusable(true)
+                .focus_inset(theme)
                 .press_scale(0.96)
                 .w_full()
                 .h(tile_h)
@@ -342,14 +344,10 @@ impl<T: Clone + PartialEq + 'static> VerticalIconRail<T> {
             items_col = items_col.child(new_panel_btn);
         }
 
-        let scroll_items = col()
-            .key(format!("{}-scroll", self.group_key))
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(rune::ScrollSpec::default())
-            .on_layout_tx(|_: &mut AppState, _, tx| tx.live_only())
-            .child(items_col);
+        let scroll_items = crate::scroller::darkroom_vscroll_chromeless(
+            format!("{}-scroll", self.group_key),
+            items_col,
+        );
 
         rail = rail.child(scroll_items);
 

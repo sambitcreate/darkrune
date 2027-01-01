@@ -4773,7 +4773,7 @@ pub(crate) fn crop_card(s: &AppState, k: &Kit) -> El {
         .child(
             el().grow(1.0).min_w(0.0).child(
                 studio_text_field_compact(theme, "field-crop-ratio").child(
-                    text_input(&s.crop_ratio_edit, ty::control_label(k))
+                    text_input(&s.crop_ratio_edit, ty::input_text(k))
                         .key("input-crop-ratio")
                         .role("textbox")
                         .label("Custom crop aspect ratio")
@@ -5487,7 +5487,7 @@ pub(crate) fn user_styles_card(s: &AppState, k: &Kit) -> El {
         .child(
             el().grow(1.0).min_w(0.0).child(
                 studio_text_field_compact(theme, "field-style-name").child(
-                    text_input(&s.style_name_edit, ty::control_label(k))
+                    text_input(&s.style_name_edit, ty::input_text(k))
                         .key("input-style-name")
                         .role("textbox")
                         .label("User style name")

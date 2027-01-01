@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use rune::{El, Haptic, Icon, Tx, icon, row, text};
+use rune::{Cursor, El, Haptic, Icon, Tx, icon, row, text};
 
 use crate::state::AppState;
 use crate::tokens::{border, radius, size, space, ty};
@@ -238,7 +238,11 @@ impl StudioButton {
         }
 
         if self.disabled {
-            btn = btn.opacity(0.42);
+            btn = btn
+                .disabled(true)
+                .hit()
+                .cursor(Cursor::NotAllowed)
+                .opacity(0.42);
         } else {
             btn = btn.press_scale(0.97).hover(hover_bg);
             if let Some(cb) = self.on_press {
@@ -412,7 +416,11 @@ impl StudioIconButton {
             btn = btn.help(h);
         }
         if self.disabled {
-            btn = btn.opacity(0.42);
+            btn = btn
+                .disabled(true)
+                .hit()
+                .cursor(Cursor::NotAllowed)
+                .opacity(0.42);
         } else {
             btn = btn.press_scale(0.95).hover(hover_bg);
             if let Some(cb) = self.on_press {

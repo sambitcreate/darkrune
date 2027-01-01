@@ -173,7 +173,7 @@ pub fn curve_presets_block(s: &AppState, k: &Kit) -> El {
         .child(
             el().grow(1.0).min_w(0.0).child(
                 studio_text_field_compact(theme, "field-curve-preset-name").child(
-                    text_input(&ui.curve_name_edit, ty::control_label(k))
+                    text_input(&ui.curve_name_edit, ty::input_text(k))
                         .key("input-curve-preset-name")
                         .role("textbox")
                         .label("Curve preset name")

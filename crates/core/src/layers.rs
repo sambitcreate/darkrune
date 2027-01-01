@@ -531,6 +531,9 @@ pub struct AdjustmentLayer {
     pub adjustments: LocalAdjustments,
 }
 
+// Compile-time size lock on local adjustment layers (measured: 128 B on 64-bit).
+const _: () = assert!(std::mem::size_of::<AdjustmentLayer>() <= 144);
+
 impl AdjustmentLayer {
     /// Creates an empty enabled adjustment layer (`opacity: 1.0`).
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {

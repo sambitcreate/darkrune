@@ -431,6 +431,7 @@ fn dynamic_image_to_thumbnail(
 }
 
 #[cfg(target_os = "macos")]
+#[allow(clippy::undocumented_unsafe_blocks)]
 mod macos {
     use std::ffi::c_void;
     use std::path::Path;

@@ -24,12 +24,14 @@ mod composition_ui;
 mod compositor;
 mod context_menu;
 mod creative_stack_ui;
+mod drop_off_ui;
 mod export_output_view;
 mod export_view;
 mod filmstrip;
 mod frame_stats;
 mod info_popover;
 mod layers_panel;
+mod lifecycle;
 mod list_view;
 mod look_gallery_ui;
 mod masks_ui;
@@ -59,11 +61,15 @@ mod toolbar;
 mod ui;
 mod updater;
 mod widgets;
+mod window_placement;
 mod workspace_actions;
 mod workspace_cards;
 mod workspace_edit_ui;
 mod workspace_state;
 mod workspace_toolbar_ui;
+
+#[cfg(test)]
+mod a11y_tests;
 
 use darkrune_core::{
     AdjustmentLayer, ClarityMethod, ColorTag, ColorWheel, CompositionGrid, CropAspect, CullFlag,
@@ -104,7 +110,7 @@ use crate::ui::{
 };
 use crate::widgets::{floating_info_popover, right_inspector_with_key};
 
-/// Compact translucent dual-theme pill for active viewer diagnostics (`Clipping`, `Focus Mask`, `Crop`).
+/// Compact high-contrast dual-theme pill for active viewer diagnostics (`Clipping`, `Focus Mask`, `Crop`).
 fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Color) -> El {
     let theme = tokens::active_theme();
     StudioTheme::apply_shadows(
@@ -113,8 +119,7 @@ fn diagnostic_hud_pill(k: &Kit, key: &'static str, label: &'static str, fg: Colo
             .py(space::TINY)
             .radius(theme.pill_radius)
             .continuous_corners()
-            .backdrop_blur(size::HUD_BLUR)
-            .fill(theme.hud_bg)
+            .fill(color::hud_surface_strong(k))
             .border(border::HAIRLINE, fg)
             .child(text(label).font(ty::badge_label(k)).color(fg)),
         &theme.pill_shadows,
@@ -429,6 +434,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 Color::TRANSPARENT
             },
         )
+        .accepts_files(|p| p.is_dir() || darkrune_decode::raw::is_supported_photo(p))
         .on_drop_hover_within(|s: &mut AppState, over, _| {
             s.drop_hover = over;
         })
@@ -452,8 +458,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .py(space::XS)
                 .radius(theme.pill_radius)
                 .continuous_corners()
-                .backdrop_blur(size::HUD_BLUR)
-                .fill(color::hud_surface(k))
+                .fill(color::hud_surface_strong(k))
                 .border(border::HAIRLINE, theme.hud_border)
                 .child(
                     text("Before")
@@ -469,8 +474,7 @@ fn photo_viewport(s: &AppState, k: &Kit) -> El {
                 .py(space::XS)
                 .radius(theme.pill_radius)
                 .continuous_corners()
-                .backdrop_blur(size::HUD_BLUR)
-                .fill(color::hud_surface(k))
+                .fill(color::hud_surface_strong(k))
                 .border(border::HAIRLINE, theme.accent.alpha(0.5))
                 .child(text("After").font(ty::group_label(k)).color(theme.accent)),
             &theme.pill_shadows,
@@ -1284,7 +1288,6 @@ fn about_dialog_overlay(k: &Kit, win_size: (f32, f32), app_icon: app_icon::AppIc
             .radius(theme.card_radius)
             .continuous_corners()
             .fill(theme.card_bg)
-            .border(border::HAIRLINE, theme.border_strong)
             .transition(Transition::scale(0.97))
             .motion(tokens::PANEL_SPRING)
             .modal(true, |s: &mut AppState| s.show_about = false)
@@ -1350,7 +1353,6 @@ fn close_confirm_overlay(k: &Kit, win_size: (f32, f32)) -> El {
             .radius(theme.card_radius)
             .continuous_corners()
             .fill(theme.card_bg)
-            .border(border::HAIRLINE, theme.border_strong)
             .transition(Transition::scale(0.97))
             .motion(tokens::PANEL_SPRING)
             .modal(true, |s: &mut AppState| s.confirm_close = false)
@@ -2005,13 +2007,12 @@ fn compare_reference_panel(cmp: &CompareReference, k: &Kit) -> El {
             .py(space::TINY)
             .radius(theme.pill_radius)
             .continuous_corners()
-            .backdrop_blur(size::HUD_BLUR)
             .fill(color::compare_reference_bg())
             .border(border::REGULAR, color::compare_reference_border())
             .child(
                 text(format!("Reference · {} · {}", cmp.variant_tag, cmp.label))
                     .font(ty::group_label(k))
-                    .color(color::compare_reference_border()),
+                    .color(color::compare_reference_fg()),
             ),
         &theme.pill_shadows,
     );
@@ -2044,19 +2045,8 @@ fn filmstrip_resize_handle(k: &Kit) -> El {
         .hit()
         .cursor(Cursor::ResizeRow)
         .hover(k.c.border_focus.alpha(0.30))
-        .on_drag(|s: &mut AppState, d: &mut Drag, tx| match d.phase {
-            Phase::Down => s.start_filmstrip_resize(),
-            Phase::Move => {
-                s.drag_filmstrip_resize(d.dy);
-                tx.instant();
-            }
-            Phase::Up => {
-                if d.cancelled() {
-                    s.cancel_rail_resize();
-                } else {
-                    s.end_rail_resize();
-                }
-            }
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx| {
+            s.step_filmstrip_split_drag(d, tx);
         })
         .a11y_hidden()
 }
@@ -2073,19 +2063,8 @@ fn inspector_resize_handle(k: &Kit, side: InspectorSide) -> El {
         .hit()
         .cursor(Cursor::ResizeColumn)
         .hover(k.c.border_focus.alpha(0.30))
-        .on_drag(|s: &mut AppState, d: &mut Drag, tx| match d.phase {
-            Phase::Down => s.start_inspector_resize(),
-            Phase::Move => {
-                s.drag_inspector_resize(d.dx);
-                tx.instant();
-            }
-            Phase::Up => {
-                if d.cancelled() {
-                    s.cancel_rail_resize();
-                } else {
-                    s.end_rail_resize();
-                }
-            }
+        .on_drag(|s: &mut AppState, d: &mut Drag, tx| {
+            s.step_inspector_split_drag(d, tx);
         })
         .a11y_hidden()
 }
@@ -2100,10 +2079,17 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .map_or(size::WINDOW_DEFAULT, |[w, h]| (w, h));
 
     cx.foreground(k.c.text_base);
+    cx.caption_color(theme.chrome_bg);
+    cx.reduced_motion(cx.system_reduced_motion());
+    cx.zoom(cx.system_text_scale().clamp(0.75, 2.0));
     cx.focus_ring(border::FOCUS_RING, border::FOCUS_OFFSET, k.c.border_focus);
     cx.web_focus();
     let tip = TooltipStyle::from_kit(k, TooltipAppearance::Compact);
-    let mut help_look = tip.help_look().on_focus(false);
+    let mut help_look = tip
+        .help_look()
+        .on_focus(false)
+        .keycaps(theme.recessed_bg, theme.ink, ty::mono_micro(k), false)
+        .keycap_shape(18.0, 5.0, theme.thumb_radius, 4.0, 6.0);
     if info_popover::is_info_popover_visible(s) {
         // Never allow a built-in `.help(...)` tooltip to appear alongside the custom info popover.
         help_look = help_look.delay(3600.0).skip_delay(0.0);
@@ -2156,8 +2142,8 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 stage_col = stage_col.child(photo_viewport(s, k));
             }
             if s.show_filmstrip {
-                let filmstrip_motion = if matches!(s.rail_resize, RailResizeState::Filmstrip { .. })
-                {
+                let resizing_filmstrip = matches!(s.rail_resize, RailResizeState::Filmstrip { .. });
+                let filmstrip_motion = if resizing_filmstrip {
                     Spring::NONE
                 } else {
                     tokens::PANEL_SPRING
@@ -2166,7 +2152,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     rune::region_with("filmstrip-bar", s.filmstrip_region_key(), || {
                         filmstrip_bar(s, k)
                     });
-                let filmstrip_rail = col()
+                let mut filmstrip_rail = col()
                     .key("filmstrip-rail")
                     .w_full()
                     .h(s.filmstrip_h
@@ -2174,12 +2160,16 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     .motion(filmstrip_motion)
                     .child(filmstrip_el)
                     .child(filmstrip_resize_handle(k));
+                if resizing_filmstrip {
+                    filmstrip_rail = filmstrip_rail.live_height(&s.filmstrip_live_h);
+                }
                 stage_col = stage_col.child(filmstrip_rail);
             }
         }
 
         let inspector_rail = s.show_inspector.then(|| {
-            let inspector_motion = if matches!(s.rail_resize, RailResizeState::Inspector { .. }) {
+            let resizing_inspector = matches!(s.rail_resize, RailResizeState::Inspector { .. });
+            let inspector_motion = if resizing_inspector {
                 Spring::NONE
             } else {
                 tokens::PANEL_SPRING
@@ -2194,7 +2184,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 InspectorSide::Left => "inspector-rail-left",
                 InspectorSide::Right => "inspector-rail-right",
             };
-            row()
+            let mut rail = row()
                 .key(rail_key)
                 .w(s.inspector_w
                     .clamp(size::INSPECTOR_MIN_W, size::INSPECTOR_MAX_W))
@@ -2205,7 +2195,11 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(inspector_resize_handle(
                     k,
                     s.workspace.config.inspector_side,
-                ))
+                ));
+            if resizing_inspector {
+                rail = rail.live_width(&s.inspector_live_w);
+            }
+            rail
         });
 
         let mut workspace = row().key("workspace-body").w_full().grow(1.0).min_h(0.0);
@@ -3195,8 +3189,14 @@ fn poll_app(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.prune_expired_toasts_at(now);
-    if let Some(delay) = s.next_toast_expiry_delay(now) {
-        tx.wake_after_key(power::WAKE_TOAST, delay);
+    match s.next_toast_expiry_instant() {
+        Some(deadline) => {
+            if s.toast_wake_deadline.get() != Some(deadline) {
+                s.toast_wake_deadline.set(Some(deadline));
+                tx.wake_after_key(power::WAKE_TOAST, deadline.saturating_duration_since(now));
+            }
+        }
+        None => s.toast_wake_deadline.set(None),
     }
     if !rune::tooling::is_headless() {
         changed |= s.poll_slideshow_tx(tx);
@@ -3297,6 +3297,25 @@ const SCENES: &[(&str, fn(&mut AppState))] = &[
 ];
 
 fn main() {
+    let headless_snap = std::env::args().any(|a| a == "--snap" || a.starts_with("--snap="));
+    let has_scene = std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="));
+    if !headless_snap && !has_scene {
+        rune::promote_launch_qos();
+        // Keep a single live Darkrune GUI instance (including bundled macOS `.app` launches via
+        // `dr open <photo>`) so secondary invocations forward args into the live window instead of
+        // colliding on Local MCP / sidecars.
+        if !rune::single_instance_with(
+            "app.darkrune.desktop",
+            rune::SingleInstanceOptions::new().macos_bundled(true),
+        ) {
+            return;
+        }
+        rune::prewarm_gpu();
+        // Dirty sidecars are flushed on `on_visibility(false)`, `on_power`,
+        // `on_quit_request_with_reason` (SessionEnd), and `on_quit` before `fast_exit` runs.
+        rune::fast_exit(|| {});
+    }
+
     rune::text::set_pretty_wrap(true);
     let spec = AppSpec::<AppState> {
         min_size: Some(size::WINDOW_MIN),
@@ -3307,8 +3326,6 @@ fn main() {
         ..AppSpec::new("Darkrune", size::WINDOW_DEFAULT, AppState::default, view)
     };
 
-    let headless_snap = std::env::args().any(|a| a == "--snap" || a.starts_with("--snap="));
-    let has_scene = std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="));
     let mut initial_state = AppState::default();
     if headless_snap || has_scene {
         initial_state.appearance = crate::ui::UiAppearanceConfig::default();
@@ -3328,13 +3345,30 @@ fn main() {
         .standard_menus()
         .tab_visits_controls(true)
         .macos_window(MacWindowOptions::default().color_space(MacColorSpace::Srgb))
-        .prewarm_effects(PrewarmEffects::BACKDROP_BLUR)
+        .prewarm_effects(PrewarmEffects::NONE)
         // Motion nobody is steering (light fades, settling panels) looks the same at 60 Hz and
         // costs half of 120. An unfocused window needs less still.
         .ambient_fps(60.0)
         .unfocused_fps(30.0)
+        .release_gpu_when_minimized(std::time::Duration::from_secs(30))
+        .trim_c_heap_at_rest(true)
         .compositor(DarkroomCompositor::default())
         .on_rest(|s, _tx| s.on_rest_reclaim())
+        .on_active_trim(|s, _tx| s.on_active_trim())
+        .on_visibility(|s, visible, tx| {
+            if !visible {
+                s.flush_dirty_sidecar_quiet_tx(tx);
+            }
+        })
+        .on_power(|s, _event, tx| {
+            s.flush_dirty_sidecar_quiet_tx(tx);
+        })
+        .on_placement(|s, placement, _tx| {
+            if !s.ephemeral_scene {
+                window_placement::save_window_placement(placement);
+            }
+            false
+        })
         .on_modifiers(|s, mods, tx| {
             s.current_mods = mods;
             tx.live_only();
@@ -3360,6 +3394,21 @@ fn main() {
                 CloseResponse::Close
             }
         })
+        .on_quit_request_with_reason(|s, reason, tx| {
+            if reason.is_session_end() {
+                s.flush_dirty_sidecar_quiet_tx(tx);
+                rune::QuitResponse::Quit
+            } else if s.is_dirty() && s.image.source_path.is_some() {
+                s.confirm_close = true;
+                rune::QuitResponse::Defer
+            } else {
+                rune::QuitResponse::Quit
+            }
+        })
+        .on_quit(|s, tx| {
+            s.flush_dirty_sidecar_quiet_tx(tx);
+            s.cancel_all_model_downloads();
+        })
         .on_open_files(|s, files, tx| {
             if let Some(first) = files.first() {
                 if first.is_dir() {
@@ -3368,7 +3417,22 @@ fn main() {
                     s.open_image_path_tx(first.clone(), tx);
                 }
             }
+        })
+        .on_open_args(|s, launch, tx| {
+            let args: Vec<String> = launch
+                .args()
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            s.apply_launch_args_tx(&args, launch.cwd(), tx);
         });
+
+    if !headless_snap
+        && !has_scene
+        && let Some(saved) = window_placement::load_window_placement()
+    {
+        app = app.window_placement(saved);
+    }
 
     for item in initial_menus {
         app = app.menu_item(item);
@@ -3389,35 +3453,14 @@ fn main() {
         if !headless_snap {
             initial_state.init_mcp_if_enabled();
         }
-        let slideshow_interval = slideshow::parse_launch_args(rune::tooling::extra_args());
-        if !headless_snap
-            && !has_scene
-            && let Some(target_path) = rune::tooling::extra_args()
-                .iter()
-                .filter(|arg| !arg.starts_with('-'))
-                .map(std::path::PathBuf::from)
-                .find(|p| p.exists())
-        {
-            handle.update_if(move |s, tx| {
-                if target_path.is_dir() {
-                    s.open_folder_tx(target_path, tx);
-                } else {
-                    s.open_image_path_tx(target_path, tx);
-                }
-                if let Some(interval) = slideshow_interval {
-                    s.start_slideshow_tx(interval, tx);
-                }
-                true
-            });
-        } else if !headless_snap
-            && !has_scene
-            && let Some(interval) = slideshow_interval
-        {
-            // `dr open --slideshow` without a path: run the slideshow over the current catalog.
-            handle.update_if(move |s, tx| {
-                s.start_slideshow_tx(interval, tx);
-                true
-            });
+        if !headless_snap && !has_scene {
+            let extra = rune::tooling::extra_args().to_vec();
+            let cwd = std::env::current_dir().ok();
+            let (has_target, has_slideshow) =
+                lifecycle::parse_launch_target_and_slideshow(&extra, cwd.as_deref());
+            if has_target.is_some() || has_slideshow.is_some() {
+                handle.update_if(move |s, tx| s.apply_launch_args_tx(&extra, cwd.as_deref(), tx));
+            }
         }
         initial_state
     })

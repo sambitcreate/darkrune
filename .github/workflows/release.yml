@@ -7,12 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.2.0)"
+        description: "Release tag to build and publish (e.g. v0.6.0)"
         required: true
         type: string
+      dry_run:
+        description: "Build, validate, and sign without publishing Release, appcast, cask, or website"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 # Releases append to one shared appcast (gh-pages) and one Homebrew tap: never run two at once.
 concurrency:
@@ -24,21 +29,38 @@ env:
   DARKRUNE_ALLOW_NO_GPU: "1"
 
 jobs:
-  release-macos-arm64:
-    name: Build, Sign, Notarize & Publish macOS ARM64 Release
+  # ── Untrusted build & smoke job (no signing secrets, contents: read only) ──
+  build-macos-arm64:
+    name: Build & Validate macOS ARM64 Bundle
     runs-on: macos-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      stable: ${{ steps.meta.outputs.stable }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+      sums_sha256: ${{ steps.stage.outputs.sums_sha256 }}
     steps:
-      - name: Resolve tag
+      - name: Resolve tag and mode
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG}"
+            DRY_RUN="${INPUT_DRY_RUN}"
           else
             TAG="${GITHUB_REF_NAME}"
+            DRY_RUN="false"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
           if python3 - "${TAG}" <<'PY'
           import sys
           sys.exit(0 if "-" not in sys.argv[1] else 1)
@@ -62,6 +84,9 @@ jobs:
       - name: Cache Cargo registry, git, and target
         uses: Swatinem/rust-cache@v2
 
+      - name: Run zero-compile guardrails
+        run: ./scripts/guardrails.sh
+
       - name: Verify seamless analog texture bank
         run: python3 scripts/generate_textures.py --verify-only
 
@@ -82,6 +107,108 @@ jobs:
 
       - name: Fetch pinned Sparkle framework
         run: scripts/fetch_sparkle.sh target/sparkle
+
+      - name: Package unsigned bundle & run post-package smoke validation
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x scripts/package_macos.sh
+          KEEP_STAGE=1 SPARKLE_DIR=target/sparkle scripts/package_macos.sh "${TAG}" dist-unsigned
+
+          STAGE_DIR="dist-unsigned/darkrune-${TAG}-macos-arm64"
+          APP_BUNDLE="${STAGE_DIR}/Darkrune.app"
+          PLIST="${APP_BUNDLE}/Contents/Info.plist"
+          plutil -lint "${PLIST}"
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${PLIST}")"
+          MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "${PLIST}")"
+          test "${PLIST_VER}" = "${VERSION}"
+          test "${MIN_OS}" = "14.0"
+
+          lipo -archs "${APP_BUNDLE}/Contents/MacOS/darkrune" | grep -qw arm64
+          lipo -archs "${APP_BUNDLE}/Contents/MacOS/dr" | grep -qw arm64
+
+          "${APP_BUNDLE}/Contents/MacOS/dr" --version
+          "${STAGE_DIR}/dr" schema >/dev/null
+
+          SMOKE_PNG="${RUNNER_TEMP}/smoke-default.png"
+          SMOKE_LOG="${RUNNER_TEMP}/smoke-default.log"
+          if "${APP_BUNDLE}/Contents/MacOS/darkrune" --chrome --scene default --snap "${SMOKE_PNG}" >"${SMOKE_LOG}" 2>&1; then
+            cat "${SMOKE_LOG}"
+            test -s "${SMOKE_PNG}"
+            grep -q "0 overlapping elements" "${SMOKE_LOG}"
+          elif [ "${DARKRUNE_ALLOW_NO_GPU:-0}" = "1" ] && grep -qi "no GPU adapter" "${SMOKE_LOG}"; then
+            cat "${SMOKE_LOG}"
+            echo "::warning::Skipping headless GUI snap smoke on GPU-less macOS runner (no GPU adapter)"
+          else
+            cat "${SMOKE_LOG}"
+            exit 1
+          fi
+
+      - name: Stage unsigned build outputs and SHA256SUMS
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="${RUNNER_TEMP}/release-build-artifact"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}"
+          cp target/release/darkrune "${STAGE}/darkrune"
+          cp target/release/dr "${STAGE}/dr"
+          tar -czf "${STAGE}/sparkle.tar.gz" -C target sparkle
+          (
+            cd "${STAGE}"
+            shasum -a 256 darkrune dr sparkle.tar.gz > SHA256SUMS
+            cat SHA256SUMS
+          )
+          SUMS_SHA="$(shasum -a 256 "${STAGE}/SHA256SUMS" | awk '{print $1}')"
+          echo "sums_sha256=${SUMS_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload unsigned build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-unsigned-${{ steps.meta.outputs.tag }}
+          path: ${{ runner.temp }}/release-build-artifact
+          retention-days: 1
+
+  # ── Trusted sign, notarize, verify & publish job ───────────────────────────
+  sign-and-publish-macos-arm64:
+    name: Sign, Notarize & Publish macOS ARM64 Release
+    needs: [build-macos-arm64]
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-macos-arm64.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Download unsigned build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64-unsigned-${{ needs.build-macos-arm64.outputs.tag }}
+          path: ${{ runner.temp }}/release-build-artifact
+
+      - name: Verify pinned SHA256SUMS and restore staged binaries
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.build-macos-arm64.outputs.sums_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="${RUNNER_TEMP}/release-build-artifact"
+          (
+            cd "${STAGE}"
+            printf '%s  SHA256SUMS\n' "${EXPECTED_SUMS_SHA256}" | shasum -a 256 -c -
+            shasum -a 256 -c SHA256SUMS
+          )
+          mkdir -p target/release
+          cp "${STAGE}/darkrune" target/release/darkrune
+          cp "${STAGE}/dr" target/release/dr
+          chmod +x target/release/darkrune target/release/dr
+          tar -xzf "${STAGE}/sparkle.tar.gz" -C target
 
       - name: Write Sparkle EdDSA private key
         id: sparkle
@@ -159,34 +286,82 @@ jobs:
 
       - name: Package, sign & notarize macOS ARM64 release
         env:
+          TAG: ${{ needs.build-macos-arm64.outputs.tag }}
           APPLE_SIGNING_IDENTITY: ${{ steps.signing.outputs.identity }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY_PATH: ${{ steps.signing.outputs.p8_path }}
           SPARKLE_DIR: target/sparkle
           SPARKLE_ED_PRIVATE_KEY_PATH: ${{ steps.sparkle.outputs.key_path }}
+          KEEP_STAGE: "1"
         shell: bash
         run: |
           set -euo pipefail
           chmod +x scripts/package_macos.sh
-          scripts/package_macos.sh "${{ steps.meta.outputs.tag }}" dist
+          scripts/package_macos.sh "${TAG}" dist
 
-      - name: Clean up ephemeral signing credentials
-        if: always()
-        shell: bash
-        run: |
-          rm -f "${RUNNER_TEMP}/devid.p12" "${RUNNER_TEMP}"/AuthKey_*.p8 "${RUNNER_TEMP}/sparkle_ed.key"
-          if [ -n "${{ steps.signing.outputs.keychain }}" ]; then
-            security delete-keychain "${{ steps.signing.outputs.keychain }}" || true
-          fi
-
-      - name: Publish GitHub Release
+      - name: Validate signed Darkrune.app bundle & headless smoke
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build-macos-arm64.outputs.tag }}
+          VERSION: ${{ needs.build-macos-arm64.outputs.version }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
+          STAGE_DIR="dist/darkrune-${TAG}-macos-arm64"
+          APP_BUNDLE="${STAGE_DIR}/Darkrune.app"
+          PLIST="${APP_BUNDLE}/Contents/Info.plist"
+
+          plutil -lint "${PLIST}"
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${PLIST}")"
+          test "${PLIST_VER}" = "${VERSION}"
+
+          lipo -archs "${APP_BUNDLE}/Contents/MacOS/darkrune" | grep -qw arm64
+          lipo -archs "${APP_BUNDLE}/Contents/MacOS/dr" | grep -qw arm64
+
+          if [ "${SIGNED}" = "true" ]; then
+            codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+            codesign --verify --strict --verbose=2 "${STAGE_DIR}/dr"
+          fi
+
+          "${APP_BUNDLE}/Contents/MacOS/dr" --version
+          "${STAGE_DIR}/dr" schema >/dev/null
+
+          SMOKE_PNG="${RUNNER_TEMP}/smoke-signed-default.png"
+          SMOKE_LOG="${RUNNER_TEMP}/smoke-signed-default.log"
+          if "${APP_BUNDLE}/Contents/MacOS/darkrune" --chrome --scene default --snap "${SMOKE_PNG}" >"${SMOKE_LOG}" 2>&1; then
+            cat "${SMOKE_LOG}"
+            test -s "${SMOKE_PNG}"
+            grep -q "0 overlapping elements" "${SMOKE_LOG}"
+          elif [ "${DARKRUNE_ALLOW_NO_GPU:-0}" = "1" ] && grep -qi "no GPU adapter" "${SMOKE_LOG}"; then
+            cat "${SMOKE_LOG}"
+            echo "::warning::Skipping signed headless GUI snap smoke on GPU-less macOS runner (no GPU adapter)"
+          else
+            cat "${SMOKE_LOG}"
+            exit 1
+          fi
+          rm -rf "${STAGE_DIR}"
+
+      - name: Clean up ephemeral signing credentials
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain }}
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/devid.p12" "${RUNNER_TEMP}"/AuthKey_*.p8 "${RUNNER_TEMP}/sparkle_ed.key"
+          if [ -n "${KEYCHAIN_PATH}" ]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
+          fi
+
+      - name: Publish GitHub Release
+        if: needs.build-macos-arm64.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build-macos-arm64.outputs.tag }}
+          STABLE: ${{ needs.build-macos-arm64.outputs.stable }}
+        shell: bash
+        run: |
+          set -euo pipefail
           DMG="dist/Darkrune-${TAG}-macos-arm64.dmg"
           ARCHIVE="dist/darkrune-${TAG}-macos-arm64.tar.gz"
           ZIP="dist/Darkrune-${TAG}-macos-arm64.zip"
@@ -194,7 +369,7 @@ jobs:
           # Scalar, not an array: macOS runners ship bash 3.2, where an empty "${arr[@]}"
           # aborts under `set -u`.
           PRERELEASE_FLAG=""
-          if [ "${{ steps.meta.outputs.stable }}" != "true" ]; then
+          if [ "${STABLE}" != "true" ]; then
             PRERELEASE_FLAG="--prerelease"
           fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
@@ -207,14 +382,14 @@ jobs:
           fi
 
       - name: Publish Sparkle appcast (gh-pages)
-        if: steps.meta.outputs.stable == 'true'
+        if: needs.build-macos-arm64.outputs.stable == 'true' && needs.build-macos-arm64.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build-macos-arm64.outputs.tag }}
+          VERSION: ${{ needs.build-macos-arm64.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
           if [ ! -s dist/sparkle-sign.txt ]; then
             echo "::warning::dist/sparkle-sign.txt missing (no SPARKLE_ED_PRIVATE_KEY, or build not notarized); appcast not updated"
             exit 0
@@ -248,14 +423,14 @@ jobs:
           fi
 
       - name: Bump Homebrew cask (sambitcreate/homebrew-tap)
-        if: steps.meta.outputs.stable == 'true'
+        if: needs.build-macos-arm64.outputs.stable == 'true' && needs.build-macos-arm64.outputs.dry_run != 'true'
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.build-macos-arm64.outputs.tag }}
+          VERSION: ${{ needs.build-macos-arm64.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ steps.meta.outputs.tag }}"
-          VERSION="${{ steps.meta.outputs.version }}"
           if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
             echo "::warning::HOMEBREW_TAP_TOKEN not configured; Homebrew cask not bumped"
             exit 0
@@ -283,8 +458,8 @@ jobs:
 
   deploy-website:
     name: Rebuild & Deploy darkrune.app
-    needs: [release-macos-arm64]
-    if: needs.release-macos-arm64.result == 'success'
+    needs: [build-macos-arm64, sign-and-publish-macos-arm64]
+    if: needs.sign-and-publish-macos-arm64.result == 'success' && needs.build-macos-arm64.outputs.dry_run != 'true'
     uses: ./.github/workflows/website.yml
     with:
       deploy: true

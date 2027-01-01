@@ -271,6 +271,12 @@ pub fn reset_dock_icon_retries() {
 
 /// [`sync_dock_icon_if_needed`] for the UI loop: wakes `tx` for another try while one is worth it.
 pub fn sync_dock_icon_or_retry(variant: AppIconVariant, tx: &mut rune::Tx) {
+    if cfg!(test)
+        || rune::tooling::is_headless()
+        || LAST_APPLIED_DOCK_ICON.load(Ordering::Relaxed) == variant as u8
+    {
+        return;
+    }
     let wait = DOCK_ICON_RETRY
         .lock()
         .ok()

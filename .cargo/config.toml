@@ -1,0 +1,8 @@
+[net]
+# Fetch git dependencies with the git CLI's configured credentials.
+git-fetch-with-cli = true
+
+[env]
+# Match Darkrune's declared macOS bundle minimum (`LSMinimumSystemVersion = 14.0`) so ld64 emits
+# dyld chained fixups (`LC_DYLD_CHAINED_FIXUPS`) instead of legacy rebase opcodes.
+MACOSX_DEPLOYMENT_TARGET = "14.0"

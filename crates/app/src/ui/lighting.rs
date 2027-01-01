@@ -8,7 +8,7 @@
 
 use darkrune_core::{DevelopRecipe, ViewportCamera};
 use rune::color::srgb_decode;
-use rune::render::{Instance, KIND_GRADIENT, KIND_RECT, NO_CLIP};
+use rune::render::{Instance, Kind, NO_CLIP};
 use rune_light::{Gi, Prim, Settings, TextPolicy};
 
 use crate::ui::appearance::{AmbientLightingMode, AmbientShadowMode};
@@ -241,8 +241,8 @@ pub fn instance_to_prim(
     if matches!(material, LightMaterial::Flat) {
         return None;
     }
-    let is_rect = ins.params[1] == KIND_RECT;
-    let is_grad = ins.params[1] == KIND_GRADIENT && ins.params[0] == 0.0;
+    let is_rect = ins.kind() == Some(Kind::Rect);
+    let is_grad = ins.kind() == Some(Kind::Gradient) && ins.params[0] == 0.0;
     if !is_rect && !is_grad {
         return None;
     }
@@ -647,7 +647,7 @@ mod tests {
             border: [0.0; 4],
             clip: NO_CLIP,
             uv: [0.0; 4],
-            params: [0.0, KIND_RECT, 0.0, 0.0],
+            params: [0.0, rune::render::KIND_RECT, 0.0, 0.0],
             fade: [0; 4],
         }
     }
@@ -930,7 +930,6 @@ mod tests {
         use crate::state::{AppState, InspectorTab};
         use crate::ui::appearance::{AmbientLightingMode, AmbientShadowMode};
         use crate::workspace_state::ActiveInspectorPanel;
-        use rune::render::{KIND_LAYER, KIND_LAYER_END};
         use rune::{Env, Runtime};
 
         let mut app = AppState::default();
@@ -957,12 +956,12 @@ mod tests {
 
         for (i, ins) in rt.instances.iter().enumerate() {
             let mark = rt.marks.get(i).copied().unwrap_or(0);
-            let kind = ins.params[1];
+            let kind = ins.kind();
             let role = mark_role(mark);
             if role != LightRole::Chrome {
                 continue;
             }
-            if kind == KIND_LAYER {
+            if kind == Some(Kind::Layer) {
                 let (p_op, p_turn, p_clip) =
                     layers.last().copied().unwrap_or((1.0, false, NO_CLIP));
                 let op = p_op * ins.fill[3].clamp(0.0, 1.0);
@@ -971,7 +970,7 @@ mod tests {
                 layers.push((op, turned, clip));
                 continue;
             }
-            if kind == KIND_LAYER_END {
+            if kind == Some(Kind::LayerEnd) {
                 layers.pop();
                 continue;
             }
@@ -1030,7 +1029,6 @@ mod tests {
             AmbientLightingMode, AmbientShadowMode, SliderStyle, ThemeMode,
         };
         use crate::workspace_state::ActiveInspectorPanel;
-        use rune::render::{KIND_LAYER, KIND_LAYER_END};
         use rune::{Env, Runtime};
 
         let tabs = [
@@ -1123,12 +1121,12 @@ mod tests {
 
                     for (i, ins) in rt.instances.iter().enumerate() {
                         let mark = rt.marks.get(i).copied().unwrap_or(0);
-                        let kind = ins.params[1];
+                        let kind = ins.kind();
                         let role = mark_role(mark);
                         if role != LightRole::Chrome {
                             continue;
                         }
-                        if kind == KIND_LAYER {
+                        if kind == Some(Kind::Layer) {
                             let (p_op, p_turn, p_clip) =
                                 layers.last().copied().unwrap_or((1.0, false, NO_CLIP));
                             let op = p_op * ins.fill[3].clamp(0.0, 1.0);
@@ -1137,7 +1135,7 @@ mod tests {
                             layers.push((op, turned, clip));
                             continue;
                         }
-                        if kind == KIND_LAYER_END {
+                        if kind == Some(Kind::LayerEnd) {
                             layers.pop();
                             continue;
                         }
@@ -1147,8 +1145,8 @@ mod tests {
                             continue;
                         }
 
-                        let is_rect = kind == KIND_RECT;
-                        let is_grad = kind == KIND_GRADIENT && ins.params[0] == 0.0;
+                        let is_rect = kind == Some(Kind::Rect);
+                        let is_grad = kind == Some(Kind::Gradient) && ins.params[0] == 0.0;
                         if is_rect || is_grad {
                             let alpha = if is_grad {
                                 ins.fill[3].max(ins.uv[3])
@@ -1292,7 +1290,6 @@ mod tests {
         use crate::ui::appearance::{AmbientLightingMode, SliderStyle};
         use crate::workspace_state::ActiveInspectorPanel;
         use rune::compose::is_glyph;
-        use rune::render::{KIND_LAYER, KIND_LAYER_END};
         use rune::{Env, Runtime};
 
         let mut app = AppState::default();
@@ -1326,12 +1323,12 @@ mod tests {
         let mut top_level_glyphs = 0usize;
         let mut layered_glyphs = 0usize;
         for ins in &rt.instances {
-            let kind = ins.params[1];
-            if kind == KIND_LAYER {
+            let kind = ins.kind();
+            if kind == Some(Kind::Layer) {
                 layer_depth += 1;
                 continue;
             }
-            if kind == KIND_LAYER_END {
+            if kind == Some(Kind::LayerEnd) {
                 layer_depth = layer_depth.saturating_sub(1);
                 continue;
             }

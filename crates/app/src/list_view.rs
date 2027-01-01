@@ -239,6 +239,7 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
             el().key(format!("list-{idx}-star-{star}"))
                 .role("button")
                 .label(format!("Rate {name} {star} stars"))
+                .focusable(true)
                 .child(
                     text(if filled { "★" } else { "☆" })
                         .font(ty::caption(k))
@@ -266,12 +267,25 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
     let press_path = entry_path.clone();
     let menu_path = entry_path;
 
-    let mut r = row()
+    use crate::ui::FocusExt as _;
+    let select_btn = el()
         .key(format!("list-row-{idx}"))
         .role("button")
         .label(format!("Select photo {name}"))
         .focusable(true)
-        .focus_ring(border::FOCUS_RING, -border::FOCUS_RING, k.c.border_focus)
+        .focus_inset(theme)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(theme.pill_radius)
+        .continuous_corners()
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+            if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
+                s.switch_catalog_index_tx(target, tx);
+            }
+        });
+
+    let mut r = row()
+        .role("group")
+        .label(name.clone())
         .w_full()
         .items_center()
         .gap(layout.col_gap)
@@ -294,6 +308,7 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
             },
         )
         .mark(crate::ui::lighting::MARK_CONTROL)
+        .child(select_btn)
         .child(thumb.mark(crate::ui::lighting::MARK_FLAT))
         .child(
             row().grow(1.0).min_w(0.0).child(
@@ -305,7 +320,8 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
                     } else {
                         k.c.text_muted
                     })
-                    .truncate_fade(),
+                    .truncate_fade()
+                    .help_when_truncated(name),
             ),
         );
     if layout.show_camera {
@@ -357,15 +373,9 @@ fn list_row(s: &AppState, k: &Kit, idx: usize, layout: ListViewColumns) -> El {
             ),
         );
     }
-    let r = r
-        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
-            if let Some(target) = resolve_catalog_index(s, &press_path, idx) {
-                s.switch_catalog_index_tx(target, tx);
-            }
-        })
-        .on_secondary_press(move |s: &mut AppState, at, tx| {
-            open_photo_context_menu_by_path(s, &menu_path, idx, at, tx);
-        });
+    let r = r.on_secondary_press(move |s: &mut AppState, at, tx| {
+        open_photo_context_menu_by_path(s, &menu_path, idx, at, tx);
+    });
     if entry.meta.flag == CullFlag::Reject && !active {
         r.layer_opacity(color::REJECT_CARD_OPACITY)
     } else {

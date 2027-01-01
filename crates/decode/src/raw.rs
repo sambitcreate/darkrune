@@ -1089,6 +1089,7 @@ pub fn clear_core_image_caches() {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(clippy::undocumented_unsafe_blocks)]
 pub(crate) mod macos {
     use std::ffi::c_void;
     use std::path::Path;

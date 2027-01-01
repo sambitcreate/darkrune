@@ -2809,7 +2809,9 @@ LUT_3D_SIZE 2
         impl Drop for ModelsDirGuard {
             fn drop(&mut self) {
                 match &self.prev {
+                    // SAFETY: serialized via MODELS_ENV_LOCK across tests in this module.
                     Some(v) => unsafe { std::env::set_var(DARKRUNE_MODELS_DIR_ENV, v) },
+                    // SAFETY: serialized via MODELS_ENV_LOCK across tests in this module.
                     None => unsafe { std::env::remove_var(DARKRUNE_MODELS_DIR_ENV) },
                 }
             }
@@ -2840,6 +2842,7 @@ LUT_3D_SIZE 2
         let _env_guard = ModelsDirGuard {
             prev: std::env::var_os(DARKRUNE_MODELS_DIR_ENV),
         };
+        // SAFETY: serialized via MODELS_ENV_LOCK across tests in this module.
         unsafe { std::env::set_var(DARKRUNE_MODELS_DIR_ENV, &models_dir) };
 
         let demo = Arc::new(generate_demo_hdr_scene(120, 80));

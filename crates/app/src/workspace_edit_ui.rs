@@ -567,7 +567,7 @@ fn panel_editor_modal(
                 .build(theme),
         );
 
-    let name_input = text_input(&s.workspace.panel_name_edit, ty::control_label(k))
+    let name_input = text_input(&s.workspace.panel_name_edit, ty::input_text(k))
         .key("ws-panel-name-input")
         .role("textbox")
         .label("Custom panel name")
