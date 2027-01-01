@@ -1,3 +1,5 @@
+import { LATEST_RELEASE, formatBytes } from "./releases";
+
 export type CompareCat = "speed" | "color" | "workflow" | "pricing";
 
 /** Date competitor pricing and offline policies were last checked (YYYY-MM-DD). */
@@ -44,7 +46,7 @@ export const COMPARE_ROWS: CompareRow[] = [
     id: "footprint",
     cat: "speed",
     dimension: "Engine & size",
-    darkrune: "Native Rust + Metal (120Hz, Rgba16Float). 59.4 MB signed DMG.",
+    darkrune: `Native Rust + Metal (120Hz, Rgba16Float). ${LATEST_RELEASE.assets.dmg?.sizeBytes ? formatBytes(LATEST_RELEASE.assets.dmg.sizeBytes) : "84.8 MB"} signed DMG.`,
     captureOne: "C++/Metal desktop app (~2–2.5 GB installer).",
     lightroom: "C++/Lua desktop + cloud app (~2–3 GB + CC daemon).",
     badge: "edge",

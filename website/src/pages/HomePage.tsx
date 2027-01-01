@@ -4,7 +4,7 @@ import { DownloadLink } from "../components/DownloadLink";
 import appFacts from "../data/app-facts.json";
 import { STUDIO_ICONS } from "../data/icons";
 import { DARKROOM_MEDIA } from "../data/media";
-import { RELEASES } from "../data/releases";
+import { LATEST_RELEASE, RELEASES } from "../data/releases";
 import { FAQ_ITEMS } from "../seo/faq";
 
 export function HomePage() {
@@ -13,6 +13,9 @@ export function HomePage() {
 
   const heroMedia = heroTheme === "dark" ? DARKROOM_MEDIA.default : DARKROOM_MEDIA.light;
   const recentReleases = RELEASES.slice(0, 4);
+  const dmgMb = LATEST_RELEASE.assets.dmg?.sizeBytes
+    ? `${Math.round(LATEST_RELEASE.assets.dmg.sizeBytes / (1000 * 1000))} MB`
+    : "85 MB";
 
   return (
     <div className="wrap">
@@ -36,7 +39,7 @@ export function HomePage() {
             </Link>
           </div>
           <p className="hero-note">
-            Free &amp; open source · macOS {appFacts.minMacOS} Apple Silicon · 59 MB download
+            Free &amp; open source · macOS {appFacts.minMacOS} Apple Silicon · {dmgMb} download
           </p>
         </div>
 
@@ -192,7 +195,7 @@ export function HomePage() {
               <h3>Built for Apple Silicon speed</h3>
               <p>
                 Opens folders in a blink, zooms smoothly at 120Hz, and exports at full 16-bit
-                precision, all in a 59 MB Mac app instead of gigabytes of bloat.
+                precision, all in a {dmgMb} Mac app instead of gigabytes of bloat.
               </p>
             </div>
           </article>

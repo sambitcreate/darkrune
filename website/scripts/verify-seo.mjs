@@ -17,16 +17,24 @@ const ROUTES = [
   { file: "404.html", path: "/404", indexable: false },
 ];
 
+function escRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function meta(html, attrName, key) {
+  const escapedKey = escRegex(key);
   const re = new RegExp(
-    `<meta\\s+${attrName}\\s*=\\s*["']${key}["']\\s+content\\s*=\\s*["']([^"']*)["']`,
+    `<meta\\s+${attrName}\\s*=\\s*["']${escapedKey}["']\\s+content\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,
     "i"
   );
   const re2 = new RegExp(
-    `<meta\\s+content\\s*=\\s*["']([^"']*)["']\\s+${attrName}\\s*=\\s*["']${key}["']`,
+    `<meta\\s+content\\s*=\\s*(?:"([^"]*)"|'([^']*)')\\s+${attrName}\\s*=\\s*["']${escapedKey}["']`,
     "i"
   );
-  return html.match(re)?.[1] ?? html.match(re2)?.[1] ?? null;
+  const m1 = html.match(re);
+  if (m1) return m1[1] ?? m1[2] ?? null;
+  const m2 = html.match(re2);
+  return m2 ? (m2[1] ?? m2[2] ?? null) : null;
 }
 
 function decode(str) {
@@ -83,6 +91,11 @@ function executableScripts(html) {
   return bad;
 }
 
+const mediaManifest = JSON.parse(
+  fs.readFileSync(path.join(websiteRoot, "src/data/media-manifest.json"), "utf8")
+);
+const expectedOgUrl = mediaManifest.og?.url;
+
 const titles = new Set();
 const descriptions = new Set();
 
@@ -127,12 +140,45 @@ for (const route of ROUTES) {
       [])[1] ?? null;
   const expectedCanonical =
     route.path === "/" ? "https://darkrune.app/" : `https://darkrune.app${route.path}`;
-  if (canonical !== expectedCanonical) {
-    errors.push(`${route.file}: canonical is "${canonical}", expected "${expectedCanonical}"`);
+  if (route.indexable) {
+    if (canonical !== expectedCanonical) {
+      errors.push(`${route.file}: canonical is "${canonical}", expected "${expectedCanonical}"`);
+    }
+  } else if (canonical !== null) {
+    errors.push(`${route.file}: noindex page should not emit rel="canonical" (found "${canonical}")`);
   }
   const ogUrl = meta(html, "property", "og:url");
   if (ogUrl !== expectedCanonical) {
     errors.push(`${route.file}: og:url is "${ogUrl}", expected "${expectedCanonical}"`);
+  }
+
+  // Verify complete Open Graph & Twitter/X social card tags
+  const requiredSocial = [
+    ["property", "og:type", "website"],
+    ["property", "og:site_name", "Darkrune"],
+    ["property", "og:locale", "en_US"],
+    ["property", "og:title", null],
+    ["property", "og:description", null],
+    ["property", "og:image", expectedOgUrl],
+    ["property", "og:image:secure_url", expectedOgUrl],
+    ["property", "og:image:type", "image/jpeg"],
+    ["property", "og:image:width", "1200"],
+    ["property", "og:image:height", "630"],
+    ["property", "og:image:alt", null],
+    ["name", "twitter:card", "summary_large_image"],
+    ["name", "twitter:url", expectedCanonical],
+    ["name", "twitter:title", null],
+    ["name", "twitter:description", null],
+    ["name", "twitter:image", expectedOgUrl],
+    ["name", "twitter:image:alt", null],
+  ];
+  for (const [attrName, key, expectedVal] of requiredSocial) {
+    const val = meta(html, attrName, key);
+    if (!val) {
+      errors.push(`${route.file}: missing social tag ${attrName}="${key}"`);
+    } else if (expectedVal && val !== expectedVal) {
+      errors.push(`${route.file}: ${key} is "${val}", expected "${expectedVal}"`);
+    }
   }
 
   const robots = (meta(html, "name", "robots") || "").toLowerCase();
@@ -182,10 +228,18 @@ for (const route of ROUTES) {
       if (software.aggregateRating) {
         errors.push("SoftwareApplication must not include aggregateRating");
       }
+      if (software.codeRepository) {
+        errors.push("SoftwareApplication must not include SoftwareSourceCode-only codeRepository");
+      }
     }
     if (!html.includes('rel="preload" as="image"')) {
       errors.push("index.html missing hero image preload hint");
     }
+  } else if (route.indexable) {
+    const webPage = parsed.find((b) => b["@type"] === "WebPage");
+    const breadcrumb = parsed.find((b) => b["@type"] === "BreadcrumbList");
+    if (!webPage) errors.push(`${route.file}: missing WebPage JSON-LD`);
+    if (!breadcrumb) errors.push(`${route.file}: missing BreadcrumbList JSON-LD`);
   }
 
   if (/<style\b/i.test(html)) errors.push(`${route.file}: inline <style>`);
@@ -236,6 +290,25 @@ if (!fs.existsSync(path.join(distDir, "llms-full.txt"))) {
 const ogMeta = await sharp(path.join(distDir, "og-image.jpg")).metadata();
 if (ogMeta.width !== 1200 || ogMeta.height !== 630) {
   errors.push(`og-image.jpg is ${ogMeta.width}x${ogMeta.height}, expected 1200x630`);
+}
+
+const icoBuf = fs.readFileSync(path.join(distDir, "favicon.ico"));
+if (icoBuf.length < 22 || icoBuf.readUInt16LE(0) !== 0 || icoBuf.readUInt16LE(2) !== 1) {
+  errors.push("favicon.ico does not have a valid ICO header");
+}
+
+try {
+  const manifest = JSON.parse(fs.readFileSync(path.join(distDir, "site.webmanifest"), "utf8"));
+  if (!manifest.name || !Array.isArray(manifest.icons) || manifest.icons.length < 2) {
+    errors.push("site.webmanifest missing name or icons");
+  }
+} catch (err) {
+  errors.push(`site.webmanifest invalid JSON: ${err.message}`);
+}
+
+const rssXml = fs.readFileSync(path.join(distDir, "rss.xml"), "utf8");
+if (!rssXml.includes('rel="self"') || !rssXml.includes("https://darkrune.app/rss.xml")) {
+  errors.push("rss.xml missing atom:link self reference");
 }
 
 const comparisonSrc = fs.readFileSync(path.join(websiteRoot, "src/data/comparison.ts"), "utf8");

@@ -21,7 +21,16 @@ if (!ssrFile) {
   process.exit(1);
 }
 
-const { render, PRERENDER_ROUTES, robotsContent } = await import(pathToFileURL(ssrFile).href);
+const {
+  render,
+  PRERENDER_ROUTES,
+  robotsContent,
+  OG_IMAGE_URL,
+  OG_IMAGE_ALT,
+  OG_IMAGE_WIDTH,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_TYPE,
+} = await import(pathToFileURL(ssrFile).href);
 
 function escAttr(str) {
   return String(str)
@@ -31,9 +40,14 @@ function escAttr(str) {
     .replaceAll(">", "&gt;");
 }
 
+function escRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function upsertMeta(html, attr, key, content) {
+  const escapedKey = escRegex(key);
   const re = new RegExp(
-    `<meta\\s+${attr}\\s*=\\s*["']${key}["']\\s+content\\s*=\\s*["'][^"']*["']\\s*\\/?>`,
+    `<meta\\s+${attr}\\s*=\\s*["']${escapedKey}["']\\s+content\\s*=\\s*(?:"[^"]*"|'[^']*')\\s*\\/?>`,
     "i"
   );
   const tag = `<meta ${attr}="${key}" content="${escAttr(content)}" />`;
@@ -53,6 +67,10 @@ function upsertCanonical(html, href) {
   const tag = `<link rel="canonical" href="${escAttr(href)}" />`;
   if (re.test(html)) return html.replace(re, tag);
   return html.replace("</head>", `    ${tag}\n  </head>`);
+}
+
+function removeCanonical(html) {
+  return html.replace(/[ \t]*<link\s+rel=["']canonical["'][^>]*>\r?\n?/i, "");
 }
 
 function stripJsonLd(html) {
@@ -104,12 +122,21 @@ for (const route of PRERENDER_ROUTES) {
   page = upsertTitle(page, seo.title);
   page = upsertMeta(page, "name", "description", seo.description);
   page = upsertMeta(page, "name", "robots", robotsContent(seo));
-  page = upsertCanonical(page, canonical);
+  page = seo.noindex ? removeCanonical(page) : upsertCanonical(page, canonical);
   page = upsertMeta(page, "property", "og:title", seo.ogTitle);
   page = upsertMeta(page, "property", "og:description", seo.ogDescription);
   page = upsertMeta(page, "property", "og:url", canonical);
+  page = upsertMeta(page, "property", "og:image", OG_IMAGE_URL);
+  page = upsertMeta(page, "property", "og:image:secure_url", OG_IMAGE_URL);
+  page = upsertMeta(page, "property", "og:image:type", OG_IMAGE_TYPE);
+  page = upsertMeta(page, "property", "og:image:width", String(OG_IMAGE_WIDTH));
+  page = upsertMeta(page, "property", "og:image:height", String(OG_IMAGE_HEIGHT));
+  page = upsertMeta(page, "property", "og:image:alt", OG_IMAGE_ALT);
+  page = upsertMeta(page, "name", "twitter:url", canonical);
   page = upsertMeta(page, "name", "twitter:title", seo.ogTitle);
   page = upsertMeta(page, "name", "twitter:description", seo.ogDescription);
+  page = upsertMeta(page, "name", "twitter:image", OG_IMAGE_URL);
+  page = upsertMeta(page, "name", "twitter:image:alt", OG_IMAGE_ALT);
   page = stripJsonLd(page);
   page = injectJsonLd(page, jsonLd);
   if (route.pathname === "/") page = injectHeroPreload(page, markup);
