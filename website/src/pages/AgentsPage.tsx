@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import appFacts from "../data/app-facts.json";
 import { REPO_URL } from "../data/releases";
 import "../styles/mobile-data.css";
@@ -192,14 +192,56 @@ const TOOL_GROUPS = [
 export function AgentsPage() {
   const [clientId, setClientId] = useState<ClientId>("claude-desktop");
   const [copied, setCopied] = useState(false);
+  const tabButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const copyTimeoutRef = useRef<number | null>(null);
 
   const current = CLIENT_GUIDES.find((g) => g.id === clientId) ?? CLIENT_GUIDES[0];
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  function selectClient(nextId: ClientId) {
+    setClientId(nextId);
+    setCopied(false);
+    if (copyTimeoutRef.current !== null) {
+      window.clearTimeout(copyTimeoutRef.current);
+      copyTimeoutRef.current = null;
+    }
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % CLIENT_GUIDES.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + CLIENT_GUIDES.length) % CLIENT_GUIDES.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = CLIENT_GUIDES.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    selectClient(CLIENT_GUIDES[nextIndex].id);
+    tabButtonRefs.current[nextIndex]?.focus();
+  }
 
   async function handleCopy() {
     try {
       await navigator.clipboard.writeText(current.code);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
+      copyTimeoutRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimeoutRef.current = null;
+      }, 1600);
     } catch {
       // Clipboard unavailable
     }
@@ -218,6 +260,7 @@ export function AgentsPage() {
       </section>
 
       {/* WHAT YOU CAN ASK AN AGENT */}
+      <h2 className="sr-only">What you can ask an agent</h2>
       <div className="grid-3">
         {EXAMPLES.map((ex) => (
           <article key={ex.prompt} className="card">
@@ -234,33 +277,49 @@ export function AgentsPage() {
         <h2 className="section-heading">Setup in 30 seconds</h2>
 
         <div className="filter-row" role="tablist" aria-label="Choose your AI agent or client">
-          {CLIENT_GUIDES.map((guide) => (
-            <button
-              key={guide.id}
-              type="button"
-              role="tab"
-              aria-selected={clientId === guide.id}
-              className={`pill pill-sm pill-ghost${clientId === guide.id ? " is-active" : ""}`}
-              onClick={() => {
-                setClientId(guide.id);
-                setCopied(false);
-              }}
-            >
-              {guide.label}
-            </button>
-          ))}
+          {CLIENT_GUIDES.map((guide, index) => {
+            const isSelected = clientId === guide.id;
+            return (
+              <button
+                key={guide.id}
+                ref={(el) => {
+                  tabButtonRefs.current[index] = el;
+                }}
+                id={`agent-tab-${guide.id}`}
+                type="button"
+                role="tab"
+                tabIndex={isSelected ? 0 : -1}
+                aria-selected={isSelected}
+                aria-controls={`agent-panel-${guide.id}`}
+                className={`pill pill-sm pill-ghost${isSelected ? " is-active" : ""}`}
+                onClick={() => selectClient(guide.id)}
+                onKeyDown={(event) => handleTabKeyDown(event, index)}
+              >
+                {guide.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="code-card">
+        <div
+          className="code-card"
+          role="tabpanel"
+          id={`agent-panel-${current.id}`}
+          aria-labelledby={`agent-tab-${current.id}`}
+          tabIndex={0}
+        >
           <div className="code-card-head">
             <div className="code-card-title">
               <strong>{current.label}</strong>
-              <span className="guide-mode"> · {current.mode}</span>
+              <span className="guide-mode">{current.mode}</span>
             </div>
             <button type="button" className="pill pill-sm pill-secondary" onClick={handleCopy}>
               {copied ? "Copied" : "Copy"}
             </button>
           </div>
+          <span className="sr-only" role="status" aria-live="polite">
+            {copied ? `Copied ${current.label} configuration to clipboard.` : ""}
+          </span>
 
           <div className="guide-steps">
             <ol>

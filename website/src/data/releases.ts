@@ -103,15 +103,17 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1000 * 1000)).toFixed(1)} MB`;
 }
 
+const DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
 export function formatDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(d);
+  return DATE_FORMATTER.format(d);
 }
 
 const dataset = rawGenerated as {
