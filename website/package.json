@@ -18,6 +18,9 @@
     "check": "tsc --noEmit",
     "parity": "node scripts/check-app-parity.mjs",
     "verify": "node scripts/check-app-parity.mjs && node scripts/verify-dist.mjs && node scripts/verify-seo.mjs",
+    "test:unit": "node --test tests/unit.test.mjs",
+    "test:e2e": "node --test tests/browser.e2e.test.mjs",
+    "test": "node --test tests/unit.test.mjs tests/browser.e2e.test.mjs",
     "deploy:dry-run": "cf deploy ./dist --dry-run",
     "deploy": "cf deploy ./dist"
   },

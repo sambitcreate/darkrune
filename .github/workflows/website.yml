@@ -92,6 +92,10 @@ jobs:
         working-directory: website
         run: pnpm run verify
 
+      - name: Run website unit & headless Chrome E2E tests
+        working-directory: website
+        run: pnpm run test
+
       - name: Verify latest DMG URL is reachable
         working-directory: website
         run: |
